@@ -35,7 +35,7 @@ const devnullPreviewPng=await fs.readFile(path.resolve('screenshots/s70-desktop-
 const now='2026-11-06T05:00:00Z',room='work-fixture'
 const resolveApprovalRoomIDs=['097fe49e-0321-49eb-837e-8a6251b65ab0','77cc9052-c513-4895-8230-25bde00607ae']
 const resolutionTaskID="msg_05e4e111-2ef1-4cec-afec-27aba9482746"
-const resolutionTaskNote="Task terkait dituntaskan setelah seluruh kriterianya terverifikasi."
+const resolutionTaskNote="Periksa arsip yang sudah tercatat dan tuntaskan task terkait jika buktinya lengkap. Status percakapan tidak diubah."
 const resolveApprovalRequestID='9d31b95b-a183-42bf-ab4e-abbc9974a7cb'
 const contact={id:room,conversation_id:room,name:'Website pelanggan',type:'customer',email:'customer@example.test',unread_count:0,status:'online',last_message:'The work is queued waiting for the active project task to complete. [View work](/tasks/work)',updated_at:now,task_count:5,active_tasks:1}
 const extraContacts=[
@@ -584,18 +584,18 @@ try{
     }],requests:[]}
    }
    if(reqId==='c-agent'&&resolutionSceneActive){
-    const resolutionProposal=message('resolve-room-proposal','Dua percakapan pengunjung telah diperiksa dan siap diarsipkan.',{
+    const resolutionProposal=message('resolve-room-proposal','Dua percakapan pengunjung sudah diarsipkan. Cuan akan memeriksa hasilnya.',{
      room_id:reqId,author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:true,
      approval_plan:{
-      title:'Arsipkan dua percakapan pengunjung',
-      description:'Arsipkan dua percakapan pengunjung yang dipilih. Riwayat pesan tetap tersimpan.',
+      title:'Verifikasi arsip dua percakapan pengunjung',
+      description:'Periksa status dua room yang sudah diarsipkan dan simpan hasilnya pada task asal.\n\nKriteria yang disetujui untuk diverifikasi dengan bukti arsip server:\n- Status arsip setiap room terverifikasi.',
       execution_category:'ops',
       resolve_room_ids:resolveApprovalRoomIDs,resolution_task_id:resolutionTaskID,
-      action_note:'Resolve these Inbox rooms: '+resolveApprovalRoomIDs.join(', ')+'. '+resolutionTaskNote,
+      resolution_review_criteria:['Status arsip setiap room terverifikasi.'],action_note:resolutionTaskNote,
      },
      approval_request_id:resolveApprovalRequestID,approval_accepted:resolutionApproved,
     })
-    const resolutionResult=message('resolve-room-receipt','2 dari 2 percakapan terarsip. Riwayat pesan tetap tersimpan.\n\nTask terkait sudah tuntas.',{
+    const resolutionResult=message('resolve-room-receipt','2 dari 2 percakapan terverifikasi terarsip.\n\nTask terkait sudah tuntas. Riwayat percobaan tetap tersimpan.',{
      room_id:reqId,author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',reply_to_id:'resolve-room-accepted',is_internal:false,
     })
     const resolutionTask={
@@ -993,7 +993,7 @@ try{
     const approval=page.locator('[data-message-id="resolve-room-proposal"] [data-testid="approval-card"][data-status="pending"]')
     const scope=approval.getByTestId('approval-card-action-note')
     await scope.waitFor({state:'visible'})
-    assert.equal(await scope.textContent(),'Resolve these Inbox rooms: '+resolveApprovalRoomIDs.join(', ')+'. '+resolutionTaskNote)
+    assert.equal(await scope.textContent(),resolutionTaskNote)
     assert.ok(await scope.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Authorized room IDs must fit inside the approval card')
     const approve=approval.getByRole('button',{name:/Approve and run|Setuju & Jalankan/i})
     await approve.waitFor({state:'visible'})
@@ -1008,8 +1008,8 @@ try{
     assert.equal(submitted.postDataJSON().plan_action,undefined)
     await page.reload({waitUntil:'domcontentloaded'})
     const result=page.locator('[data-message-id="resolve-room-receipt"]')
-    await result.getByText('2 dari 2 percakapan terarsip. Riwayat pesan tetap tersimpan.').waitFor({state:'visible'})
-    await result.getByText('Task terkait sudah tuntas.').waitFor({state:'visible'})
+    await result.getByText('2 dari 2 percakapan terverifikasi terarsip.').waitFor({state:'visible'})
+    await result.getByText('Task terkait sudah tuntas. Riwayat percobaan tetap tersimpan.').waitFor({state:'visible'})
     assert.equal(await page.locator('[data-message-id="resolve-room-proposal"] [data-testid="approval-card"][data-status="pending"]').count(),0)
     await result.scrollIntoViewIfNeeded()
     await page.screenshot({path:path.join(output,`inbox-resolution-result-${width}.png`)})

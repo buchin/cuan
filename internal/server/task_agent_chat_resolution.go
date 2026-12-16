@@ -63,7 +63,7 @@ func (s *Server) handleTaskAgentChatResolve(w http.ResponseWriter, r *http.Reque
 			deny()
 			return
 		}
-		s.setConversationResolution(w, r, roomID, &request.CreatedAt)
+		s.setConversationResolution(w, r, roomID, &request.CreatedAt, true)
 		return
 	}
 	deny()

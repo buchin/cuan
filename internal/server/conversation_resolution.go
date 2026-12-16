@@ -24,7 +24,7 @@ func (s *Server) handleConversationResolution(w http.ResponseWriter, r *http.Req
 	id := strings.ToLower(chi.URLParam(r, "id"))
 	roomID, requestID, inboxTurn := auth.InboxTurnSessionBinding(auth.ExtractToken(r))
 	if !inboxTurn {
-		s.setConversationResolution(w, r, id, nil)
+		s.setConversationResolution(w, r, id, nil, true)
 		return
 	}
 	if !db.IsValidUUID(id) {
@@ -68,7 +68,7 @@ func (s *Server) handleConversationResolution(w http.ResponseWriter, r *http.Req
 		if _, err := s.authSvc.ActiveOwnerByID(ctx, ownerID); err != nil {
 			break
 		}
-		s.setConversationResolution(w, r, id, &q.CreatedAt)
+		s.setConversationResolution(w, r, id, &q.CreatedAt, len(approval.Plan.ResolutionReviewCriteria) == 0)
 		return
 	}
 	deny()
@@ -76,20 +76,42 @@ func (s *Server) handleConversationResolution(w http.ResponseWriter, r *http.Req
 
 // A scoped cutoff is supplied by the server after verifying Inbox approval.
 // All callers use the same work, message and persistence checks.
-func (s *Server) setConversationResolution(w http.ResponseWriter, r *http.Request, id string, scopedCutoff *time.Time) {
+func (s *Server) setConversationResolution(w http.ResponseWriter, r *http.Request, id string, scopedCutoff *time.Time, allowArchive bool) {
 	if s.projectStudioRepo == nil || s.taskSvc == nil {
 		respondJSONError(w, 503, "Conversations are unavailable")
 		return
 	}
 	var req struct {
+		VerifyOnly       bool       `json:"verify_only"`
 		Resolved         *bool      `json:"resolved"`
 		ObservedAt       *time.Time `json:"observed_at"`
 		CancelUnfinished *bool      `json:"cancel_unfinished"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&req) != nil || req.Resolved == nil {
+	if decoder.Decode(&req) != nil {
+		respondJSONError(w, 400, "Choose whether to verify or resolve this conversation")
+		return
+	}
+	if req.VerifyOnly {
+		if req.Resolved != nil || req.ObservedAt != nil || req.CancelUnfinished != nil {
+			respondJSONError(w, 400, "Verification cannot include changes to the conversation")
+			return
+		}
+		at, failure := s.observeConversationResolution(r.Context(), id)
+		if failure != nil {
+			respondJSONError(w, failure.status, failure.message)
+			return
+		}
+		respondJSON(w, 200, map[string]any{"id": id, "resolved": at != nil, "resolved_at": at})
+		return
+	}
+	if req.Resolved == nil {
 		respondJSONError(w, 400, "Choose whether to resolve this conversation")
+		return
+	}
+	if !allowArchive {
+		respondJSONError(w, 403, "Inbox approval permits only verifying this conversation")
 		return
 	}
 	if scopedCutoff != nil {
@@ -110,6 +132,35 @@ func (s *Server) setConversationResolution(w http.ResponseWriter, r *http.Reques
 type conversationResolutionError struct {
 	status  int
 	message string
+}
+
+// A resolution marker can survive a new visitor message. Return a receipt
+// only when current visible activity still matches the stored archive.
+func (s *Server) observeConversationResolution(ctx context.Context, id string) (*time.Time, *conversationResolutionError) {
+	if !db.IsValidUUID(id) {
+		return nil, &conversationResolutionError{400, "A valid conversation UUID is required"}
+	}
+	room, err := s.projectStudioRepo.GetRoomByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, db.ErrRoomNotFound) {
+			return nil, &conversationResolutionError{404, "Conversation not found"}
+		}
+		return nil, &conversationResolutionError{503, "Could not verify conversation status"}
+	}
+	if room == nil {
+		return nil, &conversationResolutionError{404, "Conversation not found"}
+	}
+	if room.ResolvedAt == nil {
+		return nil, nil
+	}
+	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, id)
+	if err != nil {
+		return nil, &conversationResolutionError{503, "Could not verify conversation status"}
+	}
+	if _, err := advanceObservedPastInternalNotices(messages, id, *room.ResolvedAt); err != nil {
+		return nil, nil
+	}
+	return room.ResolvedAt, nil
 }
 
 func (s *Server) updateConversationResolution(ctx context.Context, id string, resolved bool, observedAt *time.Time, cancelUnfinished bool) (*time.Time, *conversationResolutionError) {

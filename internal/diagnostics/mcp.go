@@ -507,7 +507,8 @@ var nativeMCPTools = []mcpToolDefinition{
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"room_id": map[string]any{"type": "string", "format": "uuid", "description": "Full UUID of the authorized Inbox conversation"},
+				"room_id":     map[string]any{"type": "string", "format": "uuid", "description": "Full UUID of the authorized Inbox conversation"},
+				"verify_only": map[string]any{"type": "boolean", "description": "Read the current archived status and timestamp without changing the conversation"},
 			},
 			"required": []string{"room_id"}, "additionalProperties": false,
 		},
@@ -1490,11 +1491,13 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			toolResult, toolErr = GetInboxMessages(ctx, roomID, limit)
 		case "resolve_inbox_conversation":
 			roomID, ok := callParams.Arguments["room_id"].(string)
-			if !ok || len(callParams.Arguments) != 1 {
-				toolErr = errors.New("provide only the authorized conversation room_id")
+			rawMode, hasMode := callParams.Arguments["verify_only"]
+			verifyOnly, validMode := rawMode.(bool)
+			if !ok || len(callParams.Arguments) > 2 || (len(callParams.Arguments) == 2 && !hasMode) || (hasMode && !validMode) {
+				toolErr = errors.New("provide the authorized conversation room_id and optional boolean verify_only")
 				break
 			}
-			toolResult, toolErr = setInboxConversationResolution(ctx, roomID, true, nil)
+			toolResult, toolErr = setInboxConversationResolution(ctx, roomID, true, verifyOnly, nil)
 		case "delete_inbox_message":
 			messageID, _ := callParams.Arguments["message_id"].(string)
 			toolResult, toolErr = DeleteInboxMessage(ctx, messageID)

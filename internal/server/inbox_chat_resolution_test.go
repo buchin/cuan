@@ -106,9 +106,13 @@ func TestInboxPlanGrantsCoordinatorResolutionOnlyForCurrentOwnerApproval(t *test
 		t.Cleanup(cleanup)
 		return path
 	}
-	resolveMCP := func(path, targetID string) (bool, string) {
+	resolveMCP := func(path, targetID string, verifyOnly ...bool) (bool, string) {
 		t.Helper()
-		input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"resolve_inbox_conversation","arguments":{"room_id":"` + targetID + `"}}}` + "\n"
+		mode := ""
+		if len(verifyOnly) > 0 && verifyOnly[0] {
+			mode = `,"verify_only":true`
+		}
+		input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"resolve_inbox_conversation","arguments":{"room_id":"` + targetID + `"` + mode + `}}}` + "\n"
 		cmd := client("fixture-unconfigured", "mcp", "--inbox-chat", path)
 		cmd.Stdin = strings.NewReader(input)
 		output, err := cmd.CombinedOutput()
@@ -231,6 +235,21 @@ func TestInboxPlanGrantsCoordinatorResolutionOnlyForCurrentOwnerApproval(t *test
 	assertResolved(second.ID, false)
 	assertResolved(other.ID, false)
 	assertResolved(stale.ID, false)
+	assertMCPStatus := func(want bool) {
+		t.Helper()
+		isError, detail := resolveMCP(approvedSession, target.ID, true)
+		var status struct {
+			Resolved *bool `json:"resolved"`
+		}
+		if isError || json.Unmarshal([]byte(detail), &status) != nil || status.Resolved == nil || *status.Resolved != want {
+			t.Fatalf("MCP verification: want resolved=%t, got %s", want, detail)
+		}
+	}
+	assertMCPStatus(false)
+	if isError, _ := resolveMCP(approvedSession, other.ID, true); !isError {
+		t.Fatal("MCP read an unapproved room")
+	}
+	assertResolved(target.ID, false)
 	if isError, detail := resolveMCP(approvedSession, target.ID); isError {
 		t.Fatalf("approved MCP resolve failed: %s", detail)
 	}
@@ -246,6 +265,7 @@ func TestInboxPlanGrantsCoordinatorResolutionOnlyForCurrentOwnerApproval(t *test
 			t.Fatalf("approved CLI did not confirm the target: %v %s", err, detail)
 		}
 	}
+	assertMCPStatus(true)
 	for _, id := range []string{target.ID, second.ID} {
 		assertResolved(id, true)
 	}
@@ -279,7 +299,7 @@ func TestInboxPlanGrantsCoordinatorResolutionOnlyForCurrentOwnerApproval(t *test
 }
 
 func TestInboxPlanGrantsNativeResolutionAndAcceptsOnlyMatchingTask(t *testing.T) {
-	for _, scenario := range []string{"matching", "different rooms", "unchecked criterion"} {
+	for _, scenario := range []string{"matching", "different rooms", "unchecked criterion", "review saved archive", "review reopened room", "review criterion mismatch", "review missing archive"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, token, _, providerHome := inboxFixture(t)
 			ctx := t.Context()
@@ -328,8 +348,14 @@ func TestInboxPlanGrantsNativeResolutionAndAcceptsOnlyMatchingTask(t *testing.T)
 			if scenario == "different rooms" {
 				priorRoom = other
 			}
-			original := saveApproval(inboxApprovalPlan{Title: "Archive selected visitor", ProjectID: "p1",
-				ExecutionCategory: task.ExecutionCategoryOps, ResolveRoomIDs: []string{priorRoom}}, now.Add(-time.Minute))
+			reviewOnly := strings.HasPrefix(scenario, "review ")
+			originalPlan := inboxApprovalPlan{Title: "Archive selected visitor", ProjectID: "p1",
+				ExecutionCategory: task.ExecutionCategoryOps, ResolveRoomIDs: []string{priorRoom}}
+			if reviewOnly {
+				// Historical tasks can predate the typed room scope.
+				originalPlan.ResolveRoomIDs = nil
+			}
+			original := saveApproval(originalPlan, now.Add(-time.Minute))
 			original.State = "completed"
 			if err := store.FinishInboxRequest(ctx, original, nil); err != nil {
 				t.Fatal(err)
@@ -351,20 +377,80 @@ func TestInboxPlanGrantsNativeResolutionAndAcceptsOnlyMatchingTask(t *testing.T)
 				t.Fatal(err)
 			}
 
-			approval := saveApproval(inboxApprovalPlan{Title: "Archive selected visitor", ResolveRoomIDs: []string{target, target},
-				ResolutionTaskID: item.ID}, now)
+			plan := inboxApprovalPlan{Title: "Archive selected visitor", ResolveRoomIDs: []string{target, target}, ResolutionTaskID: item.ID}
+			var savedArchive *time.Time
+			if reviewOnly {
+				plan.ResolutionReviewCriteria = []string{priorRoom}
+				if scenario == "review criterion mismatch" {
+					plan.ResolutionReviewCriteria = []string{"Publish the weekly report"}
+				}
+				if scenario != "review missing archive" {
+					archive := saveApproval(inboxApprovalPlan{Title: "Archive room", ResolveRoomIDs: []string{target}}, now.Add(-30*time.Second))
+					s.runInboxRequest(store, archive)
+					waitInboxState(t, s, source, archive.RequestID, "completed")
+					room, err := s.projectStudioRepo.GetRoomByID(ctx, target)
+					if err != nil || room.ResolvedAt == nil {
+						t.Fatalf("could not stage saved archive: %+v %v", room, err)
+					}
+					savedArchive = room.ResolvedAt
+				}
+				if scenario == "review reopened room" {
+					if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{
+						RoomID: target, AuthorType: "user", Content: "A new visitor message", CreatedAt: now.Add(-time.Second),
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			approval := saveApproval(plan, now)
+			if reviewOnly {
+				bearer, err := s.authSvc.IssueInboxTurnSession(ctx, owner.ID, source, approval.RequestID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				call := func(id, body string) *httptest.ResponseRecorder {
+					r := httptest.NewRequest(http.MethodPatch, "/api/v1/chat/conversations/"+id+"/resolution", strings.NewReader(body))
+					r.Header.Set("Authorization", "Bearer "+bearer)
+					w := httptest.NewRecorder()
+					s.Router().ServeHTTP(w, r)
+					return w
+				}
+				if w := call(target, `{"resolved":true}`); w.Code != http.StatusForbidden {
+					t.Fatalf("verification approval allowed archive: %d %s", w.Code, w.Body.String())
+				}
+				if w := call(other, `{"verify_only":true}`); w.Code != http.StatusForbidden {
+					t.Fatalf("verification approval exposed an unrelated room: %d %s", w.Code, w.Body.String())
+				}
+				if w := call(target, `{"verify_only":true}`); w.Code != http.StatusOK {
+					t.Fatalf("verification approval could not read its own room: %d %s", w.Code, w.Body.String())
+				}
+			}
 			s.runInboxRequest(store, approval)
 			waitInboxState(t, s, source, approval.RequestID, "completed")
 			reply, err := s.projectStudioRepo.GetMessageByID(ctx, approval.ReplyID)
-			if err != nil || reply == nil || !strings.Contains(reply.Content, "1 dari 1 percakapan terarsip") {
+			expectedReply := "1 dari 1 percakapan terarsip"
+			if reviewOnly {
+				expectedReply = "Task masih tertahan"
+				if scenario == "review saved archive" {
+					expectedReply = "1 dari 1 percakapan terverifikasi terarsip"
+				}
+			}
+			if err != nil || reply == nil || !strings.Contains(reply.Content, expectedReply) {
 				t.Fatalf("invalid archive receipt: %+v, %v", reply, err)
+			}
+			if reviewOnly {
+				room, err := s.projectStudioRepo.GetRoomByID(ctx, target)
+				if err != nil || (savedArchive == nil && room.ResolvedAt != nil) ||
+					(savedArchive != nil && (room.ResolvedAt == nil || !room.ResolvedAt.Equal(*savedArchive))) {
+					t.Fatalf("read-only review changed the room: %+v %v", room, err)
+				}
 			}
 			got, err := s.taskSvc.Store().GetTask(ctx, item.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
 			want := task.TaskStatusBlocked
-			if scenario == "matching" {
+			if scenario == "matching" || scenario == "review saved archive" {
 				want = task.TaskStatusDone
 			}
 			if got.Status != want || got.DoDChecklist[0].Completed != (want == task.TaskStatusDone) {

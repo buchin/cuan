@@ -983,7 +983,7 @@ installation/version check alone is not proof that production chat exposes it.
 
 `cuan chat resolve ROOM_ID` and cuan-inspect
 `resolve_inbox_conversation {room_id}` archive one authorized Inbox conversation
-and preserve its messages. Use the full conversation UUID. The Owner can resolve
+and preserve its messages. Use `verify_only: true` in MCP or `--verify-only` in the CLI to read the current archive status without changing the conversation. Use the full conversation UUID. The Owner can resolve
 directly through their authenticated connection.
 
 For an Inbox coordinator to resolve directly, propose a `cuan-approval` with
@@ -992,7 +992,11 @@ repository settings for this Inbox-only action. The server archives the approved
 rooms and reports their verified statuses directly after approval. When this is
 the complete outcome of a previously approved task in the same conversation, the
 proposal can include its `resolution_task_id`. The server closes the task only
-when the exact prior scope matches and every criterion is verified.
+when the exact prior scope matches and every criterion is verified. If the
+Owner accepts the server archive evidence for a historical task, include
+`resolution_review_criteria` with the exact checklist items covered by that
+approval. This verifies previously approved archives and updates only the
+linked task. The server uses the same path for every assigned agent.
 A read-only request, an earlier turn's approval and access to read a room grant
 no resolution access.
 

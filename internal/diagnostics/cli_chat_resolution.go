@@ -17,7 +17,7 @@ import (
 	"github.com/buchin/cuan/internal/taskcli"
 )
 
-const chatResolveHelp = "Resolve one Inbox room and preserve its messages. Inbox coordinators use the current turn's session and need Owner approval for the exact room UUID. Bound tasks use the local or HTTPS task API issued by Cuan and need the UUID in their Owner-approved plan (resolve_room_ids). Owners can resolve directly. New messages and unfinished work block resolution."
+const chatResolveHelp = "Resolve one Inbox room and preserve its messages, or check its current archived status with verify_only (CLI: --verify-only). Inbox coordinators use the current turn's session and need Owner approval for the exact room UUID. Bound tasks use the local or HTTPS task API issued by Cuan and need the UUID in their Owner-approved plan (resolve_room_ids). Owners can resolve directly. New messages and unfinished work block resolution."
 
 type conversationResolutionReceipt struct {
 	ID         string     `json:"id"`
@@ -27,11 +27,12 @@ type conversationResolutionReceipt struct {
 
 func runChatResolution(ctx context.Context, command string, args []string, out, errOut io.Writer) int {
 	if command == "resolve" && len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprintln(out, "Usage: cuan chat resolve <room-id>")
+		fmt.Fprintln(out, "Usage: cuan chat resolve <room-id> [--verify-only]")
 		fmt.Fprintln(out, chatResolveHelp)
 		return 0
 	}
-	if len(args) != 1 || !db.IsValidUUID(args[0]) {
+	verifyOnly := command == "resolve" && len(args) == 2 && args[1] == "--verify-only"
+	if (!verifyOnly && len(args) != 1) || !db.IsValidUUID(args[0]) {
 		fmt.Fprintf(errOut, "Usage: cuan chat %s <room-id>\n", command)
 		return 2
 	}
@@ -49,7 +50,7 @@ func runChatResolution(ctx context.Context, command string, args []string, out, 
 		}
 		client = newPinnedCuanClient(session.APIURL, session.AuthToken)
 	}
-	receipt, err := setInboxConversationResolution(ctx, args[0], command == "resolve", client)
+	receipt, err := setInboxConversationResolution(ctx, args[0], command == "resolve", verifyOnly, client)
 	if err != nil {
 		fmt.Fprintln(errOut, err)
 		return 1
@@ -62,7 +63,7 @@ func runChatResolution(ctx context.Context, command string, args []string, out, 
 }
 
 // CLI and MCP share the same transport selection and receipt validation.
-func setInboxConversationResolution(ctx context.Context, roomID string, resolved bool, client *CuanClient) (conversationResolutionReceipt, error) {
+func setInboxConversationResolution(ctx context.Context, roomID string, resolved bool, verifyOnly bool, client *CuanClient) (conversationResolutionReceipt, error) {
 	var receipt conversationResolutionReceipt
 	roomID = strings.ToLower(strings.TrimSpace(roomID))
 	if !db.IsValidUUID(roomID) {
@@ -71,6 +72,10 @@ func setInboxConversationResolution(ctx context.Context, roomID string, resolved
 	path := "/conversations/" + url.PathEscape(roomID) + "/resolution"
 	payload := map[string]any{"resolved": resolved}
 	unconfirmed := errors.New("status change was not confirmed; inspect the same conversation before retrying")
+	if verifyOnly {
+		payload = map[string]any{"verify_only": true}
+		unconfirmed = errors.New("could not verify conversation status")
+	}
 	var status int
 	var body []byte
 	if boundTaskSession() {
@@ -97,7 +102,7 @@ func setInboxConversationResolution(ctx context.Context, roomID string, resolved
 			return receipt, errors.New("configure the Cuan connection first")
 		}
 		_, _, inboxTurn := auth.InboxTurnSessionBinding(client.AuthToken)
-		if resolved && !inboxTurn {
+		if resolved && !inboxTurn && !verifyOnly {
 			observed, err := client.observeResolutionCutoff(ctx, roomID)
 			if err != nil {
 				return receipt, err
@@ -125,7 +130,7 @@ func setInboxConversationResolution(ctx context.Context, roomID string, resolved
 		return receipt, unconfirmed
 	}
 	if json.Unmarshal(body, &receipt) != nil || receipt.ID != roomID || receipt.Resolved == nil ||
-		*receipt.Resolved != resolved || (resolved && (receipt.ResolvedAt == nil || receipt.ResolvedAt.IsZero())) {
+		(!verifyOnly && *receipt.Resolved != resolved) || (*receipt.Resolved && (receipt.ResolvedAt == nil || receipt.ResolvedAt.IsZero())) {
 		return conversationResolutionReceipt{}, unconfirmed
 	}
 	return receipt, nil

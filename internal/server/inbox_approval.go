@@ -62,15 +62,16 @@ func splitInboxApproval(author, content string) (string, string) {
 // The exact structured description is rendered beside the approval action.
 // Client messages can select a persisted proposal, never supply its contents.
 type inboxApprovalPlan struct {
-	Title             string   `json:"title"`
-	Description       string   `json:"description,omitempty"`
-	ProjectID         string   `json:"project_id,omitempty"`
-	ProjectName       string   `json:"project_name,omitempty"`
-	ExecutionCategory string   `json:"execution_category,omitempty"`
-	ApproveLabel      string   `json:"approve_label,omitempty"`
-	ActionNote        string   `json:"action_note,omitempty"`
-	ResolveRoomIDs    []string `json:"resolve_room_ids,omitempty"`
-	ResolutionTaskID  string   `json:"resolution_task_id,omitempty"`
+	Title                    string   `json:"title"`
+	Description              string   `json:"description,omitempty"`
+	ProjectID                string   `json:"project_id,omitempty"`
+	ProjectName              string   `json:"project_name,omitempty"`
+	ExecutionCategory        string   `json:"execution_category,omitempty"`
+	ApproveLabel             string   `json:"approve_label,omitempty"`
+	ActionNote               string   `json:"action_note,omitempty"`
+	ResolveRoomIDs           []string `json:"resolve_room_ids,omitempty"`
+	ResolutionTaskID         string   `json:"resolution_task_id,omitempty"`
+	ResolutionReviewCriteria []string `json:"resolution_review_criteria,omitempty"`
 	// RequiredStages declares which acceptance stages this work must reach.
 	// Absent means "not declared" and keeps the previous behaviour.
 	RequiredStages     []string               `json:"required_stages,omitempty"`
@@ -128,6 +129,23 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 		!db.IsValidUUID(strings.TrimPrefix(p.ResolutionTaskID, "msg_"))) {
 		return nil
 	}
+	if len(p.ResolutionReviewCriteria) > 0 {
+		if p.ResolutionTaskID == "" || !p.coordinatorResolution() || len(p.ResolutionReviewCriteria) > 40 {
+			return nil
+		}
+		seen := make(map[string]bool, len(p.ResolutionReviewCriteria))
+		for _, criterion := range p.ResolutionReviewCriteria {
+			if criterion == "" || criterion != strings.TrimSpace(criterion) || seen[criterion] {
+				return nil
+			}
+			seen[criterion] = true
+		}
+		p.Description += "\n\nKriteria yang disetujui untuk diverifikasi dengan bukti arsip server:\n- " +
+			strings.Join(p.ResolutionReviewCriteria, "\n- ")
+		if len([]rune(p.Description)) > 6000 {
+			return nil
+		}
+	}
 	if len(p.ResolveRoomIDs) > 0 {
 		if p.Continuation != nil {
 			return nil
@@ -139,7 +157,9 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 			p.ResolveRoomIDs[i] = strings.ToLower(strings.TrimSpace(id))
 		}
 		p.ActionNote = "Resolve these Inbox rooms: " + strings.Join(p.ResolveRoomIDs, ", ")
-		if p.ResolutionTaskID != "" {
+		if len(p.ResolutionReviewCriteria) > 0 {
+			p.ActionNote = "Periksa arsip yang sudah tercatat dan tuntaskan task terkait jika buktinya lengkap. Status percakapan tidak diubah."
+		} else if p.ResolutionTaskID != "" {
 			p.ActionNote += ". Task terkait dituntaskan setelah seluruh kriterianya terverifikasi."
 		}
 	}
