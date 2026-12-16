@@ -92,6 +92,7 @@ type SteerAttemptResponse struct {
 
 // ClaimTaskRequest is sent by a runner to acquire the next queued task attempt for available lanes.
 type ClaimTaskRequest struct {
+	SupportsManagedPHPVerification   bool     `json:"supports_managed_php_verification,omitempty"`
 	SupportsVerificationSource       bool     `json:"supports_verification_source,omitempty"`
 	SupportsNativeRelease            bool     `json:"supports_native_release,omitempty"`
 	SupportsEvidenceRevalidation     bool     `json:"supports_evidence_revalidation,omitempty"`
@@ -170,6 +171,7 @@ type StreamLogsRequest struct {
 
 // CompleteAttemptRequest reports the final outcome of an attempt.
 type CompleteAttemptRequest struct {
+	PHPVerificationVersion         string                   `json:"php_verification_version,omitempty"`
 	ExecutionTiming                *task.ExecutionTiming    `json:"execution_timing,omitempty"`
 	NativeReleaseProcess           *release.Result          `json:"native_release_process,omitempty"`
 	ManagedReleaseSource           *ManagedReleaseSource    `json:"managed_release_source,omitempty"`

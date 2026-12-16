@@ -18,6 +18,7 @@ func IsDocumentationVerificationSummary(summary string) bool {
 // RunnerVerificationRecord is saved atomically with execution completion, even
 // when no verifier ran. Task-level TestSummary remains historical display data.
 type RunnerVerificationRecord struct {
+	PHPVerificationVersion      string              `json:"php_verification_version,omitempty"`
 	Timing                      *ExecutionTiming    `json:"timing,omitempty"`
 	Summary                     string              `json:"summary"`
 	PublicationInstructionsHash string              `json:"publication_instructions_hash,omitempty"`
@@ -26,11 +27,12 @@ type RunnerVerificationRecord struct {
 }
 
 type VerificationEvidence struct {
-	Current    string
-	Historical string
-	AttemptID  string
-	Provenance string
-	Author     string
+	PHPVerificationVersion string
+	Current                string
+	Historical             string
+	AttemptID              string
+	Provenance             string
+	Author                 string
 }
 
 func AttemptVerificationEvidence(d *TaskDetailResponse) VerificationEvidence {
@@ -53,13 +55,17 @@ func AttemptVerificationEvidence(d *TaskDetailResponse) VerificationEvidence {
 		return out
 	}
 	var record struct {
-		Summary *string `json:"summary"`
+		Summary                *string `json:"summary"`
+		PHPVerificationVersion string  `json:"php_verification_version"`
 	}
 	if json.Unmarshal([]byte(latest.Message), &record) != nil || record.Summary == nil {
 		out.Provenance = "invalid_current_attempt_verification"
 		return out
 	}
 	out.Current = *record.Summary
+	if latest.ID == "verification:"+d.LatestAttempt.ID && latest.Author == d.LatestAttempt.RunnerID {
+		out.PHPVerificationVersion = record.PHPVerificationVersion
+	}
 	out.AttemptID = d.LatestAttempt.ID
 	out.Author = latest.Author
 	out.Provenance = "current_attempt_verification"

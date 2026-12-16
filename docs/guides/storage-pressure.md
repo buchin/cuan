@@ -444,6 +444,10 @@ within those checks use the same PHP executable, while host PHP remains
 available for other work. Runtime preparation provides no verification or
 acceptance evidence for the project itself.
 
+Selecting PHP 8.4 for a project can resume one unfinished independent
+verification that previously ran without the managed runtime. The follow-up
+keeps the existing approval, source commit and read-only scope.
+
 ### Locked PHP archives
 
 PHP preparation retains public Composer archives in

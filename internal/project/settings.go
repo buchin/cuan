@@ -18,6 +18,8 @@ import (
 	"github.com/buchin/cuan/internal/git"
 )
 
+const VerificationPHPVersionSetting = "CUAN_VERIFICATION_PHP_VERSION"
+
 var ErrSettingsConflict = errors.New("Project changed elsewhere. Reload before saving.")
 var settingsMu sync.Mutex
 

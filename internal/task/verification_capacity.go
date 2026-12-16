@@ -13,6 +13,9 @@ const ActivityVerificationInterruptionRecovery = "verification_interruption_reco
 const ActivityVerificationTransportRecovery = "verification_transport_recovery"
 const ActivityVerificationReportingRecovery = "verification_reporting_recovery"
 const ActivityVerificationSnapshotRecovery = "verification_snapshot_recovery"
+const ActivityVerificationPHPRecovery = "verification_php_runtime_recovery"
+const VerificationPHPRecoveryCause = "php_runtime"
+const ManagedVerificationPHPVersion = "8.4"
 const PHPPreparationPolicy = "locked-php-owner-cache-v1"
 
 type DependencyPreparationRuntime struct {
@@ -80,6 +83,18 @@ func ValidateVerificationPreparationRecovery(ctx context.Context, store Store, t
 	return validateVerificationAdmissionRecovery(ctx, store, t, proof, activities, "php_preparation")
 }
 
+func ValidateVerificationPHPRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity) error {
+	return validateVerificationAdmissionRecovery(ctx, store, t, proof, activities, VerificationPHPRecoveryCause)
+}
+
+func VerificationNeedsManagedPHP(t *Task, attempt *TaskAttempt, activities []*TaskActivity) bool {
+	if t == nil || attempt == nil || attempt.Status != AttemptStatusSucceeded || attempt.CancelRequested || attempt.CanceledAt != nil || attempt.FinishedAt == nil {
+		return false
+	}
+	evidence := AttemptVerificationEvidence(&TaskDetailResponse{Task: *t, LatestAttempt: attempt, Activities: activities})
+	return evidence.Author != "" && evidence.Author == attempt.RunnerID && evidence.PHPVerificationVersion == ""
+}
+
 func ValidateVerificationInterruptionRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity) error {
 	return validateVerificationAdmissionRecovery(ctx, store, t, proof, activities, "interrupted")
 }
@@ -131,6 +146,9 @@ func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *
 	eligible := QuotaStoppedVerification(parent)
 	eventType, eventID := ActivityVerificationCapacityRecovery, "capacity-recovery:"
 	switch cause {
+	case VerificationPHPRecoveryCause:
+		eligible = VerificationNeedsManagedPHP(t, parent, activities)
+		eventType, eventID = ActivityVerificationPHPRecovery, "php-runtime-recovery:"
 	case "php_preparation":
 		eligible = PHPPreparationStoppedVerification(parent, activities)
 		eventType, eventID = ActivityVerificationPreparationRecovery, "preparation-recovery:"
@@ -180,7 +198,8 @@ func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *
 		if !validAccountID || receipt.CheckedAt.Before(*parent.FinishedAt) || receipt.CheckedAt.After(time.Now().UTC().Add(5*time.Second)) || event.CreatedAt.After(time.Now().UTC().Add(5*time.Second)) || event.CreatedAt.Before(receipt.CheckedAt) || event.CreatedAt.Sub(receipt.CheckedAt) > time.Minute {
 			continue
 		}
-		if (cause == "php_preparation" && receipt.PreparationPolicy != PHPPreparationPolicy) || ((cause == "capacity" || cause == "snapshot_unavailable") && receipt.PreparationPolicy != "") {
+		if (cause == VerificationPHPRecoveryCause && receipt.PreparationPolicy != ManagedVerificationPHPVersion) ||
+			(cause == "php_preparation" && receipt.PreparationPolicy != PHPPreparationPolicy) || ((cause == "capacity" || cause == "snapshot_unavailable") && receipt.PreparationPolicy != "") {
 			continue
 		}
 		return nil

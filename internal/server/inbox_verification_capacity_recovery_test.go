@@ -12,12 +12,13 @@ import (
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
 )
 
 func TestVerificationCapacityRecovery(t *testing.T) {
-	for _, scenario := range []string{"ready", "recovery quota", "no account", "busy account", "cancelled", "wrong owner", "changed source", "offline runner", "preparation ready", "preparation old runner", "preparation changed source", "preparation cancelled", "preparation assertion", "preparation reported result", "preparation recovery quota", "snapshot ready", "snapshot cancelled", "snapshot legacy", "snapshot legacy no account"} {
+	for _, scenario := range []string{"ready", "recovery quota", "no account", "busy account", "cancelled", "wrong owner", "changed source", "offline runner", "preparation ready", "preparation old runner", "preparation changed source", "preparation cancelled", "preparation assertion", "preparation reported result", "preparation recovery quota", "snapshot ready", "snapshot cancelled", "snapshot legacy", "snapshot legacy no account", "php runtime ready", "php runtime already used", "php runtime no setting"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, d, q := stalledReviewFixture(t, "completed")
 			verificationCapacityRecoveryContract(t, s, d, q, scenario)
@@ -26,7 +27,7 @@ func TestVerificationCapacityRecovery(t *testing.T) {
 }
 
 func TestVerificationCapacityRecoveryPostgres(t *testing.T) {
-	for _, scenario := range []string{"ready", "preparation ready"} {
+	for _, scenario := range []string{"ready", "preparation ready", "php runtime ready"} {
 		t.Run(scenario, func(t *testing.T) {
 			withPhasePostgres(t, func(database *sql.DB) {
 				s, q, d := phaseLineageSetup(t, database)
@@ -39,13 +40,17 @@ func TestVerificationCapacityRecoveryPostgres(t *testing.T) {
 func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskDetailResponse, q db.InboxRequest, scenario string, runtimeStores ...runner.Store) {
 	t.Helper()
 	ctx := context.Background()
+	managedPHP := strings.HasPrefix(scenario, "php runtime ")
+	scenario = strings.TrimPrefix(scenario, "php runtime ")
 	preparation := strings.HasPrefix(scenario, "preparation ")
 	scenario = strings.TrimPrefix(scenario, "preparation ")
 	snapshot := strings.HasPrefix(scenario, "snapshot ")
 	scenario = strings.TrimPrefix(scenario, "snapshot ")
 	legacy := strings.HasPrefix(scenario, "legacy")
 	cause := "capacity"
-	if preparation {
+	if managedPHP {
+		cause = task.VerificationPHPRecoveryCause
+	} else if preparation {
 		cause = "php_preparation"
 	} else if snapshot {
 		cause = "snapshot_unavailable"
@@ -100,6 +105,16 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 			failure.ErrorMessage = "verification source repository is unavailable"
 		}
 	}
+	if managedPHP {
+		failure = runner.CompleteAttemptRequest{
+			RunnerID: "verifier", Status: task.AttemptStatusSucceeded, VerifiedSourceCommit: d.CommitSHA,
+			AgentReportRequired: true, AgentReportConfirmed: true,
+			RepositoryVerification: &runner.RepositoryVerification{Baseline: strings.Repeat("b", 64), Final: strings.Repeat("b", 64)},
+		}
+		if scenario == "already used" {
+			failure.PHPVerificationVersion = task.ManagedVerificationPHPVersion
+		}
+	}
 	if _, err := s.runnerSvc.Complete(ctx, a.ID, failure); err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +123,29 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 	}
 	d, _ = s.taskSvc.GetTaskDetail(ctx, d.ID)
 	parent, commit := d.LatestAttempt.ID, d.CommitSHA
+	if managedPHP {
+		projects := project.NewMemoryStore()
+		settings := project.Settings{}
+		if scenario != "no setting" {
+			settings.Environment = project.VerificationPHPVersionSetting + "=" + task.ManagedVerificationPHPVersion
+		}
+		metadata, _ := json.Marshal(map[string]any{"cuan_settings": settings})
+		if err := projects.CreateProject(ctx, &project.Project{ID: d.ProjectID, Name: "Fixture", Metadata: metadata}); err != nil {
+			t.Fatal(err)
+		}
+		s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+		d.Status = task.TaskStatusBlocked
+		if err := store.UpdateTask(ctx, &d.Task); err != nil {
+			t.Fatal(err)
+		}
+		saved := inboxReviewEvaluation{
+			Decision: "revise", RemainingWork: "verification", Finding: "The installer requires PHP 8.4.",
+			Explanation: "The installation remains unverified.", Revision: "Verify the retained package using the requested runtime.",
+		}
+		if _, err := s.saveReviewAssessment(ctx, d, q, saved); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if scenario == "reported result" {
 		event := &task.TaskActivity{ID: "report:" + parent, TaskID: d.ID, AttemptID: &parent, ActivityType: "agent_report", Author: d.LatestAttempt.RunnerID, NewStatus: task.TaskStatusBlocked, Message: "real blocked findings", CreatedAt: time.Now().UTC()}
 		if err := store.CreateActivity(ctx, event); err != nil {
@@ -228,7 +266,9 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 	}
 	current, _ := s.taskSvc.GetTaskDetail(ctx, d.ID)
 	validate := task.ValidateVerificationCapacityRecovery
-	if preparation {
+	if managedPHP {
+		validate = task.ValidateVerificationPHPRecovery
+	} else if preparation {
 		validate = task.ValidateVerificationPreparationRecovery
 	} else if snapshot {
 		validate = task.ValidateVerificationSnapshotRecovery
@@ -240,7 +280,7 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 		var events []*task.TaskActivity
 		for _, event := range current.Activities {
 			copyEvent := *event
-			if event.ActivityType == task.ActivityVerificationCapacityRecovery || event.ActivityType == task.ActivityVerificationPreparationRecovery || event.ActivityType == task.ActivityVerificationSnapshotRecovery {
+			if event.ActivityType == task.ActivityVerificationCapacityRecovery || event.ActivityType == task.ActivityVerificationPreparationRecovery || event.ActivityType == task.ActivityVerificationSnapshotRecovery || event.ActivityType == task.ActivityVerificationPHPRecovery {
 				if fault == "missing receipt" {
 					continue
 				}
@@ -280,17 +320,23 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 	if err != nil {
 		t.Fatal(err)
 	}
-	if preparation {
+	if preparation || managedPHP {
 		old, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "old-verifier"}, time.Minute)
 		if err != nil || old.Claimed {
 			t.Fatal("old runner claimed changed preparation policy", err)
 		}
 	}
-	claim, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "verifier"}, time.Minute)
+	claim, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "verifier", SupportsManagedPHPVerification: managedPHP}, time.Minute)
 	if err != nil || !claim.Claimed || claim.Verification == nil || !claim.PublicationLimits.ReadOnlyRepository || !claim.PublicationLimits.DenyDeploy || !claim.PublicationLimits.DenyPush {
 		t.Fatal("claim lost original verifier scope", err)
 	}
 	completion := runner.CompleteAttemptRequest{RunnerID: "verifier", Status: task.AttemptStatusSucceeded, ExitCode: 0, VerifiedSourceCommit: commit, AgentReportRequired: true, AgentReportConfirmed: true, RepositoryVerification: &runner.RepositoryVerification{Baseline: strings.Repeat("b", 64), Final: strings.Repeat("b", 64)}}
+	if managedPHP {
+		if claim.PHPVerificationVersion != task.ManagedVerificationPHPVersion {
+			t.Fatal("recovery lost the configured PHP runtime")
+		}
+		completion.PHPVerificationVersion = claim.PHPVerificationVersion
+	}
 	if scenario == "recovery quota" {
 		completion.Status = task.AttemptStatusFailed
 		completion.ExitCode = 75
@@ -306,8 +352,11 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 	if scenario == "recovery quota" {
 		expectedStatus = task.TaskStatusBlocked
 	}
-	if old.Status != task.AttemptStatusFailed || current.Status != expectedStatus || current.LatestAttempt.ID != recovered.ID {
-		t.Fatal("recovery rewrote history or bypassed review")
+	if old.Status != failure.Status || current.Status != expectedStatus || current.LatestAttempt.ID != recovered.ID {
+		t.Fatalf("recovery rewrote history or bypassed review: previous=%s task=%s latest=%s", old.Status, current.Status, current.LatestAttempt.ID)
+	}
+	if managedPHP && task.AttemptVerificationEvidence(current).PHPVerificationVersion != task.ManagedVerificationPHPVersion {
+		t.Fatal("recovery did not record the verified runtime")
 	}
 	if s.recoverSourceVerifier(ctx, current, origin) {
 		t.Fatal("chained capacity recovery")

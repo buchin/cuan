@@ -538,6 +538,9 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		compReq.CurrentOutcomeVerified = claim.LiveInspection.Purpose == task.CurrentOutcomeInspection
 	}
 	compReq.VerificationRuntimeFingerprint = verificationRuntimeFingerprint
+	if phpRuntimeBin != "" {
+		compReq.PHPVerificationVersion = claim.PHPVerificationVersion
+	}
 	if claim.Verification != nil && readOnlyBaseline != "" {
 		compReq.VerifiedSourceCommit = claim.Verification.SourceCommit
 	}

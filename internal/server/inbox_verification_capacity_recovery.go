@@ -10,6 +10,7 @@ import (
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -23,7 +24,9 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 	cause, eventType, eventPrefix := "capacity", task.ActivityVerificationCapacityRecovery, "capacity-recovery:"
 	policy := ""
 	if !task.QuotaStoppedVerification(d.LatestAttempt) {
-		if task.PHPPreparationStoppedVerification(d.LatestAttempt, d.Activities) {
+		if s.managedPHPRecoveryRequested(ctx, d) {
+			cause, eventType, eventPrefix, policy = task.VerificationPHPRecoveryCause, task.ActivityVerificationPHPRecovery, "php-runtime-recovery:", task.ManagedVerificationPHPVersion
+		} else if task.PHPPreparationStoppedVerification(d.LatestAttempt, d.Activities) {
 			runtime := s.runnerSvc.DependencyPreparationRuntime(ctx, d.LatestAttempt.RunnerID)
 			if runtime == nil || runtime.CheckedAt.Before(*d.LatestAttempt.FinishedAt) {
 				return false
@@ -140,6 +143,8 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 		}
 		validationErr := task.ValidateVerificationCapacityRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
 		switch cause {
+		case task.VerificationPHPRecoveryCause:
+			validationErr = task.ValidateVerificationPHPRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
 		case "php_preparation":
 			validationErr = task.ValidateVerificationPreparationRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
 		case "interrupted":
@@ -170,6 +175,8 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 	}
 	reason := "Capacity recovery: the previous verifier stopped on a provider limit; its effects remain uncertain and its failure remains historical."
 	switch cause {
+	case task.VerificationPHPRecoveryCause:
+		reason = "The project now provides its requested PHP 8.4 runtime. Use it to verify the remaining behavior in this isolated workspace."
 	case "php_preparation":
 		reason = "Preparation recovery: the previous verifier exhausted its cold Composer setup deadline before model execution. The runner now retains owner-scoped locked archives, isolates vendor/auth and reserves verification time. The failed attempt remains historical."
 	case "interrupted":
@@ -187,4 +194,18 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 	s.startAuthorizedLaunch(ctx, origin, d, requestID, prior.SourceRequestID, revision)
 	saved, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, requestID))
 	return err == nil && saved != nil && (saved.State == "queued" || saved.State == "claimed" || saved.State == "started")
+}
+
+func (s *Server) managedPHPRecoveryRequested(ctx context.Context, d *task.TaskDetailResponse) bool {
+	if s.projectSvc == nil || d.ProjectID == "" || !task.VerificationNeedsManagedPHP(&d.Task, d.LatestAttempt, d.Activities) {
+		return false
+	}
+	saved, ok := reviewAssessment(d, "")
+	if !ok || saved.Decision != "revise" || saved.RemainingWork != "verification" || saved.RequestedOutcome == "needs_input" ||
+		saved.ManagerAction == "wait" || saved.ManagerAction == "needs_owner" {
+		return false
+	}
+	p, err := s.projectSvc.Get(ctx, d.ProjectID)
+	return err == nil && p != nil &&
+		project.ParseEnvironment(project.SettingsFromMetadata(p.Metadata).Environment)[project.VerificationPHPVersionSetting] == task.ManagedVerificationPHPVersion
 }

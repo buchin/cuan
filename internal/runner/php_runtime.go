@@ -13,7 +13,7 @@ import (
 	"github.com/buchin/cuan/internal/taskprocess"
 )
 
-const phpVerificationVersionSetting = "CUAN_VERIFICATION_PHP_VERSION"
+type managedPHPClaimKey struct{}
 
 func preparePHPVerificationRuntime(ctx context.Context, workspaces, owner, version string) (string, error) {
 	if version != "8.4" {

@@ -355,6 +355,7 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 
 	claimCtx := context.WithValue(ctx, verificationFinalizationClaimKey{}, req.SupportsVerificationFinalization)
 	claimCtx = context.WithValue(claimCtx, dependencyPreparationClaimKey{}, s.DependencyPreparationRuntime(ctx, req.RunnerID) != nil)
+	claimCtx = context.WithValue(claimCtx, managedPHPClaimKey{}, req.SupportsManagedPHPVerification)
 	claimCtx = context.WithValue(claimCtx, nativeReleaseClaimKey{}, req.SupportsNativeRelease)
 	claimCtx = context.WithValue(claimCtx, liveInspectionClaimKey{}, req.SupportsLiveInspection && req.SupportsNativeVisualVerification)
 	claimCtx = context.WithValue(claimCtx, liveInspectionRecoveryClaimKey{}, req.SupportsLiveInspectionRecovery)
@@ -510,7 +511,7 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 		env := project.ParseEnvironment(resp.Environment)
 		resp.PHPUnitTargets = env["CUAN_VERIFICATION_PHPUNIT_TARGETS"]
 		if verification != nil || inspection != nil || resp.PHPUnitTargets != "" {
-			resp.PHPVerificationVersion = env[phpVerificationVersionSetting]
+			resp.PHPVerificationVersion = env[project.VerificationPHPVersionSetting]
 		}
 	}
 	if s.projectFinder != nil && verification != nil && verification.FinalizeAttemptID == "" && resp.PHPVerificationVersion == "" {
@@ -518,8 +519,11 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 		// Only this runtime selector is read from current settings. Credentials
 		// and all execution/publication scope stay bound to the saved task.
 		if p, err := s.projectFinder.Get(ctx, t.ProjectID); err == nil && p != nil {
-			resp.PHPVerificationVersion = project.ParseEnvironment(project.SettingsFromMetadata(p.Metadata).Environment)[phpVerificationVersionSetting]
+			resp.PHPVerificationVersion = project.ParseEnvironment(project.SettingsFromMetadata(p.Metadata).Environment)[project.VerificationPHPVersionSetting]
 		}
+	}
+	if verification != nil && verification.RecoveryCause == task.VerificationPHPRecoveryCause {
+		resp.PHPVerificationVersion = task.ManagedVerificationPHPVersion
 	}
 	if verification != nil && verification.FinalizeAttemptID != "" {
 		resp.Task = &task.Task{ID: t.ID, ProjectID: t.ProjectID, Title: t.Title, SourceRoomID: t.SourceRoomID, ExecutionCategory: t.ExecutionCategory}

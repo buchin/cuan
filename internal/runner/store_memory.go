@@ -378,12 +378,12 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 					a.AttemptNumber <= 1 && a.CreatedAt.After(grace.cutoff) && !nativeRelease && !attemptReadOnly(ctx, m.taskStore, a.ID) {
 					continue
 				}
-				if ctx.Value(verificationFinalizationClaimKey{}) != true || ctx.Value(dependencyPreparationClaimKey{}) != true {
+				if ctx.Value(verificationFinalizationClaimKey{}) != true || ctx.Value(dependencyPreparationClaimKey{}) != true || ctx.Value(managedPHPClaimKey{}) != true {
 					proof, err := task.VerificationIntentForAttempt(ctx, m.taskStore, t, a.ID)
 					if err != nil {
 						return nil, nil, err
 					}
-					if proof != nil && ((proof.FinalizeAttemptID != "" && ctx.Value(verificationFinalizationClaimKey{}) != true) || (proof.RecoveryCause == "php_preparation" && ctx.Value(dependencyPreparationClaimKey{}) != true)) {
+					if proof != nil && ((proof.FinalizeAttemptID != "" && ctx.Value(verificationFinalizationClaimKey{}) != true) || (proof.RecoveryCause == "php_preparation" && ctx.Value(dependencyPreparationClaimKey{}) != true) || (proof.RecoveryCause == task.VerificationPHPRecoveryCause && ctx.Value(managedPHPClaimKey{}) != true)) {
 						continue
 					}
 				}

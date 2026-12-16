@@ -148,7 +148,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 			return nil, proofErr
 		}
 		if proof != nil {
-			if (proof.FinalizeAttemptID != "" && (req.FinalizationManifestHash != proof.ArtifactManifestHash || req.RepositoryVerification == nil || req.RepositoryVerification.Baseline != proof.RepositoryBaseline)) || (proof.FinalizeAttemptID == "" && proof.RuntimeFingerprint != "" && req.VerificationRuntimeFingerprint != proof.RuntimeFingerprint) || req.VerifiedSourceCommit != proof.SourceCommit || !limits.ReadOnlyRepository || !req.RepositoryVerification.Unchanged() || req.LiveDeploymentConfirmed || req.CommitSHA != "" || req.PRURL != "" || req.PRNumber != 0 || (req.HasCodeChanges != nil && *req.HasCodeChanges) {
+			if (proof.FinalizeAttemptID != "" && (req.FinalizationManifestHash != proof.ArtifactManifestHash || req.RepositoryVerification == nil || req.RepositoryVerification.Baseline != proof.RepositoryBaseline)) || (proof.FinalizeAttemptID == "" && proof.RuntimeFingerprint != "" && req.VerificationRuntimeFingerprint != proof.RuntimeFingerprint) || (proof.RecoveryCause == task.VerificationPHPRecoveryCause && req.PHPVerificationVersion != task.ManagedVerificationPHPVersion) || req.VerifiedSourceCommit != proof.SourceCommit || !limits.ReadOnlyRepository || !req.RepositoryVerification.Unchanged() || req.LiveDeploymentConfirmed || req.CommitSHA != "" || req.PRURL != "" || req.PRNumber != 0 || (req.HasCodeChanges != nil && *req.HasCodeChanges) {
 				status = task.AttemptStatusFailed
 				att.ErrorMessage = "Verification-only source or publication scope was not verified by the runner"
 			} else {
@@ -578,6 +578,9 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 			changes = task.NewRunnerChangeRecord(req.CommitSHA, req.DiffSummary)
 		}
 		record := task.RunnerVerificationRecord{Summary: req.TestSummary, Changes: changes, PublicationRequired: publicationRequired}
+		if req.PHPVerificationVersion == task.ManagedVerificationPHPVersion {
+			record.PHPVerificationVersion = req.PHPVerificationVersion
+		}
 		if req.ExecutionTiming.ValidFor(att.StartedAt, &now) {
 			record.Timing = req.ExecutionTiming
 		}
