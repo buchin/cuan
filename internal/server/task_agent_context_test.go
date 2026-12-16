@@ -51,7 +51,7 @@ func TestBoundTaskReadPreservesGuidanceWithoutEnvironmentSnapshot(t *testing.T) 
 		}
 	}
 	saved, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
-	if err != nil || saved.Instructions != created.Instructions || !strings.Contains(saved.Instructions, privateValue) {
-		t.Fatal("display projection changed canonical task snapshot")
+	if err != nil || saved.Instructions != created.Instructions || strings.Contains(saved.Instructions, privateValue) {
+		t.Fatal("canonical task instructions must preserve scope without project secrets")
 	}
 }

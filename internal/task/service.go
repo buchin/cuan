@@ -21,6 +21,10 @@ type ProjectFinder interface {
 	Get(ctx context.Context, id string) (*project.ProjectResponse, error)
 }
 
+type ProjectGuidanceSnapshotter interface {
+	SnapshotTaskGuidance(instructions string, p *project.ProjectResponse) (string, error)
+}
+
 type TaskCreationListener func(ctx context.Context, t *Task)
 type TaskCompletionListener func(ctx context.Context, t *Task)
 
@@ -273,8 +277,15 @@ func (s *Service) createTaskWithID(ctx context.Context, author string, req Creat
 		if err != nil || p == nil {
 			return nil, fmt.Errorf("%w: project is unavailable", ErrInvalidTaskInput)
 		}
-		if !project.HasSnapshot(instructions) {
+		if snapshotter, ok := s.projectFinder.(ProjectGuidanceSnapshotter); ok {
+			instructions, err = snapshotter.SnapshotTaskGuidance(instructions, p)
+			if err != nil {
+				return nil, fmt.Errorf("%w: project context could not be protected", ErrInvalidTaskInput)
+			}
+		} else if !project.HasSnapshot(instructions) {
 			instructions = project.SnapshotProjectGuidance(instructions, p)
+		} else if project.HasPlaintextEnvironmentSnapshot(instructions) {
+			return nil, fmt.Errorf("%w: project context contains unprotected environment values", ErrInvalidTaskInput)
 		}
 		if len([]rune(instructions)) > 24000 {
 			return nil, fmt.Errorf("%w: instructions and project guidance exceed 24000 characters", ErrInvalidTaskInput)
@@ -821,8 +832,6 @@ func (s *Service) AddComment(ctx context.Context, taskID string, author string, 
 
 	return act, nil
 }
-
-
 
 func validateChecklist(items []DoDItem) error {
 	if len(items) > 50 {

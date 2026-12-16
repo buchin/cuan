@@ -99,7 +99,9 @@ type taskProjectSnapshot struct {
 	AutoDeploy         *bool  `json:"auto_deploy,omitempty"`
 	DeployBranch       string `json:"deploy_branch,omitempty"`
 	DeployScript       string `json:"deploy_script,omitempty"`
-	Environment        string `json:"environment,omitempty"`
+	// Environment is encrypted by SnapshotTaskGuidance before task instructions
+	// are persisted. Empty/unprefixed values are legacy snapshots.
+	Environment string `json:"environment,omitempty"`
 }
 
 // settingsSavedAtKey records when settings were last saved, separately from
@@ -176,6 +178,20 @@ func HasSnapshot(text string) bool {
 	return start >= 0
 }
 
+// HasPlaintextEnvironmentSnapshot detects legacy or externally supplied task
+// contexts that still carry environment values without encryption.
+func HasPlaintextEnvironmentSnapshot(text string) bool {
+	start, size := findSnapshotMarker(text)
+	if start < 0 {
+		return false
+	}
+	var snapshot taskProjectSnapshot
+	if json.Unmarshal([]byte(snapshotBody(text, start, size)), &snapshot) != nil {
+		return false
+	}
+	return snapshot.Environment != "" && !strings.HasPrefix(snapshot.Environment, "encrypted:v1:")
+}
+
 // FindSnapshotMarker reports the start position and length of the embedded project guidance snapshot.
 func FindSnapshotMarker(text string) (int, int) {
 	return findSnapshotMarker(text)
@@ -234,9 +250,42 @@ func SnapshotProjectGuidance(instructions string, p *ProjectResponse) string {
 		AutoDeploy:         autoDeploy,
 		DeployBranch:       settings.DeployBranch,
 		DeployScript:       settings.DeployScript,
-		Environment:        settings.Environment,
 	})
 	return strings.TrimSpace(instructions) + snapshotMarker + string(raw) + "\n```"
+}
+
+// SnapshotTaskGuidance preserves historical execution environment while
+// encrypting it before it enters task instructions, which are copied to chat
+// history and operational logs.
+func (s *Service) SnapshotTaskGuidance(instructions string, p *ProjectResponse) (string, error) {
+	result := instructions
+	start, size := findSnapshotMarker(result)
+	var snapshot taskProjectSnapshot
+	if start >= 0 {
+		if json.Unmarshal([]byte(snapshotBody(result, start, size)), &snapshot) != nil {
+			return "", errors.New("Project task context could not be verified")
+		}
+	} else {
+		result = SnapshotProjectGuidance(instructions, p)
+		start, size = findSnapshotMarker(result)
+		if start < 0 || json.Unmarshal([]byte(snapshotBody(result, start, size)), &snapshot) != nil {
+			return "", errors.New("Project task context could not be verified")
+		}
+		snapshot.Environment = SettingsFromMetadata(p.Metadata).Environment
+	}
+	if snapshot.Environment == "" || strings.HasPrefix(snapshot.Environment, "encrypted:v1:") {
+		return result, nil
+	}
+	protected, err := crypto.Encrypt(snapshot.Environment, s.authSecret)
+	if err != nil {
+		return "", errors.New("Project environment could not be protected")
+	}
+	snapshot.Environment = "encrypted:v1:" + protected
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		return "", errors.New("Project task context could not be protected")
+	}
+	return result[:start] + snapshotMarker + string(raw) + "\n```", nil
 }
 
 // TaskContext is the execution view of a saved task. Repository paths come
@@ -262,7 +311,18 @@ func (s *Service) TaskContext(ctx context.Context, id, instructions string) (*Pr
 	liveSettings := SettingsFromMetadata(p.Metadata)
 	settings := liveSettings
 	settings.Goal, settings.Instructions = snapshot.Goal, snapshot.Instructions
-	settings.Environment, settings.DeployBranch, settings.DeployScript = snapshot.Environment, snapshot.DeployBranch, snapshot.DeployScript
+	// New snapshots encrypt environment values. Continue honoring plaintext
+	// legacy snapshots so existing tasks retain their historical behavior.
+	if strings.HasPrefix(snapshot.Environment, "encrypted:v1:") {
+		decrypted, decryptErr := crypto.Decrypt(strings.TrimPrefix(snapshot.Environment, "encrypted:v1:"), s.authSecret)
+		if decryptErr != nil {
+			return nil, errors.New("Saved task environment could not be verified")
+		}
+		settings.Environment = decrypted
+	} else if snapshot.Environment != "" {
+		settings.Environment = snapshot.Environment
+	}
+	settings.DeployBranch, settings.DeployScript = snapshot.DeployBranch, snapshot.DeployScript
 	settings.WorkspaceRevision = snapshot.Revision
 	if snapshot.AutoDeploy != nil {
 		settings.AutoDeploy = snapshot.AutoDeploy

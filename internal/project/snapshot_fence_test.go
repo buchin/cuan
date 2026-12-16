@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -37,9 +38,9 @@ func TestSnapshotParsesWithTrailingWhitespaceAfterFence(t *testing.T) {
 	}
 }
 
-// A multi-line environment value is normal project configuration and must not
-// break snapshot parsing.
-func TestSnapshotParsesMultiLineEnvironment(t *testing.T) {
+// Environment is loaded from current project settings and never copied into
+// the task instruction snapshot.
+func TestSnapshotUsesCurrentMultiLineEnvironmentWithoutEmbeddingIt(t *testing.T) {
 	base := t.TempDir()
 	svc := NewService(NewMemoryStore(), nil, "test-secret", base)
 	ctx := context.Background()
@@ -60,6 +61,9 @@ func TestSnapshotParsesMultiLineEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	instructions := SnapshotProjectGuidance("Do the work", resp)
+	if strings.Contains(instructions, `"environment"`) || strings.Contains(instructions, "A=1") {
+		t.Fatal("task instructions exposed project environment")
+	}
 	got, err := svc.TaskContext(ctx, p.ID, instructions)
 	if err != nil {
 		t.Fatalf("multi-line environment broke snapshot parsing: %v", err)

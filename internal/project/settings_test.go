@@ -29,7 +29,10 @@ func TestProjectSettingsPreserveTaskWorkspaceAndGuidance(t *testing.T) {
 	}
 	service := NewService(store, nil, "fixture-secret", filepath.Join(root, "workspaces"))
 	p, _ := service.Get(ctx, initial.ID)
-	before := SnapshotProjectGuidance("Approved work", p)
+	before, err := service.SnapshotTaskGuidance("Approved work", p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	enabled := true
 	req := UpdateSettingsRequest{Name: "Renamed", Goal: "Useful outcome", Instructions: "Keep the existing scope", AutoDeploy: &enabled, Environment: "TARGET=latest", DeployBranch: "latest-release", DefaultBranch: "main", ExpectedUpdatedAt: p.UpdatedAt}
 	saved, err := service.UpdateSettings(ctx, p.ID, req)
@@ -39,7 +42,10 @@ func TestProjectSettingsPreserveTaskWorkspaceAndGuidance(t *testing.T) {
 	if saved.Name != "Renamed" || !strings.Contains(string(saved.Metadata), "\"unrelated\"") {
 		t.Fatal("settings lost unrelated metadata")
 	}
-	after := SnapshotProjectGuidance("New work", saved)
+	after, err := service.SnapshotTaskGuidance("New work", saved)
+	if err != nil {
+		t.Fatal(err)
+	}
 	revised := PreserveProjectGuidance(before, "Revised approved work")
 	if strings.Contains(revised, "Useful outcome") || !strings.Contains(revised, "workspace_revision") {
 		t.Fatal("revision lost original guidance")
@@ -411,7 +417,7 @@ func TestProjectSettingsEnvironment(t *testing.T) {
 	service := NewService(store, nil, "fixture-secret", t.TempDir())
 	p, _ := service.Get(ctx, initial.ID)
 
-	envContent := "DOJO_VPS_PUBLIC_IP=43.157.241.102\nDOJO_VPS_PASSWORD=secret"
+	envContent := "DOJO_VPS_PUBLIC_IP=43.157.241.102\nDOJO_VPS_PASSWORD=private-fixture-value"
 	req := UpdateSettingsRequest{
 		Name:              "Env Test",
 		Environment:       envContent,
@@ -427,8 +433,24 @@ func TestProjectSettingsEnvironment(t *testing.T) {
 	}
 
 	snapshot := SnapshotProjectGuidance("Do work", saved)
-	if !strings.Contains(snapshot, "DOJO_VPS_PUBLIC_IP") {
-		t.Fatalf("expected snapshot to include environment, got %s", snapshot)
+	if strings.Contains(snapshot, "DOJO_VPS_PUBLIC_IP") || strings.Contains(snapshot, "private-fixture-value") || strings.Contains(snapshot, "environment") {
+		t.Fatalf("task snapshot must not contain project environment: %s", snapshot)
+	}
+	protected, err := service.SnapshotTaskGuidance("Do work", saved)
+	if err != nil || strings.Contains(protected, "DOJO_VPS_PUBLIC_IP") || strings.Contains(protected, "private-fixture-value") {
+		t.Fatal("protected task snapshot exposed environment", err)
+	}
+	context, err := service.TaskContext(ctx, p.ID, protected)
+	if err != nil || SettingsFromMetadata(context.Metadata).Environment != envContent {
+		t.Fatal("protected task snapshot did not restore environment", err)
+	}
+	legacy := "Do work" + snapshotMarker + `{"project_id":"` + p.ID + `","workspace_revision":"initial","environment":"PASSWORD=legacy-fixture-value"}` + "\n```"
+	if !HasPlaintextEnvironmentSnapshot(legacy) {
+		t.Fatal("legacy fixture was not recognized as unprotected")
+	}
+	upgraded, err := service.SnapshotTaskGuidance(legacy, saved)
+	if err != nil || strings.Contains(upgraded, "legacy-fixture-value") || HasPlaintextEnvironmentSnapshot(upgraded) {
+		t.Fatal("legacy task environment was not protected", err)
 	}
 }
 

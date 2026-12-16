@@ -62,9 +62,15 @@ func TestNativeReleaseWorkspaceUsesFrozenContextAndExactDescriptor(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			instructions := SnapshotProjectGuidance("Implement and deploy approved change", view)
+			instructions, err := svc.SnapshotTaskGuidance("Implement and deploy approved change", view)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if scenario == "no deploy" {
-				instructions = SnapshotProjectGuidance("Do not deploy", view)
+				instructions, err = svc.SnapshotTaskGuidance("Do not deploy", view)
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			p.Metadata = json.RawMessage(`{"cuan_settings":{"workspace_revision":"initial","deploy_branch":"changed","auto_deploy":false}}`)
 			if err := store.UpdateProject(ctx, p); err != nil {

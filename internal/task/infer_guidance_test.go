@@ -31,8 +31,8 @@ func TestExecutionClassificationUsesApprovedScopeNotProjectDefaults(t *testing.T
 			if saved.ExecutionCategory != c.want || IsTaskSchemaMigration(saved) != c.migration {
 				t.Fatalf("classification %s migration %v", saved.ExecutionCategory, IsTaskSchemaMigration(saved))
 			}
-			if !strings.Contains(saved.Instructions, "Implement features and deploy production") || !strings.Contains(saved.Instructions, "DATABASE_MIGRATION_MODE") {
-				t.Fatal("classification discarded project guidance")
+			if !strings.Contains(saved.Instructions, "Implement features and deploy production") || strings.Contains(saved.Instructions, "DATABASE_MIGRATION_MODE") {
+				t.Fatal("classification lost approved guidance or exposed project environment")
 			}
 		})
 	}
