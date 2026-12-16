@@ -1125,6 +1125,7 @@
   "Connecting to existing session…": "Menghubungkan ke sesi yang ada…",
   "Connected · input enabled": "Tersambung · input aktif",
   "Connected · read-only": "Tersambung · hanya-baca",
+  "Read-only terminal": "Terminal hanya baca",
   "Saved output": "Output tersimpan",
   "Streaming live logs…": "Mengalirkan log langsung…",
   "Disconnected · task status is checked separately": "Terputus · status task diperiksa terpisah",

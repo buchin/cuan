@@ -107,6 +107,7 @@ type ClaimTaskRequest struct {
 
 // ClaimTaskResponse contains the claimed attempt and task payload if a task was assigned.
 type ClaimTaskResponse struct {
+	RemoteTerminalWatch        bool                              `json:"remote_terminal_watch,omitempty"`
 	DownloadVerificationSource bool                              `json:"download_verification_source,omitempty"`
 	NativeReleaseExecution     *NativeReleaseExecution           `json:"native_release_execution,omitempty"`
 	ManagedRelease             *ManagedReleaseClaim              `json:"managed_release,omitempty"`

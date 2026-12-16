@@ -132,6 +132,10 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	if resp.Claimed && external && resp.Verification != nil && resp.Verification.IsolatedWorkspace && resp.Verification.FinalizeAttemptID == "" {
 		resp.DownloadVerificationSource = true
 	}
+	if resp.Claimed && external && resp.Task != nil && resp.Task.ProjectID != "" &&
+		resp.Task.ProjectID == s.cfg.PreferredCodeProjectID {
+		resp.RemoteTerminalWatch = true
+	}
 
 	if resp.Claimed && resp.NativeRelease != nil {
 		// No model capability, visual recipe or generic project workspace may

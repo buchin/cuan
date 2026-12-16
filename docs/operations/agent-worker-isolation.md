@@ -179,6 +179,14 @@ verifikasi aktif. Runner memeriksa SHA dan memakai kembali snapshot lokal
 saat tersedia. Runner eksternal versi lama, inspeksi yang membutuhkan path
 server, dan pemulihan transfer yang gagal tetap memakai runner lokal.
 
+Untuk task PTY di runner pilihan, **Terminal Langsung** menampilkan sesi
+baca-saja saat server dan runner sama-sama mendukung relay. Runner membuka
+WebSocket keluar ke Cuan memakai token runner yang sudah dikonfigurasi.
+Cuan mencocokkan proyek dan lease percobaan aktif sebelum menerima koneksi.
+Output PTY hanya mengalir saat pemilik membuka terminal, dengan riwayat
+pendek di memori. Menutup tampilan tidak menghentikan pekerjaan. Jika relay
+belum tersambung atau runner masih memakai versi lama, log task tetap tersedia.
+
 ### Kontrol sandbox InstaBox dari Settings
 
 Untuk satu runner InstaBox yang sudah disambungkan, isi

@@ -101,6 +101,8 @@ const AREA_CAPTURES = {
     'answered-by-footer-1440.png',
   ],
   session: [
+    'remote-terminal-watch-390.png',
+    'remote-terminal-watch-1440.png',
     'project-terminal-first-open-390.png',
     'project-terminal-first-open-1440.png',
     'session-running-390.png',

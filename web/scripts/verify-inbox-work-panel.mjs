@@ -468,6 +468,7 @@ try{
   const interruptedTerminalKey='project-term-project--'+interruptedTerminalId
   let interruptedTerminalLive=true,interruptedTerminalSocket,interruptedTerminalDials=0
   let terminalHandshakeMode='interactive',terminalHandshakeDelayMs=0,pendingTerminalHandshake=null
+  let terminalReadOnly=false,terminalTakeovers=0
   // Client -> PTY keystrokes. The accessory bar's keys only prove themselves if
   // the frame actually reaches the socket, so record MSG_DATA frames (0x00 header
   // from encodeTerminalDataFrame) and let the tests assert the injected bytes.
@@ -518,14 +519,22 @@ try{
     const buf=Buffer.isBuffer(message)?message:Buffer.from(message)
     if(buf.length>0&&buf[0]===0x00)receivedTerminalInputs.push(buf.slice(1).toString('utf8'))
     if(buf.length>0&&buf[0]===0x7b){
-     try{const frame=JSON.parse(buf.toString('utf8'));if(frame.type==='resize')receivedTerminalResizes.push({cols:frame.cols,rows:frame.rows})}catch{}
+     try{
+      const frame=JSON.parse(buf.toString('utf8'))
+      if(frame.type==='resize')receivedTerminalResizes.push({cols:frame.cols,rows:frame.rows})
+      if(frame.type==='mode'&&frame.mode==='interactive')terminalTakeovers++
+     }catch{}
     }
    })
    // The runner can attach a live PTY in watch mode; it becomes interactive on
    // the first keystroke. Both are writable, so neither may be presented as a
    // missing terminal. Holding the handshake also exposes the boot loader.
    const sendHandshake=()=>{
-    socket.send(JSON.stringify({type:'connected',session_id:'fixture-session',mode:terminalHandshakeMode,output_ack:true}))
+    socket.send(JSON.stringify({type:'connected',session_id:'fixture-session',mode:terminalHandshakeMode,read_only:terminalReadOnly,output_ack:true}))
+    if(terminalReadOnly){
+     socket.send(Buffer.from('Instabox runner connected\r\ngo test ./internal/task\r\nok   github.com/buchin/cuan/internal/task\r\n'))
+     return
+    }
     // A TUI paints a separator and a status line across the full negotiated
     // width. Drawing a rule exactly `cols` characters wide makes the right edge
     // observable: if the grid is wider than the drawable canvas, the rule's tail
@@ -833,7 +842,7 @@ try{
    }
    else if(pathname.endsWith('/run-agent/history')){
     const liveAttemptId=pathname.includes('/term-website/')?'att-website':pathname.includes('/term-backend/')?'att-backend':'attempt'
-    data={history:[],live_session:sessionStatus==='running'?{session_id:'fixture-session',attempt_id:liveAttemptId,agent_id:'agent_cuan',started_at:now}:null}
+    data={history:[],live_session:sessionStatus==='running'?{session_id:'fixture-session',attempt_id:liveAttemptId,agent_id:'agent_cuan',started_at:now,read_only:terminalReadOnly}:null}
    }
    else if(pathname.endsWith('/logs'))data={logs:[{id:1,line:'Isolated terminal fixture output',stream:'stdout',logged_at:now}]}
    else if(pathname==='/api/v1/agents/agent_cuan'&&route.request().method()==='PATCH'){
@@ -2133,6 +2142,27 @@ try{
   if(wantsArea('session')){
   workTaskOverride=null
   sessionStatus='running'
+  sessionLoading=false
+  terminalReadOnly=true
+  terminalHandshakeMode='watch'
+  const priorTakeovers=terminalTakeovers
+  const priorInputs=receivedTerminalInputs.length
+  await page.goto(new URL('/projects/project/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
+  const remoteStatus=page.locator('[data-terminal-readonly-reason]')
+  await remoteStatus.waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(await remoteStatus.textContent(),'Terminal hanya baca')
+  const remoteOutput=page.locator('.xterm-screen').getByText('Instabox runner connected',{exact:false})
+  await remoteOutput.waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(await page.locator('#terminal_composer_input').count(),0,'The remote terminal must not offer a command composer')
+  await page.locator('.xterm-screen').click()
+  await page.keyboard.type('unwanted input')
+  assert.equal(terminalTakeovers,priorTakeovers,'The remote terminal must stay in watch mode after a click')
+  assert.equal(receivedTerminalInputs.length,priorInputs,'The remote terminal must not send keyboard input')
+  await page.screenshot({path:path.join(output,`remote-terminal-watch-${width}.png`)})
+  terminalReadOnly=false
+  terminalHandshakeMode='interactive'
+  sessionLoading=true
+  releaseSession=null
   // Exercise the actual session component across the state transition which
   // exposes conditional hook errors. No Owner credentials or backend writes.
   await page.goto(new URL('/projects/project/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})

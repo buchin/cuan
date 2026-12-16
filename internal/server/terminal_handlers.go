@@ -247,6 +247,21 @@ func (s *Server) handleTaskTerminalWebSocket(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
+	if tDetail != nil && tDetail.LatestAttempt != nil && tDetail.LatestAttempt.Status == task.AttemptStatusRunning &&
+		s.isExternalCodeRunner(tDetail.LatestAttempt.RunnerID) {
+		if !s.remoteTerminalAttempt(targetProjID, tDetail.LatestAttempt) {
+			respondJSONError(w, http.StatusNotFound, "No live session. Open saved output.")
+			return
+		}
+		attemptID := tDetail.LatestAttempt.ID
+		if expected != "" && expected != "live" && expected != attemptID {
+			respondJSONError(w, http.StatusConflict, "The selected attempt is no longer live")
+			return
+		}
+		s.terminalHandler.ServeRemoteWatch(w, r, &s.remoteTerminalWatch, taskID, attemptID)
+		return
+	}
+
 	if strings.HasPrefix(expected, "att_") {
 		if s.taskSvc == nil {
 			respondJSONError(w, 503, "Task attempt lookup is unavailable")
@@ -494,9 +509,13 @@ func (s *Server) handleGetTerminalSessionsStatus(w http.ResponseWriter, r *http.
 						(projID != "" && terminal.ProjectSocketExists(projID, t.ID)) ||
 						(latest != nil && latest.Status == task.AttemptStatusRunning && terminal.SocketExists(latest.ID))
 				} else if latest != nil && latest.Status == task.AttemptStatusRunning {
-					active = t.Status == task.TaskStatusDoing ||
-						s.isTaskActiveOnHost(t.ID) ||
-						terminal.SocketExists(latest.ID)
+					if s.isExternalCodeRunner(latest.RunnerID) {
+						active = s.remoteTerminalAttempt(projID, latest) && s.remoteTerminalWatch.Available(latest.ID)
+					} else {
+						active = t.Status == task.TaskStatusDoing ||
+							s.isTaskActiveOnHost(t.ID) ||
+							terminal.SocketExists(latest.ID)
+					}
 				}
 				if !active {
 					continue
@@ -3719,8 +3738,15 @@ func (s *Server) handleGetTaskRunHistory(w http.ResponseWriter, r *http.Request)
 					"agent_id":   agentName,
 					"started_at": startedAt,
 				}
-			} else if latest != nil && latest.Status == task.AttemptStatusRunning && terminal.SocketExists(latest.ID) {
-				live = map[string]any{"session_id": "runner-sess-" + latest.ID, "attempt_id": latest.ID, "agent_id": latest.AgentName, "started_at": latest.StartedAt}
+			} else if latest != nil && latest.Status == task.AttemptStatusRunning {
+				remote := s.isExternalCodeRunner(latest.RunnerID)
+				if (!remote && terminal.SocketExists(latest.ID)) ||
+					(remote && s.remoteTerminalAttempt(taskProjID(t), latest) && s.remoteTerminalWatch.Available(latest.ID)) {
+					live = map[string]any{"session_id": "runner-sess-" + latest.ID, "attempt_id": latest.ID, "agent_id": latest.AgentName, "started_at": latest.StartedAt}
+					if remote {
+						live["read_only"] = true
+					}
+				}
 			}
 		}
 	}

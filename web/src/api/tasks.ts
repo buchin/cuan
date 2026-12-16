@@ -36,6 +36,7 @@ export interface LiveTaskSession {
   attempt_id: string
   agent_id: string
   started_at: string
+  read_only?: boolean
 }
 export interface ActiveTerminalSession {
   id: string

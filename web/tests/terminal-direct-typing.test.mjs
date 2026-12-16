@@ -23,7 +23,7 @@ test('terminal onData is present', () => {
   assert.ok(onData, 'terminal.onData callback must exist')
 })
 
-function run({ interactive, stdinChunks }) {
+function run({ interactive, stdinChunks, readOnly = false }) {
   const sent = []
   const ws = { readyState: 1, send: (value) => sent.push(value) }
   const term = { current: { options: { disableStdin: true } } }
@@ -32,7 +32,7 @@ function run({ interactive, stdinChunks }) {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText
   const factory = new Function(
-    'disposed', 'socket', 'term', 'interactive', 'isXtermJsAutoResponse',
+    'disposed', 'socket', 'term', 'interactive', 'readOnlyRef', 'isXtermJsAutoResponse',
     'mobileInputFilter', 'inputQueue', 'inputGenerationRef', 'setError', 'setInput', 't',
     'encodeTerminalDataFrame',
     `${code}; return cb`,
@@ -42,6 +42,7 @@ function run({ interactive, stdinChunks }) {
     { current: ws },
     term,
     { current: interactive },
+    { current: readOnly },
     () => false,
     { current: null },
     inputQueue,
@@ -64,6 +65,14 @@ test('typing while in watch mode promotes to interactive and sends the key', () 
   assert.equal(term.current.options.disableStdin, false, 'stdin must be re-enabled')
   assert.equal(chunks.at(-1), 'e', 'the keystroke must reach the input queue')
   assert.equal(ws.readyState, 1)
+})
+
+test('typing in a remote watch session leaves stdin disabled', () => {
+  const chunks = []
+  const { sent, term } = run({ interactive: false, stdinChunks: chunks, readOnly: true })
+  assert.deepEqual(sent, [])
+  assert.deepEqual(chunks, [])
+  assert.equal(term.current.options.disableStdin, true)
 })
 
 test('typing while already interactive sends only the key', () => {

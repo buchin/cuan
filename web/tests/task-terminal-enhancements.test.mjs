@@ -276,8 +276,8 @@ test('7. Conditional Virtual Keyboard & Expandable Accessory Drawer', () => {
   )
   assert.match(
     terminalContent,
-    /\{isMobileKeyboardActive && isTaskActive && \(\s*<MobileTerminalKeyboard/,
-    'MobileTerminalKeyboard must only render when active'
+    /\{!readOnly && isMobileKeyboardActive && isTaskActive && \(\s*<MobileTerminalKeyboard/,
+    'MobileTerminalKeyboard must only render when active and writable'
   )
 
 

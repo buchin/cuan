@@ -110,7 +110,7 @@ export function TaskTerminal({
   const [search, setSearch] = useState('')
   const [match, setMatch] = useState('')
   const [isFullscreen, setIsFullscreen] = useState(false)
-  const [attachedSession, setAttachedSession] = useState({ generation: taskId, id: '' })
+  const [attachedSession, setAttachedSession] = useState({ generation: taskId, id: '', readOnly: false })
   const activeSessionId = attachedSession.generation === taskId ? attachedSession.id : ''
   const [contextMenu, setContextMenu] = useState<{
     isOpen: boolean
@@ -201,7 +201,7 @@ export function TaskTerminal({
     interactive.current = false
     setInput(false)
     setIsMobileKeyboardActive(false)
-    setAttachedSession((prev) => (prev.id ? { generation: taskId, id: '' } : prev))
+    setAttachedSession((prev) => (prev.id ? { generation: taskId, id: '', readOnly: false } : prev))
     setNotice((prev) =>
       prev === t('Reconnecting. Unsent input will wait for this terminal session.') ||
       prev === t('Connection paused. Reconnect to send pending input to this session.')
@@ -217,6 +217,9 @@ export function TaskTerminal({
     !!live &&
     (!live.attempt_id || live.attempt_id === attempt?.id) &&
     isTaskActive
+  const readOnly = Boolean((isLive && live.read_only) || (activeSessionId && attachedSession.readOnly))
+  const readOnlyRef = useRef(readOnly)
+  readOnlyRef.current = readOnly
   const liveId = isLive
     ? live.session_id
     : activeSessionId || (isDedicated ? (live?.session_id || 'project-terminal') : isTaskActive ? attempt?.id || 'active' : '')
@@ -301,6 +304,7 @@ export function TaskTerminal({
   }, [bufferText, t])
 
   const sendKey = useCallback((key: string) => {
+    if (readOnlyRef.current) return
     // In raw PTY shells, Enter execution requires Carriage Return ('\r').
     // Normalize trailing '\n' from composers to '\r' so commands execute immediately without double Enter.
     const normalizedKey = key.endsWith('\n') && !key.endsWith('\r\n') ? key.slice(0, -1) + '\r' : key
@@ -425,7 +429,7 @@ export function TaskTerminal({
 
   const uploadTaskFiles = useCallback(
     async (files: FileList | File[]) => {
-      if (!files || files.length === 0) return
+      if (readOnlyRef.current || !files || files.length === 0) return
       const fileList = Array.from(files)
       setUploadingFiles(true)
       setError('')
@@ -496,6 +500,7 @@ export function TaskTerminal({
     if (!e.dataTransfer?.types?.includes('Files')) return
     e.preventDefault()
     e.stopPropagation()
+    if (readOnlyRef.current) return
     dragCounter.current += 1
     if (dragCounter.current === 1) {
       setIsDraggingOver(true)
@@ -506,7 +511,7 @@ export function TaskTerminal({
     if (!e.dataTransfer?.types?.includes('Files')) return
     e.preventDefault()
     e.stopPropagation()
-    e.dataTransfer.dropEffect = 'copy'
+    e.dataTransfer.dropEffect = readOnlyRef.current ? 'none' : 'copy'
   }, [])
 
   const handleDragLeave = useCallback((e: React.DragEvent) => {
@@ -899,7 +904,7 @@ export function TaskTerminal({
       }
       if (isReconnecting.current) url.searchParams.set('reconnect', '1')
       // Only a canvas that has parsed output from this PTY can skip replay.
-      const skipSeed = Boolean(currentLiveId && paintedSession.current === currentLiveId)
+      const skipSeed = Boolean(!readOnlyRef.current && currentLiveId && paintedSession.current === currentLiveId)
       if (skipSeed) {
         url.searchParams.set('skip_seed', '1')
         url.searchParams.set('seed', '0')
@@ -1002,7 +1007,8 @@ export function TaskTerminal({
             outputSessionId = data.session_id || ''
             if (data.session_id) {
               liveIdRef.current = data.session_id
-              setAttachedSession({ generation: inputGeneration, id: data.session_id })
+              readOnlyRef.current = data.read_only === true
+              setAttachedSession({ generation: inputGeneration, id: data.session_id, readOnly: readOnlyRef.current })
             }
 
             // Start replay with a clean canvas. A soft reconnect keeps the
@@ -1024,7 +1030,7 @@ export function TaskTerminal({
               pollTimerRef.current = null
             }
 
-            const enabled = data.mode === 'interactive'
+            const enabled = !readOnlyRef.current && data.mode === 'interactive'
             interactive.current = enabled
             setInput(enabled)
             if (t.options.disableStdin !== !enabled) t.options.disableStdin = !enabled
@@ -1042,7 +1048,7 @@ export function TaskTerminal({
           } else if (data.type === 'pong') {
             return
           } else if (data.type === 'status') {
-            const enabled = data.mode === 'interactive'
+            const enabled = !readOnlyRef.current && data.mode === 'interactive'
             interactive.current = enabled
             setInput(enabled)
             if (t.options.disableStdin !== !enabled) t.options.disableStdin = !enabled
@@ -1196,7 +1202,7 @@ export function TaskTerminal({
             setInput(false)
             setIsMobileKeyboardActive(false)
             setPtyAttached(false)
-            setAttachedSession((prev) => (prev.id ? { generation: taskId, id: '' } : prev))
+            setAttachedSession((prev) => (prev.id ? { generation: taskId, id: '', readOnly: false } : prev))
             setBooting(false)
             setConnection('disconnected')
             setNotice('')
@@ -1220,7 +1226,7 @@ export function TaskTerminal({
           }
         } else {
           setConnection('saved')
-          setAttachedSession((prev) => (prev.id ? { generation: taskId, id: '' } : prev))
+          setAttachedSession((prev) => (prev.id ? { generation: taskId, id: '', readOnly: false } : prev))
           if (refreshTimer.current) clearTimeout(refreshTimer.current)
           refreshTimer.current = setTimeout(() => refreshRef.current(), 300)
         }
@@ -1583,7 +1589,7 @@ export function TaskTerminal({
             // User did not drag: this was a short tap!
             // Focus xterm helper textarea synchronously with preventScroll so soft keyboard opens cleanly on single tap
             const tapDuration = Date.now() - touchStartTime
-            if (tapDuration < 450) {
+            if (tapDuration < 450 && !readOnlyRef.current) {
               // A tap is a request to type here. xterm suppresses onData
               // entirely while disableStdin is true, so focusing the helper
               // textarea alone left the cursor blinking with no input ever
@@ -1674,7 +1680,7 @@ export function TaskTerminal({
         // socket to interactive so a click in the terminal body starts echoing
         // keystrokes instead of only the composer working.
         const onTerminalClick = () => {
-          if (disposed || !terminal) return
+          if (disposed || !terminal || readOnlyRef.current) return
           if (terminal.options.disableStdin) terminal.options.disableStdin = false
           // xterm only emits onData while its helper textarea has focus, so a
           // click must move focus into the terminal first; otherwise the body
@@ -1721,6 +1727,7 @@ export function TaskTerminal({
         })
 
         terminal.onData((data) => {
+          if (readOnlyRef.current) return
           const ws = socket.current
           if (ws?.readyState !== WebSocket.OPEN) return
           if (isXtermJsAutoResponse(data)) return
@@ -2001,7 +2008,7 @@ export function TaskTerminal({
             naturally when the terminal or composer is tapped, so a manual
             toggle would only consume space. */}
         {/* Toggle Composer button (desktop inline; mobile lives in the tools menu) */}
-        {(isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id))) && (
+        {!readOnly && (isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id))) && (
           <button
             type="button"
             className={`${btnClass} ${showComposer ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'} hidden sm:inline-flex`}
@@ -2066,7 +2073,7 @@ export function TaskTerminal({
                 <ExternalLink className="h-4 w-4" />
               </button>
             )}
-            {(isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id))) && (
+            {!readOnly && (isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id))) && (
               <button
                 type="button"
                 className="icon-action sm:hidden"
@@ -2350,10 +2357,10 @@ export function TaskTerminal({
         isFullscreen={isFullscreen}
         onClose={() => setContextMenu((c) => ({ ...c, isOpen: false }))}
         onCopy={handleCopy}
-        onPaste={handlePaste}
+        onPaste={readOnly ? undefined : handlePaste}
         onSelectAll={handleSelectAll}
         onClear={handleClear}
-        onInterrupt={handleInterrupt}
+        onInterrupt={readOnly ? undefined : handleInterrupt}
         onToggleFullscreen={() => setIsFullscreen((prev) => !prev)}
         onPreviewFile={handlePreviewFile}
         t={t}
@@ -2375,7 +2382,12 @@ export function TaskTerminal({
       )}
 
       {/* Universal Modern Terminal Composer Capsule (Desktop & Mobile) - Toggleable & Default Hidden */}
-      {showComposer && (isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id))) && (
+      {readOnly && (
+        <p data-terminal-readonly-reason className="shrink-0 border-t border-neutral-800 px-3 py-2 text-xs text-neutral-400">
+          {t('Read-only terminal')}
+        </p>
+      )}
+      {!readOnly && showComposer && (isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id))) && (
         <TerminalComposer
           composerRef={composerRef}
           taskId={taskId}
@@ -2407,7 +2419,7 @@ export function TaskTerminal({
       )}
 
       {/* Mobile Accessory Keyboard Bar (Blink & Developer style) */}
-      {isMobileKeyboardActive && isTaskActive && (
+      {!readOnly && isMobileKeyboardActive && isTaskActive && (
         <MobileTerminalKeyboard
           onInject={sendKey}
           onCopy={handleCopy}
@@ -2425,7 +2437,7 @@ export function TaskTerminal({
       )}
 
       <p className="sr-only">
-        {activeSessionId || live?.session_id
+        {readOnly ? 'Closing this view does not stop the task.' : activeSessionId || live?.session_id
           ? 'Closing this view does not stop the task. Use Stop session to stop execution.'
           : 'Saved output is bounded and redacted. This view does not start a process.'}
       </p>
