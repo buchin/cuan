@@ -276,18 +276,10 @@ func TestInboxPlanGrantsTaskAgentConversationResolution(t *testing.T) {
 			t.Fatalf("inactive attempt retained access: %d %s", out.Code, out.Body.String())
 		}
 	})
-	t.Run("authenticated coordinator and Owner", func(t *testing.T) {
-		coordinatorToken, err := s.authSvc.IssueEphemeralSession(ctx, owner.ID, time.Minute)
-		if err != nil {
-			t.Fatal(err)
-		}
+	t.Run("Owner can resolve and reopen directly", func(t *testing.T) {
 		path := "/api/v1/chat/conversations/" + other.ID + "/resolution"
-		req := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(resolve))
-		req.Header.Set("Authorization", "Bearer "+coordinatorToken)
-		w := httptest.NewRecorder()
-		s.Router().ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("authenticated coordinator resolution: %d %s", w.Code, w.Body.String())
+		if out := ownerCall(http.MethodPatch, path, resolve); out.Code != http.StatusOK {
+			t.Fatalf("Owner resolution: %d %s", out.Code, out.Body.String())
 		}
 		if out := ownerCall(http.MethodPatch, path, `{"resolved":false}`); out.Code != http.StatusOK {
 			t.Fatalf("Owner reopen: %d %s", out.Code, out.Body.String())

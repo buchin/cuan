@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/go-chi/chi/v5"
@@ -14,14 +17,65 @@ import (
 
 // Resolution is shared room state. It never marks work Done or deletes evidence.
 func (s *Server) handleConversationResolution(w http.ResponseWriter, r *http.Request) {
-	if s.accountOwner(w, r) == "" {
+	ownerID := s.accountOwner(w, r)
+	if ownerID == "" {
 		return
 	}
-	s.setConversationResolution(w, r, chi.URLParam(r, "id"), nil)
+	id := strings.ToLower(chi.URLParam(r, "id"))
+	roomID, requestID, inboxTurn := auth.InboxTurnSessionBinding(auth.ExtractToken(r))
+	if !inboxTurn {
+		s.setConversationResolution(w, r, id, nil)
+		return
+	}
+	if !db.IsValidUUID(id) {
+		respondJSONError(w, 400, "A valid conversation UUID is required")
+		return
+	}
+	deny := func() {
+		respondJSONError(w, 403, "This Inbox turn has no Owner approval to resolve this conversation")
+	}
+	if !db.IsValidUUID(roomID) || !db.IsValidUUID(requestID) {
+		deny()
+		return
+	}
+	store, ok := s.projectStudioRepo.(db.InboxRequestRepository)
+	if !ok {
+		respondJSONError(w, 503, "Inbox approval storage is unavailable")
+		return
+	}
+	ctx := r.Context()
+	requests, err := store.ListInboxRequests(ctx, roomID)
+	if err != nil {
+		respondJSONError(w, 503, "Could not verify Inbox approval")
+		return
+	}
+	for _, q := range requests {
+		if q.RequestID != requestID || q.OwnerID != ownerID || q.State != "running" || !q.Deadline.After(time.Now()) {
+			continue
+		}
+		message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+		if errors.Is(err, db.ErrMessageNotFound) {
+			break
+		}
+		if err != nil {
+			respondJSONError(w, 503, "Could not verify Inbox approval")
+			return
+		}
+		approval := inboxResolutionApproval(q, message)
+		if approval == nil || !approval.Plan.coordinatorResolution() || !slices.Contains(approval.Plan.ResolveRoomIDs, id) {
+			break
+		}
+		if _, err := s.authSvc.ActiveOwnerByID(ctx, ownerID); err != nil {
+			break
+		}
+		s.setConversationResolution(w, r, id, &q.CreatedAt)
+		return
+	}
+	deny()
 }
 
-// A scoped cutoff is supplied by the server after verifying a task's approval.
-// Both callers use the same work, message and persistence checks.
+// A scoped cutoff is supplied by the server after verifying Inbox approval.
+// All callers use the same work, message and persistence checks.
 func (s *Server) setConversationResolution(w http.ResponseWriter, r *http.Request, id string, scopedCutoff *time.Time) {
 	if s.projectStudioRepo == nil || s.taskSvc == nil {
 		respondJSONError(w, 503, "Conversations are unavailable")
@@ -40,7 +94,7 @@ func (s *Server) setConversationResolution(w http.ResponseWriter, r *http.Reques
 	}
 	if scopedCutoff != nil {
 		if !*req.Resolved || req.ObservedAt != nil || req.CancelUnfinished != nil {
-			respondJSONError(w, 403, "Task approval permits only resolving the conversation at the approved cutoff")
+			respondJSONError(w, 403, "Inbox approval permits only resolving the conversation at the approved cutoff")
 			return
 		}
 		req.ObservedAt = scopedCutoff

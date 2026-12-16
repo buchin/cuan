@@ -12,6 +12,8 @@ import (
 	"github.com/buchin/cuan/internal/diagnostics"
 )
 
+type inboxResolutionPlanKey struct{}
+
 // diagnoseInboxChatSessionPrereqs returns a safe, non-secret reason code when
 // prepareInboxChatSession cannot be initialized for the current request context.
 func diagnoseInboxChatSessionPrereqs(ctx context.Context, hasAuthSvc bool) string {
@@ -46,7 +48,7 @@ func (s *Server) prepareInboxChatSession(ctx context.Context, workspace, crmSnap
 	trace := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
 	owner, _ := ctx.Value(tasteMemberKey{}).(string)
 
-	token, err := s.authSvc.IssueEphemeralSession(ctx, owner, 20*time.Minute)
+	token, err := s.authSvc.IssueInboxTurnSession(ctx, owner, trace.RoomID, trace.RequestID)
 	if err != nil {
 		return "", noop, err
 	}

@@ -3,10 +3,12 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/task"
@@ -83,6 +85,11 @@ type approvedInboxPlan struct {
 	AlreadyApproved bool              `json:"-"`
 }
 
+// A resolution-only approval runs in Inbox. Project-bound plans still delegate.
+func (p inboxApprovalPlan) coordinatorResolution() bool {
+	return len(p.ResolveRoomIDs) > 0 && p.ProjectID == "" && strings.TrimSpace(p.ProjectName) == ""
+}
+
 func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 	unwrapped, _ := decodeAttachmentMessage(content)
 	_, title := splitInboxApproval("agent", unwrapped)
@@ -104,7 +111,16 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 	if json.Unmarshal(raw, &p) != nil {
 		return nil
 	}
-	if strings.TrimSpace(p.Description) == "" || len([]rune(p.Description)) > 6000 || (p.ProjectID == "") == (strings.TrimSpace(p.ProjectName) == "") || len([]rune(p.ProjectName)) > 100 {
+	if strings.TrimSpace(p.Description) == "" || len([]rune(p.Description)) > 6000 || len([]rune(p.ProjectName)) > 100 {
+		return nil
+	}
+	if p.coordinatorResolution() {
+		if p.Continuation != nil || (p.ExecutionCategory != "" && p.ExecutionCategory != task.ExecutionCategoryOps) ||
+			len(p.RequiredStages) > 0 || p.AllowPush != nil || p.AllowDeploy != nil || p.ReadOnlyRepository != nil {
+			return nil
+		}
+		p.ExecutionCategory = task.ExecutionCategoryOps
+	} else if (p.ProjectID == "") == (strings.TrimSpace(p.ProjectName) == "") {
 		return nil
 	}
 	if len(p.ResolveRoomIDs) > 0 {
@@ -243,6 +259,23 @@ func decodeApprovedInboxPlan(content string) *approvedInboxPlan {
 	return p
 }
 
+// The native approval receipt binds the exact saved plan and its cutoff.
+func inboxResolutionApproval(q db.InboxRequest, message *db.ProjectMessage) *approvedInboxPlan {
+	if message == nil || q.MessageID != message.ID || q.RoomID != message.RoomID ||
+		message.AuthorType != "user" || message.AuthorID != "operator_user" ||
+		q.CreatedAt.IsZero() || q.CreatedAt.After(time.Now()) {
+		return nil
+	}
+	approval := decodeApprovedInboxPlan(message.Content)
+	if approval == nil || !db.IsValidUUID(approval.MessageID) || approval.Plan.Continuation != nil ||
+		len(approval.Plan.ResolveRoomIDs) == 0 ||
+		q.RequestID != delegationMessageID("approve-plan:"+q.RoomID+":"+approval.MessageID) ||
+		q.PayloadHash != fmt.Sprintf("%x", sha256.Sum256([]byte(message.Content))) {
+		return nil
+	}
+	return approval
+}
+
 func approvedPlanDelegation(plan *approvedInboxPlan, authorization string) string {
 	d := inboxDelegation{Title: plan.Plan.Title, Description: plan.Plan.Description, ProjectID: plan.Plan.ProjectID, ProjectName: plan.Plan.ProjectName, AuthorizationID: authorization, RequiredStages: plan.Plan.RequiredStages, AllowPush: plan.Plan.AllowPush, AllowDeploy: plan.Plan.AllowDeploy, ReadOnlyRepository: plan.Plan.ReadOnlyRepository}
 	if c := plan.Plan.Continuation; c != nil {
@@ -261,6 +294,9 @@ func (s *Server) inboxApprovedPlan(ctx context.Context, q db.InboxRequest) (*app
 		if m.ID == q.MessageID && m.AuthorType == "user" {
 			plan := decodeInboxPlanDecision(m.Content)
 			if plan != nil && plan.Action != "defer" {
+				if plan.Plan.coordinatorResolution() && inboxResolutionApproval(q, &m) == nil {
+					return nil, errors.New("Inbox resolution approval could not be verified")
+				}
 				if err := s.validateInboxContinuation(ctx, q.RoomID, &plan.Plan); err != nil {
 					return nil, err
 				}
@@ -271,18 +307,24 @@ func (s *Server) inboxApprovedPlan(ctx context.Context, q db.InboxRequest) (*app
 	return nil, nil
 }
 
-// isApprovalAffirmation checks if user text unambiguously affirms or approves a proposal.
-func isApprovalAffirmation(text string) bool {
-	clean := strings.ToLower(strings.TrimSpace(text))
-	clean = strings.Trim(clean, ".!?,:;")
-	clean = strings.TrimSpace(clean)
-	if clean == "" {
-		return false
-	}
+func normalizedApprovalText(text string) string {
+	return strings.TrimSpace(strings.Trim(strings.ToLower(strings.TrimSpace(text)), ".!?,:;"))
+}
+
+func isBareApprovalAffirmation(clean string) bool {
 	switch clean {
 	case "approve", "approved", "approve this plan", "yes", "yes please", "go ahead", "go", "proceed",
 		"gas", "gass", "gaskeun", "gas pol", "gas poll", "gas kuy",
 		"setuju", "lanjut", "lanjutkan", "oke", "ok", "oke gas", "ok gas", "siap", "jalankan", "jalan":
+		return true
+	}
+	return false
+}
+
+// isApprovalAffirmation checks if user text unambiguously affirms or approves a proposal.
+func isApprovalAffirmation(text string) bool {
+	clean := normalizedApprovalText(text)
+	if isBareApprovalAffirmation(clean) {
 		return true
 	}
 	// Prefix and compound phrase matches (e.g. "setuju, gas sesuai rekomendasi", "gas aja")
@@ -327,8 +369,11 @@ func (s *Server) conversationalApprovalID(ctx context.Context, room, text string
 			latest = m
 		}
 	}
-	if latest != nil && latest.AuthorType == "agent" && parseInboxApprovalPlan(latest.Content) != nil {
-		return latest.ID
+	if latest != nil && latest.AuthorType == "agent" {
+		plan := parseInboxApprovalPlan(latest.Content)
+		if plan != nil && (len(plan.ResolveRoomIDs) == 0 || isBareApprovalAffirmation(normalizedApprovalText(text))) {
+			return latest.ID
+		}
 	}
 	return ""
 }

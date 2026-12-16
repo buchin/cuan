@@ -11,10 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/db"
 )
 
-const chatResolveHelp = "Resolve one Inbox room and preserve its messages. Owners and authenticated coordinators use their existing Inbox access. Bound tasks need Owner approval for the exact room UUID in the saved plan (resolve_room_ids). New messages and unfinished work block resolution."
+const chatResolveHelp = "Resolve one Inbox room and preserve its messages. Inbox coordinators need Owner approval for the exact room UUID in the current turn. Bound tasks need the UUID in their Owner-approved plan (resolve_room_ids). Owners can resolve directly. New messages and unfinished work block resolution."
 
 type conversationResolutionReceipt struct {
 	ID         string     `json:"id"`
@@ -73,7 +74,8 @@ func setInboxConversationResolution(ctx context.Context, roomID string, resolved
 		if client == nil || !client.IsConfigured() {
 			return receipt, errors.New("configure the Cuan connection first")
 		}
-		if resolved {
+		_, _, inboxTurn := auth.InboxTurnSessionBinding(client.AuthToken)
+		if resolved && !inboxTurn {
 			observed, err := client.observeResolutionCutoff(ctx, roomID)
 			if err != nil {
 				return receipt, err

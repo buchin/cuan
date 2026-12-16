@@ -983,12 +983,18 @@ installation/version check alone is not proof that production chat exposes it.
 
 `cuan chat resolve ROOM_ID` and cuan-inspect
 `resolve_inbox_conversation {room_id}` archive one authorized Inbox conversation
-and preserve its messages. Use the full conversation UUID. Owners and
-authenticated Inbox coordinators use the existing Inbox connection for rooms
-the operator authorized.
+and preserve its messages. Use the full conversation UUID. The Owner can resolve
+directly through their authenticated connection.
 
-To delegate resolution, include the exact room UUIDs in `resolve_room_ids` of
-the saved `cuan-approval` plan and describe those conversations in the proposal.
+For an Inbox coordinator to resolve directly, propose a `cuan-approval` with
+`title`, `description` and the exact `resolve_room_ids`. Omit the project and
+repository settings for this Inbox-only action. Run the tool in the turn created
+by the Owner's approval and report the result for each room. A read-only request,
+an earlier turn's approval and access to read a room grant no resolution access.
+
+To delegate resolution, include a project and the exact room UUIDs in
+`resolve_room_ids` of the saved `cuan-approval` plan. Describe those
+conversations in the proposal.
 The Owner approves the plan in Inbox. An active task started from that approval
 can resolve only those UUIDs. The server checks the saved approval and its
 message cutoff, so new messages require fresh review. Room or project linkage

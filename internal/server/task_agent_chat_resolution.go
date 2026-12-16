@@ -1,13 +1,10 @@
 package server
 
 import (
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/go-chi/chi/v5"
@@ -47,30 +44,14 @@ func (s *Server) handleTaskAgentChatResolve(w http.ResponseWriter, r *http.Reque
 		respondJSONError(w, 503, "Could not verify Inbox approval")
 		return
 	}
-	if message == nil || message.RoomID != detail.SourceRoomID || message.AuthorType != "user" || message.AuthorID != "operator_user" {
-		deny()
-		return
-	}
-	approval := decodeApprovedInboxPlan(message.Content)
-	if approval == nil || !db.IsValidUUID(approval.MessageID) || approval.Plan.Continuation != nil || !slices.Contains(approval.Plan.ResolveRoomIDs, roomID) {
-		deny()
-		return
-	}
-
-	// Only the native approval request can confer authority. Its hash binds
-	// the saved plan before later edits, and task prose or a room link alone
-	// cannot confer permission. A fixed cutoff keeps older consent from
-	// covering new messages on retry.
-	requestID := delegationMessageID("approve-plan:" + message.RoomID + ":" + approval.MessageID)
-	payloadHash := fmt.Sprintf("%x", sha256.Sum256([]byte(message.Content)))
-	requests, err := store.ListInboxRequests(ctx, message.RoomID)
+	requests, err := store.ListInboxRequests(ctx, detail.SourceRoomID)
 	if err != nil {
 		respondJSONError(w, 503, "Could not verify Inbox approval")
 		return
 	}
 	for _, request := range requests {
-		if request.RequestID != requestID || request.MessageID != message.ID || request.PayloadHash != payloadHash ||
-			request.CreatedAt.IsZero() || request.CreatedAt.After(time.Now()) {
+		approval := inboxResolutionApproval(request, message)
+		if approval == nil || approval.Plan.coordinatorResolution() || !slices.Contains(approval.Plan.ResolveRoomIDs, roomID) {
 			continue
 		}
 		switch request.State {
