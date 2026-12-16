@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -901,6 +902,62 @@ func TestReleaseReEvaluationSkipsBudgetCappedRevise(t *testing.T) {
 	}
 	if !found["under-cap-revise"] {
 		t.Fatalf("release sweep dropped an eligible revise candidate: %v", found)
+	}
+}
+
+// A release can help a typed verifier or recover a saved report. With neither
+// and the execution budget exhausted, reviewing the same silent stall again
+// cannot make progress.
+func TestReleaseSweepSkipsExhaustedStallWithoutReviewEvidence(t *testing.T) {
+	ctx := context.Background()
+	store := task.NewMemoryStore()
+	repo := db.NewMemoryProjectStudioRepository()
+	s := &Server{taskSvc: task.NewService(store, nil), projectStudioRepo: repo}
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "default", Title: "Runner verification"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		id, kind, report string
+		count            int
+	}{
+		{id: "exhausted", count: maxInfrastructureAttempts},
+		{id: "retry-available", count: maxInfrastructureAttempts - 1},
+		{id: "saved-report", count: maxInfrastructureAttempts, report: "The check output is retained for review."},
+		{id: "typed-verifier", count: maxInfrastructureAttempts, kind: "verification"},
+	} {
+		item := &task.Task{
+			ID: tc.id, SourceRoomID: room.ID, ProjectID: room.ProjectID, Title: tc.id,
+			Status: task.TaskStatusBlocked, CompleteNote: tc.report, CreatedAt: now, UpdatedAt: now,
+		}
+		if err := store.CreateTask(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		for i := 1; i <= tc.count; i++ {
+			exit := 124
+			if err := store.CreateAttempt(ctx, &task.TaskAttempt{
+				ID: fmt.Sprintf("%s-%d", tc.id, i), TaskID: tc.id, Kind: tc.kind,
+				AttemptNumber: i, Status: task.AttemptStatusInterrupted,
+				ExitCode: &exit, ErrorMessage: task.ProgressStalledMessage, CreatedAt: now.Add(time.Duration(i) * time.Minute),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, release := range []string{"release-1", "release-2"} {
+		var found []string
+		for _, item := range s.releaseReEvaluationCandidates(ctx, release, 5) {
+			found = append(found, item.ID)
+		}
+		if len(found) != 3 || !slices.Contains(found, "retry-available") ||
+			!slices.Contains(found, "saved-report") || !slices.Contains(found, "typed-verifier") {
+			t.Fatalf("unexpected recovery candidates on %s: %v", release, found)
+		}
+	}
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil || len(messages) != 1 || !strings.Contains(messages[0].Content, "recovery-breaker:exhausted:interruption") {
+		t.Fatalf("expected one recovery notice across releases, got %v, err=%v", messages, err)
 	}
 }
 

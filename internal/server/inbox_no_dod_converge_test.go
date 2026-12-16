@@ -9,10 +9,8 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
-// Many tasks carry no DoD checklist at all (42 already reached done that way).
-// The convergence gate treated "no checklist" as "not all items met", so such a
-// task with a complete report could never converge and sat in review/blocked
-// forever (production: a Daily Ship Log drafting task with 0 DoD items).
+// The coordinator's verdict can establish acceptance against the approved
+// request when the task carries no structured checklist.
 func TestWatchdogConvergesReportedTaskWithoutDoDChecklist(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
@@ -44,6 +42,7 @@ func TestWatchdogConvergesReportedTaskWithoutDoDChecklist(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	saveWatchdogReview(t, taskSvc, item.ID, "pass")
 	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
 	srv.reconcileVerifiedPublicationTasks(ctx)
 

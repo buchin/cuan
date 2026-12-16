@@ -1017,9 +1017,8 @@ func TestProactiveWatchdogExternalBlockedTaskProvidesDirectLinksWithoutApprovalC
 	if strings.Contains(extMsg.Content, "```cuan-approval") {
 		t.Fatalf("external blocker must NOT fabricate cuan-approval card, got: %s", extMsg.Content)
 	}
-	// Must contain clear links to complete or configure project
-	if !strings.Contains(extMsg.Content, "[Tandai Tuntas](/projects/proj_landing/tasks/task_ext_blocked)") {
-		t.Fatalf("expected Tandai Tuntas link, got: %s", extMsg.Content)
+	if strings.Contains(extMsg.Content, "Tandai Tuntas") || !strings.Contains(extMsg.Content, "[View work](/projects/proj_landing/tasks/task_ext_blocked)") {
+		t.Fatalf("expected a work link for the unresolved external blocker, got: %s", extMsg.Content)
 	}
 	if !strings.Contains(extMsg.Content, "[Pengaturan Proyek](/projects/proj_landing/settings)") {
 		t.Fatalf("expected Pengaturan Proyek link, got: %s", extMsg.Content)
@@ -1313,7 +1312,16 @@ func TestProactiveWatchdogQueuesReviewWhenAssessmentBelongsToPreviousAttempt(t *
 // had no actor: production flipped one done -> review via the visual audit
 // (its saved verdict stopped settling after acceptance completed the DoD
 // checklist) and it stranded there across releases.
-func TestProactiveWatchdogQueuesReviewForOwnerLaunchedReviewTask(t *testing.T) {
+func TestProactiveWatchdogQueuesReviewForOwnerLaunchedTask(t *testing.T) {
+	for _, status := range []string{task.TaskStatusReview, task.TaskStatusBlocked} {
+		t.Run(status, func(t *testing.T) {
+			verifyOwnerLaunchedReviewQueues(t, status)
+		})
+	}
+}
+
+func verifyOwnerLaunchedReviewQueues(t *testing.T, status string) {
+	t.Helper()
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
 	taskSvc := task.NewService(taskStore, nil)
@@ -1347,13 +1355,13 @@ func TestProactiveWatchdogQueuesReviewForOwnerLaunchedReviewTask(t *testing.T) {
 	})
 
 	taskItem := &task.Task{
-		ID:            "task_owner_review",
+		ID:            "task_owner_review_" + status,
 		ProjectID:     "proj_owner_review",
 		SourceRoomID:  room.ID,
 		AssignedAgent: "agent_cuan",
 		Title:         "Pemeliharaan Rutin & Code Health Cuan",
 		Instructions:  "Lakukan audit rutin pemeliharaan kode dan kualitas produk Cuan.",
-		Status:        task.TaskStatusReview,
+		Status:        status,
 		Summary:       "Audit selesai",
 		CompleteNote:  "Temuan audit tercatat",
 		CreatedAt:     now,
@@ -1373,6 +1381,12 @@ func TestProactiveWatchdogQueuesReviewForOwnerLaunchedReviewTask(t *testing.T) {
 		FinishedAt:    &now,
 	}
 	if err := taskStore.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskStore.CreateActivity(ctx, &task.TaskActivity{
+		ID: "report", TaskID: taskItem.ID, AttemptID: &attempt.ID,
+		ActivityType: "agent_report", NewStatus: task.TaskStatusReview, CreatedAt: now,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := taskSvc.SaveLaunch(ctx, task.TaskLaunch{
@@ -1416,7 +1430,7 @@ func TestProactiveWatchdogQueuesReviewForOwnerLaunchedReviewTask(t *testing.T) {
 		}
 	}
 	if !queued {
-		t.Fatalf("owner-launched loop must queue a review for a review task without a settled verdict; messages=%d", len(messages))
+		t.Fatalf("owner-launched loop must queue a review for a finished task without a settled verdict; messages=%d", len(messages))
 	}
 }
 
@@ -1572,7 +1586,7 @@ func TestProactiveWatchdogConvergesStalledReviewTask(t *testing.T) {
 	}
 }
 
-func TestReconcileVerifiedPublicationTasks(t *testing.T) {
+func TestWatchdogDoesNotInferAuditAcceptanceFromReportText(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
 	taskSvc := task.NewService(taskStore, nil)
@@ -1588,7 +1602,7 @@ func TestReconcileVerifiedPublicationTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Audit / Maintenance task in blocked status with passing verification
+	// The report contains successful checks but the required item is still open.
 	auditTask := &task.Task{
 		ID:                "task_audit_blocked",
 		ProjectID:         "proj_cuan",
@@ -1629,16 +1643,16 @@ func TestReconcileVerifiedPublicationTasks(t *testing.T) {
 	// Run reconciliation
 	srv.reconcileVerifiedPublicationTasks(ctx)
 
-	// Verify audit task transitioned to DONE
+	// Verify the report text neither accepts the task nor fills its checklist.
 	updatedAudit, err := taskStore.GetTask(ctx, auditTask.ID)
 	if err != nil || updatedAudit == nil {
 		t.Fatalf("failed to get audit task: %v", err)
 	}
-	if updatedAudit.Status != task.TaskStatusDone {
-		t.Fatalf("expected audit task status 'done', got: %s", updatedAudit.Status)
+	if updatedAudit.Status != task.TaskStatusBlocked {
+		t.Fatalf("expected the audit to remain blocked, got: %s", updatedAudit.Status)
 	}
-	if len(updatedAudit.DoDChecklist) == 0 || !updatedAudit.DoDChecklist[0].Completed {
-		t.Fatalf("expected DoD item to be marked completed")
+	if len(updatedAudit.DoDChecklist) != 1 || updatedAudit.DoDChecklist[0].Completed {
+		t.Fatalf("watchdog changed the unverified checklist: %+v", updatedAudit.DoDChecklist)
 	}
 }
 
@@ -1777,7 +1791,7 @@ func TestProactiveWatchdogDoesNotCompleteAutoDeployCodeTaskWithoutCommit(t *test
 	}
 }
 
-func TestProactiveWatchdogReconcileVerifiedTaskWithConclusiveReport(t *testing.T) {
+func TestWatchdogRequiresPublicationEvidenceBeyondReportText(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
 	taskSvc := task.NewService(taskStore, nil)
@@ -1822,13 +1836,13 @@ func TestProactiveWatchdogReconcileVerifiedTaskWithConclusiveReport(t *testing.T
 	// Run reconciliation
 	srv.reconcileVerifiedPublicationTasks(ctx)
 
-	// Verify task transitioned to DONE
+	// A merge claim in the report does not establish live publication.
 	updated, err := taskStore.GetTask(ctx, verifiedTask.ID)
 	if err != nil || updated == nil {
 		t.Fatalf("failed to get task: %v", err)
 	}
-	if updated.Status != task.TaskStatusDone {
-		t.Fatalf("expected task status 'done', got: %s", updated.Status)
+	if updated.Status != task.TaskStatusBlocked {
+		t.Fatalf("expected task to remain blocked without publication proof, got: %s", updated.Status)
 	}
 }
 

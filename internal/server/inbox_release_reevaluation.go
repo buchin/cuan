@@ -216,6 +216,10 @@ func (s *Server) releaseReEvaluationCandidates(ctx context.Context, release stri
 		if !isRetryableRecoveryCause(cause) {
 			continue
 		}
+		if cause == recoveryCauseInterruption && s.exhaustedStallWithoutReviewEvidence(ctx, detail) {
+			s.escalateRecoveryBreaker(ctx, detail, cause)
+			continue
+		}
 		if s.releaseReEvaluationAttempted(ctx, detail, cause, release) {
 			continue
 		}
@@ -225,6 +229,31 @@ func (s *Server) releaseReEvaluationCandidates(ctx context.Context, release stri
 		out = append(out, item)
 	}
 	return out
+}
+
+// exhaustedStallWithoutReviewEvidence identifies work that needs a new
+// execution to produce evidence, after its automatic execution budget ran out.
+// A release may repair a verifier or unlock saved evidence, so those cases
+// still enter the sweep. Replaying review for a silent, empty attempt cannot
+// run the original checks or change the execution budget.
+func (s *Server) exhaustedStallWithoutReviewEvidence(ctx context.Context, d *task.TaskDetailResponse) bool {
+	if !task.ProgressStalledAttempt(d.LatestAttempt) || taskInfrastructureAttemptCount(d) < maxInfrastructureAttempts ||
+		task.ReadOnlyObservationAttempt(d.LatestAttempt) || s.retainedAttemptResult(ctx, d) ||
+		d.CommitSHA != "" || d.DiffSummary != "" || d.TestSummary != "" {
+		return false
+	}
+	report := inboxReportEvidence(d)
+	if report.Summary != "" || report.Verification != "" || report.HistoricalSummary != "" ||
+		report.HistoricalVerification != "" || report.HistoricalReport != "" || task.AttemptVerificationEvidence(d).Current != "" {
+		return false
+	}
+	for _, event := range d.Activities {
+		if event != nil && (event.ActivityType == "work_files" || event.ActivityType == task.ActivityRunnerFinalization ||
+			event.ActivityType == task.ActivityRecoveredVerificationArtifacts) {
+			return false
+		}
+	}
+	return true
 }
 
 // terminalBudgetCappedRevise reports whether the latest assessment is a

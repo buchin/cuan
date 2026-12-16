@@ -306,18 +306,23 @@ func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
 			continue
 		}
 		latest := detail.LatestAttempt
-		if detail.Status == task.TaskStatusReview {
+		// An owner-launched result can be left blocked when its first review
+		// never ran. Give a current successful report the same review path as
+		// work already in review, without rerunning the worker.
+		blockedWithReport := detail.Status == task.TaskStatusBlocked &&
+			latest.Status == task.AttemptStatusSucceeded && inboxReviewExecutionSucceeded(detail) &&
+			inboxReportEvidenceCurrent(detail)
+		if detail.Status == task.TaskStatusReview || blockedWithReport {
 			if latest.Status == task.AttemptStatusRunning || latest.Status == task.AttemptStatusQueued || latest.CancelRequested || latest.CanceledAt != nil {
 				continue
 			}
 			// A settled verdict leaves the task to the completion funnel and
-			// the release sweeps, which own acceptance. Without one, nobody
-			// else ever reviews owner-launched work parked in review.
+			// release sweeps.
 			if reviewAssessmentSettled(detail) {
 				continue
 			}
 			if s.queueInboxTaskReviewWithRelease(ctx, detail, s.activePlatformRelease()) {
-				log.Printf("[Watchdog AI Orchestrator] Autonomously queued review evaluation for owner-launched review task %s (attempt=%s)", detail.ID, latest.Status)
+				log.Printf("[Watchdog AI Orchestrator] Autonomously queued review evaluation for owner-launched task %s (attempt=%s)", detail.ID, latest.Status)
 			}
 			watchdogAlertMu.Lock()
 			watchdogTaskCooldown[item.ID] = time.Now().Add(2 * time.Minute)
@@ -707,7 +712,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				}
 			}
 		}
-		infraCapReached := taskInfrastructureAttemptCount(detail) >= 5
+		infraCapReached := taskInfrastructureAttemptCount(detail) >= maxInfrastructureAttempts
 		if !policyConflict && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && (!infraCapReached || retryReleaseVerification) && latestAssessment != nil && (cycleAttemptCount < 3 || retryAutoDeployScript || retryReleaseVerification || managerContinuation) &&
 			latestAssessment.RemainingWork != "external" &&
 			(!strings.HasPrefix(latestAssessment.Revision, "Native publication reconciliation:") || retryAutoDeployScript) &&
@@ -1403,35 +1408,6 @@ func extractNativeReleaseHandoffCommit(activities []*task.TaskActivity) string {
 	return ""
 }
 
-// codeTaskRequiresVerifiedPublication reports whether a task needs a verified,
-// live-contained commit before the watchdog may mark it done. That is the case
-// for a code task on a project with auto-deploy (or a repo-backed code project)
-// unless the task explicitly forbids deploying or was declared read-only. It is
-// evaluated from the task's policy and project settings alone - not from the
-// presence of a well-formed CommitSHA - so a task whose commit metadata is
-// missing, empty or malformed is still held in review instead of being completed
-// with a fabricated "verified live" note.
-func (s *Server) codeTaskRequiresVerifiedPublication(ctx context.Context, detail *task.TaskDetailResponse) bool {
-	if detail == nil || s.projectSvc == nil || detail.ProjectID == "" {
-		return false
-	}
-	if detail.ExecutionCategory != "" && detail.ExecutionCategory != task.ExecutionCategoryCode {
-		return false
-	}
-	basePolicy := executionpolicy.FromInstructions(detail.Instructions)
-	if basePolicy.DenyDeploy || basePolicy.ReadOnlyRepository {
-		return false
-	}
-	proj, err := s.projectSvc.Get(ctx, detail.ProjectID)
-	if err != nil || proj == nil {
-		return false
-	}
-	if project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
-		return true
-	}
-	return strings.TrimSpace(proj.RepoURL) != ""
-}
-
 // hasActiveInboxWorkReview reports whether an Inbox work review for this task
 // is currently queued, running, or being claimed in-process, so the watchdog
 // does not race with an active coordinator review by marking the task done
@@ -1490,13 +1466,14 @@ func (s *Server) reconcileTaskToDone(ctx context.Context, detail *task.TaskDetai
 	if detail.Status != task.TaskStatusReview {
 		reviewStatus := task.TaskStatusReview
 		if _, err := s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{
-			Status:       &reviewStatus,
-			DoDChecklist: req.DoDChecklist,
+			Status: &reviewStatus, ExpectedUpdatedAt: &detail.UpdatedAt,
 		}); err != nil {
 			log.Printf("[Watchdog AI Orchestrator] Could not promote task %s for completion: %v", detail.ID, err)
 			return nil, false
 		}
 		detail.Status = task.TaskStatusReview
+	} else {
+		req.ExpectedUpdatedAt = &detail.UpdatedAt
 	}
 	doneStatus := task.TaskStatusDone
 	req.Status = &doneStatus
@@ -1570,220 +1547,69 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			continue
 		}
 
-		// 1. Code tasks: Check if result commit, applied commit, or handoff commit is verified in live release
-		if detail.ExecutionCategory == "" || detail.ExecutionCategory == task.ExecutionCategoryCode {
-			// Never autonomously mark a code task done while its latest attempt
-			// failed or its latest review assessment explicitly asked for
-			// non-publication revision (e.g. failed live-inspection project checks).
-			// The one exception is a native release lane that failed after the
-			// reviewed source was already published by the concurrent webhook
-			// lane: that is a bookkeeping loss on the activation lock, not
-			// evidence about the code. The live-containment check below still has
-			// to prove the exact commit shipped before anything is completed.
-			if detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed && !nativeReleaseLaneFailure(detail.LatestAttempt) {
+		attempt := detail.LatestAttempt
+		if attempt == nil || attempt.CancelRequested || attempt.CanceledAt != nil {
+			continue
+		}
+		assessment, reviewed := reviewAssessment(detail, "")
+		policy := executionpolicy.FromInstructions(detail.Instructions)
+		reportOnly := (detail.ExecutionCategory != "" && detail.ExecutionCategory != task.ExecutionCategoryCode) ||
+			policy.ReadOnlyRepository || policy.DenyDeploy || taskHasNoSourceDelta(detail)
+
+		note, summary := detail.CompleteNote, strings.TrimSpace(detail.Summary)
+		reason := "accepted work report"
+		if reportOnly {
+			// Use the coordinator's verdict for the current evidence. The report
+			// and checklist fields survive a retry, and an audit's baseline
+			// commit can already be live while its requested outcome is unfinished.
+			if attempt.Status != task.AttemptStatusSucceeded || !inboxReviewExecutionSucceeded(detail) ||
+				!reviewed || assessment.Decision != "pass" || assessment.RemainingWork != "none" ||
+				s.enforcePassEvidenceAndScope(ctx, detail, assessment).Decision != "pass" {
 				continue
 			}
-			if latest, ok := reviewAssessment(detail, ""); ok && (latest.Decision == "revise" || latest.Decision == "blocked") && latest.RemainingWork != "" && latest.RemainingWork != "publication" {
+			if summary == "" {
+				summary = assessment.Explanation
+			}
+			if strings.TrimSpace(note) == "" {
+				note = assessment.Explanation
+			}
+		} else {
+			// A native release can lose the activation lock to the webhook for the
+			// same source. Exact publication evidence can settle that release
+			// failure, but cannot finish an interrupted execution or verification.
+			if (attempt.Status != task.AttemptStatusSucceeded && !nativeReleaseLaneFailure(attempt)) ||
+				(reviewed && assessment.Decision != "pass" && assessment.RemainingWork != "publication") {
 				continue
 			}
-			handoffCommit := extractNativeReleaseHandoffCommit(detail.Activities)
-			obs := s.inboxReviewPublication(ctx, detail)
-			// A code task on a publish-capable auto-deploy project is only "done"
-			// when a real commit is verified in the live release. Compute this
-			// independently of CommitSHA: an empty or malformed SHA is precisely
-			// the case where the DoD-only branch below used to fabricate a
-			// "diverifikasi aktif pada rilis live (verified)" note and mark the
-			// task done without any evidence the change shipped.
-			autoDeployCodePending := s.codeTaskRequiresVerifiedPublication(ctx, detail)
-			isVerified := false
-			actuallyPublishedInLive := false
-			verifiedCommit := ""
-
-			if obs != nil && obs.Verified && obs.Provenance != "verified_current_project_snapshot" && (obs.ResultCommitContained == nil || *obs.ResultCommitContained) {
-				isVerified = true
-				actuallyPublishedInLive = true
-				verifiedCommit = obs.Commit
-			} else if s.projectSvc != nil && detail.ProjectID != "" {
-				if running := s.runningProjectRelease(ctx, detail); running != nil && running.Commit != "" {
-					checkList := []string{detail.CommitSHA, extractAppliedCommitSHA(detail.CompleteNote), handoffCommit}
-					for _, cand := range checkList {
-						if cand != "" && releaseObjectID.MatchString(cand) {
-							if cand == running.Commit {
-								isVerified = true
-								actuallyPublishedInLive = true
-								verifiedCommit = cand
-								break
-							}
-							if contained, err := s.projectSvc.PublishedCommitContained(ctx, detail.ProjectID, cand, running.Commit); err == nil && contained {
-								isVerified = true
-								actuallyPublishedInLive = true
-								verifiedCommit = cand
-								break
-							}
-						}
-					}
-				}
-				// No running release observed. An applied commit recorded in the
-				// completion note is a merge fact, not evidence that the release
-				// serving production contains it; the structured deployment
-				// evidence above (and inboxReviewPublication) is the only proof.
+			commit := s.watchdogVerifiedPublicationCommit(ctx, detail)
+			if !releaseObjectID.MatchString(commit) {
+				continue
 			}
-
-			// Autonomous reconciliation for tasks whose verification is confirmed or whose DoD is 100% satisfied.
-			// A task parked in 'blocked' after its work actually succeeded (the runner
-			// finished but publication/verification bookkeeping stalled) must converge
-			// too, or it sits in the queue forever behind the one code lane. The
-			// latestFailed/publication guards below still apply. Publication pending
-			// is decided by codeTaskRequiresVerifiedPublication, never by prose in
-			// the completion note: that text marker only exists after a merge, so
-			// treating its presence as the gate stranded honest work when the note
-			// was cleaned or written by another path.
-			latestFailed := detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed
-			reconcilableStatus := detail.Status == task.TaskStatusReview || detail.Status == task.TaskStatusBlocked
-			if !isVerified && !latestFailed && !autoDeployCodePending && reconcilableStatus && (obs == nil || !obs.Required) {
-				// A task may carry no DoD checklist at all (42 done tasks do). For
-				// those, "every item complete" is vacuously true only when the task
-				// actually delivered a report — otherwise the gate can never pass
-				// and the task is stranded in review/blocked forever (production: a
-				// Daily Ship Log drafting task with 0 DoD items and a complete
-				// summary sat blocked for days).
-				allDoDMet := true
-				for _, item := range detail.DoDChecklist {
-					if !item.Completed {
-						allDoDMet = false
-						break
-					}
+			reason = "verified commit " + commit
+			note = sanitizePostPublicationCompleteNote(note)
+			if !strings.Contains(note, "telah diverifikasi aktif pada rilis live") && !strings.Contains(note, "Perubahan telah berhasil diterapkan") {
+				if note != "" {
+					note += "\n\n"
 				}
-				hasReport := strings.TrimSpace(detail.Summary) != "" && strings.TrimSpace(detail.CompleteNote) != ""
-				delivered := allDoDMet && (len(detail.DoDChecklist) > 0 || hasReport)
-				hasConclusiveVerification := strings.Contains(strings.ToLower(detail.CompleteNote), "verifikasi independen pass") ||
-					strings.Contains(strings.ToLower(detail.CompleteNote), "verifikasi independen berhasil") ||
-					strings.Contains(strings.ToLower(detail.Summary), "verifikasi independen berhasil") ||
-					strings.Contains(strings.ToLower(detail.Summary), "verifikasi independen pass")
-
-				if delivered || hasConclusiveVerification {
-					if detail.CommitSHA != "" {
-						isVerified = true
-						verifiedCommit = detail.CommitSHA
-					} else if applied := extractAppliedCommitSHA(detail.CompleteNote); applied != "" && releaseObjectID.MatchString(applied) {
-						isVerified = true
-						verifiedCommit = applied
-					} else if running := s.runningProjectRelease(ctx, detail); running != nil && running.Commit != "" {
-						isVerified = true
-						verifiedCommit = running.Commit
-					}
-					// No real commit anywhere means there is no live publication
-					// evidence. Leave isVerified false so the task stays in review
-					// instead of being completed with the fabricated "verified" token.
-				}
+				note += fmt.Sprintf("🚀 Perubahan telah diverifikasi aktif pada rilis live (%s).", commit[:8])
 			}
-
-			if isVerified {
-				completedDoD := make([]task.DoDItem, len(detail.DoDChecklist))
-				for i, itm := range detail.DoDChecklist {
-					completedDoD[i] = task.DoDItem{
-						ID:        itm.ID,
-						Text:      itm.Text,
-						Evidence:  itm.Evidence,
-						Completed: true,
-					}
-				}
-				note := sanitizePostPublicationCompleteNote(detail.CompleteNote)
-				// A task that published nothing (read-only/ops, no commit) is
-				// finished by its report, not by a release. Never claim a live
-				// deployment for it — the old marker printed an empty SHA
-				// ("...rilis live ().").
-				publishedCommit := actuallyPublishedInLive && releaseObjectID.MatchString(verifiedCommit)
-				if publishedCommit {
-					displayCommit := verifiedCommit
-					if len(displayCommit) > 8 {
-						displayCommit = displayCommit[:8]
-					}
-					verifiedMarker := fmt.Sprintf("🚀 Perubahan telah diverifikasi aktif pada rilis live (%s).", displayCommit)
-					if !strings.Contains(note, "telah diverifikasi aktif pada rilis live") && !strings.Contains(note, "Perubahan telah berhasil diterapkan") {
-						if note != "" {
-							note += "\n\n"
-						}
-						note += verifiedMarker
-					}
-				}
-				summary := strings.TrimSpace(detail.Summary)
-				if summary == "" {
-					if publishedCommit {
-						summary = fmt.Sprintf("Pekerjaan '%s' telah selesai dan diverifikasi aktif pada rilis produksi.", detail.Title)
-					} else {
-						summary = fmt.Sprintf("Pekerjaan '%s' telah selesai dengan seluruh kriteria terpenuhi.", detail.Title)
-					}
-				}
-
-				updated, ok := s.reconcileTaskToDone(ctx, detail, task.UpdateTaskRequest{
-					Summary:      &summary,
-					CompleteNote: &note,
-					DoDChecklist: &completedDoD,
-				}, "verified commit "+verifiedCommit)
-				if ok {
-					_ = s.PostTaskCompletionMessage(ctx, updated)
-					s.DispatchTaskCompletedPush(ctx, updated)
-					if detail.SourceRoomID != "" {
-						s.publishInbox(detail.SourceRoomID)
-					}
-					continue
-				}
+			if summary == "" {
+				summary = fmt.Sprintf("Pekerjaan '%s' telah selesai dan diverifikasi aktif pada rilis produksi.", detail.Title)
 			}
 		}
 
-		// 2. Audit / non-code / ops tasks: a read-only or ops task publishes
-		// nothing, so its completion is its report. Converge it when every DoD
-		// item is met and a report exists — not on brittle wording. The old
-		// check required the note to literally contain "berhasil", "lulus" or
-		// "100%", so a finished audit with a clean Indonesian report stayed
-		// blocked forever (production: msg_28fd0469 met 5/5 DoD, never done).
-		isNonPublishing := isInvestigationOrNonCodeText(detail.Title) ||
-			strings.Contains(strings.ToLower(detail.Title), "pemeliharaan") ||
-			strings.Contains(strings.ToLower(detail.Title), "audit") ||
-			detail.ExecutionCategory == task.ExecutionCategoryOps ||
-			detail.ExecutionCategory == task.ExecutionCategoryReadOnly
-		// A task with no DoD checklist at all cannot be judged by "every item
-		// complete"; 42 tasks already reached done that way. Treat an empty
-		// checklist as satisfied and let the report requirement below decide.
-		allDoDComplete := true
-		for _, itm := range detail.DoDChecklist {
-			if !itm.Completed {
-				allDoDComplete = false
-				break
-			}
+		completedDoD := append([]task.DoDItem{}, detail.DoDChecklist...)
+		for i := range completedDoD {
+			completedDoD[i].Completed = true
 		}
-		reportPresent := strings.TrimSpace(detail.Summary) != "" && strings.TrimSpace(detail.CompleteNote) != ""
-		wordingSaysDone := strings.Contains(detail.CompleteNote, "berhasil") ||
-			strings.Contains(detail.CompleteNote, "lulus") ||
-			strings.Contains(detail.CompleteNote, "100%")
-		// A content-result task (no source delta, nothing to publish) is finished
-		// by its report. Its title need not contain "audit"/"pemeliharaan": a
-		// Daily Ship Log draft is exactly this shape and used to stay blocked.
-		contentOnly := taskHasNoSourceDelta(detail)
-		if (isNonPublishing || contentOnly) && reportPresent && (allDoDComplete || wordingSaysDone) {
-			completedDoD := make([]task.DoDItem, len(detail.DoDChecklist))
-			for i, itm := range detail.DoDChecklist {
-				completedDoD[i] = task.DoDItem{
-					ID:        itm.ID,
-					Text:      itm.Text,
-					Evidence:  itm.Evidence,
-					Completed: true,
-				}
-			}
-			summary := strings.TrimSpace(detail.Summary)
-			note := detail.CompleteNote
-			updated, ok := s.reconcileTaskToDone(ctx, detail, task.UpdateTaskRequest{
-				Summary:      &summary,
-				CompleteNote: &note,
-				DoDChecklist: &completedDoD,
-			}, "completed audit report")
-			if ok {
-				_ = s.PostTaskCompletionMessage(ctx, updated)
-				s.DispatchTaskCompletedPush(ctx, updated)
-				if detail.SourceRoomID != "" {
-					s.publishInbox(detail.SourceRoomID)
-				}
+		updated, ok := s.reconcileTaskToDone(ctx, detail, task.UpdateTaskRequest{
+			Summary: &summary, CompleteNote: &note, DoDChecklist: &completedDoD,
+		}, reason)
+		if ok {
+			_ = s.PostTaskCompletionMessage(ctx, updated)
+			s.DispatchTaskCompletedPush(ctx, updated)
+			if detail.SourceRoomID != "" {
+				s.publishInbox(detail.SourceRoomID)
 			}
 		}
 	}
@@ -1827,6 +1653,40 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// watchdogVerifiedPublicationCommit proves that the task's result reached a
+// live release. The active release identity by itself proves nothing about the
+// task, and a saved note about a merge still needs native containment evidence.
+func (s *Server) watchdogVerifiedPublicationCommit(ctx context.Context, detail *task.TaskDetailResponse) string {
+	if obs := s.inboxReviewPublication(ctx, detail); obs != nil {
+		if !obs.Required {
+			return ""
+		}
+		if obs.Verified && obs.Provenance != "verified_current_project_snapshot" &&
+			(obs.ResultCommitContained == nil || *obs.ResultCommitContained) {
+			return obs.Commit
+		}
+	}
+	if s.projectSvc == nil || detail.ProjectID == "" {
+		return ""
+	}
+	running := s.runningProjectRelease(ctx, detail)
+	if running == nil || running.Commit == "" {
+		return ""
+	}
+	for _, candidate := range []string{detail.CommitSHA, extractAppliedCommitSHA(detail.CompleteNote), extractNativeReleaseHandoffCommit(detail.Activities)} {
+		if !releaseObjectID.MatchString(candidate) {
+			continue
+		}
+		if candidate == running.Commit {
+			return candidate
+		}
+		if contained, err := s.projectSvc.PublishedCommitContained(ctx, detail.ProjectID, candidate, running.Commit); err == nil && contained {
+			return candidate
+		}
+	}
+	return ""
 }
 
 // drainQueuedProjectDeployments inspects each project's deployment lane:

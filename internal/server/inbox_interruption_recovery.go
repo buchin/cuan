@@ -12,6 +12,8 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
+const maxInfrastructureAttempts = 5
+
 // A terminated execution is an infrastructure gap, not a new scope decision.
 // Reuse the durable approval and launch guards instead of asking the chat model
 // to run tools or reconstruct a task. Other failures still need result review.
@@ -24,7 +26,7 @@ func interruptedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 	if a.CancelRequested || a.CanceledAt != nil {
 		return false
 	}
-	if taskInfrastructureAttemptCount(d) >= 5 {
+	if taskInfrastructureAttemptCount(d) >= maxInfrastructureAttempts {
 		return false
 	}
 	if storageFailure {

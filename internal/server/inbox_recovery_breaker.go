@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -168,26 +169,52 @@ func (s *Server) recoveryBreakerOpen(d *task.TaskDetailResponse, cause inboxReco
 // escalateRecoveryBreaker posts exactly one plain-language message per
 // (task, cause) so the owner knows the system stopped, why, and what it needs.
 func (s *Server) escalateRecoveryBreaker(ctx context.Context, d *task.TaskDetailResponse, cause inboxRecoveryCause) {
-	if d == nil || s.projectStudioRepo == nil || d.SourceRoomID == "" {
+	if d == nil || s.taskSvc == nil || s.projectStudioRepo == nil || d.SourceRoomID == "" {
 		return
 	}
 	key := "recovery-breaker:" + d.ID + ":" + string(cause)
-	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, d.SourceRoomID)
-	if err == nil {
-		for _, m := range messages {
-			if strings.Contains(m.Content, key) {
-				return // Already escalated for this cause.
-			}
+	receiptID := taskActivityID("recovery-breaker-notice", d.ID, string(cause), d.SourceRoomID)
+	for _, event := range d.Activities {
+		if event != nil && event.ID == receiptID {
+			return
 		}
 	}
-	reason := recoveryCauseOwnerMessage(cause)
-	content := fmt.Sprintf("%s\n\nCuan berhenti mencoba otomatis agar tidak mengulang kesalahan yang sama. Pekerjaan dan hasil yang sudah ada tetap tersimpan.\n\n%s\n\n[Lihat pekerjaan](%s)\n\n<!-- %s -->",
-		reason, recoveryCauseOwnerNextStep(cause, d.ProjectID), taskWebPath(d.ProjectID, d.ID), key)
-	msg := newInternalAgentMessage(d.SourceRoomID, d.AssignedAgent, content)
-	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
-		s.publishInbox(d.SourceRoomID)
+
+	// Older notices used random IDs. Check the room once when there is no
+	// receipt, so upgrading does not repeat an earlier escalation.
+	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, d.SourceRoomID)
+	if err != nil {
+		log.Printf("[Watchdog] inspect recovery notices for task %s: %v", d.ID, err)
+		return
 	}
-	log.Printf("[Watchdog] recovery breaker open for task %s cause %s", d.ID, cause)
+	messageID := ""
+	for _, m := range messages {
+		if m.AuthorType == "agent" && strings.Contains(m.Content, "<!-- "+key+" -->") {
+			messageID = m.ID
+			break
+		}
+	}
+	if messageID == "" {
+		content := fmt.Sprintf("%s\n\nCuan berhenti mencoba otomatis agar tidak mengulang kesalahan yang sama. Pekerjaan dan hasil yang sudah ada tetap tersimpan.\n\n%s\n\n[Lihat pekerjaan](%s)\n\n<!-- %s -->",
+			recoveryCauseOwnerMessage(cause), recoveryCauseOwnerNextStep(cause, d.ProjectID), taskWebPath(d.ProjectID, d.ID), key)
+		msg := newInternalAgentMessage(d.SourceRoomID, d.AssignedAgent, content)
+		msg.ID = delegationMessageID(key + ":" + d.SourceRoomID)
+		err := s.projectStudioRepo.CreateMessage(ctx, msg)
+		if err != nil && !errors.Is(err, db.ErrDuplicateMessage) {
+			log.Printf("[Watchdog] post recovery notice for task %s: %v", d.ID, err)
+			return
+		}
+		if err == nil {
+			s.publishInbox(d.SourceRoomID)
+		}
+		messageID = msg.ID
+	}
+	if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		ID: receiptID, TaskID: d.ID, ActivityType: "recovery_breaker_notice",
+		Author: "watchdog", Message: messageID, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		log.Printf("[Watchdog] save recovery notice receipt for task %s: %v", d.ID, err)
+	}
 }
 
 // recoveryCauseOwnerMessage explains, in business language, why the system
@@ -197,7 +224,7 @@ func recoveryCauseOwnerMessage(cause inboxRecoveryCause) string {
 	case recoveryCausePublication:
 		return "Hasil pekerjaan sudah lolos pemeriksaan, tetapi rilisnya belum bisa diterapkan otomatis dan dua kali percobaan belum berhasil."
 	case recoveryCauseInterruption:
-		return "Pekerjaan sempat terhenti karena gangguan sistem, dan dua kali percobaan otomatis belum berhasil."
+		return "Pekerjaan sempat terhenti, dan percobaan pemulihan otomatis belum berhasil."
 	case recoveryCauseStorage:
 		return "Penyimpanan server sempat penuh sehingga pekerjaan terhenti, dan percobaan otomatis belum berhasil."
 	case recoveryCauseCapacity:
