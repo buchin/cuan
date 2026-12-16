@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"regexp"
 	"strings"
 	"time"
 
@@ -13,8 +12,6 @@ import (
 	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/task"
 )
-
-var historicalDocumentationCheck = regexp.MustCompile(`^Markdown-only diff verified: [1-9][0-9]* readable nonempty UTF-8 file\(s\), [0-9]+ deletion\(s\)\. No code/config changes detected against [^\n]+\. Task-specific content and delivery criteria still require evidence\.$`)
 
 // This is a bounded evidence-recovery hint, never proof that the historical
 // verifier ran or that the deliverable is correct. No old failed run is replayed.
@@ -29,7 +26,7 @@ func savedEvidenceRecoveryCandidate(d *task.TaskDetailResponse) bool {
 	if managedAnswerHandoffFailure(d) {
 		return true
 	}
-	if a.Status != task.AttemptStatusFailed || a.ExitCode == nil || *a.ExitCode != 0 || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || !strings.HasPrefix(a.ErrorMessage, "Kepatuhan auto_deploy:") || (!historicalDocumentationCheck.MatchString(d.TestSummary) && !incorrectPublicationAuditRecovery(d)) {
+	if a.Status != task.AttemptStatusFailed || a.ExitCode == nil || *a.ExitCode != 0 || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || !strings.HasPrefix(a.ErrorMessage, "Kepatuhan auto_deploy:") || (!task.IsDocumentationVerificationSummary(d.TestSummary) && !incorrectPublicationAuditRecovery(d)) {
 		return false
 	}
 	var latest *task.TaskActivity
@@ -70,7 +67,7 @@ func managedAnswerHandoffFailure(d *task.TaskDetailResponse) bool {
 
 func savedEvidenceRecoveryRequestID(d *task.TaskDetailResponse) string {
 	kind := "documentation-evidence-recovery:v1:"
-	if !historicalDocumentationCheck.MatchString(d.TestSummary) {
+	if !task.IsDocumentationVerificationSummary(d.TestSummary) {
 		kind = "scope-evidence-recovery:v1:"
 	}
 	return delegationMessageID(kind + d.ID + ":" + task.LaunchInstructionsHash(d.Instructions))

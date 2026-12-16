@@ -68,6 +68,18 @@ func (s *Server) recoverManagerVerificationHandoff(ctx context.Context, d *task.
 		if !found || !saved.Equal(decision) {
 			continue
 		}
+		// A previous refusal may have been recorded before native Markdown
+		// evidence could admit a verifier. Reuse the saved review and the
+		// canonical verification launch, without replaying the old review.
+		if live == nil && proof == nil && saved.RemainingWork == "verification" &&
+			saved.RequestedOutcome != "needs_input" && saved.ManagerAction != "wait" && saved.ManagerAction != "needs_owner" &&
+			task.DocumentationSourceVerificationSettled(d) {
+			if _, scheduled := s.startVerificationFollowup(ctx, q, d, saved); scheduled {
+				s.publishInbox(d.SourceRoomID)
+				return true
+			}
+			return false
+		}
 		if inspectedSource {
 			message, messageErr := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
 			if messageErr != nil || message == nil || !strings.Contains(message.Content, inboxOwnershipPolicy) || s.inboxReviewedTask(ctx, q) == nil {

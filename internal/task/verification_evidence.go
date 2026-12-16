@@ -1,8 +1,19 @@
 package task
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"regexp"
+)
 
 const ActivityTypeRunnerVerification = "runner_verification"
+
+var documentationVerificationSummary = regexp.MustCompile(`^Markdown-only diff verified: [1-9][0-9]* readable nonempty UTF-8 file\(s\), [0-9]+ deletion\(s\)\. No code/config changes detected against [^\n]+\. Task-specific content and delivery criteria still require evidence\.$`)
+
+// IsDocumentationVerificationSummary recognizes the native runner's historical
+// Markdown summary. Callers must separately authenticate the attempt evidence.
+func IsDocumentationVerificationSummary(summary string) bool {
+	return documentationVerificationSummary.MatchString(summary)
+}
 
 // RunnerVerificationRecord is saved atomically with execution completion, even
 // when no verifier ran. Task-level TestSummary remains historical display data.
