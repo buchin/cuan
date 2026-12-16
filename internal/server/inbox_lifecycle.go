@@ -488,6 +488,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 						prompt, workspace := turn.Prompt, turn.Workspace
 						step("context", "Project context checked for analysis.")
 						var output, failure string
+						resolutionTurn := false
 						snapshotReview := turn.Review
 						if turn.PostDone {
 							if prompt == "" {
@@ -515,6 +516,10 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 								}
 								if plan.Action == "defer" {
 									output = "The plan is saved for later. No work was started by this action. You can approve it here when you are ready."
+								} else if plan.Plan.coordinatorResolution() {
+									resolutionTurn = true
+									resolutionCtx := context.WithValue(ctx, inboxResolutionPlanKey{}, plan.Plan.ResolveRoomIDs)
+									output, failure = s.executeInboxWithFailover(resolutionCtx, q.OwnerID, registered, prompt, home, "", status == "quota_limited", step)
 								} else {
 									output = approvedPlanDelegation(plan, q.MessageID)
 								}
@@ -651,7 +656,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 						} else {
 							if turn.PostDone {
 								output = s.finalizeInboxPostDoneOutput(ctx, q, turn.PostDoneTask, output)
-							} else if !snapshotReview {
+							} else if !snapshotReview && !resolutionTurn {
 								if !db.InboxRetryNeedsReconciliation(q) && ctx.Err() == nil && inboxNeedsDelegationRepair(output) && s.inboxReviewedTask(ctx, q) == nil {
 									step("delegation_recovery", "The reply said work had started but carried no delegation action. Repairing it directly instead of asking you to resend the instruction.")
 									// Stage budget lives inside executeInboxCLIWithSafety;

@@ -2,6 +2,7 @@ package diagnostics
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,9 @@ import (
 	"strings"
 	"time"
 )
+
+// InboxChatSessionFileEnv names the private session file supplied to chat commands.
+const InboxChatSessionFileEnv = "CUAN_INBOX_CHAT_SESSION_FILE"
 
 // InboxChatRemoteConnector summarizes a connected external MCP connector
 // permitted for the current chat agent so MCP initialize instructions can
@@ -36,20 +40,16 @@ type InboxChatSession struct {
 	ObservedAt       time.Time                  `json:"observed_at"`
 }
 
-// RunInboxChatMCP runs the full Cuan MCP toolset pinned to a per-turn
-// authenticated chat session without inheriting ambient credentials or host DB.
-func RunInboxChatMCP(path string, in io.Reader, out, errOut io.Writer) int {
+func loadInboxChatSession(path string) (InboxChatSession, error) {
+	var session InboxChatSession
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		fmt.Fprintln(errOut, "chat session unavailable")
-		return 1
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1<<20 {
+		return session, errors.New("chat session unavailable")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		fmt.Fprintln(errOut, "chat session unavailable")
-		return 1
+		return session, errors.New("chat session unavailable")
 	}
-	var session InboxChatSession
 	if json.Unmarshal(raw, &session) != nil ||
 		strings.TrimSpace(session.OwnerID) == "" ||
 		strings.TrimSpace(session.RoomID) == "" ||
@@ -58,7 +58,17 @@ func RunInboxChatMCP(path string, in io.Reader, out, errOut io.Writer) int {
 		strings.TrimSpace(session.AuthToken) == "" ||
 		session.ObservedAt.Before(time.Now().Add(-20*time.Minute)) ||
 		session.ObservedAt.After(time.Now().Add(5*time.Second)) {
-		fmt.Fprintln(errOut, "chat session unavailable or expired")
+		return InboxChatSession{}, errors.New("chat session unavailable or expired")
+	}
+	return session, nil
+}
+
+// RunInboxChatMCP runs the full Cuan MCP toolset pinned to a per-turn
+// authenticated chat session without inheriting ambient credentials or host DB.
+func RunInboxChatMCP(path string, in io.Reader, out, errOut io.Writer) int {
+	session, err := loadInboxChatSession(path)
+	if err != nil {
+		fmt.Fprintln(errOut, err)
 		return 1
 	}
 

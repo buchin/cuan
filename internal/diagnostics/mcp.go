@@ -503,7 +503,7 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "resolve_inbox_conversation",
-		Description: "Resolve one approved Inbox room and preserve its messages. Owner and authenticated coordinator sessions use their existing Inbox access. Bound tasks need Owner approval for the exact room UUID in the saved plan. New messages and unfinished work block resolution.",
+		Description: chatResolveHelp,
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -1494,7 +1494,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 				toolErr = errors.New("provide only the authorized conversation room_id")
 				break
 			}
-			toolResult, toolErr = setInboxConversationResolution(ctx, roomID, true)
+			toolResult, toolErr = setInboxConversationResolution(ctx, roomID, true, nil)
 		case "delete_inbox_message":
 			messageID, _ := callParams.Arguments["message_id"].(string)
 			toolResult, toolErr = DeleteInboxMessage(ctx, messageID)

@@ -395,6 +395,33 @@ func (s *Service) ActiveOwnerByID(ctx context.Context, ownerID string) (*Owner, 
 
 // IssueEphemeralSession creates a short-lived session token scoped to an existing active user.
 func (s *Service) IssueEphemeralSession(ctx context.Context, ownerID string, ttl time.Duration) (string, error) {
+	return s.issueEphemeralSession(ctx, ownerID, ttl, "")
+}
+
+const inboxTurnSessionPrefix = "cuan_inbox_turn."
+
+// IssueInboxTurnSession binds an authenticated Inbox session to the exact turn
+// that created it. The store hashes the complete bearer, including the binding.
+func (s *Service) IssueInboxTurnSession(ctx context.Context, ownerID, roomID, requestID string) (string, error) {
+	if strings.Contains(roomID, ".") || strings.Contains(requestID, ".") {
+		return "", ErrInvalidInput
+	}
+	return s.issueEphemeralSession(ctx, ownerID, 20*time.Minute, inboxTurnSessionPrefix+roomID+"."+requestID+".")
+}
+
+// InboxTurnSessionBinding identifies an Inbox bearer. The server must validate
+// the full bearer before trusting its binding.
+func InboxTurnSessionBinding(token string) (roomID, requestID string, inboxTurn bool) {
+	binding, ok := strings.CutPrefix(token, inboxTurnSessionPrefix)
+	if !ok {
+		return "", "", false
+	}
+	roomID, rest, _ := strings.Cut(binding, ".")
+	requestID, _, _ = strings.Cut(rest, ".")
+	return roomID, requestID, true
+}
+
+func (s *Service) issueEphemeralSession(ctx context.Context, ownerID string, ttl time.Duration, prefix string) (string, error) {
 	ownerID = strings.TrimSpace(ownerID)
 	if ownerID == "" {
 		return "", ErrInvalidInput
@@ -409,13 +436,14 @@ func (s *Service) IssueEphemeralSession(ctx context.Context, ownerID string, ttl
 	if !owner.IsActive {
 		return "", ErrAccountDeactivated
 	}
-	rawToken, tokenHash, err := generateTokenPair()
+	secret, err := generateRandomHex(32)
 	if err != nil {
 		return "", fmt.Errorf("generate session token: %w", err)
 	}
 	now := time.Now().UTC()
+	rawToken := prefix + secret
 	session := &Session{
-		TokenHash: tokenHash,
+		TokenHash: HashToken(rawToken),
 		OwnerID:   owner.ID,
 		ExpiresAt: now.Add(ttl),
 		CreatedAt: now,

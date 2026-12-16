@@ -18,6 +18,18 @@ import (
 )
 
 func loadTaskSessionCapability() (taskcli.Capability, error) {
+	capData, err := readTaskSessionCapability()
+	if err != nil {
+		return taskcli.Capability{}, err
+	}
+	u, err := url.Parse(capData.API)
+	if err != nil || u.Scheme != "http" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") {
+		return taskcli.Capability{}, fmt.Errorf("task capability requires a loopback API: %w", taskSessionOwnerWriteError())
+	}
+	return capData, nil
+}
+
+func readTaskSessionCapability() (taskcli.Capability, error) {
 	var raw []byte
 	if inline := strings.TrimSpace(os.Getenv("CUAN_TASK_CAPABILITY_JSON")); inline != "" {
 		raw = []byte(inline)
@@ -35,10 +47,6 @@ func loadTaskSessionCapability() (taskcli.Capability, error) {
 	var capData taskcli.Capability
 	if err := json.Unmarshal(raw, &capData); err != nil || capData.Token == "" || capData.TaskID == "" {
 		return taskcli.Capability{}, fmt.Errorf("invalid task capability: %w", taskSessionOwnerWriteError())
-	}
-	u, err := url.Parse(capData.API)
-	if err != nil || u.Scheme != "http" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") {
-		return taskcli.Capability{}, fmt.Errorf("task capability requires a loopback API: %w", taskSessionOwnerWriteError())
 	}
 	return capData, nil
 }

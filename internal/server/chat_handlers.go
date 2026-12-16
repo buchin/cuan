@@ -473,8 +473,12 @@ func (s *Server) handleInternalSendConversationMessage(w http.ResponseWriter, r 
 			return
 		}
 		if len(plan.Plan.ResolveRoomIDs) > 0 && payload.PlanAction != "defer" {
+			if _, _, inboxTurn := auth.InboxTurnSessionBinding(auth.ExtractToken(r)); inboxTurn {
+				respondJSONError(w, 403, "Only the Owner can approve Inbox room resolution")
+				return
+			}
 			if _, err := s.authSvc.ActiveOwnerByID(r.Context(), ownerID); err != nil {
-				respondJSONError(w, 403, "Only the Owner can approve Inbox room resolution for a task")
+				respondJSONError(w, 403, "Only the Owner can approve Inbox room resolution")
 				return
 			}
 		}

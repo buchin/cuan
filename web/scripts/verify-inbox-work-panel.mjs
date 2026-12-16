@@ -34,6 +34,7 @@ function equivalentCssColor(left,right){
 const devnullPreviewPng=await fs.readFile(path.resolve('screenshots/s70-desktop-inbox-mail.png'))
 const now='2026-11-06T05:00:00Z',room='work-fixture'
 const resolveApprovalRoomIDs=['097fe49e-0321-49eb-837e-8a6251b65ab0','77cc9052-c513-4895-8230-25bde00607ae']
+const resolveApprovalRequestID='9d31b95b-a183-42bf-ab4e-abbc9974a7cb'
 const contact={id:room,conversation_id:room,name:'Website pelanggan',type:'customer',email:'customer@example.test',unread_count:0,status:'online',last_message:'The work is queued waiting for the active project task to complete. [View work](/tasks/work)',updated_at:now,task_count:5,active_tasks:1}
 const extraContacts=[
   {id:'c-fahmi',conversation_id:'c-fahmi',name:'fahmi putra',type:'customer',email:'fahmi@example.test',unread_count:0,status:'online',is_online:true,last_message:'Biar kami aktifkan',updated_at:now,task_count:0,active_tasks:0},
@@ -590,7 +591,7 @@ try{
       resolve_room_ids:resolveApprovalRoomIDs,
       action_note:'Resolve these Inbox rooms: '+resolveApprovalRoomIDs.join(', '),
      },
-     approval_request_id:'plan-approve-resolve-rooms',approval_accepted:false,
+     approval_request_id:resolveApprovalRequestID,approval_accepted:false,
     })
     return {messages:[...fixtureMessages,resolutionProposal],tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,requests:activeRequests}
    }
@@ -980,9 +981,17 @@ try{
     await scope.waitFor({state:'visible'})
     assert.equal(await scope.textContent(),'Resolve these Inbox rooms: '+resolveApprovalRoomIDs.join(', '))
     assert.ok(await scope.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Authorized room IDs must fit inside the approval card')
-    await approval.getByRole('button',{name:/Approve and run|Setuju & Jalankan/i}).waitFor({state:'visible'})
+    const approve=approval.getByRole('button',{name:/Approve and run|Setuju & Jalankan/i})
+    await approve.waitFor({state:'visible'})
     await approval.scrollIntoViewIfNeeded()
     await page.screenshot({path:path.join(output,`inbox-resolution-approval-${width}.png`)})
+    const [submitted]=await Promise.all([
+      page.waitForRequest(req=>req.method()==='POST'&&new URL(req.url()).pathname.endsWith('/conversations/c-agent/messages')),
+      approve.click(),
+    ])
+    assert.equal(submitted.postDataJSON().approve_message_id,'resolve-room-proposal')
+    assert.equal(submitted.postDataJSON().request_id,resolveApprovalRequestID)
+    assert.equal(submitted.postDataJSON().plan_action,undefined)
   }
   if(resolutionApprovalOnly){
    await verifyResolutionApproval()

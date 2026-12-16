@@ -86,6 +86,10 @@ func TestInboxChatSession_PerTurnEphemeralAuthAndSandboxIsolation(t *testing.T) 
 		!strings.Contains(joined, "--ro-bind "+canonicalSession+" /cuan-inbox-chat.json") {
 		t.Fatalf("expected /cuan-inbox-chat.json mount in sandbox args: %s", joined)
 	}
+	if !strings.Contains(joined, "--setenv "+diagnostics.InboxChatSessionFileEnv+" "+inboxSandboxChatSessionPath) ||
+		strings.Contains(joined, session.AuthToken) {
+		t.Fatal("expected CLI to receive only the private session path")
+	}
 
 	mcpConfigPath, err := prepareInboxChatMCPBoundary(home)
 	if err != nil {

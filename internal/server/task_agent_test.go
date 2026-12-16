@@ -111,10 +111,21 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "task" {
 		os.Exit(taskcli.Run(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	// Like the production entry points, these fixture subprocesses retain
+	// the capability explicitly passed in their environment.
+	if len(os.Args) > 1 && os.Args[1] == "chat" {
+		os.Exit(diagnostics.RunChatCLI(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) == 2 && os.Args[1] == "mcp" {
+		os.Exit(diagnostics.RunBoundTaskMCP(os.Stdin, os.Stdout, os.Stderr))
+	}
 	// A suite may run inside a real worker. Fixture subprocesses must only use
 	// capabilities deliberately issued by their tests, never the live parent.
 	for _, key := range []string{"CUAN_TASK_CAPABILITY_JSON", "CUAN_TASK_CAPABILITY_FILE", "CUAN_TASK_EXECUTABLE", "CUAN_TASK_ARTIFACTS_DIR"} {
 		_ = os.Unsetenv(key)
+	}
+	if len(os.Args) == 4 && os.Args[1] == "mcp" && os.Args[2] == "--inbox-chat" {
+		os.Exit(diagnostics.RunInboxChatMCP(os.Args[3], os.Stdin, os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())
 }
