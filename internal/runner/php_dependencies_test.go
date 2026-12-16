@@ -11,7 +11,7 @@ import (
 )
 
 func TestPHPDependenciesAreLockedPrivateAndDoNotBorrowCredentials(t *testing.T) {
-	for _, scenario := range []string{"valid", "missing lock", "shared vendor", "linked lock", "tracked vendor", "custom repository", "custom cache", "credential URL", "local archive", "failed installer"} {
+	for _, scenario := range []string{"valid", "managed runtime", "missing lock", "shared vendor", "linked lock", "tracked vendor", "custom repository", "custom cache", "credential URL", "local archive", "failed installer"} {
 		t.Run(scenario, func(t *testing.T) {
 			root, bin := t.TempDir(), t.TempDir()
 			write := func(name, value string) {
@@ -49,6 +49,14 @@ func TestPHPDependenciesAreLockedPrivateAndDoNotBorrowCredentials(t *testing.T) 
 				write("composer.json", `{"repositories":[{"type":"path","url":"../shared"}]}`)
 			}
 			script := "#!/bin/sh\n[ -z \"$COMPOSER_AUTH$GH_TOKEN$GITHUB_TOKEN$CUAN_TASK_CAPABILITY_JSON$SSH_AUTH_SOCK\" ] || exit 9\nprintf '%s\\n' \"$@\" > setup-arguments\nprintf '%s' \"$HOME\" > setup-home\n"
+			runtimeBin := ""
+			if scenario == "managed runtime" {
+				runtimeBin = t.TempDir()
+				if err := os.WriteFile(filepath.Join(runtimeBin, "php"), []byte("#!/bin/sh\nprintf 'managed runtime' > runtime-marker\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				script += "php"
+			}
 			if scenario == "failed installer" {
 				script += "echo 'ENOSPC secret=private-installer-secret' >&2\nexit 7\n"
 			}
@@ -59,12 +67,19 @@ func TestPHPDependenciesAreLockedPrivateAndDoNotBorrowCredentials(t *testing.T) 
 			for _, key := range []string{"COMPOSER_AUTH", "GH_TOKEN", "GITHUB_TOKEN", "CUAN_TASK_CAPABILITY_JSON", "SSH_AUTH_SOCK"} {
 				t.Setenv(key, "private")
 			}
-			err := preparePHPDependencies(context.Background(), root, t.TempDir(), "owner")
-			if (err == nil) != (scenario == "valid") {
+			err := preparePHPDependencies(context.Background(), root, t.TempDir(), "owner", runtimeBin)
+			valid := scenario == "valid" || scenario == "managed runtime"
+			if (err == nil) != valid {
 				t.Fatal("incorrect setup admission", err)
 			}
 			args, readErr := os.ReadFile(filepath.Join(root, "setup-arguments"))
-			if scenario == "valid" {
+			if valid {
+				if scenario == "managed runtime" {
+					marker, err := os.ReadFile(filepath.Join(root, "runtime-marker"))
+					if err != nil || string(marker) != "managed runtime" {
+						t.Fatal("Composer did not use the selected runtime", err)
+					}
+				}
 				if readErr != nil || string(args) != "--no-plugins\n--no-scripts\ninstall\n--prefer-dist\n--no-interaction\n--no-progress\n" {
 					t.Fatal("unlocked or script-capable setup", string(args))
 				}

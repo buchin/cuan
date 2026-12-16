@@ -112,6 +112,7 @@ type ClaimTaskResponse struct {
 	NativeReleaseExecution     *NativeReleaseExecution           `json:"native_release_execution,omitempty"`
 	ManagedRelease             *ManagedReleaseClaim              `json:"managed_release,omitempty"`
 	NativeRelease              *task.NativeReleaseIntent         `json:"native_release,omitempty"`
+	PHPVerificationVersion     string                            `json:"php_verification_version,omitempty"`
 	PHPUnitTargets             string                            `json:"phpunit_targets,omitempty"`
 	VisualRecipe               *task.VisualRecipe                `json:"visual_recipe,omitempty"`
 	VisualChangedFiles         []string                          `json:"visual_changed_files,omitempty"`

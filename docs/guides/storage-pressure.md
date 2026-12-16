@@ -431,6 +431,19 @@ also inspected: inactive rotated Dracin logs were compressed with contents
 preserved; the existing Laravel expired-file-cache pruner runs independently
 with file locking and expiry checks, preserving sessions and application data.
 
+### Managed PHP verification runtime
+
+Set `CUAN_VERIFICATION_PHP_VERSION=8.4` in the project's saved environment
+when its approved checks need PHP 8.4. On native Linux x86_64, Cuan prepares
+the runtime once in `data/php-verification-runtime/<owner-sha256>`. The runtime
+comes from a checksum-pinned Alpine bootstrap and signed packages. The runner
+checks PHP, extensions and an isolated database query before using it.
+
+Only applicable verification attempts use this runtime. Composer and commands
+within those checks use the same PHP executable, while host PHP remains
+available for other work. Runtime preparation provides no verification or
+acceptance evidence for the project itself.
+
 ### Locked PHP archives
 
 PHP preparation retains public Composer archives in

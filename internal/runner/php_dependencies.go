@@ -18,7 +18,7 @@ import (
 
 // Prepare locked PHP dependencies in this private workspace only. Never run
 // Composer scripts/plugins or inherit provider, task, Git or Composer auth.
-func preparePHPDependencies(parent context.Context, root, cacheBase, owner string) error {
+func preparePHPDependencies(parent context.Context, root, cacheBase, owner string, runtimeBin ...string) error {
 	if !filepath.IsAbs(root) {
 		return fmt.Errorf("PHP dependency workspace must be private")
 	}
@@ -159,7 +159,11 @@ func preparePHPDependencies(parent context.Context, root, cacheBase, owner strin
 	}
 	cmd.WaitDelay = time.Second
 	cmd.Dir = root
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "COMPOSER_HOME=" + home, "COMPOSER_CACHE_DIR=" + cache, "COMPOSER_NO_INTERACTION=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
+	path := os.Getenv("PATH")
+	if len(runtimeBin) > 0 && runtimeBin[0] != "" {
+		path = runtimeBin[0] + string(os.PathListSeparator) + path
+	}
+	cmd.Env = []string{"PATH=" + path, "HOME=" + home, "COMPOSER_HOME=" + home, "COMPOSER_CACHE_DIR=" + cache, "COMPOSER_NO_INTERACTION=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
 	var output verifierOutputTail
 	cmd.Stdout = &output
 	cmd.Stderr = &output

@@ -49,20 +49,29 @@ func withProjectVerifierBuildEnvironment(ctx context.Context, settings map[strin
 	return context.WithValue(ctx, projectVerifierBuildEnvironmentKey{}, build)
 }
 
+type projectVerifierPHPBinKey struct{}
+
 func projectVerifierBuildEnvironment(ctx context.Context) []string {
 	build, _ := ctx.Value(projectVerifierBuildEnvironmentKey{}).(map[string]string)
-	if len(build) == 0 {
+	phpBin, _ := ctx.Value(projectVerifierPHPBinKey{}).(string)
+	if len(build) == 0 && phpBin == "" {
 		return nil
 	}
-	environment := make([]string, 0, len(os.Environ())+len(build))
+	environment := make([]string, 0, len(os.Environ())+len(build)+1)
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
+		if key == "PATH" && phpBin != "" {
+			continue
+		}
 		if _, replaced := build[key]; !replaced {
 			environment = append(environment, entry)
 		}
 	}
 	for key, value := range build {
 		environment = append(environment, key+"="+value)
+	}
+	if phpBin != "" {
+		environment = append(environment, "PATH="+phpBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
 	return environment
 }
@@ -126,6 +135,9 @@ func runProjectVerifierCommandWithWatchdog(parent context.Context, root string, 
 	}
 	environment = append(append([]string(nil), environment...), "GOTMPDIR="+buildScratch)
 	executable := command
+	if phpBin, _ := parent.Value(projectVerifierPHPBinKey{}).(string); command == "php" && phpBin != "" {
+		executable = filepath.Join(phpBin, "php")
+	}
 	if gate := os.Getenv(taskprocess.GoBuildGateDirEnv); command == "go" && filepath.IsAbs(gate) {
 		executable = filepath.Join(gate, "go")
 	}

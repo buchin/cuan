@@ -507,12 +507,25 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 	}
 
 	if !limits.ReadOnlyRepository || verification != nil || inspection != nil {
-		resp.PHPUnitTargets = project.ParseEnvironment(resp.Environment)["CUAN_VERIFICATION_PHPUNIT_TARGETS"]
+		env := project.ParseEnvironment(resp.Environment)
+		resp.PHPUnitTargets = env["CUAN_VERIFICATION_PHPUNIT_TARGETS"]
+		if verification != nil || inspection != nil || resp.PHPUnitTargets != "" {
+			resp.PHPVerificationVersion = env[phpVerificationVersionSetting]
+		}
+	}
+	if s.projectFinder != nil && verification != nil && verification.FinalizeAttemptID == "" && resp.PHPVerificationVersion == "" {
+		// A project can add the versioned toolchain for already approved checks.
+		// Only this runtime selector is read from current settings. Credentials
+		// and all execution/publication scope stay bound to the saved task.
+		if p, err := s.projectFinder.Get(ctx, t.ProjectID); err == nil && p != nil {
+			resp.PHPVerificationVersion = project.ParseEnvironment(project.SettingsFromMetadata(p.Metadata).Environment)[phpVerificationVersionSetting]
+		}
 	}
 	if verification != nil && verification.FinalizeAttemptID != "" {
 		resp.Task = &task.Task{ID: t.ID, ProjectID: t.ProjectID, Title: t.Title, SourceRoomID: t.SourceRoomID, ExecutionCategory: t.ExecutionCategory}
 		resp.Environment = ""
 		resp.PHPUnitTargets = ""
+		resp.PHPVerificationVersion = ""
 		resp.AutoDeploy = false
 		resp.OwnerID = verification.OwnerID
 	}

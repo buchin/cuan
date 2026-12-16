@@ -71,7 +71,7 @@ class ReleaseBuildGateTests(unittest.TestCase):
         self.maintenance_tools = subprocess.check_output([sys.executable, str(installer), '--print-tools'], text=True).splitlines()
         for name in self.maintenance_tools:
             shutil.copy(ROOT / 'scripts' / name, self.repo / 'scripts' / name)
-        for name in ('prune-release-artifacts.py', 'activate-release.py', 'verify-authorized-release.py', 'cuan-disk-guard.sh', 'setup-chat-browser-runtime.py', 'test-release-target.py'):
+        for name in ('prune-release-artifacts.py', 'activate-release.py', 'verify-authorized-release.py', 'cuan-disk-guard.sh', 'setup-chat-browser-runtime.py', 'setup-verification-php-runtime.py', 'test-release-target.py'):
             shutil.copy(ROOT / 'scripts' / name, self.repo / 'scripts' / name)
 
         # Stubs for preflight checks so deploy.sh preflight stage succeeds without network or host dependencies
@@ -377,6 +377,10 @@ exit 0
         manifest = json.loads((release_dir / 'release.json').read_text())
         self.assertEqual(manifest['sha256']['runtime-tools/setup-chat-browser-runtime.py'],
                          hashlib.sha256(browser_installer.read_bytes()).hexdigest())
+        php_installer = release_dir / 'runtime-tools/setup-verification-php-runtime.py'
+        self.assertEqual(php_installer.read_bytes(), (ROOT / 'scripts/setup-verification-php-runtime.py').read_bytes())
+        self.assertEqual(manifest['sha256']['runtime-tools/setup-verification-php-runtime.py'],
+                         hashlib.sha256(php_installer.read_bytes()).hexdigest())
 
         # Children must be reaped
         self._assert_no_lingering_children()

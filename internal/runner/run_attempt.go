@@ -374,6 +374,20 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 	env["CUAN_TASK_TIMEOUT"] = timeoutDuration.String()
 	env["CUAN_TASK_GRACE_PERIOD"] = gracePeriod.String()
 
+	phpRuntimeBin := ""
+	if version := claim.PHPVerificationVersion; err == nil && version != "" {
+		r.streamLogLine(ctx, att.ID, "system", "Preparing the project's managed PHP verification runtime.")
+		phpRuntimeBin, err = preparePHPVerificationRuntime(ctx, r.cfg.WorkspacesDir, claim.OwnerID, version)
+		if err == nil {
+			path := env["PATH"]
+			if path == "" {
+				path = os.Getenv("PATH")
+			}
+			env["PATH"] = phpRuntimeBin + string(os.PathListSeparator) + path
+			prompt += "\nUse the managed PHP runtime inherited on PATH for the approved checks. Confirm the runtime version and report the actual test outcome.\n"
+		}
+	}
+
 	verificationRuntimeFingerprint := ""
 	if err == nil && !policy.ReadOnlyRepository && developerFrontendDependenciesRequired(&claim, ws != nil) {
 		r.streamLogLine(ctx, att.ID, "system", "Preparing locked frontend dependencies in the private development workspace.")
@@ -386,7 +400,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 	}
 	if err == nil && claim.PHPUnitTargets != "" && ((!policy.ReadOnlyRepository && ws != nil) || claim.LiveInspection != nil || (claim.Verification != nil && claim.Verification.IsolatedWorkspace)) {
 		r.streamLogLine(ctx, att.ID, "system", "Preparing locked PHP dependencies in the private workspace without Composer scripts or plugins.")
-		setupErr := preparePHPDependencies(ctx, workingDir, filepath.Join(filepath.Dir(filepath.Clean(r.cfg.WorkspacesDir)), "php-build-runtime"), claim.OwnerID)
+		setupErr := preparePHPDependencies(ctx, workingDir, filepath.Join(filepath.Dir(filepath.Clean(r.cfg.WorkspacesDir)), "php-build-runtime"), claim.OwnerID, phpRuntimeBin)
 		if claim.LiveInspection != nil {
 			err = setupErr
 			if err == nil {
@@ -655,6 +669,9 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 				verificationStarted := time.Now()
 				r.streamLogLine(ctx, att.ID, "system", "Project verification started; the runner is checking the reported result.")
 				verificationCtx := withProjectVerifierBuildEnvironment(ctx, env)
+				if phpRuntimeBin != "" {
+					verificationCtx = context.WithValue(verificationCtx, projectVerifierPHPBinKey{}, phpRuntimeBin)
+				}
 				verification, evidence := verifyTaskRepository(verificationCtx, workingDir, workspaceComparisonBase(ws, claim.DefaultBranch), policy, readOnlyBaseline, claim.PHPUnitTargets)
 				compReq.RepositoryVerification = evidence
 				compReq.TestSummary = verification.Summary

@@ -281,3 +281,24 @@ func TestParseProcStatLineAndTreeSum(t *testing.T) {
 		t.Fatal("garbage line parsed as a stat entry")
 	}
 }
+
+func TestNativeVerifierUsesTheManagedPHPForDirectAndChildCommands(t *testing.T) {
+	bin := t.TempDir()
+	executable := filepath.Join(bin, "php")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nprintf 'managed PHP 8.4 executed\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(context.Background(), projectVerifierPHPBinKey{}, bin)
+	for _, command := range []struct {
+		program string
+		args    []string
+	}{
+		{"php", []string{"-v"}},
+		{"/bin/sh", []string{"-c", "php -v"}},
+	} {
+		result := runProjectVerifierCommand(ctx, t.TempDir(), command.program, command.args...)
+		if !result.Passed || !strings.Contains(result.Summary, "managed PHP 8.4 executed") {
+			t.Fatalf("native verifier did not use managed PHP: %+v", result)
+		}
+	}
+}
