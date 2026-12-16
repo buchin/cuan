@@ -529,7 +529,7 @@ func (c *CuanClient) GetConversationSnapshot(ctx context.Context, roomID string,
 		}
 		endpoint = fmt.Sprintf("/api/v1/chat/conversations/%s/messages?limit=%d", url.PathEscape(roomID), limit)
 	}
-	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint+"&redact_customer_credentials=1", nil)
 	if err != nil {
 		return nil, fmt.Errorf("get conversation messages: %w", err)
 	}

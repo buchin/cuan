@@ -297,7 +297,8 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 		beforeID = strings.TrimSpace(r.URL.Query().Get("before"))
 	}
 
-	messages, hasMore, err := s.getFormattedMessagesResultPaged(r.Context(), resolved.RoomID, product, limit, beforeID, !resolved.IsAgent)
+	messageRequest := withCustomerCredentialProjection(r)
+	messages, hasMore, err := s.getFormattedMessagesResultPaged(messageRequest.Context(), resolved.RoomID, product, limit, beforeID, !resolved.IsAgent)
 	if err != nil {
 		respondJSONError(w, 503, "Could not read Inbox history. Try again.")
 		return

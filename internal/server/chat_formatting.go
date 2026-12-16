@@ -142,6 +142,9 @@ func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, pr
 	if len(rawMsgs) == 0 {
 		return []ChatMessageDTO{}, false, nil
 	}
+	if ctx.Value(customerCredentialProjectionKey{}) == true && s.isCustomerRoom(ctx, roomID) {
+		rawMsgs = redactCustomerCredentialContext(rawMsgs)
+	}
 
 	type indexedMsg struct {
 		msg   db.ProjectMessage

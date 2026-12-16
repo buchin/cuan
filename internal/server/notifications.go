@@ -606,7 +606,23 @@ func (s *Server) DispatchCustomerMessagePush(ctx context.Context, roomID, messag
 		visitorName = "Customer"
 	}
 	title := "Pesan Baru dari " + visitorName
-	summary := cleanNotificationSnippet(content)
+	body, _ := decodeAttachmentMessage(content)
+	if isStandaloneCredentialValue(body) {
+		// A visitor can send the label and password as separate bubbles.
+		// Without the history, a single-token preview is unnecessary.
+		body = ""
+		if s.projectStudioRepo != nil {
+			if history, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID); err == nil {
+				for _, message := range redactCustomerCredentialContext(history) {
+					if message.ID == messageID {
+						body, _ = decodeAttachmentMessage(message.Content)
+						break
+					}
+				}
+			}
+		}
+	}
+	summary := cleanNotificationSnippet(body)
 	if summary == "" {
 		summary = "Pesan baru dari pelanggan di Live Chat."
 	}

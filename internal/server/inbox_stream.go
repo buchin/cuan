@@ -1,10 +1,10 @@
 package server
 
 import (
-	"errors"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -64,6 +64,7 @@ func (s *Server) handleInboxStream(w http.ResponseWriter, r *http.Request) {
 	if s.accountOwner(w, r) == "" {
 		return
 	}
+	r = withCustomerCredentialProjection(r)
 	resolved := s.resolveConversationContext(r.Context(), chi.URLParam(r, "id"), "")
 	store, ok := s.projectStudioRepo.(db.InboxRequestRepository)
 	if !ok {

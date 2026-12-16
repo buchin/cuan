@@ -21,6 +21,10 @@ func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconcilia
 		return "", err
 	}
 	sort.SliceStable(messages, func(i, j int) bool { return messages[i].CreatedAt.Before(messages[j].CreatedAt) })
+	isCustomer := s.isCustomerRoom(ctx, q.RoomID)
+	if isCustomer {
+		messages = redactCustomerCredentialContext(messages)
+	}
 	requests, err := s.projectStudioRepo.(db.InboxRequestRepository).ListInboxRequests(ctx, q.RoomID)
 	if err != nil {
 		return "", err
@@ -48,8 +52,21 @@ func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconcilia
 		targetPresent = targetPresent || m.ID == q.MessageID
 	}
 	if !targetPresent {
+		for _, target := range messages {
+			if target.ID == q.MessageID {
+				selected = append([]db.ProjectMessage{target}, selected...)
+				targetPresent = true
+				break
+			}
+		}
+	}
+	if !targetPresent {
 		if target, e := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID); e == nil && target != nil && target.RoomID == q.RoomID {
-			selected = append([]db.ProjectMessage{*target}, selected...)
+			message := []db.ProjectMessage{*target}
+			if isCustomer {
+				message = redactCustomerCredentialContext(message)
+			}
+			selected = append(message, selected...)
 		}
 	}
 	var b strings.Builder

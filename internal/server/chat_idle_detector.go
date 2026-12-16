@@ -124,6 +124,7 @@ func (s *Server) TriggerRoomIdleNotification(ctx context.Context, roomID string)
 	if err != nil || len(messages) == 0 {
 		return false, nil
 	}
+	messages = redactCustomerCredentialContext(messages)
 
 	// 1. Identify latest customer and operator messages
 	var latestCustomerMsg *cuanDB.ProjectMessage

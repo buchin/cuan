@@ -674,7 +674,11 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	} else {
 		// At most one task per user-approved scope. Repeated responses reuse it.
 		approvalText, _ := decodeAttachmentMessage(authorization.Content)
-		historyContext := formatConversationHistoryContext(messages, d.AuthorizationID, 10)
+		history := messages
+		if s.isCustomerRoom(ctx, q.RoomID) {
+			history = redactCustomerCredentialContext(messages)
+		}
+		historyContext := formatConversationHistoryContext(history, d.AuthorizationID, 10)
 		contractLine := ""
 		if d.AllowPush != nil || d.AllowDeploy != nil || d.ReadOnlyRepository != nil {
 			allowPush := d.AllowPush == nil || *d.AllowPush
