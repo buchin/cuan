@@ -3,18 +3,78 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
+
+func TestInboxSavedApprovalRecoversTaskStorageWithoutAnotherTurn(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	store := s.projectStudioRepo.(db.InboxLifecycleRepository)
+	underlying := s.taskSvc.Store()
+	s.taskSvc = task.NewService(failingCreateTaskStore{Store: underlying}, s.projectSvc)
+	s.agentRepo = nil // Dispatching a saved plan does not require a chat model profile.
+
+	plan := inboxApprovalPlan{
+		Title: "Verify navigation", ProjectID: "p1", ExecutionCategory: task.ExecutionCategoryReadOnly,
+		Description: "Check the navigation against the literal fence ``` as approved.",
+	}
+	proposalID := db.GenerateUUID()
+	raw, err := json.Marshal(attachmentMessage{Text: "Approved", Approval: &approvedInboxPlan{MessageID: proposalID, Plan: plan}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	source := &db.ProjectMessage{ID: db.GenerateUUID(), RoomID: room, AuthorType: "user", AuthorID: "operator_user", Content: attachmentEnvelope + string(raw), CreatedAt: now}
+	q := db.InboxRequest{RoomID: room, OwnerID: ownerID, AgentID: "agent_lifecycle", MessageID: source.ID,
+		RequestID: delegationMessageID("approve-plan:" + room + ":" + proposalID), ReplyID: db.GenerateUUID(),
+		PayloadHash: fmt.Sprintf("%x", sha256.Sum256([]byte(source.Content))), State: "queued", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	if _, _, err := store.AcceptInboxRequest(ctx, q, source); err != nil {
+		t.Fatal(err)
+	}
+	claimAndRun := func() {
+		t.Helper()
+		claimed, ok, err := store.ClaimInboxRequest(ctx, room, q.RequestID)
+		if err != nil || !ok {
+			t.Fatalf("claim approval: %t %v", ok, err)
+		}
+		s.runInboxRequest(store, claimed)
+	}
+	claimAndRun()
+	pending, err := store.ListInboxRequests(ctx, room)
+	if err != nil || len(pending) != 1 || pending[0].SafeError != inboxHandoffPersistenceWaiting || pending[0].State != "queued" {
+		t.Fatalf("approval was not retained for retry: %+v %v", pending, err)
+	}
+	if saved, err := s.projectStudioRepo.GetMessageByID(ctx, q.ReplyID); err == nil && saved != nil {
+		t.Fatalf("storage failure published a reply: %+v", saved)
+	}
+
+	s.taskSvc = task.NewService(underlying, s.projectSvc)
+	if err := underlying.CreateTask(ctx, &task.Task{ID: "busy-lane", ProjectID: "p1", Status: task.TaskStatusDoing, ExecutionCategory: task.ExecutionCategoryReadOnly}); err != nil {
+		t.Fatal(err)
+	}
+	claimAndRun()
+	waitInboxState(t, s, room, q.RequestID, "completed")
+	found, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: room})
+	if err != nil || len(found) != 1 || found[0].ID != "msg_"+source.ID || !strings.Contains(found[0].Instructions, plan.Description) {
+		t.Fatalf("approval scope was lost or duplicated: %+v %v", found, err)
+	}
+	launchID := delegationMessageID("task-run:" + room + ":" + source.ID)
+	if launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(found[0].ID, launchID)); err != nil || launch.SourceRequestID != q.RequestID {
+		t.Fatalf("launch missing durable approval binding: %+v %v", launch, err)
+	}
+}
 
 func TestInboxPlanApprovalStartsPersistedScopeOnceWithoutRewriting(t *testing.T) {
 	runInboxPlanApproval(t, false)
@@ -96,6 +156,9 @@ echo provider >>`, 1)
 	}
 	if got := s.conversationalApprovalID(ctx, first.RoomID, "What does this change?"); got != "" {
 		t.Fatal("question treated as consent")
+	}
+	if got := s.conversationalApprovalID(ctx, first.RoomID, "Gas?"); got != "" {
+		t.Fatal("question about proceeding treated as consent")
 	}
 	approvalPayload := map[string]string{"request_id": db.GenerateUUID(), "message": "Gas"}
 	if deferFirst {

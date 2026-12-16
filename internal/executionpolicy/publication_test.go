@@ -90,6 +90,27 @@ func TestReadOnlyRepositoryScopeOverridesAutomaticCorrection(t *testing.T) {
 	}
 }
 
+func TestExplicitNoFileChangesMakesRepositoryReadOnly(t *testing.T) {
+	tests := []struct {
+		instructions string
+		readOnly     bool
+	}{
+		{"Jalankan hanya satu tes ini. Laporkan hasilnya tanpa mengubah file, membuat commit, push, atau menjalankan deploy.", true},
+		{"Run the targeted test. Do not modify any files.", true},
+		{"Jangan ubah berkas apa pun; catat hasil pemeriksaan.", true},
+		{"Perbaiki dokumentasi. Jangan mengubah file konfigurasi.", false},
+		{"Update the docs. Do not edit files under src.", false},
+		{"Perbarui dokumentasi tanpa mengubah kode.", false},
+		{FormatContract(false, false, false) + "\nUser authorization: Jangan mengubah file.", false},
+	}
+	for _, tc := range tests {
+		policy := FromInstructions(tc.instructions)
+		if policy.ReadOnlyRepository != tc.readOnly || (tc.readOnly && (!policy.DenyPush || !policy.DenyDeploy)) {
+			t.Errorf("%q: unexpected policy %+v", tc.instructions, policy)
+		}
+	}
+}
+
 func TestHistoricalAuditReferenceAndConversationHistoryDoNotLockCodeTask(t *testing.T) {
 	cases := []string{
 		"Cuan managed delegation v1.\nProblem Statement:\nBerdasarkan hasil audit read-only (msg_38687bd9), perbaiki GC di repositori.\n\nScope:\n1. Implementasikan perbaikan P0-P2 dan push ke branch dev.\n\n## Authoritative Conversation History (Single Source of Truth)\n- **Coordinator**: Audit read-only selesai pada repositori.\n",

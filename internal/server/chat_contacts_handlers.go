@@ -165,12 +165,13 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 	// Single batch load of rooms and recent messages to eliminate N+1 query storms
 	var allRooms []db.ProjectRoom
 	var allMessages map[string][]db.ProjectMessage
+	var recentMessagesErr error
 	roomsByTopic := make(map[string]string)
 	roomsByTitle := make(map[string]string)
 	roomsByID := make(map[string]db.ProjectRoom)
 	if s.projectStudioRepo != nil {
 		allRooms, _ = s.projectStudioRepo.ListAllRooms(r.Context())
-		allMessages, _ = s.projectStudioRepo.ListRecentMessages(r.Context(), 5)
+		allMessages, recentMessagesErr = s.projectStudioRepo.ListRecentMessages(r.Context(), 5)
 		for i := range allRooms {
 			roomsByID[allRooms[i].ID] = allRooms[i]
 			if allRooms[i].Topic != "" && roomsByTopic[allRooms[i].Topic] == "" {
@@ -334,9 +335,11 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 			last := "No messages yet."
 			at := room.UpdatedAt
 			unread := 0
+			messageCount := 0
 			if messages := allMessages[room.ID]; len(messages) > 0 {
 				observeResolution(room.ID, messages)
 				messages = visibleInboxMessages(messages)
+				messageCount = len(messages)
 				if len(messages) > 0 {
 					if p := clientPreviewMessage(messages); p != nil {
 						last = p.Content
@@ -349,10 +352,16 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				}
 			}
 			tc, activeCnt, queuedCnt, doneCnt, failedCnt, reviewCnt, canceledCnt := getRoomTaskCounts(room.ID, "topic_"+room.ID, room.Topic)
+			// Task-scoped test rooms are usually opened before their first
+			// message. Keep them addressable by ID and search from the start.
+			if room.ActorType == db.ActorTypeTaskSession && recentMessagesErr == nil && len(allMessages[room.ID]) == 0 &&
+				tc == 0 && room.ResolvedAt == nil && searchQuery == "" {
+				continue
+			}
 			if summary := getRoomTaskSummary(room.ID, "topic_"+room.ID, room.Topic); !summary.LatestUpdatedAt.IsZero() {
 				latestTaskUpdatedAtByRoom[room.ID] = summary.LatestUpdatedAt
 			}
-			contacts = append(contacts, ChatContact{ID: "topic_" + room.ID, ProjectID: room.ProjectID, ProjectName: projectNames[room.ProjectID], AgentID: a.ID, AgentName: a.Name, Type: "agent", Name: room.Title, Avatar: a.Avatar, Status: "idle", ConversationID: room.ID, ActorType: room.ActorType, ActorHandle: room.ActorHandle, CreatedByTaskID: room.CreatedByTaskID, UnreadCount: unread, LastMessage: attachmentPreview(last), LastMessageAt: at, UpdatedAt: at, HasMessages: true, MessageCount: 1, IsOnline: true, TaskCount: tc, ActiveTasks: activeCnt, QueuedTasks: queuedCnt, DoneTasks: doneCnt, FailedTasks: failedCnt, ReviewTasks: reviewCnt, CanceledTasks: canceledCnt})
+			contacts = append(contacts, ChatContact{ID: "topic_" + room.ID, ProjectID: room.ProjectID, ProjectName: projectNames[room.ProjectID], AgentID: a.ID, AgentName: a.Name, Type: "agent", Name: room.Title, Avatar: a.Avatar, Status: "idle", ConversationID: room.ID, ActorType: room.ActorType, ActorHandle: room.ActorHandle, CreatedByTaskID: room.CreatedByTaskID, UnreadCount: unread, LastMessage: attachmentPreview(last), LastMessageAt: at, UpdatedAt: at, HasMessages: messageCount > 0, MessageCount: messageCount, IsOnline: true, TaskCount: tc, ActiveTasks: activeCnt, QueuedTasks: queuedCnt, DoneTasks: doneCnt, FailedTasks: failedCnt, ReviewTasks: reviewCnt, CanceledTasks: canceledCnt})
 		}
 	}
 

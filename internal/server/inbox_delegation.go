@@ -206,11 +206,18 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		if isDelegationClaim || (isApprovalTurn && !inboxContentCarriesAction(content)) {
 			log.Printf("inbox delegation approval without action room=%s message=%s approval_turn=%v", q.RoomID, q.MessageID, isApprovalTurn)
 			if isApprovalTurn {
-				return fail("the approval was received but no task was stored; please send the instruction again so the work can be created")
+				return fail("there is no verified task for this request yet. Check the intended outcome before starting work")
 			}
 			return fail("no task was created because execution was not approved yet; reply to proceed if you want me to start this work")
 		}
 		return deduplicateWorkLinks(content)
+	}
+	return s.applyInboxDelegationRequest(ctx, q, cleanText, d)
+}
+
+func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequest, cleanText string, d *inboxDelegation) string {
+	fail := func(message string) string {
+		return "I could not start the work: " + message + " No new execution was started."
 	}
 	wrapResult := func(res string) string {
 		clean := strings.TrimSpace(cleanText)
@@ -729,11 +736,13 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		})
 		if e != nil {
 			log.Printf("inbox delegation failed to create task room=%s auth=%s: %v", q.RoomID, d.AuthorizationID, e)
+			recordInboxReviewLaunchError(ctx, e)
 			return fail("the task could not be saved: " + delegationFailureCause(e))
 		}
 		_, _ = s.syncRoomTitleOnTaskCreated(ctx, q.RoomID, taskTitle, q.OwnerID)
 		t, err = s.taskSvc.GetTaskDetail(ctx, created.ID)
 		if err != nil {
+			recordInboxReviewLaunchError(ctx, err)
 			return fail("the saved task could not be loaded: " + delegationFailureCause(err))
 		}
 	}
@@ -841,7 +850,7 @@ func isExecutionApprovalAffirmation(text string) bool {
 	case "oke", "ok", "siap", "yes", "go":
 		return false
 	}
-	return isApprovalAffirmation(clean)
+	return isApprovalAffirmation(text)
 }
 
 // inboxContentCarriesAction reports whether the reply already carries a

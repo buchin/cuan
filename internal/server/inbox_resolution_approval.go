@@ -26,20 +26,51 @@ func inboxArchiveReviewCommand(text string) (taskID string, command bool) {
 	return fields[1], true
 }
 
-// Native Inbox resolution uses persisted messages and task evidence.
-func (s *Server) runNativeInboxResolution(ctx context.Context, store db.InboxLifecycleRepository, q db.InboxRequest) (*db.ProjectMessage, string, bool) {
+// Execute server-owned decisions before loading a model profile or prompt.
+func (s *Server) runNativeInboxPlan(ctx context.Context, store db.InboxLifecycleRepository, q db.InboxRequest, step func(string, string)) (*db.ProjectMessage, string, bool) {
 	source, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
-	if err != nil || source == nil {
-		return nil, "", false
+	if err != nil {
+		return nil, inboxHandoffPersistenceWaiting, true
+	}
+	if source == nil {
+		return nil, "The accepted message could not be found.", true
 	}
 	if taskID, command := inboxArchiveReviewCommand(source.Content); command && q.AgentID != "" &&
 		source.RoomID == q.RoomID && source.AuthorType == "user" && source.AuthorID == "operator_user" &&
 		q.OwnerID != "" && q.PayloadHash == fmt.Sprintf("%x", sha256.Sum256([]byte(source.Content))) {
 		return inboxResolutionReply(q, s.prepareInboxArchiveReview(ctx, store, q, taskID)), "", true
 	}
-	decision := decodeApprovedInboxPlan(source.Content)
-	if decision == nil || !decision.Plan.coordinatorResolution() {
+	decision := decodeInboxPlanDecision(source.Content)
+	if decision == nil {
 		return nil, "", false
+	}
+	if !decision.Plan.coordinatorResolution() || decision.Action == "defer" {
+		if db.InboxRetryNeedsReconciliation(q) {
+			return nil, "", false
+		}
+		receipt := inboxPlanReceipt(q, source)
+		if receipt == nil || q.OwnerID == "" || q.AgentID == "" {
+			return nil, "The saved approval could not be verified.", true
+		}
+		if receipt.Action == "defer" {
+			return inboxResolutionReply(q, "The plan is saved for later. You can approve it here when you are ready."), "", true
+		}
+		if err := s.validateInboxContinuation(ctx, q.RoomID, &receipt.Plan); err != nil {
+			return nil, "The saved recommendation has changed. Check the latest task result before approving.", true
+		}
+		step("approved_plan", "Starting the exact plan approved in this conversation.")
+		var writeErr error
+		// A fresh typed approval fixes the task and launch IDs. Replaying its
+		// deterministic write after a storage failure cannot duplicate work.
+		if receipt.Plan.Continuation == nil {
+			ctx = context.WithValue(ctx, inboxReviewLaunchErrorKey{}, &writeErr)
+		}
+		payload := approvedPlanDelegationPayload(receipt, q.MessageID)
+		result := s.applyInboxDelegationRequest(ctx, q, "", &payload)
+		if retryableReviewLaunchError(writeErr) {
+			return nil, inboxHandoffPersistenceWaiting, true
+		}
+		return inboxResolutionReply(q, result), "", true
 	}
 	if inboxResolutionApproval(q, source) == nil || q.OwnerID == "" || s.authSvc == nil {
 		return nil, "Persetujuan arsip Inbox tidak dapat diverifikasi.", true

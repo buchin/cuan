@@ -17,8 +17,8 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
-// Only tool-free review application installs this observer. Ordinary chat turns
-// must not be replayed merely because a later launch write failed.
+// Tool-free review and typed approval paths can observe a handoff write error.
+// Ordinary chat turns cannot be replayed after a launch write fails.
 type inboxReviewLaunchErrorKey struct{}
 
 func recordInboxReviewLaunchError(ctx context.Context, err error) {
@@ -1067,6 +1067,7 @@ func (s *Server) drainTaskLaunches(ctx context.Context, now time.Time) {
 		cancel()
 	}
 }
+
 // isSuppressedStoppedLaunchReason reports whether a stopped launch's SafeError is an
 // internal reconciliation/authorization state that should not be posted to Inbox chat.
 func isSuppressedStoppedLaunchReason(safeError string) bool {

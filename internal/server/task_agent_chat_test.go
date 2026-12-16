@@ -14,7 +14,7 @@ import (
 )
 
 func TestTaskAgentIsolatedChatLifecycleAndOwnerIsolation(t *testing.T) {
-	s, ownerRoomID, _, _ := inboxFixture(t)
+	s, ownerRoomID, ownerCall, _ := inboxFixture(t)
 	ctx := context.Background()
 	if err := s.agentRepo.CreateAgent(ctx, &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Harness: "agy", Enabled: true, Status: db.AgentStatusActive}); err != nil {
 		t.Fatal(err)
@@ -89,6 +89,27 @@ func TestTaskAgentIsolatedChatLifecycleAndOwnerIsolation(t *testing.T) {
 	if storedRoom.ActorType != db.ActorTypeTaskSession || storedRoom.ActorHandle != db.TaskSessionActorHandle || storedRoom.CreatedByTaskID != taskA.ID {
 		t.Fatalf("stored room missing actor metadata: %+v", storedRoom)
 	}
+	ownerContact := func(query string, wantPresent bool, wantMessages bool) {
+		t.Helper()
+		rec := ownerCall(http.MethodGet, "/api/v1/chat/contacts"+query, "")
+		var response struct{ Contacts []ChatContact }
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &response) != nil {
+			t.Fatalf("owner inbox: %d %s", rec.Code, rec.Body.String())
+		}
+		for _, contact := range response.Contacts {
+			if contact.ConversationID == isoRoomID {
+				if !wantPresent || contact.HasMessages != wantMessages {
+					t.Fatalf("unexpected inbox contact: %+v", contact)
+				}
+				return
+			}
+		}
+		if wantPresent {
+			t.Fatalf("room missing from owner inbox for %s", query)
+		}
+	}
+	ownerContact("?status=discussion", false, false)
+	ownerContact("?q=QA%20Isolated%20Room", true, false)
 
 	// 2. Task A sends a message into its own isolated room
 	msgReqID := db.GenerateUUID()
@@ -114,6 +135,7 @@ func TestTaskAgentIsolatedChatLifecycleAndOwnerIsolation(t *testing.T) {
 	if msgs[0].ActorType != db.ActorTypeTaskSession || msgs[0].ActorHandle != db.TaskSessionActorHandle || msgs[0].SourceTaskID != taskA.ID {
 		t.Fatalf("stored message missing task actor metadata: %+v", msgs[0])
 	}
+	ownerContact("?status=discussion", true, true)
 
 	// 3. Task A reads messages from its own isolated room and sees actor metadata in DTO
 	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+taskA.ID+"/chat/conversations/"+isoRoomID+"/messages", nil)

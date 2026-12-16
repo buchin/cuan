@@ -422,7 +422,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	postDoneSkip := false
 	if isCodexReplyCheck(q) {
 		reply, q.SafeError = s.runCodexReplyCheck(ctx, q, step)
-	} else if nativeReply, nativeErr, handled := s.runNativeInboxResolution(ctx, store, q); handled {
+	} else if nativeReply, nativeErr, handled := s.runNativeInboxPlan(ctx, store, q, step); handled {
 		reply, q.SafeError = nativeReply, nativeErr
 	} else if saved, ok := s.acceptedCustomerReplyResult(ctx, q, s.inboxReviewedTask(ctx, q)); ok {
 		step("accepted_draft", "Using the customer reply from the accepted review.")
@@ -508,21 +508,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							attachments := s.inboxAttachmentPaths(ctx, q)
 							output, failure = s.executeInboxWithFailover(reconcileCtx, q.OwnerID, registered, prompt, home, "", status == "quota_limited", step, attachments...)
 						} else {
-							plan, planErr := s.inboxApprovedPlan(ctx, q)
-							if planErr != nil {
-								failure = "Could not read the approved plan. No new execution was started."
-							} else if plan != nil {
-								if plan.Action != "defer" {
-									step("approved_plan", "Starting the exact plan approved in this conversation.")
-								}
-								if plan.Action == "defer" {
-									output = "The plan is saved for later. No work was started by this action. You can approve it here when you are ready."
-								} else if plan.Plan.coordinatorResolution() {
-									failure = "Persetujuan arsip Inbox tidak dapat diverifikasi."
-								} else {
-									output = approvedPlanDelegation(plan, q.MessageID)
-								}
-							} else if autoDelegation, ok := s.inboxAutoDelegationPrompt(ctx, q); ok {
+							if autoDelegation, ok := s.inboxAutoDelegationPrompt(ctx, q); ok {
 								step("auto_delegation", "Advancing to the next approved phase automatically.")
 								output = autoDelegation
 							} else {

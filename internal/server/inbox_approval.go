@@ -287,28 +287,49 @@ func decodeApprovedInboxPlan(content string) *approvedInboxPlan {
 	return p
 }
 
-// The native approval receipt binds the exact saved plan and its cutoff.
-func inboxResolutionApproval(q db.InboxRequest, message *db.ProjectMessage) *approvedInboxPlan {
+// The native receipt binds the decision to the exact accepted message.
+func inboxPlanReceipt(q db.InboxRequest, message *db.ProjectMessage) *approvedInboxPlan {
 	if message == nil || q.MessageID != message.ID || q.RoomID != message.RoomID ||
 		message.AuthorType != "user" || message.AuthorID != "operator_user" ||
 		q.CreatedAt.IsZero() || q.CreatedAt.After(time.Now()) {
 		return nil
 	}
-	approval := decodeApprovedInboxPlan(message.Content)
-	if approval == nil || !db.IsValidUUID(approval.MessageID) || approval.Plan.Continuation != nil ||
-		len(approval.Plan.ResolveRoomIDs) == 0 ||
-		q.RequestID != delegationMessageID("approve-plan:"+q.RoomID+":"+approval.MessageID) ||
-		q.PayloadHash != fmt.Sprintf("%x", sha256.Sum256([]byte(message.Content))) {
+	approval := decodeInboxPlanDecision(message.Content)
+	if approval == nil || !db.IsValidUUID(approval.MessageID) || q.PayloadHash != fmt.Sprintf("%x", sha256.Sum256([]byte(message.Content))) {
+		return nil
+	}
+	prefix := "approve-plan:"
+	switch approval.Action {
+	case "", "approve":
+	case "defer":
+		prefix = "defer-plan:"
+	default:
+		return nil
+	}
+	if q.RequestID != delegationMessageID(prefix+q.RoomID+":"+approval.MessageID) {
 		return nil
 	}
 	return approval
 }
 
-func approvedPlanDelegation(plan *approvedInboxPlan, authorization string) string {
+func inboxResolutionApproval(q db.InboxRequest, message *db.ProjectMessage) *approvedInboxPlan {
+	p := inboxPlanReceipt(q, message)
+	if p == nil || p.Action == "defer" || p.Plan.Continuation != nil || len(p.Plan.ResolveRoomIDs) == 0 {
+		return nil
+	}
+	return p
+}
+
+func approvedPlanDelegationPayload(plan *approvedInboxPlan, authorization string) inboxDelegation {
 	d := inboxDelegation{Title: plan.Plan.Title, Description: plan.Plan.Description, ProjectID: plan.Plan.ProjectID, ProjectName: plan.Plan.ProjectName, AuthorizationID: authorization, RequiredStages: plan.Plan.RequiredStages, AllowPush: plan.Plan.AllowPush, AllowDeploy: plan.Plan.AllowDeploy, ReadOnlyRepository: plan.Plan.ReadOnlyRepository}
 	if c := plan.Plan.Continuation; c != nil {
 		d = inboxDelegation{TaskID: c.TaskID, ProjectID: plan.Plan.ProjectID, Revision: c.Revision, AuthorizationID: authorization}
 	}
+	return d
+}
+
+func approvedPlanDelegation(plan *approvedInboxPlan, authorization string) string {
+	d := approvedPlanDelegationPayload(plan, authorization)
 	raw, _ := json.Marshal(d)
 	return fmt.Sprintf("```cuan-delegate\n%s\n```", raw)
 }
@@ -351,6 +372,9 @@ func isBareApprovalAffirmation(clean string) bool {
 
 // isApprovalAffirmation checks if user text unambiguously affirms or approves a proposal.
 func isApprovalAffirmation(text string) bool {
+	if strings.HasSuffix(strings.TrimSpace(text), "?") {
+		return false
+	}
 	clean := normalizedApprovalText(text)
 	if isBareApprovalAffirmation(clean) {
 		return true

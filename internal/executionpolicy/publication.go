@@ -38,6 +38,10 @@ var historicalAuditReference = regexp.MustCompile(`(?i)\b(?:berdasarkan|dari|set
 var repositoryTarget = regexp.MustCompile(`(?i)\b(?:repo|repository|repositori|git|kode|code)\b`)
 var pushAction = regexp.MustCompile(`(?i)\b(?:push|publishing|publish)\b`)
 var readOnlyScope = regexp.MustCompile(`(?im)(?:\b(?:audit|investigation|inspection|investigasi|pemeriksaan)\s+(?:read[ -]only|baca[ -]saja)\b|\bread[ -]only\s+(?:audit|investigation|inspection)\b|\b(?:repository|repositori|repo)\s+(?:is |must remain |harus tetap )?read[ -]only\b|^\s*(?:scope|batasan)\s*:\s*read[ -]only\b)`)
+
+// A blanket file-change prohibition is a repository boundary. A qualifier
+// such as “file login.go” or “files outside src” restricts only those files.
+var blanketFileChangeProhibition = regexp.MustCompile(`(?i)^(?:tanpa\s+(?:mengubah|mengedit|memodifikasi)|(?:jangan|dilarang)\s+(?:mengubah|mengedit|memodifikasi|ubah|edit|modifikasi)|(?:do not|don't|must not|never)\s+(?:modify|change|edit))\s+(?:any\s+files|files|file|berkas)(?:\s+(?:apa pun|apapun))?\s*(?:,|$)`)
 var deployAction = regexp.MustCompile(`(?i)\b(?:deploy|deployment|deploying)\b`)
 
 // Negating cancellation is not a deployment prohibition. Rename only its
@@ -137,13 +141,14 @@ func FromInstructions(instructions string) PublicationPolicy {
 	instructions = falsePositiveAssertion.ReplaceAllString(instructions, " ")
 	instructions = mismatchCondition.ReplaceAllString(instructions, " mismatch ")
 	policy := PublicationPolicy{ReadOnlyRepository: readOnlyScope.MatchString(instructions) && repositoryTarget.MatchString(instructions)}
-	if policy.ReadOnlyRepository {
-		policy.DenyPush, policy.DenyDeploy = true, true
-	}
 	clauses := publicationClauseTransition.ReplaceAllString(instructions, "\n$0")
 	for _, clause := range publicationProhibition.FindAllString(clauses, -1) {
+		policy.ReadOnlyRepository = policy.ReadOnlyRepository || blanketFileChangeProhibition.MatchString(clause)
 		policy.DenyPush = policy.DenyPush || (pushAction.MatchString(clause) && !(runnerPushCaution.MatchString(clause) && managedPublicationRequested(instructions)))
 		policy.DenyDeploy = policy.DenyDeploy || (deployAction.MatchString(clause) && !manualDeployCaution.MatchString(clause) && !((inspectBehaviorLimit.MatchString(clause) || publicationEvidenceLimit.MatchString(clause) || runnerPushCaution.MatchString(clause)) && managedPublicationRequested(instructions)))
+	}
+	if policy.ReadOnlyRepository {
+		policy.DenyPush, policy.DenyDeploy = true, true
 	}
 	if policy.DenyDeploy && standaloneArtifactShape(instructions) {
 		policy.DenyPush = true
