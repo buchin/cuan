@@ -503,7 +503,7 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "resolve_inbox_conversation",
-		Description: "Resolve one approved Inbox room and preserve its messages. Owner and authenticated coordinator sessions use their existing Inbox access. Bound tasks need Owner approval for the exact room UUID in the saved plan. New messages and unfinished work block resolution.",
+		Description: "Resolve one approved Inbox room and preserve its messages. Owner and authenticated coordinator sessions use their existing Inbox access. Bound tasks need Owner approval for the exact room UUID in the saved plan (resolve_room_ids). New messages and unfinished work block resolution.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

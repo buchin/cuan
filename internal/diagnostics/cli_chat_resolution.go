@@ -14,7 +14,7 @@ import (
 	"github.com/buchin/cuan/internal/db"
 )
 
-const chatResolveHelp = "Resolve one Inbox room. Bound tasks need Owner approval for the exact room UUID."
+const chatResolveHelp = "Resolve one Inbox room and preserve its messages. Owners and authenticated coordinators use their existing Inbox access. Bound tasks need Owner approval for the exact room UUID in the saved plan (resolve_room_ids). New messages and unfinished work block resolution."
 
 type conversationResolutionReceipt struct {
 	ID         string     `json:"id"`
