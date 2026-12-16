@@ -384,6 +384,82 @@ func TestDetachedWorker_SocketBridgeSteering(t *testing.T) {
 	}
 }
 
+func installDetachedAgentFixture(t *testing.T, dir string) {
+	t.Helper()
+	// The real runner resolves agy from PATH. Keep this process test independent
+	// of the host's provider login and let the test decide when the CLI exits.
+	script := `#!/bin/sh
+set -eu
+touch agent-started
+while [ ! -f release-agent ]; do sleep 0.05; done
+"$CUAN_TASK_EXECUTABLE" task report --state review --summary 'Detached fixture finished' --complete-note 'Fixture CLI released by the test'
+echo "Detached agent fixture finished"
+`
+	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte(script), 0755); err != nil {
+		t.Fatalf("install detached agent fixture: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CUAN_WORKSPACES_DIR", filepath.Join(dir, "workspaces"))
+}
+
+func releaseDetachedAgentFixture(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "release-agent"), nil, 0600); err != nil {
+		t.Fatalf("release detached agent fixture: %v", err)
+	}
+}
+
+type detachedReportFixture struct {
+	attemptID, taskID string
+	reported          atomic.Bool
+	completed         atomic.Bool
+}
+
+func (f *detachedReportFixture) capability(serverURL string) *TaskAgentCapability {
+	return &TaskAgentCapability{API: serverURL + "/report", Token: "detached-fixture", AttemptID: f.attemptID, TaskID: f.taskID}
+}
+
+func (f *detachedReportFixture) serveReport(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer detached-fixture" {
+		http.Error(w, "fixture capability required", http.StatusUnauthorized)
+		return
+	}
+	if r.Method == http.MethodPost {
+		var report struct{ State string }
+		if err := json.NewDecoder(r.Body).Decode(&report); err != nil || report.State != task.TaskStatusReview {
+			http.Error(w, "expected fixture review report", http.StatusBadRequest)
+			return
+		}
+		f.reported.Store(true)
+		_ = json.NewEncoder(w).Encode(map[string]string{"state": report.State})
+		return
+	}
+	detail := task.TaskDetailResponse{}
+	if f.reported.Load() {
+		detail.Summary = "Detached fixture finished"
+		detail.CompleteNote = "Fixture CLI released by the test"
+		detail.Activities = []*task.TaskActivity{{AttemptID: &f.attemptID, ActivityType: "agent_report", NewStatus: task.TaskStatusReview}}
+	}
+	_ = json.NewEncoder(w).Encode(detail)
+}
+
+func (f *detachedReportFixture) checkCompletion(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	var completion CompleteAttemptRequest
+	if err := json.NewDecoder(r.Body).Decode(&completion); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if completion.Status == task.AttemptStatusSucceeded && completion.ExitCode == 0 && completion.AgentReportConfirmed {
+		f.completed.Store(true)
+	} else {
+		t.Errorf("detached completion status %q, exit %d, report confirmed %t: %s", completion.Status, completion.ExitCode, completion.AgentReportConfirmed, completion.ErrorMessage)
+	}
+	_ = json.NewEncoder(w).Encode(task.TaskAttempt{
+		ID: f.attemptID, TaskID: f.taskID, RunnerID: completion.RunnerID, Status: completion.Status,
+	})
+}
+
 func TestDetachedWorker_EndToEndExecutionWithBinary(t *testing.T) {
 	// Look for compiled runner binary in bin/cuan-runner
 	repoRoot, err := filepath.Abs("../..")
@@ -395,34 +471,34 @@ func TestDetachedWorker_EndToEndExecutionWithBinary(t *testing.T) {
 		t.Skip("bin/cuan-runner not built; skipping e2e binary test")
 	}
 
-	tmpDir, err := os.MkdirTemp("", "cuan-e2e-worker-*")
-	if err != nil {
-		t.Fatalf("temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
+	installDetachedAgentFixture(t, tmpDir)
 
 	regDir := filepath.Join(tmpDir, "workers")
 	reg := NewWorkerRegistry(regDir)
 	launcher := NewDetachedLauncher(reg)
 
-	var completedCalled atomic.Bool
 	attemptID := fmt.Sprintf("att_e2e_%d", time.Now().UnixNano())
+	const taskID = "task_e2e_ops"
+	report := detachedReportFixture{attemptID: attemptID, taskID: taskID}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/report" {
+			report.serveReport(w, r)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/logs") {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if strings.HasSuffix(r.URL.Path, "/complete") {
-			completedCalled.Store(true)
-			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "succeeded"})
+		if r.URL.Path == "/api/v1/runner/attempts/"+attemptID+"/complete" {
+			report.checkCompletion(t, w, r)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 
 	cfg := &config.Config{
 		RunnerID:        "e2e-runner",
@@ -431,14 +507,16 @@ func TestDetachedWorker_EndToEndExecutionWithBinary(t *testing.T) {
 	}
 
 	claim := ClaimTaskResponse{
-		Claimed: true,
+		Claimed:    true,
+		WorkingDir: tmpDir,
+		TaskAgent:  report.capability(server.URL),
 		Attempt: &task.TaskAttempt{
 			ID:            attemptID,
-			TaskID:        "task_e2e_ops",
+			TaskID:        taskID,
 			AttemptNumber: 1,
 		},
 		Task: &task.Task{
-			ID:                "task_e2e_ops",
+			ID:                taskID,
 			Title:             "E2E Ops Verification",
 			Instructions:      "Run non-code operational task in detached worker",
 			ExecutionCategory: task.ExecutionCategoryOps,
@@ -449,6 +527,12 @@ func TestDetachedWorker_EndToEndExecutionWithBinary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Spawn detached worker: %v", err)
 	}
+	t.Cleanup(func() {
+		if reg.IsProcessAlive(rec.PID) {
+			terminal.TerminateWorkerScopeOrGroup(rec.ScopeUnit, rec.PID)
+		}
+	})
+	releaseDetachedAgentFixture(t, tmpDir)
 
 	t.Logf("✓ Detached worker spawned with PID %d, waiting for execution...", rec.PID)
 
@@ -467,12 +551,12 @@ func TestDetachedWorker_EndToEndExecutionWithBinary(t *testing.T) {
 		t.Logf("✓ Detached worker PID %d finished to completion independently.", rec.PID)
 	}
 
-	if !completedCalled.Load() {
+	if !report.completed.Load() {
 		// Read log file if any to debug
 		if logBytes, lErr := os.ReadFile(rec.LogFile); lErr == nil {
 			t.Logf("Worker log output:\n%s", string(logBytes))
 		}
-		t.Errorf("expected attempt completion API to be called by detached worker")
+		t.Errorf("expected detached worker to report successful completion")
 	} else {
 		t.Logf("✓ Detached worker cleanly reported attempt completion to server API.")
 	}
@@ -488,38 +572,44 @@ func TestDetachedWorker_SupervisorRestart_NonDisruptive(t *testing.T) {
 		t.Skip("bin/cuan-runner not built; skipping test")
 	}
 
-	tmpDir, err := os.MkdirTemp("", "cuan-restart-test-*")
-	if err != nil {
-		t.Fatalf("temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
+	installDetachedAgentFixture(t, tmpDir)
 
 	regDir := filepath.Join(tmpDir, "workers")
 	reg := NewWorkerRegistry(regDir)
 
 	attemptID := fmt.Sprintf("att_restart_%d", time.Now().UnixNano())
-	var heartbeatReceivedAttempts []string
-	var completeCalled atomic.Bool
+	const taskID = "task_restart_resilience"
+	report := detachedReportFixture{attemptID: attemptID, taskID: taskID}
+	var supervisorRenewedLease atomic.Bool
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/report" {
+			report.serveReport(w, r)
+			return
+		}
 		if r.URL.Path == "/api/v1/runner/heartbeat" {
 			var hb HeartbeatRequest
 			_ = json.NewDecoder(r.Body).Decode(&hb)
-			heartbeatReceivedAttempts = hb.ActiveAttemptIDs
+			if hb.RunnerID == "runner-supervisor-2" {
+				for _, id := range hb.ActiveAttemptIDs {
+					if id == attemptID {
+						supervisorRenewedLease.Store(true)
+					}
+				}
+			}
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(HeartbeatResponse{Status: "ok", LeaseDurationSec: 30})
 			return
 		}
-		if strings.HasSuffix(r.URL.Path, "/complete") {
-			completeCalled.Store(true)
-			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "succeeded"})
+		if r.URL.Path == "/api/v1/runner/attempts/"+attemptID+"/complete" {
+			report.checkCompletion(t, w, r)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 
 	cfg1 := &config.Config{
 		RunnerID:                "runner-supervisor-1",
@@ -530,14 +620,16 @@ func TestDetachedWorker_SupervisorRestart_NonDisruptive(t *testing.T) {
 	}
 
 	claim := ClaimTaskResponse{
-		Claimed: true,
+		Claimed:    true,
+		WorkingDir: tmpDir,
+		TaskAgent:  report.capability(server.URL),
 		Attempt: &task.TaskAttempt{
 			ID:            attemptID,
-			TaskID:        "task_restart_resilience",
+			TaskID:        taskID,
 			AttemptNumber: 1,
 		},
 		Task: &task.Task{
-			ID:                "task_restart_resilience",
+			ID:                taskID,
 			Title:             "Restart Resilience Test",
 			Instructions:      "Verify non-disruptive execution across supervisor restart",
 			ExecutionCategory: task.ExecutionCategoryOps,
@@ -548,6 +640,21 @@ func TestDetachedWorker_SupervisorRestart_NonDisruptive(t *testing.T) {
 	rec, err := launcher.Spawn(context.Background(), cfg1, claim)
 	if err != nil {
 		t.Fatalf("Spawn failed: %v", err)
+	}
+	t.Cleanup(func() {
+		if reg.IsProcessAlive(rec.PID) {
+			terminal.TerminateWorkerScopeOrGroup(rec.ScopeUnit, rec.PID)
+		}
+	})
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(tmpDir, "agent-started")); err == nil {
+			break
+		}
+		if !reg.IsProcessAlive(rec.PID) || time.Now().After(deadline) {
+			t.Fatal("detached worker did not start the fixture agent")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 
 	t.Logf("✓ Detached worker spawned with PID %d under supervisor 1", rec.PID)
@@ -597,21 +704,15 @@ func TestDetachedWorker_SupervisorRestart_NonDisruptive(t *testing.T) {
 
 	// 5. Supervisor 2 sends heartbeat to server
 	supervisor2.sendHeartbeat(context.Background(), "test-host")
-	foundInHeartbeat := false
-	for _, att := range heartbeatReceivedAttempts {
-		if att == attemptID {
-			foundInHeartbeat = true
-			break
-		}
-	}
-	if !foundInHeartbeat {
-		t.Errorf("Supervisor 2 heartbeat did not include reconciled attempt %s: got %v", attemptID, heartbeatReceivedAttempts)
+	if !supervisorRenewedLease.Load() {
+		t.Errorf("Supervisor 2 heartbeat did not include reconciled attempt %s", attemptID)
 	} else {
 		t.Logf("✓ Supervisor 2 heartbeat renewed lease on server for attempt %s", attemptID)
 	}
 
 	// 6. Wait for detached worker to finish its execution
-	deadline := time.Now().Add(10 * time.Second)
+	releaseDetachedAgentFixture(t, tmpDir)
+	deadline = time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if !reg.IsProcessAlive(rec.PID) {
 			break
@@ -632,8 +733,8 @@ func TestDetachedWorker_SupervisorRestart_NonDisruptive(t *testing.T) {
 		t.Logf("✓ Detached worker PID %d finished cleanly; supervisor 2 released lane.", rec.PID)
 	}
 
-	if !completeCalled.Load() {
-		t.Errorf("expected attempt completion to be called by detached worker")
+	if !report.completed.Load() {
+		t.Errorf("expected detached worker to report successful completion")
 	} else {
 		t.Logf("✓ Completion confirmed by server API.")
 	}
