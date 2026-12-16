@@ -27,8 +27,8 @@ func TestExecutionPromptPreservesAcceptanceWithoutCredentialSnapshot(t *testing.
 			t.Fatal("supplemental prompt exposed credential snapshot")
 		}
 	}
-	if !strings.Contains(original, "private-snapshot-value") {
-		t.Fatal("fixture did not contain credential")
+	if strings.Contains(original, "private-snapshot-value") {
+		t.Fatal("task snapshot must not contain credential")
 	}
 }
 

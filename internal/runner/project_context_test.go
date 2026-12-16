@@ -36,8 +36,8 @@ func TestRunnerClaimAndCompletionUseFrozenProjectContext(t *testing.T) {
 				projectSvc := project.NewService(projects, nil, "fixture", t.TempDir())
 				original, _ := projectSvc.Get(ctx, p.ID)
 				store := task.NewMemoryStore()
-				tasks := task.NewService(store, nil)
-				created, err := tasks.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: p.ID, Title: "Implement approved feature", Instructions: project.SnapshotProjectGuidance("Implement approved feature", original)})
+				tasks := task.NewService(store, projectSvc)
+				created, err := tasks.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: p.ID, Title: "Implement approved feature", Instructions: "Implement approved feature"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -147,14 +147,13 @@ func TestAccountOperationKeepsProjectAccessWithoutSourceTestsOrDeployment(t *tes
 				t.Fatal(err)
 			}
 			projectSvc := project.NewService(projects, nil, "fixture", t.TempDir())
-			saved, _ := projectSvc.Get(ctx, p.ID)
 			store := task.NewMemoryStore()
-			tasks := task.NewService(store, nil)
+			tasks := task.NewService(store, projectSvc)
 			category := ""
 			if legacyCode {
 				category = task.ExecutionCategoryCode
 			}
-			item, err := tasks.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: p.ID, Title: "Aktivasi akses pelanggan", Instructions: project.SnapshotProjectGuidance("Aktifkan akses produk yang sudah ada untuk customer@example.invalid. Verifikasi entitlement aktif.", saved), ExecutionCategory: category})
+			item, err := tasks.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: p.ID, Title: "Aktivasi akses pelanggan", Instructions: "Aktifkan akses produk yang sudah ada untuk customer@example.invalid. Verifikasi entitlement aktif.", ExecutionCategory: category})
 			if err != nil {
 				t.Fatal(err)
 			}

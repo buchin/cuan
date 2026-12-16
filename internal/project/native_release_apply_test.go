@@ -63,7 +63,10 @@ func TestNativeReleaseApplyUsesFrozenBranchAndSavedOwner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			instructions := SnapshotProjectGuidance("Implement and deploy the approved change", view)
+			instructions, err := svc.SnapshotTaskGuidance("Implement and deploy the approved change", view)
+			if err != nil {
+				t.Fatal(err)
+			}
 			// Change current configuration after admission; the task still targets release.
 			p.Metadata = json.RawMessage(`{"cuan_settings":{"workspace_revision":"initial","deploy_branch":"other","auto_deploy":false}}`)
 			if err := store.UpdateProject(ctx, p); err != nil {
@@ -76,7 +79,10 @@ func TestNativeReleaseApplyUsesFrozenBranchAndSavedOwner(t *testing.T) {
 			case "wrong branch":
 				target = "other"
 			case "no deploy":
-				instructions = SnapshotProjectGuidance("Do not deploy", view)
+				instructions, err = svc.SnapshotTaskGuidance("Do not deploy", view)
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			t.Setenv("GH_TOKEN", "wrong-host-owner")
 			result, err := svc.ApplyNativeReleaseSource(ctx, p.ID, instructions, repository, target, source)
