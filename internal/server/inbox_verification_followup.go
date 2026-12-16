@@ -196,6 +196,35 @@ func verificationFollowupNotice(d *task.TaskDetailResponse, assessment inboxRevi
 	return deduplicateWorkLinks(strings.TrimSpace(assessment.Finding) + "\n\nCuan menyiapkan verifikasi tambahan pada hasil yang sama.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")")
 }
 
+// An approval of a verification card retains the saved review and source.
+// The owner's button press does not create another implementation revision.
+func (s *Server) resumeApprovedVerification(ctx context.Context, owner db.InboxRequest, d *task.TaskDetailResponse, reviewID string, assessment inboxReviewEvaluation) string {
+	refusal := "Cuan belum bisa menjadwalkan verifikasi untuk hasil yang tersimpan."
+	link := "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
+	repo, ok := s.projectStudioRepo.(db.InboxRequestRepository)
+	if !ok {
+		return refusal + link
+	}
+	requests, err := repo.ListInboxRequests(ctx, d.SourceRoomID)
+	if err != nil {
+		return refusal + link
+	}
+	for _, reviewed := range requests {
+		if reviewed.RequestID != reviewID || reviewed.OwnerID != owner.OwnerID || reviewed.State != "completed" {
+			continue
+		}
+		if s.startReviewedLiveInspection(ctx, reviewed, d, assessment) {
+			return "Cuan memeriksa hasil pekerjaan pada versi yang sudah berjalan." + link
+		}
+		if notice, started := s.startVerificationFinalization(ctx, reviewed, d, assessment); started {
+			return notice
+		}
+		notice, _ := s.startVerificationFollowup(ctx, reviewed, d, assessment)
+		return deduplicateWorkLinks(notice + link)
+	}
+	return refusal + link
+}
+
 // Only backend receipts for the current verifier can bind old implementation
 // checks to an unchanged source. Agent reports cannot create this context.
 func (s *Server) verificationReviewContext(ctx context.Context, d *task.TaskDetailResponse) map[string]any {

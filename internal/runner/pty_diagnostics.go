@@ -36,6 +36,7 @@ type ptyDiagnosticCollector struct {
 	redrawText     string
 	redrawRaw      string
 	redrawSince    time.Time
+	bannerLines    [3]string
 	// flushedRedrawText is the most recent redraw-group text handed back by
 	// flushRedraw. CleanTerminalStatusLine strips a leading braille glyph, so
 	// a flushed sentence can carry no trace of the spinner that animated it;
@@ -140,6 +141,7 @@ func isStaticTUIChrome(clean string) bool {
 	switch trimmed {
 	case "ask your question...", "ask your question…",
 		"permission bypass on [shift+tab]",
+		"esc to dismiss",
 		"processing…", "processing...",
 		"tip: use /settings to configure your environment.",
 		"start your message with ! to run a shell command.":
@@ -171,6 +173,22 @@ func isStartupChrome(clean string) bool {
 		}
 	}
 	return false
+}
+
+// The harness also redraws the free-model notice between unrelated output.
+// Keep the latest line of each part without treating the notice as work.
+func freeModelBannerLine(clean string) int {
+	line := strings.ToLower(strings.TrimLeft(clean, "◼ "))
+	switch {
+	case strings.HasPrefix(line, "background tasks now running on the free model"):
+		return 0
+	case strings.Contains(line, " is free and uses shared capacity"):
+		return 1
+	case strings.HasPrefix(line, "periods. ") && strings.HasSuffix(line, " requests a day per account"):
+		return 2
+	default:
+		return -1
+	}
 }
 
 // tuiSpinnerKey recognizes non-braille CLI TUI status animations (such as
@@ -219,7 +237,7 @@ func (c *ptyDiagnosticCollector) noteProgress(line string) {
 			continue
 		}
 		cleaned := task.CleanTerminalStatusLine(trimmed)
-		if cleaned == "" || containsBrailleSpinner(cleaned) || isTUIBoxRule(cleaned) || isStaticTUIChrome(cleaned) || isStartupChrome(cleaned) || animatedStatus(cleaned) {
+		if cleaned == "" || containsBrailleSpinner(cleaned) || isTUIBoxRule(cleaned) || isStaticTUIChrome(cleaned) || isStartupChrome(cleaned) || freeModelBannerLine(cleaned) >= 0 || animatedStatus(cleaned) {
 			continue
 		}
 		if _, isSpinner := tuiSpinnerKey(cleaned); isSpinner {
@@ -354,6 +372,12 @@ func (c *ptyDiagnosticCollector) keep(raw string) string {
 	clean := task.CleanTerminalStatusLine(raw)
 	if clean == "" || isTUIBoxRule(clean) || isStaticTUIChrome(clean) {
 		return ""
+	}
+	if part := freeModelBannerLine(clean); part >= 0 {
+		if c.bannerLines[part] == clean {
+			return ""
+		}
+		c.bannerLines[part] = clean
 	}
 	if key, isTUISpinner := tuiSpinnerKey(clean); isTUISpinner {
 		previous := c.flushRedraw()

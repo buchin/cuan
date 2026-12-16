@@ -17,7 +17,7 @@ import (
 )
 
 func TestVerificationCapacityRecovery(t *testing.T) {
-	for _, scenario := range []string{"ready", "recovery quota", "no account", "busy account", "cancelled", "wrong owner", "changed source", "offline runner", "preparation ready", "preparation old runner", "preparation changed source", "preparation cancelled", "preparation assertion", "preparation reported result", "preparation recovery quota", "snapshot ready", "snapshot cancelled"} {
+	for _, scenario := range []string{"ready", "recovery quota", "no account", "busy account", "cancelled", "wrong owner", "changed source", "offline runner", "preparation ready", "preparation old runner", "preparation changed source", "preparation cancelled", "preparation assertion", "preparation reported result", "preparation recovery quota", "snapshot ready", "snapshot cancelled", "snapshot legacy", "snapshot legacy no account"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, d, q := stalledReviewFixture(t, "completed")
 			verificationCapacityRecoveryContract(t, s, d, q, scenario)
@@ -43,6 +43,7 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 	scenario = strings.TrimPrefix(scenario, "preparation ")
 	snapshot := strings.HasPrefix(scenario, "snapshot ")
 	scenario = strings.TrimPrefix(scenario, "snapshot ")
+	legacy := strings.HasPrefix(scenario, "legacy")
 	cause := "capacity"
 	if preparation {
 		cause = "php_preparation"
@@ -95,6 +96,9 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 	if snapshot {
 		failure.ExitCode = 1
 		failure.ErrorMessage = task.VerificationSnapshotUnavailableMessage
+		if legacy {
+			failure.ErrorMessage = "verification source repository is unavailable"
+		}
 	}
 	if _, err := s.runnerSvc.Complete(ctx, a.ID, failure); err != nil {
 		t.Fatal(err)
@@ -144,7 +148,7 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 	// the shared runner store, never in the API process's private map.
 	s.runnerSvc = runner.NewService(runnerStore, store, nil)
 	s.runnerSvc.SetEventBus(runner.NewEventBus())
-	if scenario != "no account" {
+	if scenario != "no account" && scenario != "legacy no account" {
 		account, err := agent.CreateProviderAccount(origin.OwnerID, "fixture")
 		if err != nil {
 			t.Fatal(err)
@@ -185,8 +189,20 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 		t.Fatal(err)
 	}
 	before := len(d.Attempts)
-	want := scenario == "ready" || scenario == "recovery quota" || (snapshot && scenario == "ready")
-	if got := s.recoverSourceVerifier(ctx, d, origin); got != want {
+	want := scenario == "ready" || scenario == "recovery quota" || scenario == "legacy"
+	if legacy {
+		assessment := inboxReviewEvaluation{Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "verification", Finding: "Snapshot unavailable", Explanation: "The saved implementation still needs independent verification.", Revision: "Verify the retained source using an available snapshot.", ManagerAction: "replan", ManagerReason: "Retry verification with the same source."}
+		if _, err := s.saveReviewAssessment(ctx, d, q, assessment); err != nil {
+			t.Fatal(err)
+		}
+		s.orchestrateBlockedInboxTasks(ctx)
+		if !want {
+			latest, err := s.taskSvc.LatestLaunch(ctx, d.ID)
+			if err != nil || latest.ID != job.ID || latest.State != "stopped" {
+				t.Fatalf("verification without capacity reopened execution: %+v %v", latest, err)
+			}
+		}
+	} else if got := s.recoverSourceVerifier(ctx, d, origin); got != want {
 		runtime := s.runnerSvc.DependencyPreparationRuntime(ctx, d.LatestAttempt.RunnerID)
 		_, sourceErr := task.ValidateVerificationSource(ctx, store, &d.Task, d.LatestAttempt.ID)
 		t.Fatalf("recovery=%v scenario=%s setup=%v infrastructure=%v runtime=%+v source=%v status=%s latest=%+v", got, scenario, task.PHPPreparationStoppedVerification(d.LatestAttempt, d.Activities), task.InspectionInfrastructureFailure(d.LatestAttempt, d.Activities), runtime, sourceErr, d.Status, d.LatestAttempt)
@@ -202,6 +218,9 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 	queued, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, task.VerificationRecoveryRequestID(d.ID, commit)))
 	if err != nil || queued.State != "queued" {
 		t.Fatal("missing durable recovery", err)
+	}
+	if legacy && !strings.Contains(queued.Revision, "already executed and passed the registered project check suite") {
+		t.Fatal("typed recovery lost the original runner verification evidence")
 	}
 	proof, err := task.VerificationIntentForLaunch(&d.Task, queued)
 	if err != nil || proof.RecoveryCause != cause || proof.RecoveryAttemptID != parent || proof.SourceAttemptID != source || proof.SourceCommit != commit || proof.RuntimeFingerprint != "" {

@@ -103,6 +103,7 @@ func ValidateVerificationSnapshotRecovery(ctx context.Context, store Store, t *T
 // not present in the task workspace it snapshots from.
 const VerificationSnapshotUnavailableMessage = "verification source or target commit is unavailable in the project cache"
 const VerificationSourceTransferUnavailableMessage = "verification source bundle could not be transferred"
+const legacyVerificationSourceUnavailableMessage = "verification source repository is unavailable"
 
 // SnapshotStoppedVerification reports whether a verifier failed solely because
 // its exact source commit was unavailable in the snapshot source repository,
@@ -114,7 +115,8 @@ func SnapshotStoppedVerification(a *TaskAttempt) bool {
 	if a == nil || a.Status != AttemptStatusFailed || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || a.ExitCode == nil || *a.ExitCode != 1 {
 		return false
 	}
-	return strings.HasPrefix(a.ErrorMessage, VerificationSnapshotUnavailableMessage) ||
+	return a.ErrorMessage == legacyVerificationSourceUnavailableMessage ||
+		strings.HasPrefix(a.ErrorMessage, VerificationSnapshotUnavailableMessage) ||
 		strings.HasPrefix(a.ErrorMessage, VerificationSourceTransferUnavailableMessage)
 }
 

@@ -11,7 +11,7 @@ import (
 )
 
 func TestQueuedAutomaticRecoveryRejectsSupersededCheckpoint(t *testing.T) {
-	for _, kind := range []string{"task-interruption-recovery:", "task-storage-recovery:", "task-provider-recovery:"} {
+	for _, kind := range []string{"task-interruption-recovery:", "task-progress-recovery:", "task-storage-recovery:", "task-provider-recovery:"} {
 		for _, scenario := range []string{"newer failure", "own running receipt", "own failed receipt"} {
 			t.Run(kind+scenario, func(t *testing.T) {
 				s, _, _, _ := inboxFixture(t)
