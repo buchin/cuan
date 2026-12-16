@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -182,4 +184,87 @@ func customerReplyDeliveryContract(t *testing.T, database *sql.DB, reuse ...bool
 	if _, draft := splitCustomerReplyDraft(s.applyInboxReviewEvaluation(ctx, *queued, raw)); draft != "" {
 		t.Fatal("canceled source authorization produced a draft")
 	}
+}
+
+func TestBlockedCustomerReviewKeepsClarificationWithoutSecondAssessment(t *testing.T) {
+	ctx := context.Background()
+	s, origin, d := phaseLineageSetup(t)
+	s.inboxStopping.Store(true)
+	room, err := s.projectStudioRepo.GetRoomByID(ctx, origin.RoomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room.Topic = "customer:fixture"
+	if err := s.projectStudioRepo.UpdateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	projects := project.NewMemoryStore()
+	if err := projects.CreateProject(ctx, &project.Project{ID: d.ProjectID, Name: "Fixture", RepoURL: "https://github.com/example/fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	d.Status = task.TaskStatusReview
+	d.ExecutionCategory = task.ExecutionCategoryCode
+	d.ResultKind = "implementation"
+	d.CommitSHA = strings.Repeat("a", 40)
+	d.Instructions = "Cuan managed delegation v1.\nInvestigate and fix the customer's stage 3 installer failure."
+	d.Summary = "The fresh installation could not be reproduced."
+	if err := s.taskSvc.Store().UpdateTask(ctx, &d.Task); err != nil {
+		t.Fatal(err)
+	}
+	if !s.independentCodeReviewMissing(ctx, d) || task.VerificationSourceSettled(d) {
+		t.Fatal("fixture must require independent verification with unsettled source checks")
+	}
+	key := "task-review:" + d.LatestAttempt.ID
+	now := time.Now().UTC()
+	q := db.InboxRequest{
+		OwnerID: origin.OwnerID, AgentID: origin.AgentID, RoomID: origin.RoomID,
+		RequestID: delegationMessageID(key), MessageID: delegationMessageID(key + ":input"),
+		ReplyID: delegationMessageID(key + ":reply"), State: "queued", CreatedAt: now,
+		Deadline: now.Add(time.Hour),
+	}
+	repo := s.projectStudioRepo.(db.InboxRequestRepository)
+	input := &db.ProjectMessage{ID: q.MessageID, RoomID: q.RoomID, AuthorType: "system", AuthorID: "cuan_work_review", Content: "Review [/tasks/" + d.ID + "]", CreatedAt: now}
+	if _, _, err := repo.AcceptInboxRequest(ctx, q, input); err != nil {
+		t.Fatal(err)
+	}
+	const draft = "Halo, boleh kirim versi paket dan pesan error di tahap 3? Hapus informasi sensitif sebelum mengirim."
+	decision := inboxReviewEvaluation{
+		Decision: "revise", RemainingWork: "verification", Finding: "Instalasi tahap 3 belum terverifikasi.",
+		Explanation: "Bukti instalasi bersih masih kurang.", Revision: "Verify the exact installer on a supported runtime.",
+		ManagerAction: "replan", ManagerReason: "The supported runtime and the reported package version are required.",
+		CustomerClarificationDraft: draft,
+	}
+	raw, err := json.Marshal(decision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := s.applyInboxReviewEvaluation(ctx, q, string(raw))
+	if len(reviewRequests(t, s, origin.RoomID)) != 1 {
+		t.Fatal("refused verifier admission spent another coordinator assessment")
+	}
+	current, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil || current.Status != task.TaskStatusBlocked || len(current.Attempts) != len(d.Attempts) {
+		t.Fatal("the blocked review accepted the result or started another attempt", err)
+	}
+	if got := extractCustomerReplyDraft(s.addCustomerClarificationDraft(ctx, q, out)); got != draft {
+		t.Fatalf("owner clarification draft = %q", got)
+	}
+	foreign := q
+	foreign.OwnerID = "another-owner"
+	if got := s.addCustomerClarificationDraft(ctx, foreign, out); got != out {
+		t.Fatal("foreign owner received private draft")
+	}
+	q.State = "completed"
+	reply := newInternalAgentMessage(q.RoomID, q.AgentID, s.addCustomerClarificationDraft(ctx, q, out))
+	reply.ID = q.ReplyID
+	if err := repo.FinishInboxRequest(ctx, q, reply); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range s.getFormattedMessages(ctx, q.RoomID, "") {
+		if m.ReplyDraft == draft && m.IsInternal {
+			return
+		}
+	}
+	t.Fatal("clarification was not projected as a private draft")
 }

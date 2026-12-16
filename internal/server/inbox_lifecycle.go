@@ -669,6 +669,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							}
 							output = deduplicateWorkLinks(output)
 							if snapshotReview {
+								output = s.addCustomerClarificationDraft(ctx, q, output)
 								output = s.attachReviewedTaskImages(ctx, q, output)
 							}
 							now := time.Now().UTC()

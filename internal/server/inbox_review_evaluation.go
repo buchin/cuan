@@ -71,30 +71,32 @@ Mere generic claims without factual data or evidence must be treated as unverifi
 
 In explanation, use readable chat paragraphs suited to the actual outcome and concrete remaining issue. Preserve important context without a fixed sentence quota. No greetings, taglines, checklist headings, generic follow-up options, administrative status labels or requests for the owner to diagnose agent-fixable problems. Keep technical commands, package names, revision steps and the full acceptance breakdown in revision and the task evidence, rather than the chat explanation. When publication is pending, held, or unverified, describe it in plain everyday language for non-technical users (e.g., 'Perubahan sudah lolos pemeriksaan, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi'); NEVER use internal git or release jargon such as 'branch tugas', 'branch', 'commit', 'merge', 'PR', or 'rilis aktif' in finding or explanation. Mention a human action only for a specific external prerequisite that truly requires it. Do not claim the visitor has received an internal draft or that deployment succeeded without matching evidence.
 
-Use the user's language from the original request (default to English if the original request is English, or Indonesian if Indonesian; never use Spanish or another language absent from the request). Do not include task identifiers, authorization metadata or JSON in explanation. When customer_room is true and decision=pass, if the conversation needs a customer-facing response supported by verified findings, populate customer_reply_draft with a concise, truthful ready-to-send reply in the customer's language (no task links, internal details, code fences, or unperformed repair claims); otherwise leave customer_reply_draft empty.`
-const inboxReviewEvaluationSchema = `{"type":"object","properties":{"requested_outcome":{"enum":["completed","needs_input","unfinished"]},"customer_reply_draft":{"type":"string"},"visual_inspection":{"type":"string"},"decision":{"enum":["pass","revise","blocked"]},"source_review":{"enum":["not_checked","pass","revise"]},"finding":{"type":"string"},"deliverables":{"type":"array","items":{"type":"string"}},"remaining_work":{"enum":["none","verification","implementation","publication","external"]},"explanation":{"type":"string"},"revision":{"type":"string"},"manager_action":{"enum":["continue","replan","wait","needs_owner"]},"manager_reason":{"type":"string"}},"required":["visual_inspection","decision","source_review","finding","remaining_work","explanation","revision"],"additionalProperties":false}`
+Use the user's language from the original request (default to English if the original request is English, or Indonesian if Indonesian; never use Spanish or another language absent from the request). Do not include task identifiers, authorization metadata or JSON in explanation. When customer_room is true and decision=pass, if the conversation needs a customer-facing response supported by verified findings, populate customer_reply_draft with a concise, truthful ready-to-send reply in the customer's language (no task links, internal details, code fences, or unperformed repair claims); otherwise leave customer_reply_draft empty. When customer_room is true and the result is unfinished, populate customer_clarification_draft only if a specific missing fact from the customer would change the diagnosis. Ask for that fact in the customer’s language, such as the package version or the exact error with sensitive details removed. Do not ask for credentials, personal data, internal setup, or information already supplied. Do not claim a repair or ask the customer to repeat the operation. Leave this field empty for internal-only blockers. The owner reviews and sends any draft.`
+const inboxReviewEvaluationSchema = `{"type":"object","properties":{"requested_outcome":{"enum":["completed","needs_input","unfinished"]},"customer_reply_draft":{"type":"string"},"customer_clarification_draft":{"type":"string"},"visual_inspection":{"type":"string"},"decision":{"enum":["pass","revise","blocked"]},"source_review":{"enum":["not_checked","pass","revise"]},"finding":{"type":"string"},"deliverables":{"type":"array","items":{"type":"string"}},"remaining_work":{"enum":["none","verification","implementation","publication","external"]},"explanation":{"type":"string"},"revision":{"type":"string"},"manager_action":{"enum":["continue","replan","wait","needs_owner"]},"manager_reason":{"type":"string"}},"required":["visual_inspection","decision","source_review","finding","remaining_work","explanation","revision"],"additionalProperties":false}`
 
 type inboxReviewEvaluation struct {
 	// Stage classification only. Publication admission must independently bind
 	// this verdict to the current verifier/source evidence; parsing grants none.
-	SourceReview       string   `json:"source_review,omitempty"`
-	RequestedOutcome   string   `json:"requested_outcome,omitempty"`
-	CustomerReplyDraft string   `json:"customer_reply_draft,omitempty"`
-	VisualInspection   string   `json:"visual_inspection,omitempty"`
-	Decision           string   `json:"decision"`
-	Finding            string   `json:"finding,omitempty"`
-	Deliverables       []string `json:"deliverables,omitempty"`
-	RemainingWork      string   `json:"remaining_work,omitempty"`
-	Explanation        string   `json:"explanation"`
-	Revision           string   `json:"revision"`
-	ManagerAction      string   `json:"manager_action,omitempty"`
-	ManagerReason      string   `json:"manager_reason,omitempty"`
+	SourceReview               string   `json:"source_review,omitempty"`
+	RequestedOutcome           string   `json:"requested_outcome,omitempty"`
+	CustomerReplyDraft         string   `json:"customer_reply_draft,omitempty"`
+	CustomerClarificationDraft string   `json:"customer_clarification_draft,omitempty"`
+	VisualInspection           string   `json:"visual_inspection,omitempty"`
+	Decision                   string   `json:"decision"`
+	Finding                    string   `json:"finding,omitempty"`
+	Deliverables               []string `json:"deliverables,omitempty"`
+	RemainingWork              string   `json:"remaining_work,omitempty"`
+	Explanation                string   `json:"explanation"`
+	Revision                   string   `json:"revision"`
+	ManagerAction              string   `json:"manager_action,omitempty"`
+	ManagerReason              string   `json:"manager_reason,omitempty"`
 }
 
 func (e inboxReviewEvaluation) Equal(other inboxReviewEvaluation) bool {
 	return e.SourceReview == other.SourceReview &&
-		e.RequestedOutcome == other.RequestedOutcome &&
+		e.withDefaultRequestedOutcome().RequestedOutcome == other.withDefaultRequestedOutcome().RequestedOutcome &&
 		e.CustomerReplyDraft == other.CustomerReplyDraft &&
+		e.CustomerClarificationDraft == other.CustomerClarificationDraft &&
 		e.VisualInspection == other.VisualInspection &&
 		e.Decision == other.Decision &&
 		e.Finding == other.Finding &&
@@ -104,6 +106,13 @@ func (e inboxReviewEvaluation) Equal(other inboxReviewEvaluation) bool {
 		e.Revision == other.Revision &&
 		e.ManagerAction == other.ManagerAction &&
 		e.ManagerReason == other.ManagerReason
+}
+
+func (e inboxReviewEvaluation) withDefaultRequestedOutcome() inboxReviewEvaluation {
+	if e.Decision == "revise" && e.RequestedOutcome == "" {
+		e.RequestedOutcome = "unfinished"
+	}
+	return e
 }
 
 var inboxReviewTaskLink = regexp.MustCompile(`/tasks/([A-Za-z0-9_-]+)`)
@@ -496,6 +505,10 @@ func parseInboxReviewEvaluationFor(d *task.TaskDetailResponse, raw string) (inbo
 	result.Explanation = unquote(result.Explanation)
 	result.Revision = unquote(result.Revision)
 	result.CustomerReplyDraft = unquote(result.CustomerReplyDraft)
+	result.CustomerClarificationDraft = unquote(result.CustomerClarificationDraft)
+	if result.Decision == "pass" || !validCustomerClarificationDraft(result.CustomerClarificationDraft) {
+		result.CustomerClarificationDraft = ""
+	}
 	result.ManagerReason = unquote(result.ManagerReason)
 	if len(result.Deliverables) > 0 {
 		normalized := make([]string, 0, len(result.Deliverables))
@@ -573,9 +586,7 @@ func parseInboxReviewEvaluationFor(d *task.TaskDetailResponse, raw string) (inbo
 	// approved correction after independent verification, because the
 	// verified-correction gate required the literal value the model had
 	// simply left out.
-	if result.Decision == "revise" && result.RequestedOutcome == "" {
-		result.RequestedOutcome = "unfinished"
-	}
+	result = result.withDefaultRequestedOutcome()
 	if (result.RequestedOutcome != "" && result.RequestedOutcome != "completed" && result.RequestedOutcome != "needs_input" && result.RequestedOutcome != "unfinished") || result.Decision != "pass" && result.Decision != "revise" && result.Decision != "blocked" || strings.TrimSpace(result.Explanation) == "" || len(result.VisualInspection) > 4000 || len(result.Finding) > 6000 || (result.RemainingWork != "" && result.RemainingWork != "none" && result.RemainingWork != "verification" && result.RemainingWork != "implementation" && result.RemainingWork != "publication" && result.RemainingWork != "external") || len(result.Explanation) > 6000 || len(result.Revision) > 6000 || len(result.CustomerReplyDraft) > 6000 || result.Decision == "revise" && strings.TrimSpace(result.Revision) == "" || result.Decision != "revise" && result.Revision != "" {
 		return result, bad
 	}
@@ -761,6 +772,8 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 		return "Hasil pekerjaan sedang ditinjau ulang oleh tim. Konteks dan bukti pekerjaan tersimpan aman." + link
 	}
 	sourceReview := decision.SourceReview
+	clarification := decision.CustomerClarificationDraft
+	decision.CustomerClarificationDraft = ""
 	decision = requireOperationalOutcome(d, decision)
 	decision = s.requireVisualReview(ctx, d, decision)
 	decision = s.requirePublicationReview(ctx, d, decision)
@@ -776,6 +789,9 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	decision = s.enforcePassEvidenceAndScope(ctx, d, decision)
 	decision = s.rerouteCoordinatorPublicationGap(ctx, d, decision)
 	decision = s.requireVerifiableStage(ctx, d, decision)
+	if decision.Decision != "pass" && q.RoomID == d.SourceRoomID && s.isCustomerRoom(ctx, q.RoomID) {
+		decision.CustomerClarificationDraft = clarification
+	}
 	if decision.Decision != "pass" && (decision.RemainingWork == "publication" || isPublicationGapText(decision.Explanation) || isPublicationGapText(decision.Finding)) {
 		decision.Finding = sanitizePublicationJargon(decision.Finding)
 		decision.Explanation = sanitizePublicationJargon(decision.Explanation)
@@ -997,7 +1013,17 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 					return s.formatAcceptedTaskDoneForInbox(ctx, q.RoomID, fresh, false)
 				}
 				blocked := task.TaskStatusBlocked
-				_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &blocked})
+				if _, err := s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &blocked}); err != nil {
+					if retry, ok := ctx.Value(inboxHandoffPersistenceKey{}).(*bool); ok {
+						*retry = true
+					}
+					return "Kendala verifikasi belum berhasil dicatat. Hasil kerja tetap tersimpan."
+				}
+				// The review already made a manager decision. Another model call
+				// on the same evidence cannot satisfy native verifier admission.
+				if decision.ManagerAction != "" && decision.ManagerReason != "" {
+					return deduplicateWorkLinks(strings.TrimSpace(decision.Finding) + "\n\nVerifikasi terpisah belum dapat dimulai.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")")
+				}
 				if s.queueManagerAssessment(ctx, q, d) {
 					return "Hasil kode tersimpan; sesi pemeriksaan terpisah belum dapat dimulai. Cuan menilai kendalanya sebelum melanjutkan.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 				}

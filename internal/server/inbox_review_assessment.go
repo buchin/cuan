@@ -205,6 +205,9 @@ func (s *Server) saveReviewAssessment(ctx context.Context, d *task.TaskDetailRes
 // keep the legacy return-previous behavior (duplicate=false); the durable
 // verdict plus watchdog recovery re-drive any interrupted effects.
 func (s *Server) saveReviewAssessmentDeduped(ctx context.Context, d *task.TaskDetailResponse, q db.InboxRequest, assessment inboxReviewEvaluation) (inboxReviewEvaluation, bool, error) {
+	// Native reviewers can build assessments directly. Return the same outcome
+	// that the verifier will read back from the durable record.
+	assessment = assessment.withDefaultRequestedOutcome()
 	origin := s.inboxSourceOrigin(ctx, d, q)
 	s.observeInboxPublicationConfiguration(ctx, d, origin)
 	if assessment.SourceReview == "pass" {

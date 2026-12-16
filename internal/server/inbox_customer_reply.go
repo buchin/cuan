@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/task"
 )
@@ -16,6 +17,10 @@ type inboxCustomerReplyKey struct{}
 
 func validCustomerReplyDraft(draft string) bool {
 	return draft != "" && len(draft) <= 6000 && !strings.Contains(draft, "```") && !strings.Contains(draft, "/tasks/") && !strings.Contains(draft, "/inbox/")
+}
+
+func validCustomerClarificationDraft(draft string) bool {
+	return validCustomerReplyDraft(draft) && agent.MaskSecrets(draft, nil) == draft
 }
 
 // Delivery does not need another inference when the same accepted review
@@ -203,5 +208,22 @@ func (s *Server) applyAcceptedCustomerReply(ctx context.Context, q db.InboxReque
 			return "Draf balasan belum tersimpan. Hasil investigasi tetap tersedia."
 		}
 	}
-	return "**Customer reply draft:**\n> " + strings.ReplaceAll(draft, "\n", "\n> ") + "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
+	return formatCustomerReplyDraft(draft) + "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
+}
+
+// Only the review that saved the current blocker can offer this private draft.
+func (s *Server) addCustomerClarificationDraft(ctx context.Context, q db.InboxRequest, output string) string {
+	if !s.isCustomerRoom(ctx, q.RoomID) {
+		return output
+	}
+	d := s.inboxReviewedTask(ctx, q)
+	if d == nil || d.Status != task.TaskStatusBlocked || !s.customerReplyAuthorized(ctx, q, d) {
+		return output
+	}
+	decision, ok := reviewAssessment(d, q.RequestID)
+	draft := decision.CustomerClarificationDraft
+	if !ok || decision.Decision == "pass" || !validCustomerClarificationDraft(draft) {
+		return output
+	}
+	return output + "\n\n" + formatCustomerReplyDraft(draft)
 }
