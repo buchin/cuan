@@ -14,9 +14,10 @@ import (
 
 	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/taskcli"
 )
 
-const chatResolveHelp = "Resolve one Inbox room and preserve its messages. Inbox coordinators use the current turn's session and need Owner approval for the exact room UUID. Bound tasks need the UUID in their Owner-approved plan (resolve_room_ids). Owners can resolve directly. New messages and unfinished work block resolution."
+const chatResolveHelp = "Resolve one Inbox room and preserve its messages. Inbox coordinators use the current turn's session and need Owner approval for the exact room UUID. Bound tasks use the local or HTTPS task API issued by Cuan and need the UUID in their Owner-approved plan (resolve_room_ids). Owners can resolve directly. New messages and unfinished work block resolution."
 
 type conversationResolutionReceipt struct {
 	ID         string     `json:"id"`
@@ -76,9 +77,13 @@ func setInboxConversationResolution(ctx context.Context, roomID string, resolved
 		if !resolved {
 			return receipt, taskSessionOwnerWriteError()
 		}
-		capData, err := loadTaskSessionCapability()
+		capData, err := readTaskSessionCapability()
 		if err != nil {
 			return receipt, err
+		}
+		api, err := url.Parse(capData.API)
+		if err != nil || !taskcli.ValidTaskAgentAPIURL(api) {
+			return receipt, errors.New("resolution requires a loopback API or an HTTPS task-agent endpoint")
 		}
 		status, body, err = doTaskSessionChatRequest(ctx, capData, http.MethodPatch, path, payload)
 		if err != nil {

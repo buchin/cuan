@@ -3,8 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +18,7 @@ import (
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
+	"github.com/buchin/cuan/internal/taskcli"
 )
 
 func TestInboxPlanGrantsTaskAgentConversationResolution(t *testing.T) {
@@ -50,11 +56,29 @@ func TestInboxPlanGrantsTaskAgentConversationResolution(t *testing.T) {
 	if err := s.projectStudioRepo.CreateMessage(ctx, oldMessage); err != nil {
 		t.Fatal(err)
 	}
+	transportMessages := make(map[string][2]*db.ProjectMessage)
+	for _, transport := range []string{"loopback", "HTTPS"} {
+		var messages [2]*db.ProjectMessage
+		for i, entry := range []string{"CLI", "MCP"} {
+			room := createRoom(transport+" "+entry+" approved visitor", "visitor")
+			message := &db.ProjectMessage{RoomID: room.ID, AuthorType: "user", Content: "Preserve " + entry + " history", CreatedAt: oldMessage.CreatedAt}
+			if err := s.projectStudioRepo.CreateMessage(ctx, message); err != nil {
+				t.Fatal(err)
+			}
+			messages[i] = message
+		}
+		transportMessages[transport] = messages
+	}
 
 	// Seed a completed proposal reply and approve it through the real Inbox API.
 	plan := inboxApprovalPlan{
 		Title: "Resolve visitor conversations", Description: "Resolve the explicitly selected conversations.",
 		ProjectID: "p1", ExecutionCategory: "ops", ResolveRoomIDs: []string{target.ID, stale.ID, active.ID, missingRoomID},
+	}
+	for _, transport := range []string{"loopback", "HTTPS"} {
+		for _, message := range transportMessages[transport] {
+			plan.ResolveRoomIDs = append(plan.ResolveRoomIDs, message.RoomID)
+		}
 	}
 	raw, err := json.Marshal(plan)
 	if err != nil {
@@ -152,7 +176,7 @@ func TestInboxPlanGrantsTaskAgentConversationResolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := func(item *task.Task) (*task.TaskAttempt, string) {
+	start := func(item *task.Task) *task.TaskAttempt {
 		t.Helper()
 		attempt, err := s.taskSvc.CreateAttempt(ctx, item.ID, "owner", task.CreateAttemptRequest{RunnerID: "fixture", AgentName: "agent_lifecycle"})
 		if err != nil {
@@ -161,15 +185,52 @@ func TestInboxPlanGrantsTaskAgentConversationResolution(t *testing.T) {
 		if _, err := s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
 			t.Fatal(err)
 		}
-		_, _, token, cleanup, err := s.issueTaskAgent(ctx, item.ID, attempt.ID, "agent_lifecycle")
+		return attempt
+	}
+	issue := func(attempt *task.TaskAttempt, api *httptest.Server) (string, string) {
+		t.Helper()
+		env, _, token, cleanup, err := s.issueTaskAgent(ctx, attempt.TaskID, attempt.ID, "agent_lifecycle")
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(cleanup)
-		return attempt, token
+		for _, entry := range env {
+			if path, ok := strings.CutPrefix(entry, "CUAN_TASK_CAPABILITY_FILE="); ok {
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var capData taskcli.Capability
+				if err := json.Unmarshal(raw, &capData); err != nil || capData.API != api.URL+"/api/v1/task-agent/"+attempt.TaskID || capData.AttemptID != attempt.ID {
+					t.Fatal("capability was not issued for the expected API and attempt")
+				}
+				if api.TLS != nil {
+					// The remote runner passes the issued capability inline.
+					return "CUAN_TASK_CAPABILITY_JSON=" + string(raw), token
+				}
+				return entry, token
+			}
+		}
+		t.Fatal("capability file was not issued")
+		return "", ""
 	}
-	attempt, approvedToken := start(approved)
-	_, unscopedToken := start(unscoped)
+	attempt := start(approved)
+	unscopedAttempt := start(unscoped)
+	localAPI := httptest.NewServer(s.Router())
+	defer localAPI.Close()
+	s.cfg.RunnerServerURL = localAPI.URL
+	t.Setenv("CUAN_PUBLIC_APP_URL", "")
+	localCapability, approvedToken := issue(attempt, localAPI)
+	localUnscoped, unscopedToken := issue(unscopedAttempt, localAPI)
+	remoteAPI := httptest.NewTLSServer(s.Router())
+	defer remoteAPI.Close()
+	t.Setenv("CUAN_PUBLIC_APP_URL", remoteAPI.URL)
+	remoteCapability, _ := issue(attempt, remoteAPI)
+	remoteUnscoped, _ := issue(unscopedAttempt, remoteAPI)
+	certFile := filepath.Join(t.TempDir(), "fixture-ca.pem")
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: remoteAPI.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{
 		RoomID: stale.ID, AuthorType: "user", Content: "New visitor message", CreatedAt: approval.Request.CreatedAt.Add(time.Second),
@@ -229,6 +290,72 @@ func TestInboxPlanGrantsTaskAgentConversationResolution(t *testing.T) {
 			t.Fatalf("rejected write changed room %s: %v, %+v", room.ID, err, saved)
 		}
 	}
+	for _, transport := range []struct {
+		name, scoped, unscoped string
+	}{
+		{"loopback", localCapability, localUnscoped},
+		{"HTTPS", remoteCapability, remoteUnscoped},
+	} {
+		t.Run(transport.name, func(t *testing.T) {
+			messages := transportMessages[transport.name]
+			for _, client := range []struct {
+				name, invalidIDError string
+				mcp                  bool
+				history              *db.ProjectMessage
+			}{
+				{"CLI", "Usage: cuan chat resolve <room-id>", false, messages[0]},
+				{"MCP", "valid conversation UUID", true, messages[1]},
+			} {
+				t.Run(client.name, func(t *testing.T) {
+					targetID := client.history.RoomID
+					run := func(capability, roomID string) (bool, string) {
+						t.Helper()
+						return runResolutionTaskClient(t, localAPI.URL, ownerToken, certFile, capability, roomID, client.mcp)
+					}
+					assertState := func(roomID string, resolved bool) {
+						t.Helper()
+						room, err := s.projectStudioRepo.GetRoomByID(ctx, roomID)
+						if err != nil || (room.ResolvedAt != nil) != resolved {
+							t.Fatalf("expected room %s resolved=%t: %v", roomID, resolved, err)
+						}
+						if resolved && !room.ResolvedAt.Equal(approval.Request.CreatedAt) {
+							t.Fatal("archived room did not use the approval cutoff")
+						}
+					}
+					for _, tc := range []struct {
+						capability, roomID, failure string
+					}{
+						{transport.scoped, other.ID, "no Owner approval"},
+						{transport.unscoped, targetID, "no Owner approval"},
+						{transport.scoped, "invalid-id", client.invalidIDError},
+					} {
+						if success, detail := run(tc.capability, tc.roomID); success || !strings.Contains(detail, tc.failure) {
+							t.Errorf("expected rejection (%s), got %s", tc.failure, detail)
+						}
+					}
+					assertState(other.ID, false)
+					assertState(targetID, false)
+					ok, detail := run(transport.scoped, targetID)
+					if !ok {
+						assertState(targetID, false)
+						t.Fatalf("authorized resolve failed: %s", detail)
+					}
+					var receipt struct {
+						ID       string
+						Resolved bool
+					}
+					if err := json.Unmarshal([]byte(detail), &receipt); err != nil || receipt.ID != targetID || !receipt.Resolved {
+						t.Fatalf("missing resolution receipt: %v %s", err, detail)
+					}
+					assertState(targetID, true)
+					saved, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, targetID)
+					if err != nil || len(saved) != 1 || saved[0].ID != client.history.ID || saved[0].Content != client.history.Content {
+						t.Fatalf("message history changed: %v, %+v", err, saved)
+					}
+				})
+			}
+		})
+	}
 	t.Run("exact scope", func(t *testing.T) {
 		out := call(approved.ID, target.ID, approvedToken, resolve)
 		var receipt struct {
@@ -285,4 +412,40 @@ func TestInboxPlanGrantsTaskAgentConversationResolution(t *testing.T) {
 			t.Fatalf("Owner reopen: %d %s", out.Code, out.Body.String())
 		}
 	})
+}
+
+func runResolutionTaskClient(t *testing.T, ownerAPI, ownerToken, certFile, capability, roomID string, mcp bool) (bool, string) {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"chat", "resolve", roomID}
+	if mcp {
+		args = []string{"mcp"}
+	}
+	cmd := exec.CommandContext(t.Context(), executable, args...)
+	cmd.Env = []string{"HOME=" + t.TempDir(), "SSL_CERT_FILE=" + certFile, "CUAN_API_URL=" + ownerAPI, "CUAN_AUTH_TOKEN=" + ownerToken, capability}
+	if mcp {
+		cmd.Stdin = strings.NewReader(fmt.Sprintf("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"resolve_inbox_conversation\",\"arguments\":{\"room_id\":%q}}}\n", roomID))
+	}
+	output, err := cmd.CombinedOutput()
+	if !mcp {
+		if err != nil {
+			if _, ok := err.(*exec.ExitError); !ok {
+				t.Fatal(err)
+			}
+		}
+		return err == nil, string(output)
+	}
+	var rpc struct {
+		Result *struct {
+			IsError bool `json:"isError"`
+			Content []struct{ Text string }
+		}
+	}
+	if err != nil || json.Unmarshal(output, &rpc) != nil || rpc.Result == nil || len(rpc.Result.Content) != 1 {
+		t.Fatalf("missing MCP result: %v %s", err, output)
+	}
+	return !rpc.Result.IsError, rpc.Result.Content[0].Text
 }

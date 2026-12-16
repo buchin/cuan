@@ -998,7 +998,9 @@ To delegate resolution, include a project and the exact room UUIDs in
 `resolve_room_ids` of the saved `cuan-approval` plan. Describe those
 conversations in the proposal.
 The Owner approves the plan in Inbox. An active task started from that approval
-can resolve only those UUIDs. The server checks the saved approval and its
+can resolve only those UUIDs. Both tools use the task capability issued by Cuan
+over the local loopback API or the configured HTTPS task-agent endpoint for
+remote runners. The server checks the active attempt, the saved approval and its
 message cutoff, so new messages require fresh review. Room or project linkage
 and a UUID mentioned in task instructions confer no permission.
 

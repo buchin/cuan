@@ -106,7 +106,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		return 1
 	}
 	u, e := url.Parse(c.API)
-	if e != nil || !validTaskAgentAPIURL(u) {
+	if e != nil || !ValidTaskAgentAPIURL(u) {
 		fmt.Fprintln(errOut, "Task tool requires a loopback API or an HTTPS task-agent endpoint")
 		return 1
 	}
@@ -258,7 +258,8 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	return 0
 }
 
-func validTaskAgentAPIURL(u *url.URL) bool {
+// ValidTaskAgentAPIURL accepts the local API and HTTPS task-agent endpoints.
+func ValidTaskAgentAPIURL(u *url.URL) bool {
 	if u == nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
