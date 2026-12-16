@@ -661,6 +661,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	claimReq := ClaimTaskRequest{
 		SupportsVerificationSource:       true,
 		SupportsManagedPHPVerification:   true,
+		SupportsManagedPHPRuntimePath:    true,
 		PreferredTaskID:                  prefTaskID,
 		SupportsNativeRelease:            r.cfg.RunnerNativeRelease,
 		SupportsNativeVisualVerification: true,

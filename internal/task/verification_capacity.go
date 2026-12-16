@@ -16,6 +16,7 @@ const ActivityVerificationSnapshotRecovery = "verification_snapshot_recovery"
 const ActivityVerificationPHPRecovery = "verification_php_runtime_recovery"
 const VerificationPHPRecoveryCause = "php_runtime"
 const ManagedVerificationPHPVersion = "8.4"
+const ManagedPHPPathDelivery = "profile-path-v2"
 const PHPPreparationPolicy = "locked-php-owner-cache-v1"
 
 type DependencyPreparationRuntime struct {
@@ -92,7 +93,7 @@ func VerificationNeedsManagedPHP(t *Task, attempt *TaskAttempt, activities []*Ta
 		return false
 	}
 	evidence := AttemptVerificationEvidence(&TaskDetailResponse{Task: *t, LatestAttempt: attempt, Activities: activities})
-	return evidence.Author != "" && evidence.Author == attempt.RunnerID && evidence.PHPVerificationVersion == ""
+	return evidence.Author != "" && evidence.Author == attempt.RunnerID && evidence.PHPVerificationDelivery != ManagedPHPPathDelivery
 }
 
 func ValidateVerificationInterruptionRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity) error {
@@ -173,7 +174,7 @@ func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *
 		return ErrInvalidTaskInput
 	}
 	origScope := *original
-	if cause == "interrupted" && origScope.RecoveryCause == "interrupted" {
+	if (cause == "interrupted" || cause == VerificationPHPRecoveryCause) && origScope.RecoveryCause == cause {
 		origScope.RecoveryAttemptID, origScope.RecoveryCause = "", ""
 	} else if origScope.RecoveryAttemptID != "" || origScope.RecoveryCause != "" {
 		return ErrInvalidTaskInput

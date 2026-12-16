@@ -355,7 +355,7 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 
 	claimCtx := context.WithValue(ctx, verificationFinalizationClaimKey{}, req.SupportsVerificationFinalization)
 	claimCtx = context.WithValue(claimCtx, dependencyPreparationClaimKey{}, s.DependencyPreparationRuntime(ctx, req.RunnerID) != nil)
-	claimCtx = context.WithValue(claimCtx, managedPHPClaimKey{}, req.SupportsManagedPHPVerification)
+	claimCtx = context.WithValue(claimCtx, managedPHPClaimKey{}, req.SupportsManagedPHPRuntimePath)
 	claimCtx = context.WithValue(claimCtx, nativeReleaseClaimKey{}, req.SupportsNativeRelease)
 	claimCtx = context.WithValue(claimCtx, liveInspectionClaimKey{}, req.SupportsLiveInspection && req.SupportsNativeVisualVerification)
 	claimCtx = context.WithValue(claimCtx, liveInspectionRecoveryClaimKey{}, req.SupportsLiveInspectionRecovery)

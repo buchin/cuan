@@ -63,3 +63,16 @@ func preparePHPVerificationRuntime(ctx context.Context, workspaces, owner, versi
 	}
 	return filepath.Dir(executable), nil
 }
+
+func managedPHPPath(bin, path string) string {
+	if bin == "" {
+		return path
+	}
+	if path == "" {
+		return bin
+	}
+	if path == bin || strings.HasPrefix(path, bin+string(os.PathListSeparator)) {
+		return path
+	}
+	return bin + string(os.PathListSeparator) + path
+}

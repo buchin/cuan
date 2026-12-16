@@ -383,8 +383,12 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			if path == "" {
 				path = os.Getenv("PATH")
 			}
-			env["PATH"] = phpRuntimeBin + string(os.PathListSeparator) + path
-			prompt += "\nUse the managed PHP runtime inherited on PATH for the approved checks. Confirm the runtime version and report the actual test outcome.\n"
+			claim.managedPHPBin = phpRuntimeBin
+			env["PATH"] = managedPHPPath(phpRuntimeBin, path)
+			executable := filepath.Join(phpRuntimeBin, "php")
+			env["CUAN_MANAGED_PHP_EXECUTABLE"] = executable
+			prompt += fmt.Sprintf("\nThe managed PHP executable for these checks is %q. Verify it with -v. Use this executable for PHP, and prepend its directory to PATH within any command that spawns PHP. Use it to invoke Composer if the shell selects the host PHP. Report the observed test outcome.\n", executable)
+
 		}
 	}
 
@@ -540,6 +544,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 	compReq.VerificationRuntimeFingerprint = verificationRuntimeFingerprint
 	if phpRuntimeBin != "" {
 		compReq.PHPVerificationVersion = claim.PHPVerificationVersion
+		compReq.PHPVerificationDelivery = task.ManagedPHPPathDelivery
 	}
 	if claim.Verification != nil && readOnlyBaseline != "" {
 		compReq.VerifiedSourceCommit = claim.Verification.SourceCommit

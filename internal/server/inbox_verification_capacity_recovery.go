@@ -56,7 +56,7 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 		}
 	}
 	prior, err := task.ValidateVerificationSource(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
-	if err != nil || prior == nil || (prior.RecoveryAttemptID != "" && !(cause == "interrupted" && prior.RecoveryCause == "interrupted")) || prior.FinalizeAttemptID != "" || prior.OwnerID != origin.OwnerID || prior.RoomID != origin.RoomID || prior.SourceRequestID != origin.RequestID {
+	if err != nil || prior == nil || (prior.RecoveryAttemptID != "" && !((cause == "interrupted" || cause == task.VerificationPHPRecoveryCause) && prior.RecoveryCause == cause)) || prior.FinalizeAttemptID != "" || prior.OwnerID != origin.OwnerID || prior.RoomID != origin.RoomID || prior.SourceRequestID != origin.RequestID {
 		log.Printf("[recoverSourceVerifier] skip task=%s attempt=%s cause=%s: validateSource err=%v priorNil=%v", d.ID, d.LatestAttempt.ID, cause, err, prior == nil)
 		return false
 	}
@@ -90,7 +90,8 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 			proof, err := task.VerificationIntentForLaunch(&d.Task, saved)
 			return err == nil && proof != nil && proof.RecoveryCause == cause && proof.RecoveryAttemptID == d.LatestAttempt.ID
 		}
-		if cause == "interrupted" && (saved.State == "stopped" || saved.State == "cancelled") {
+		if (cause == "interrupted" || (cause == task.VerificationPHPRecoveryCause && prior.RecoveryCause == cause)) &&
+			(saved.State == "stopped" || saved.State == "cancelled") {
 			requestID = task.VerificationRecoveryRequestID(d.ID, prior.SourceCommit, d.LatestAttempt.ID)
 			if saved2, err2 := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, requestID)); err2 == nil && saved2 != nil {
 				proof2, pErr2 := task.VerificationIntentForLaunch(&d.Task, saved2)

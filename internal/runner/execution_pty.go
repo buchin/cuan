@@ -115,6 +115,24 @@ const stallRouteCooldownDuration = 15 * time.Minute
 // Unix domain sockets for decoupled streaming to cuan-server.
 // Finish one process before switching brains. Resume the same task and workspace,
 // never a native provider session or a fresh task, and reconcile partial effects.
+func mergeTaskProfileEnvironment(env map[string]string, profile []string, phpBin string) map[string]string {
+	child := make(map[string]string, len(env)+len(profile))
+	for key, value := range env {
+		child[key] = value
+	}
+	for _, item := range profile {
+		if key, value, ok := strings.Cut(item, "="); ok {
+			child[key] = value
+		}
+	}
+	// Profile setup owns the base PATH. Apply the task toolchain after
+	// the profile merge so every provider route keeps the runtime.
+	if phpBin != "" {
+		child["PATH"] = managedPHPPath(phpBin, child["PATH"])
+	}
+	return child
+}
+
 func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse, t *task.Task, att *task.TaskAttempt, prompt, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
 	if strings.HasPrefix(t.Title, "Terminal ·") && timeout < 24*time.Hour {
 		timeout = 24 * time.Hour
@@ -208,15 +226,7 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 			_ = agent.PrepareAntigravitySettings(home, workingDir)
 			_ = agent.EnsureAntigravityOnboarding(home)
 		}
-		childEnv := map[string]string{}
-		for key, value := range env {
-			childEnv[key] = value
-		}
-		for _, item := range agent.AntigravityProfileEnvironment(home) {
-			if key, value, ok := strings.Cut(item, "="); ok {
-				childEnv[key] = value
-			}
-		}
+		childEnv := mergeTaskProfileEnvironment(env, agent.AntigravityProfileEnvironment(home), claim.managedPHPBin)
 		childEnv["CUAN_BRAIN_MODEL"] = activeModel
 		childEnv["CUAN_BRAIN_PROVIDER"] = brain.Provider
 		if t != nil && strings.TrimSpace(t.AssignedAgent) != "" {

@@ -302,3 +302,23 @@ func TestNativeVerifierUsesTheManagedPHPForDirectAndChildCommands(t *testing.T) 
 		}
 	}
 }
+
+func TestTaskProfileKeepsManagedPHPAtTheFrontOfTheAgentPath(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "php"), []byte("#!/bin/sh\nprintf 'PHP 8.4 fixture\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	child := mergeTaskProfileEnvironment(map[string]string{
+		"PATH": bin + ":/earlier/runner/bin",
+	}, []string{"PATH=/profile/bin:/usr/bin:/bin", "HOME=" + home}, bin)
+	cmd := exec.Command("/bin/sh", "-c", "php -v")
+	cmd.Env = []string{"PATH=" + child["PATH"], "HOME=" + child["HOME"]}
+	output, err := cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(output)) != "PHP 8.4 fixture" {
+		t.Fatalf("the child shell resolved a different PHP: %v %q", err, output)
+	}
+	if child["HOME"] != home || child["PATH"] != bin+":/profile/bin:/usr/bin:/bin" {
+		t.Fatal("the managed runtime displaced the profile environment")
+	}
+}

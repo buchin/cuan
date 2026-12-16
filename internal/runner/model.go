@@ -92,6 +92,7 @@ type SteerAttemptResponse struct {
 
 // ClaimTaskRequest is sent by a runner to acquire the next queued task attempt for available lanes.
 type ClaimTaskRequest struct {
+	SupportsManagedPHPRuntimePath    bool     `json:"supports_managed_php_runtime_path,omitempty"`
 	SupportsManagedPHPVerification   bool     `json:"supports_managed_php_verification,omitempty"`
 	SupportsVerificationSource       bool     `json:"supports_verification_source,omitempty"`
 	SupportsNativeRelease            bool     `json:"supports_native_release,omitempty"`
@@ -149,6 +150,7 @@ type ClaimTaskResponse struct {
 
 	// Local directories provisioned by this runner, never supplied by the claim.
 	managedGoBuildEnv map[string]string
+	managedPHPBin     string
 }
 
 // TaskAgentCapability is scoped to one task attempt and is used by the
@@ -171,6 +173,7 @@ type StreamLogsRequest struct {
 
 // CompleteAttemptRequest reports the final outcome of an attempt.
 type CompleteAttemptRequest struct {
+	PHPVerificationDelivery        string                   `json:"php_verification_delivery,omitempty"`
 	PHPVerificationVersion         string                   `json:"php_verification_version,omitempty"`
 	ExecutionTiming                *task.ExecutionTiming    `json:"execution_timing,omitempty"`
 	NativeReleaseProcess           *release.Result          `json:"native_release_process,omitempty"`
