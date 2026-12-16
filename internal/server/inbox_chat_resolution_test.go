@@ -29,16 +29,16 @@ func TestInboxPlanGrantsCoordinatorResolutionOnlyForCurrentOwnerApproval(t *test
 	s.cfg.RunnerServerURL = api.URL
 
 	clientHome := t.TempDir()
-	cuan := filepath.Join(t.TempDir(), "cuan")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", cuan, "./cmd/server")
-	build.Dir = "../.."
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build Cuan CLI: %v\n%s", err, output)
+	// TestMain starts the production CLI or MCP handler in a fresh process.
+	// Reuse the test binary so no nested Go build runs inside the server suite.
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
 	client := func(token string, args ...string) *exec.Cmd {
-		cmd := exec.CommandContext(t.Context(), cuan, args...)
+		cmd := exec.CommandContext(t.Context(), executable, args...)
 		cmd.Dir = clientHome
-		// Keep both executables on the fixture API, even if session loading fails.
+		// Keep both processes on the fixture API, even if session loading fails.
 		cmd.Env = []string{"HOME=" + clientHome, "CUAN_API_URL=" + api.URL, "CUAN_AUTH_TOKEN=" + token}
 		return cmd
 	}
