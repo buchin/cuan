@@ -12,8 +12,6 @@ import (
 	"github.com/buchin/cuan/internal/diagnostics"
 )
 
-type inboxResolutionPlanKey struct{}
-
 // diagnoseInboxChatSessionPrereqs returns a safe, non-secret reason code when
 // prepareInboxChatSession cannot be initialized for the current request context.
 func diagnoseInboxChatSessionPrereqs(ctx context.Context, hasAuthSvc bool) string {

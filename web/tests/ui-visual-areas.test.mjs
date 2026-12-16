@@ -156,6 +156,19 @@ test('mermaid loader script family maps to the diagrams area', () => {
   assert.deepEqual(mermaidCaptureNamesForAreas(inbox.areas), [], 'InboxView must stay at 0 mermaid captures')
 })
 
+test('native Inbox archive approval selects before and after evidence', () => {
+  const { areas, full } = selectVisualAreas({ changedFiles: [
+    'internal/server/inbox_resolution_approval.go',
+    'web/scripts/verify-inbox-work-panel.mjs',
+  ] })
+  assert.deepEqual(areas, ['inbox'])
+  assert.equal(full, false)
+  for (const width of [390, 1440]) {
+    assert.ok(workflowCaptureNamesForAreas(areas).includes(`inbox-resolution-approval-${width}.png`))
+    assert.ok(workflowCaptureNamesForAreas(areas).includes(`inbox-resolution-result-${width}.png`))
+  }
+})
+
 test('explicit areas accept only known names', () => {
   assert.deepEqual(parseVisualAreas('inbox,navigation'), ['inbox', 'navigation'])
   assert.deepEqual(parseVisualAreas('all'), VISUAL_AREAS)

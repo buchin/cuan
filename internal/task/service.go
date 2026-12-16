@@ -578,6 +578,10 @@ func (s *Service) ListTasks(ctx context.Context, filter TaskFilter) ([]*TaskItem
 }
 
 func (s *Service) UpdateTask(ctx context.Context, id string, author string, req UpdateTaskRequest) (*Task, error) {
+	return s.updateTask(ctx, id, author, req, false)
+}
+
+func (s *Service) updateTask(ctx context.Context, id string, author string, req UpdateTaskRequest, archiveVerified bool) (*Task, error) {
 	s.taskMu.Lock()
 	var transitionEvent *Task
 	var previousStatus string
@@ -687,7 +691,7 @@ func (s *Service) UpdateTask(ctx context.Context, id string, author string, req 
 					}
 				}
 				if st == TaskStatusDone {
-					if oldStatus != TaskStatusReview {
+					if oldStatus != TaskStatusReview && !(archiveVerified && oldStatus == TaskStatusBlocked) {
 						return nil, fmt.Errorf("%w: move the task to Review before approving it", ErrInvalidTaskInput)
 					}
 					if t.CompleteNote == "" {
@@ -698,7 +702,10 @@ func (s *Service) UpdateTask(ctx context.Context, id string, author string, req 
 							return nil, fmt.Errorf("%w: verify every acceptance criterion before approval", ErrInvalidTaskInput)
 						}
 					}
-					if latest != nil && latest.Status != AttemptStatusSucceeded {
+					if archiveVerified && latest != nil && (latest.CancelRequested || latest.CanceledAt != nil || latest.Status == AttemptStatusCanceled) {
+						return nil, fmt.Errorf("%w: the Inbox task was cancelled", ErrInvalidTaskInput)
+					}
+					if latest != nil && latest.Status != AttemptStatusSucceeded && !archiveVerified {
 						attempts, err := s.store.ListAttempts(ctx, id)
 						if err != nil || !hasApprovableAttempt(t, attempts) {
 							return nil, fmt.Errorf("%w: this execution has no successful result to approve", ErrInvalidTaskInput)

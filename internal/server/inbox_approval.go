@@ -70,6 +70,7 @@ type inboxApprovalPlan struct {
 	ApproveLabel      string   `json:"approve_label,omitempty"`
 	ActionNote        string   `json:"action_note,omitempty"`
 	ResolveRoomIDs    []string `json:"resolve_room_ids,omitempty"`
+	ResolutionTaskID  string   `json:"resolution_task_id,omitempty"`
 	// RequiredStages declares which acceptance stages this work must reach.
 	// Absent means "not declared" and keeps the previous behaviour.
 	RequiredStages     []string               `json:"required_stages,omitempty"`
@@ -123,6 +124,10 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 	} else if (p.ProjectID == "") == (strings.TrimSpace(p.ProjectName) == "") {
 		return nil
 	}
+	if p.ResolutionTaskID != "" && (!p.coordinatorResolution() || !strings.HasPrefix(p.ResolutionTaskID, "msg_") ||
+		!db.IsValidUUID(strings.TrimPrefix(p.ResolutionTaskID, "msg_"))) {
+		return nil
+	}
 	if len(p.ResolveRoomIDs) > 0 {
 		if p.Continuation != nil {
 			return nil
@@ -134,6 +139,9 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 			p.ResolveRoomIDs[i] = strings.ToLower(strings.TrimSpace(id))
 		}
 		p.ActionNote = "Resolve these Inbox rooms: " + strings.Join(p.ResolveRoomIDs, ", ")
+		if p.ResolutionTaskID != "" {
+			p.ActionNote += ". Task terkait dituntaskan setelah seluruh kriterianya terverifikasi."
+		}
 	}
 	// A declared stage list must use the supported vocabulary. An invalid value
 	// is rejected here rather than silently dropped, so a typo cannot quietly

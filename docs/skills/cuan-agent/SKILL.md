@@ -988,9 +988,11 @@ directly through their authenticated connection.
 
 For an Inbox coordinator to resolve directly, propose a `cuan-approval` with
 `title`, `description` and the exact `resolve_room_ids`. Omit the project and
-repository settings for this Inbox-only action. Run the tool in the turn created
-by the Owner's approval and report the result for each room. The CLI and
-cuan-inspect automatically use the session Cuan supplies for that turn.
+repository settings for this Inbox-only action. The server archives the approved
+rooms and reports their verified statuses directly after approval. When this is
+the complete outcome of a previously approved task in the same conversation, the
+proposal can include its `resolution_task_id`. The server closes the task only
+when the exact prior scope matches and every criterion is verified.
 A read-only request, an earlier turn's approval and access to read a room grant
 no resolution access.
 

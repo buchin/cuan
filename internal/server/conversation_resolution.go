@@ -99,91 +99,97 @@ func (s *Server) setConversationResolution(w http.ResponseWriter, r *http.Reques
 		}
 		req.ObservedAt = scopedCutoff
 	}
-	if !db.IsValidUUID(id) {
-		respondJSONError(w, 400, "A valid conversation UUID is required")
+	at, failure := s.updateConversationResolution(r.Context(), id, *req.Resolved, req.ObservedAt, req.CancelUnfinished != nil && *req.CancelUnfinished)
+	if failure != nil {
+		respondJSONError(w, failure.status, failure.message)
 		return
 	}
-	room, err := s.projectStudioRepo.GetRoomByID(r.Context(), id)
+	respondJSON(w, 200, map[string]any{"id": id, "resolved": *req.Resolved, "resolved_at": at})
+}
+
+type conversationResolutionError struct {
+	status  int
+	message string
+}
+
+func (s *Server) updateConversationResolution(ctx context.Context, id string, resolved bool, observedAt *time.Time, cancelUnfinished bool) (*time.Time, *conversationResolutionError) {
+	if s.projectStudioRepo == nil || s.taskSvc == nil {
+		return nil, &conversationResolutionError{503, "Conversations are unavailable"}
+	}
+	if !db.IsValidUUID(id) {
+		return nil, &conversationResolutionError{400, "A valid conversation UUID is required"}
+	}
+	room, err := s.projectStudioRepo.GetRoomByID(ctx, id)
 	if err != nil {
-		respondJSONError(w, 404, "Conversation not found")
-		return
+		return nil, &conversationResolutionError{404, "Conversation not found"}
 	}
 	var at *time.Time
-	if *req.Resolved {
+	if resolved {
 		now := time.Now().UTC()
-		if req.ObservedAt == nil || req.ObservedAt.IsZero() || req.ObservedAt.After(now) {
-			req.ObservedAt = &now
+		if observedAt == nil || observedAt.IsZero() || observedAt.After(now) {
+			observedAt = &now
 		}
 
 		if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
-			requests, err := store.ListInboxRequests(r.Context(), id)
+			requests, err := store.ListInboxRequests(ctx, id)
 			if err != nil {
-				respondJSONError(w, 503, "Could not check conversation work")
-				return
+				return nil, &conversationResolutionError{503, "Could not check conversation work"}
 			}
 			for _, request := range requests {
 				if request.State == "queued" || request.State == "running" || request.State == "cancelling" {
-					respondJSONError(w, 409, "Wait for the current reply before resolving this conversation")
-					return
+					return nil, &conversationResolutionError{409, "Wait for the current reply before resolving this conversation"}
 				}
 			}
 		}
 
-		if items, err := s.taskSvc.Store().ListTasks(r.Context(), task.TaskFilter{SourceRoomID: id}); err == nil {
+		if items, err := s.taskSvc.Store().ListTasks(ctx, task.TaskFilter{SourceRoomID: id}); err == nil {
 			for _, item := range items {
 				if item.Status != "done" && item.Status != "cancelled" && item.Status != "canceled" && time.Since(item.CreatedAt) < 60*time.Second {
-					respondJSONError(w, 409, "A task was just created. Wait for it to start before resolving this conversation")
-					return
+					return nil, &conversationResolutionError{409, "A task was just created. Wait for it to start before resolving this conversation"}
 				}
 			}
 		}
 
-		if req.CancelUnfinished != nil && *req.CancelUnfinished {
-			if err := s.cancelUnfinishedConversationTasks(r.Context(), id); err != nil {
-				respondJSONError(w, 500, "Could not cancel unfinished conversation tasks")
-				return
+		if cancelUnfinished {
+			if err := s.cancelUnfinishedConversationTasks(ctx, id); err != nil {
+				return nil, &conversationResolutionError{500, "Could not cancel unfinished conversation tasks"}
 			}
 		}
 
-		reason, err := s.conversationResolutionBlocker(r.Context(), id)
+		reason, err := s.conversationResolutionBlocker(ctx, id)
 		if err != nil {
-			respondJSONError(w, 503, "Could not check conversation work")
-			return
+			return nil, &conversationResolutionError{503, "Could not check conversation work"}
 		}
 		if reason != "" {
-			respondJSONError(w, 409, reason)
-			return
+			return nil, &conversationResolutionError{409, reason}
 		}
 
 		// Align the observation with the resolver's stricter message check:
 		// internal review/lifecycle notices are invisible to the owner, so they
 		// may be stepped over, but a visible newer message still blocks.
-		if req.ObservedAt != nil {
-			if messages, err := s.projectStudioRepo.ListMessagesByRoomID(r.Context(), id); err == nil {
-				advanced, aErr := advanceObservedPastInternalNotices(messages, id, *req.ObservedAt)
+		if observedAt != nil {
+			if messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, id); err == nil {
+				advanced, aErr := advanceObservedPastInternalNotices(messages, id, *observedAt)
 				if aErr != nil {
-					respondJSONError(w, 409, "New messages arrived. Review them before resolving this conversation.")
-					return
+					return nil, &conversationResolutionError{409, "New messages arrived. Review them before resolving this conversation."}
 				}
-				req.ObservedAt = &advanced
+				observedAt = &advanced
 			}
 		}
 
-		at = req.ObservedAt
+		at = observedAt
 	}
-	if err = s.projectStudioRepo.SetRoomResolved(r.Context(), room.ID, at); err != nil {
+	if err = s.projectStudioRepo.SetRoomResolved(ctx, room.ID, at); err != nil {
 		if errors.Is(err, db.ErrConversationChanged) {
-			respondJSONError(w, 409, "New messages arrived. Review them before resolving this conversation.")
-			return
+			return nil, &conversationResolutionError{409, "New messages arrived. Review them before resolving this conversation."}
 		}
-		respondJSONError(w, 503, "Could not save conversation status")
-		return
+		return nil, &conversationResolutionError{503, "Could not save conversation status"}
 	}
 	s.publishInbox(room.ID)
 	if at != nil {
 		s.requestStorageMaintenance()
 	}
-	respondJSON(w, 200, map[string]any{"id": room.ID, "resolved": *req.Resolved, "resolved_at": at})
+	return at, nil
 }
 
 // conversationHasLiveWork reports whether anything in the conversation can

@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/diagnostics"
+	"github.com/buchin/cuan/internal/task"
 )
 
 func TestInboxPlanGrantsCoordinatorResolutionOnlyForCurrentOwnerApproval(t *testing.T) {
@@ -254,15 +257,18 @@ func TestInboxPlanGrantsCoordinatorResolutionOnlyForCurrentOwnerApproval(t *test
 			t.Fatalf("resolved conversation history was not preserved: %v", err)
 		}
 	}
-	// The native worker routes the approved turn to the coordinator with
-	// its MCP session and the approved UUIDs, using the Inbox provider fixture.
+	// The worker reports stored outcomes for the approved rooms without
+	// routing the reply through the provider.
 	s.inboxStopping.Store(false)
 	s.runInboxRequest(store, approved)
 	s.inboxStopping.Store(true)
 	waitInboxState(t, s, source.ID, approved.RequestID, "completed")
-	prompts, err := os.ReadFile(filepath.Join(providerHome, "prompts"))
-	if err != nil || !strings.Contains(string(prompts), "The Owner approved this Inbox resolution turn for these exact room UUIDs: "+strings.Join(plan.ResolveRoomIDs, ", ")) {
-		t.Fatalf("native Inbox worker did not route the exact approved scope to the coordinator: %v", err)
+	if _, err := os.Stat(filepath.Join(providerHome, "prompts")); !os.IsNotExist(err) {
+		t.Fatalf("archive approval unexpectedly called a provider: %v", err)
+	}
+	reply, err := s.projectStudioRepo.GetMessageByID(ctx, approved.ReplyID)
+	if err != nil || reply == nil || !strings.Contains(reply.Content, "2 dari 3 percakapan terarsip") || !strings.Contains(reply.Content, stale.ID) {
+		t.Fatalf("expected a native partial result, got %+v, %v", reply, err)
 	}
 	assertMCPDenied(approvedSession, target.ID, "no Owner approval")
 	assertCLIDenied(approvedSession, second.ID, 1, "no Owner approval")
@@ -270,4 +276,111 @@ func TestInboxPlanGrantsCoordinatorResolutionOnlyForCurrentOwnerApproval(t *test
 		t.Fatalf("Owner CLI resolve exited %d: %s", code, detail)
 	}
 	assertResolved(other.ID, true)
+}
+
+func TestInboxPlanGrantsNativeResolutionAndAcceptsOnlyMatchingTask(t *testing.T) {
+	for _, scenario := range []string{"matching", "different rooms", "unchecked criterion"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, token, _, providerHome := inboxFixture(t)
+			ctx := t.Context()
+			owner, err := s.authSvc.ValidateToken(ctx, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			createRoom := func(title string) string {
+				room := &db.ProjectRoom{Title: title, ProjectID: "p1"}
+				if err := s.projectStudioRepo.CreateRoom(ctx, room); err != nil {
+					t.Fatal(err)
+				}
+				return room.ID
+			}
+			source := createRoom("Approval conversation")
+			target := createRoom("Visitor to archive")
+			other := createRoom("Outside approved scope")
+			store := s.projectStudioRepo.(db.InboxLifecycleRepository)
+			saveApproval := func(plan inboxApprovalPlan, at time.Time) db.InboxRequest {
+				approved := &approvedInboxPlan{Action: "approve", MessageID: db.GenerateUUID(), Plan: plan}
+				payload, err := json.Marshal(attachmentMessage{Text: "Approved", Approval: approved})
+				if err != nil {
+					t.Fatal(err)
+				}
+				message := &db.ProjectMessage{
+					ID: db.GenerateUUID(), RoomID: source, AuthorType: "user", AuthorID: "operator_user",
+					Content: attachmentEnvelope + string(payload), CreatedAt: at,
+				}
+				q := db.InboxRequest{
+					RoomID: source, OwnerID: owner.ID, AgentID: db.AgentIDCuan, MessageID: message.ID,
+					RequestID: delegationMessageID("approve-plan:" + source + ":" + approved.MessageID),
+					ReplyID:   db.GenerateUUID(), PayloadHash: fmt.Sprintf("%x", sha256.Sum256([]byte(message.Content))),
+					CreatedAt: at, Deadline: at.Add(time.Hour), State: "queued",
+				}
+				if _, _, err := store.AcceptInboxRequest(ctx, q, message); err != nil {
+					t.Fatal(err)
+				}
+				claimed, ok, err := store.ClaimInboxRequest(ctx, source, q.RequestID)
+				if !ok || err != nil {
+					t.Fatalf("approval claim failed: %v", err)
+				}
+				return claimed
+			}
+			now := time.Now().UTC()
+			priorRoom := target
+			if scenario == "different rooms" {
+				priorRoom = other
+			}
+			original := saveApproval(inboxApprovalPlan{Title: "Archive selected visitor", ProjectID: "p1",
+				ExecutionCategory: task.ExecutionCategoryOps, ResolveRoomIDs: []string{priorRoom}}, now.Add(-time.Minute))
+			original.State = "completed"
+			if err := store.FinishInboxRequest(ctx, original, nil); err != nil {
+				t.Fatal(err)
+			}
+			item := &task.Task{
+				ID: "msg_" + original.MessageID, Title: "Archive visitor", ProjectID: "p1",
+				SourceRoomID: source, SourceMessageID: original.MessageID, ExecutionCategory: task.ExecutionCategoryOps,
+				Status: task.TaskStatusBlocked, CreatedAt: now.Add(-time.Minute), UpdatedAt: now.Add(-time.Minute),
+				DoDChecklist: []task.DoDItem{{ID: "archive", Text: priorRoom}},
+			}
+			if scenario == "unchecked criterion" {
+				item.DoDChecklist = append(item.DoDChecklist, task.DoDItem{ID: "report", Text: "Publish the weekly report"})
+			}
+			if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
+				t.Fatal(err)
+			}
+			attempt := &task.TaskAttempt{ID: "failed-attempt", TaskID: item.ID, AttemptNumber: 1, Status: task.AttemptStatusFailed, CreatedAt: now}
+			if err := s.taskSvc.Store().CreateAttempt(ctx, attempt); err != nil {
+				t.Fatal(err)
+			}
+
+			approval := saveApproval(inboxApprovalPlan{Title: "Archive selected visitor", ResolveRoomIDs: []string{target, target},
+				ResolutionTaskID: item.ID}, now)
+			s.runInboxRequest(store, approval)
+			waitInboxState(t, s, source, approval.RequestID, "completed")
+			reply, err := s.projectStudioRepo.GetMessageByID(ctx, approval.ReplyID)
+			if err != nil || reply == nil || !strings.Contains(reply.Content, "1 dari 1 percakapan terarsip") {
+				t.Fatalf("invalid archive receipt: %+v, %v", reply, err)
+			}
+			got, err := s.taskSvc.Store().GetTask(ctx, item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := task.TaskStatusBlocked
+			if scenario == "matching" {
+				want = task.TaskStatusDone
+			}
+			if got.Status != want || got.DoDChecklist[0].Completed != (want == task.TaskStatusDone) {
+				t.Fatalf("task after archive: %+v, want %s", got, want)
+			}
+			latest, err := s.taskSvc.Store().GetLatestAttempt(ctx, item.ID)
+			if err != nil || latest.ID != attempt.ID || latest.Status != task.AttemptStatusFailed {
+				t.Fatalf("archive must preserve the original attempt: %+v %v", latest, err)
+			}
+			untouched, err := s.projectStudioRepo.GetRoomByID(ctx, other)
+			if err != nil || untouched.ResolvedAt != nil {
+				t.Fatalf("archive affected an unapproved room: %+v %v", untouched, err)
+			}
+			if _, err := os.Stat(filepath.Join(providerHome, "prompts")); !os.IsNotExist(err) {
+				t.Fatalf("archive approval unexpectedly called a provider: %v", err)
+			}
+		})
+	}
 }

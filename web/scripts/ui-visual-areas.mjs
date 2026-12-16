@@ -73,6 +73,8 @@ const AREA_CAPTURES = {
     'inbox-1440.png',
     'inbox-resolution-approval-390.png',
     'inbox-resolution-approval-1440.png',
+    'inbox-resolution-result-390.png',
+    'inbox-resolution-result-1440.png',
     'inbox-discussion-390.png',
     'inbox-discussion-1440.png',
     'customer-reply-card-390.png',
@@ -267,6 +269,7 @@ function changedFileAreas(value) {
   const base = lower.slice(lower.lastIndexOf('/') + 1)
 
   if (MERMAID_LOADER_FILES.has(lower)) return ['diagrams']
+  if (lower === 'internal/server/inbox_resolution_approval.go') return ['inbox']
   if (isGlobalVisualInput(path)) return [...FULL_FALLBACK_AREAS]
   if (lower.startsWith('web/src/components/ui/') && /markdown|mermaid/.test(base)) {
     return ['diagrams', 'inbox', 'session']
