@@ -284,6 +284,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 	if err == nil && r.cfg.WorkspacesDir != "" {
 		var buildEnv map[string]string
 		buildEnv, err = managedGoBuildEnvironment(workingDir, filepath.Join(filepath.Dir(filepath.Clean(r.cfg.WorkspacesDir)), "go-build-runtime"), claim.OwnerID)
+		claim.managedGoBuildEnv = buildEnv
 		if err == nil && env["GOCACHE"] == "" && buildEnv["GOCACHE"] != "" {
 			lease, leaseErr := acquireBuildCacheLease(ctx, buildEnv["GOCACHE"])
 			if leaseErr != nil {

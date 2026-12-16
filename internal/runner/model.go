@@ -144,6 +144,9 @@ type ClaimTaskResponse struct {
 	// its specific brain is momentarily unavailable, instead of switching model
 	// families mid-task.
 	AssignedHarness string `json:"assigned_harness,omitempty"`
+
+	// Local directories provisioned by this runner, never supplied by the claim.
+	managedGoBuildEnv map[string]string
 }
 
 // TaskAgentCapability is scoped to one task attempt and is used by the

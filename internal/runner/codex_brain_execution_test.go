@@ -13,6 +13,7 @@ import (
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -23,6 +24,23 @@ func TestCodexTaskPTYAcceptsSteeringAndStopsOnSavedReport(t *testing.T) {
 	cli := filepath.Join(home, "codex")
 	script := `#!/bin/sh
 [ -t 0 ] && [ -z "$OPENAI_API_KEY" ] && [ "$CODEX_HOME" = "$HOME/.codex" ] || exit 1
+previous=
+modules=0
+objects=0
+checksums=0
+for arg do
+  if [ "$previous" = "--add-dir" ]; then
+    case "$arg" in
+      "$GOMODCACHE") modules=$((modules + 1));;
+      "$GOCACHE") objects=$((objects + 1));;
+      "$GOPATH/pkg/sumdb") checksums=$((checksums + 1));;
+      *) exit 4;;
+    esac
+  fi
+  if [ "$previous" = "--sandbox" ]; then [ "$arg" = workspace-write ] || exit 5; fi
+  previous=$arg
+done
+[ "$modules" = 1 ] && [ "$objects" = 1 ] && [ "$checksums" = 1 ] || exit 6
 for last do :; done
 /bin/cat "${last##* }" > received-prompt.txt || exit 2
 read direction || exit 3
@@ -62,6 +80,16 @@ printf '%s' "$direction" > report-ready
 		t.Fatal("an installed Codex brain must get a task PTY")
 	}
 	env := map[string]string{"HOME": home, "CODEX_HOME": "/other-account", "OPENAI_API_KEY": "ambient"}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module fixture\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cacheEnv, err := managedGoBuildEnvironment(dir, t.TempDir(), "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range cacheEnv {
+		env[key] = value
+	}
 	if key, _, err := prepareCodexTaskEnv(brain, env); err != nil || key != "" {
 		t.Fatalf("expected an isolated subscription profile: %v", err)
 	}
@@ -71,7 +99,9 @@ printf '%s' "$direction" > report-ready
 	r.activeAttempts[attempt.ID] = active
 	claim := ClaimTaskResponse{
 		Task: taskRecord, Attempt: attempt,
-		TaskAgent: &TaskAgentCapability{API: api.URL + "/report", Token: "fixture-capability"},
+		TaskAgent:         &TaskAgentCapability{API: api.URL + "/report", Token: "fixture-capability"},
+		PublicationLimits: executionpolicy.PublicationPolicy{ReadOnlyRepository: true},
+		managedGoBuildEnv: cacheEnv,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()

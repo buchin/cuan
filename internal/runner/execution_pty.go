@@ -646,6 +646,20 @@ func (r *Runner) executeHarnessInPTY(
 	delegatedEnv := project.ParseEnvironment(claim.Environment)
 	if harness.Codex {
 		ptyArgs = codexTaskSandboxArgs(ptyArgs, claim.PublicationLimits.ReadOnlyRepository)
+		if claim.PublicationLimits.ReadOnlyRepository {
+			// Grant only the owner-specific caches provisioned by the runner
+			// and actually in use. Project environment paths grant no access.
+			for _, key := range []string{"GOMODCACHE", "GOCACHE"} {
+				if path := claim.managedGoBuildEnv[key]; path != "" && path == env[key] {
+					ptyArgs = append(ptyArgs, "--add-dir", path)
+				}
+			}
+			// Go stores the checksum database's trusted tree heads apart from
+			// the module cache. Keep checksum verification enabled.
+			if goPath := claim.managedGoBuildEnv["GOPATH"]; goPath != "" && goPath == env["GOPATH"] {
+				ptyArgs = append(ptyArgs, "--add-dir", filepath.Join(goPath, "pkg", "sumdb"))
+			}
+		}
 		ptyArgs = append(ptyArgs, agent.CodexWorkspaceTrustArgs(workingDir)...)
 		codexHome, closeCodex, err := agent.OpenCodexRunHome(env["HOME"])
 		if err != nil {

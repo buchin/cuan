@@ -24,7 +24,7 @@ func managedGoBuildEnvironment(root, base, owner string) (map[string]string, err
 	if !hasGo {
 		return nil, nil
 	}
-	directory, err := managedOwnerCacheDirectory(base, owner, []string{".", "go", "go/pkg", "go/pkg/mod", "go-build"})
+	directory, err := managedOwnerCacheDirectory(base, owner, []string{".", "go", "go/pkg", "go/pkg/mod", "go/pkg/sumdb", "go-build"})
 	if err != nil {
 		return nil, err
 	}
