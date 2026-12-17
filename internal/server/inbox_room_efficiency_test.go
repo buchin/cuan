@@ -283,6 +283,9 @@ func TestTerminalInspectionRequiresRunnerHandoff(t *testing.T) {
 	if err != nil || delegation == nil || delegation.ExecutionCategory != task.ExecutionCategoryReadOnly || prose != "" {
 		t.Fatalf("expected only the validated handoff, got %q (%v)", out, err)
 	}
+	if !strings.Contains(delegation.Description, terminalInspectionReportInstruction) {
+		t.Fatal("runner handoff omitted the final report required for Inbox delivery")
+	}
 	if got := terminalInspectionHandoff(strings.Replace(fence, `"readonly"`, `"ops"`, 1)); got != "" {
 		t.Fatalf("accepted a task outside the read-only route: %q", got)
 	}

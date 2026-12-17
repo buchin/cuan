@@ -14,10 +14,16 @@ import (
 const inboxTerminalInspectionInstruction = `The owner requested an inspection that requires a terminal. Submit a read-only task for the runner to perform the check and report its actual results or a specific access blocker in this conversation. Do not call tools or report results. Preserve the target and constraints from the owner's request. Use the registered project from context and set authorization_message_id to the target message ID. The application will report the actual scheduling status. Return one raw JSON object with this shape:
 {"reply":"","topic_title":"","action":{"kind":"delegation","payload":{"execution_category":"readonly","project_id":"registered project ID","authorization_message_id":"target message ID","title":"Short task title","description":"Requested inspection and required evidence"}}}`
 
+const terminalInspectionReportInstruction = "Before ending the session, submit a final report through the runner's task reporting tool. Include the exact observed results and how they were verified, or the specific blocker. The Inbox delivers the saved task report, so a terminal chat reply alone does not deliver the findings."
+
 func terminalInspectionHandoff(output string) string {
 	_, delegation, err := parseInboxDelegation(output)
 	if err != nil || delegation == nil || delegation.TaskID != "" || delegation.Reconcile ||
 		delegation.Action == "save" || delegation.ProjectID == "" || delegation.ExecutionCategory != task.ExecutionCategoryReadOnly {
+		return ""
+	}
+	delegation.Description = strings.TrimSpace(delegation.Description) + "\n\n" + terminalInspectionReportInstruction
+	if len([]rune(delegation.Description)) > 6000 {
 		return ""
 	}
 	// Only the application can report whether this task actually started.
