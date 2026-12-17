@@ -219,10 +219,87 @@ func (s *Server) resumeApprovedVerification(ctx context.Context, owner db.InboxR
 		if notice, started := s.startVerificationFinalization(ctx, reviewed, d, assessment); started {
 			return notice
 		}
-		notice, _ := s.startVerificationFollowup(ctx, reviewed, d, assessment)
-		return deduplicateWorkLinks(notice + link)
+		if notice, started := s.startVerificationFollowup(ctx, reviewed, d, assessment); started {
+			return deduplicateWorkLinks(notice + link)
+		}
+		if notice, started := s.startApprovedVerifiedContinuation(ctx, owner, reviewed, d, assessment); started {
+			return deduplicateWorkLinks(notice + link)
+		}
+		return "Pemeriksaan terakhir sudah tersimpan, tetapi langkah berikutnya belum bisa dimulai dalam batas izin tugas yang tercatat. Belum ada pekerjaan baru yang dijalankan." + link
 	}
 	return refusal + link
+}
+
+// A read-only verifier can finish successfully and still identify approved work
+// that requires the normal project runner (for example, exercising an already
+// authorized staging flow). That is not verifier recovery: continue the
+// original task under its saved owner scope, using the owner's explicit
+// approval of this review. Keep the completed verifier and its exact-source
+// receipt as immutable history.
+func (s *Server) startApprovedVerifiedContinuation(ctx context.Context, owner, reviewed db.InboxRequest, d *task.TaskDetailResponse, assessment inboxReviewEvaluation) (string, bool) {
+	if d == nil || d.LatestAttempt == nil || d.SourceRoomID == "" || owner.OwnerID == "" || owner.RoomID != d.SourceRoomID || owner.RequestID == "" || owner.RequestID == reviewed.RequestID ||
+		assessment.Decision != "revise" || assessment.RemainingWork != "verification" || assessment.RequestedOutcome == "needs_input" || assessment.ManagerReason == "" || assessment.Revision == "" ||
+		(assessment.ManagerAction != "continue" && assessment.ManagerAction != "replan") || !s.taskContinuationAfterCancel(ctx, owner, d) {
+		return "", false
+	}
+	if saved, ok := reviewAssessment(d, reviewed.RequestID); !ok || !saved.Equal(assessment) {
+		return "", false
+	}
+	approvalMessage, err := s.projectStudioRepo.GetMessageByID(ctx, owner.MessageID)
+	if err != nil || approvalMessage == nil || approvalMessage.RoomID != owner.RoomID || approvalMessage.AuthorType != "user" || approvalMessage.AuthorID != owner.OwnerID {
+		return "", false
+	}
+	approvedScope, _ := s.inboxApprovedTaskScope(ctx, d)
+	if approvedScope == nil || approvedScope.ReadOnlyRepository {
+		return "", false
+	}
+	// Require a completed successful verifier of the same, unchanged commit.
+	// This path must not turn a failed verifier or an unverified report into
+	// permission for a writable execution.
+	latest := d.LatestAttempt
+	if latest.Status != task.AttemptStatusSucceeded || latest.CancelRequested || latest.CanceledAt != nil || latest.ExitCode == nil || *latest.ExitCode != 0 || latest.FinishedAt == nil {
+		return "", false
+	}
+	latestProof, err := task.ValidateVerificationSource(ctx, s.taskSvc.Store(), &d.Task, latest.ID)
+	if err != nil || latestProof == nil {
+		return "", false
+	}
+	source, proof := s.verifiedSupplementalSource(ctx, d)
+	if source == nil || proof == nil || latestProof.SourceAttemptID != proof.SourceAttemptID || latestProof.SourceCommit != proof.SourceCommit ||
+		proof.OwnerID != owner.OwnerID || proof.RoomID != owner.RoomID || proof.SourceCommit != d.CommitSHA || source.LatestAttempt == nil {
+		return "", false
+	}
+	repo, ok := s.projectStudioRepo.(db.InboxRequestRepository)
+	if !ok {
+		return "", false
+	}
+	requests, err := repo.ListInboxRequests(ctx, d.SourceRoomID)
+	if err != nil {
+		return "", false
+	}
+	var origin *db.InboxRequest
+	approvalRecorded := false
+	for i := range requests {
+		candidate := &requests[i]
+		if candidate.RequestID == owner.RequestID && candidate.MessageID == owner.MessageID && candidate.OwnerID == owner.OwnerID && candidate.RoomID == owner.RoomID && (candidate.State == "running" || candidate.State == "completed") {
+			approvalRecorded = true
+		}
+		if candidate.OwnerID == owner.OwnerID && candidate.RoomID == d.SourceRoomID && candidate.MessageID == d.SourceMessageID && s.reviewSnapshotRecoveryAuthorized(ctx, d, *candidate) {
+			origin = candidate
+		}
+	}
+	if !approvalRecorded || origin == nil || !s.taskContinuationAfterCancel(ctx, *origin, d) {
+		return "", false
+	}
+	requestID := delegationMessageID("owner-approved-verifier-continuation:" + d.ID + ":" + owner.RequestID)
+	revision := s.verifiedCorrectionExecutionContext(ctx, d) + "\n\nOwner-approved continuation of the original task. Preserve existing work and diagnostics. Continue only the saved, unfinished acceptance criteria below, using the original task instructions, project settings, and owner-approved access. Do not expand access or repeat completed external effects. Report observed results and any remaining gap; do not claim completion without evidence.\n\n" + truncateProjectText(assessment.Revision, 6000)
+	s.startAuthorizedLaunch(ctx, owner, d, requestID, origin.RequestID, revision)
+	launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, requestID))
+	if err != nil || launch == nil || (launch.State != "queued" && launch.State != "claimed" && launch.State != "started") {
+		return "", false
+	}
+	s.publishInbox(d.SourceRoomID)
+	return "Gue lanjutkan tugas yang sama lewat runner proyek, sesuai izin awal dan persetujuan ente. Hasil pemeriksaan sebelumnya tetap tercatat; gue kabari setelah langkah yang tersisa selesai diperiksa.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")", true
 }
 
 // Only backend receipts for the current verifier can bind old implementation

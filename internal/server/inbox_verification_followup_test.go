@@ -74,6 +74,125 @@ func TestVerificationFollowupDoesNotReuseAnotherSourceAtSameCommit(t *testing.T)
 		})
 	}
 }
+
+func TestApprovedContinuationAfterSuccessfulVerifierUsesProjectRunner(t *testing.T) {
+	s, d, review := stalledReviewFixture(t, "completed")
+	seedCodeVerificationProject(t, s)
+	ctx := context.Background()
+	store := s.taskSvc.Store()
+	row, err := store.GetTask(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.ExecutionCategory = task.ExecutionCategoryCode
+	if err = store.UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	assessment := inboxReviewEvaluation{
+		Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "verification",
+		Finding:       "Uji lokal lulus, tetapi alur pada VPS uji belum diverifikasi.",
+		Explanation:   "Penerimaan paket pada alur uji normal belum terbukti.",
+		Revision:      "Gunakan lingkungan uji yang sudah disetujui untuk menjalankan alur deployment normal dan buktikan paket utuh dapat diterima.",
+		ManagerAction: "replan", ManagerReason: "Pemeriksaan read-only sebelumnya tidak menjalankan alur uji normal.",
+	}
+	sourceAttemptID := d.LatestAttempt.ID
+	verificationFollowupQueueContract(t, s, d, review, strings.Repeat("a", 40))
+	d, err = s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, task.VerificationRequestID(d.ID, d.CommitSHA, sourceAttemptID)))
+	if err != nil || job == nil {
+		t.Fatal("saved read-only verifier missing", err)
+	}
+	if err = store.DeleteTask(ctx, "busy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.(task.LaunchStore).ClaimLaunch(ctx, time.Now(), "approved-continuation-verifier", job.ID); err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := s.taskSvc.CreateAttempt(ctx, d.ID, "owner", task.CreateAttemptRequest{RunnerID: "verifier", AgentName: d.AssignedAgent, RequestID: job.RequestID, OwnerAuthorized: true})
+	if err != nil {
+		fresh, _ := s.taskSvc.GetLaunch(ctx, job.ID)
+		current, _ := s.taskSvc.GetTaskDetail(ctx, d.ID)
+		t.Fatalf("create verifier attempt: %v; launch=%+v task_status=%s assigned=%s", err, fresh, current.Status, current.AssignedAgent)
+	}
+	service := runner.NewService(runner.NewMemoryStore(store), store, nil)
+	service.SetEventBus(runner.NewEventBus())
+	claim, err := service.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "verifier"}, time.Minute)
+	if err != nil || !claim.Claimed {
+		t.Fatal("read-only verifier did not claim", err)
+	}
+	if _, err = service.Complete(ctx, verifier.ID, runner.CompleteAttemptRequest{RunnerID: "verifier", Status: task.AttemptStatusSucceeded, VerifiedSourceCommit: d.CommitSHA, AgentReportRequired: true, AgentReportConfirmed: true, RepositoryVerification: &runner.RepositoryVerification{Baseline: strings.Repeat("b", 64), Final: strings.Repeat("b", 64)}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.(task.LaunchStore).FinishLaunch(ctx, job.ID, "approved-continuation-verifier", "stopped", time.Now(), "Verifier complete"); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.CreateTask(ctx, &task.Task{ID: "busy", ProjectID: d.ProjectID, Status: task.TaskStatusDoing, ExecutionCategory: task.ExecutionCategoryCode}); err != nil {
+		t.Fatal(err)
+	}
+	d, err = s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.saveReviewAssessment(ctx, d, review, assessment); err != nil {
+		t.Fatal(err)
+	}
+	approval := db.InboxRequest{OwnerID: review.OwnerID, AgentID: review.AgentID, RoomID: review.RoomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), PayloadHash: db.GenerateUUID(), State: "queued", CreatedAt: time.Now().UTC(), Deadline: time.Now().Add(time.Hour)}
+	repo := s.projectStudioRepo.(db.InboxRequestRepository)
+	if _, _, err = repo.AcceptInboxRequest(ctx, approval, &db.ProjectMessage{ID: approval.MessageID, RoomID: approval.RoomID, AuthorType: "user", AuthorID: approval.OwnerID, Content: "Approved: Lanjutkan pemeriksaan", CreatedAt: approval.CreatedAt}); err != nil {
+		t.Fatal(err)
+	}
+	approval.State = "completed"
+	if err = repo.FinishInboxRequest(ctx, approval, nil); err != nil {
+		t.Fatal(err)
+	}
+	unauthorized := approval
+	unauthorized.OwnerID = "another-owner"
+	if _, started := s.startApprovedVerifiedContinuation(ctx, unauthorized, review, d, assessment); started {
+		t.Fatal("foreign approval authorized a writable continuation")
+	}
+	waitAssessment := assessment
+	waitAssessment.ManagerAction = "wait"
+	if _, started := s.startApprovedVerifiedContinuation(ctx, approval, review, d, waitAssessment); started {
+		t.Fatal("a wait verdict authorized execution")
+	}
+	failedVerifier := *d
+	failedAttempt := *d.LatestAttempt
+	failedAttempt.Status = task.AttemptStatusFailed
+	failedVerifier.LatestAttempt = &failedAttempt
+	if _, started := s.startApprovedVerifiedContinuation(ctx, approval, review, &failedVerifier, assessment); started {
+		t.Fatal("a failed verifier authorized writable continuation")
+	}
+	message := s.resumeApprovedVerification(ctx, approval, d, review.RequestID, assessment)
+	if !strings.Contains(message, "Gue lanjutkan tugas yang sama lewat runner proyek") || strings.Contains(message, "verifier recovery is not authorized") {
+		t.Fatalf("approved continuation was refused or misreported: %s", message)
+	}
+	continuedID := delegationMessageID("owner-approved-verifier-continuation:" + d.ID + ":" + approval.RequestID)
+	continued, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, continuedID))
+	if err != nil || continued == nil || continued.State != "queued" {
+		t.Fatal("owner-approved continuation did not enter the project lane", err)
+	}
+	var originalRequestID string
+	requests, err := repo.ListInboxRequests(ctx, d.SourceRoomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range requests {
+		if request.OwnerID == review.OwnerID && request.MessageID == d.SourceMessageID {
+			originalRequestID = request.RequestID
+			break
+		}
+	}
+	if originalRequestID == "" || continued.SourceRequestID != originalRequestID || isTypedSystemLaunchRevision(continued.Revision) || !strings.Contains(continued.Revision, "Owner-approved continuation of the original task") {
+		t.Fatal("continuation lost original task authority or retained verifier-only scope", continued)
+	}
+	if got, err := task.VerificationIntentForLaunch(&d.Task, continued); err != nil || got != nil {
+		t.Fatal("writable continuation was misrepresented as a verifier", err)
+	}
+}
+
 func verificationFollowupQueueContract(t *testing.T, s *Server, d *task.TaskDetailResponse, q db.InboxRequest, commits ...string) {
 	t.Helper()
 	// The in-memory fixture's default project has no repository, which the
