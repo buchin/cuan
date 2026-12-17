@@ -99,6 +99,19 @@ func isDirectProjectWork(text string) bool {
 			return true
 		}
 	}
+	// Explicit terminal inspections need a runner, so the coordinator can
+	// prepare the handoff from the room context without inspecting the repo.
+	for _, command := range []string{"cek ", "periksa ", "jalankan ", "check ", "inspect ", "run "} {
+		if !strings.HasPrefix(text, command) {
+			continue
+		}
+		for _, access := range []string{" dari terminal ", " via terminal ", " lewat terminal ", " via ssh ", " lewat ssh ", " melalui ssh ", " from the terminal ", " in the terminal ", " over ssh "} {
+			if strings.Contains(text+" ", access) {
+				return true
+			}
+		}
+		return false
+	}
 	return false
 }
 

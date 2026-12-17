@@ -1175,6 +1175,30 @@ func TestPostTaskCompletionMessage_RespectsExistingCompletionBubble(t *testing.T
 	}
 }
 
+func TestFormatUnifiedTaskCompletionReadOnlyResultsAppearOnce(t *testing.T) {
+	detail := &task.TaskDetailResponse{Task: task.Task{
+		ID:                "task-runner-check",
+		Title:             "Cek versi kernel dan arsitektur runner Cuan",
+		ExecutionCategory: task.ExecutionCategoryReadOnly,
+		Summary:           "`uname -r` → `6.8.0-138-generic`\n`uname -m` → `x86_64`",
+		CompleteNote:      "Kedua perintah berhasil di runner-01 dengan kode keluar 0.",
+	}}
+	result := formatUnifiedTaskCompletionMessage(detail, inboxReviewEvaluation{
+		Decision:     "pass",
+		Explanation:  "Keluaran aktual di runner-01:\n\n- " + strings.ReplaceAll(detail.Summary, "\n", "\n- "),
+		Deliverables: []string{"`uname -r` → `6.8.0-138-generic`", "`uname -m` → `x86_64`"},
+	})
+	visible, details, ok := strings.Cut(result, "```cuan-details")
+	if !ok || !strings.Contains(details, "kode keluar 0") {
+		t.Fatalf("verified runtime details are missing: %s", result)
+	}
+	for _, value := range []string{"6.8.0-138-generic", "x86_64"} {
+		if strings.Count(visible, value) != 1 {
+			t.Errorf("expected exactly one visible occurrence of %q: %s", value, visible)
+		}
+	}
+}
+
 func TestFormatTaskCompletionDeliverables_SurfacesConcreteOutputsWithoutDuplicates(t *testing.T) {
 	urls := []string{
 		"**Threads (`@buchin.co`)**: https://www.threads.com/@buchin.co/post/Dgohg6AGlXC",

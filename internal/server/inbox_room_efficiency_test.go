@@ -225,6 +225,18 @@ func TestDirectWorkAndTargetAttachmentScoping(t *testing.T) {
 	if isDirectProjectWork("Kenapa sesi terminal berhenti?") {
 		t.Fatal("did not expect diagnostic question to match direct project work")
 	}
+	for _, request := range []string{
+		"Tolong cek dari terminal proyek Cuan versi kernel Linux.",
+		"Cek via SSH ada website apa aja disitu",
+		"Please inspect the server over SSH",
+	} {
+		if !isDirectProjectWork(request) {
+			t.Errorf("terminal inspection should use direct work intake: %q", request)
+		}
+	}
+	if isDirectProjectWork("Cek riwayat chat soal SSH") {
+		t.Fatal("an Inbox lookup should retain the chat tools")
+	}
 
 	s, _, _, _ := inboxFixture(t)
 	ctx := context.Background()

@@ -1224,11 +1224,15 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 		taskID = d.ID
 	}
 	explanation := strings.TrimSpace(decision.Explanation)
+	reviewedResults := ""
+	if d != nil && d.ExecutionCategory == task.ExecutionCategoryReadOnly {
+		reviewedResults = formatTaskCompletionDeliverables(decision.Deliverables, "")
+	}
 
-	hasCompletionIntro := strings.Contains(explanation, "telah selesai") ||
+	hasCompletionIntro := reviewedResults == "" && (strings.Contains(explanation, "telah selesai") ||
 		strings.Contains(explanation, "sudah selesai") ||
 		strings.Contains(explanation, "selesai dan diverifikasi") ||
-		(title != "" && strings.Contains(explanation, title))
+		(title != "" && strings.Contains(explanation, title)))
 
 	if !hasCompletionIntro {
 		liveInProd := d != nil && (d.ExecutionCategory == "" || d.ExecutionCategory == task.ExecutionCategoryCode) &&
@@ -1248,6 +1252,28 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 		}
 	}
 
+	if reviewedResults != "" {
+		sb.WriteString(reviewedResults)
+		sb.WriteString("\n\n")
+	} else {
+		writeTaskCompletionResults(&sb, summary, explanation, resolveAcceptedDeliverables(d, decision))
+	}
+
+	includeNote := completeNote != "" && (reviewedResults != "" || !strings.Contains(explanation, completeNote))
+	if details := formatChatTechnicalDetails(d, includeNote); details != "" {
+		sb.WriteString(details)
+		sb.WriteString("\n\n")
+	}
+
+	content := strings.TrimSpace(sb.String())
+	if taskID != "" && !strings.Contains(content, "/tasks/"+taskID) {
+		taskLink := fmt.Sprintf("[Lihat rincian pekerjaan](%s)", taskWebPath(d.ProjectID, taskID))
+		content = content + "\n\n" + taskLink
+	}
+	return content
+}
+
+func writeTaskCompletionResults(sb *strings.Builder, summary, explanation string, deliverables []string) {
 	if explanation != "" && explanation != summary && !strings.Contains(summary, explanation) {
 		sb.WriteString(explanation)
 		sb.WriteString("\n\n")
@@ -1263,24 +1289,11 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 		sb.WriteString("\n\n")
 	}
 
-	if deliverablesBlock := formatTaskCompletionDeliverables(resolveAcceptedDeliverables(d, decision), sb.String()); deliverablesBlock != "" {
+	if deliverablesBlock := formatTaskCompletionDeliverables(deliverables, sb.String()); deliverablesBlock != "" {
 		if summary == "" && explanation == "" && !strings.Contains(sb.String(), "### Ringkasan Hasil") {
 			sb.WriteString("### Ringkasan Hasil\n")
 		}
 		sb.WriteString(deliverablesBlock)
 		sb.WriteString("\n\n")
 	}
-
-	includeNote := completeNote != "" && !strings.Contains(explanation, completeNote)
-	if details := formatChatTechnicalDetails(d, includeNote); details != "" {
-		sb.WriteString(details)
-		sb.WriteString("\n\n")
-	}
-
-	taskLink := fmt.Sprintf("[Lihat rincian pekerjaan](%s)", taskWebPath(d.ProjectID, taskID))
-	content := strings.TrimSpace(sb.String())
-	if taskID != "" && !strings.Contains(content, "/tasks/"+taskID) {
-		content = content + "\n\n" + taskLink
-	}
-	return content
 }
