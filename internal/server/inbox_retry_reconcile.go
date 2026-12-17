@@ -65,8 +65,8 @@ func buildInboxRetryReconcileInstruction(hasAttachments bool) string {
 		attachmentGuidance = `If an authorized task is needed for operational changes or code execution, transfer operational verification to that task while preserving original attachments without re-upload requests.`
 	}
 	return cuanPrompt.ConversationStyle + "\n\n" + `The owner pressed Try again on a saved message with an uncertain earlier outcome. This is a fresh evaluation of current recorded state, never a blind replay. ` + toolGuidance + ` Use supplied conversation, original attachments, current project/task snapshots and outcomes. Keep topic_title empty.
-For a question, including a cost or resource estimate, answer the original question directly with action:null. An earlier failed attempt or a missing task is not evidence of approval. Do not report a failed delegation or use a later message as approval for the original question. Completed/canceled work stays completed/canceled. If its task is queued/running, report its actual state with action:null rather than launching it again.
-If the original owner message explicitly authorized work which is still unfinished, do not stop at a passive uncertainty report or ask for the same approval again. Emit only a delegation with reconcile:true, its original authorization_message_id, registered project_id and self-contained original scope/DoD in title and description fields. A new task requires both title and description. Use only the documented payload fields; do not invent scope, dod or instructions keys. If a task already exists, preserve task_id and include a concrete revision; never replace it. Otherwise use the original owner message ID. For a new task include execution_category: code for code changes, ops for operational changes to existing records/access/infrastructure, readonly only for work with no modifications. Initial verification does not make an operational task readonly. Do not create projects or emit memory/cancel/reopen/draft/approval actions.
+For a question answerable from the supplied facts, including a cost or resource estimate, answer directly with action:null. A request to perform a live check using a capability unavailable in chat is an execution request, even if phrased as a question. An earlier failed attempt or a missing task is not evidence of approval. Do not report a failed delegation or use a later message as approval for the original question. Completed/canceled work stays completed/canceled. If its task is queued/running, report its actual state with action:null rather than launching it again.
+If the original owner message explicitly authorized work which is still unfinished, do not stop at a passive uncertainty report or ask for the same approval again. Emit only a delegation with reconcile:true, authorization_message_id set to the original owner message ID and a registered project_id. Include task_id and a concrete revision only when continuing a task recorded in the supplied task facts. If no task was recorded for the saved request, omit task_id and revision and include a self-contained title and description with the original scope and acceptance criteria. Use only the documented payload fields; do not invent scope, dod or instructions keys. For a new task include execution_category: code for code changes, ops for operational changes to existing records/access/infrastructure, readonly only for work with no modifications. Initial verification does not make an operational task readonly. Do not create projects or emit memory/cancel/reopen/draft/approval actions.
 The task must first inspect actual current state, reconcile previous effects and preserve successful work. It may complete only the remaining originally authorized work after that verification; uncertainty is never permission to repeat an effect. Identity/payment/product ambiguity requires attention, not guessing. ` + attachmentGuidance + `
 Never claim success from an interrupted provider or propose manual troubleshooting. State uncertainty plainly, explain the next concrete check briefly, and let the application confirm delegation. Return one schema object.`
 }
@@ -86,7 +86,7 @@ func (s *Server) prepareReconciliationDelegation(ctx context.Context, q db.Inbox
 	if d.Action == "save" || d.ProjectID == "" || d.ProjectName != "" {
 		return "", errors.New("retry must use an existing registered project")
 	}
-	id := d.TaskID
+	id := strings.TrimSpace(strings.Trim(d.TaskID, "`\"'"))
 	if id == "" {
 		if d.AuthorizationID != q.MessageID {
 			return "", errors.New("retry cannot borrow approval from another message")
@@ -94,8 +94,32 @@ func (s *Server) prepareReconciliationDelegation(ctx context.Context, q db.Inbox
 		id = "msg_" + d.AuthorizationID
 	}
 	existing, err := s.taskSvc.GetTaskDetail(ctx, id)
-	if errors.Is(err, task.ErrTaskNotFound) && d.TaskID == "" {
-		return "", nil
+	if errors.Is(err, task.ErrTaskNotFound) && d.AuthorizationID == q.MessageID {
+		// A provider may cite an ID even though the interrupted turn never
+		// created a task. Resolve by the saved message before allowing creation.
+		items, listErr := s.taskSvc.Store().ListTasks(ctx, task.TaskFilter{SourceRoomID: q.RoomID})
+		if listErr != nil {
+			return "", errors.New("the original task could not be checked")
+		}
+		var boundID string
+		for _, item := range items {
+			if item.SourceMessageID != q.MessageID {
+				continue
+			}
+			if boundID != "" {
+				return "", errors.New("the saved message identifies more than one task")
+			}
+			boundID = item.ID
+		}
+		if boundID == "" {
+			if strings.TrimSpace(d.Title) == "" || strings.TrimSpace(d.Description) == "" {
+				return "", errors.New("no original task was found and the saved request needs a complete work description")
+			}
+			d.TaskID = ""
+			d.Revision = ""
+			return "", nil
+		}
+		existing, err = s.taskSvc.GetTaskDetail(ctx, boundID)
 	}
 	if err != nil || existing == nil {
 		return "", errors.New("the original task could not be checked")

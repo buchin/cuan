@@ -191,6 +191,14 @@ func reconciliationDelegationContract(t *testing.T, database *sql.DB) {
 		t.Fatal(err)
 	}
 	d := inboxDelegation{Reconcile: true, ExecutionCategory: task.ExecutionCategoryOps, Title: "Verify original work", Description: "Check actual current state and finish only the remaining approved work.\n- [ ] Verified evidence", ProjectID: "default", AuthorizationID: source.MessageID}
+	d.TaskID = "task_unrecorded"
+	d.Revision = "Continue the interrupted check."
+	incomplete := d
+	incomplete.Title, incomplete.Description = "", ""
+	incompleteBody, _ := json.Marshal(incomplete)
+	if out := s.applyInboxDelegation(ctx, retry, "```cuan-delegate\n"+string(incompleteBody)+"\n```"); !strings.Contains(out, "needs a complete work description") {
+		t.Fatal("a missing task reference without the original scope must fail closed", out)
+	}
 	raw, _ := json.Marshal(d)
 	content := "I will check current state first.\n```cuan-delegate\n" + string(raw) + "\n```"
 	out := s.applyInboxDelegation(ctx, retry, content)

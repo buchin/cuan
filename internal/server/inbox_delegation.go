@@ -391,6 +391,9 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	if authorization == nil || !authenticatedApproval {
 		return fail("approval must come from a user message in this conversation")
 	}
+	if d.Reconcile && explicitAuthorizationID != authorization.ID {
+		return fail("retry must preserve the original authorization message")
+	}
 	if decision := decodeInboxPlanDecision(authorization.Content); decision != nil && decision.Action == "defer" {
 		return fail("deferring a plan does not authorize execution")
 	}
@@ -433,6 +436,15 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			return fail("the continuation differs from the approved recommendation")
 		}
 	}
+	if d.Reconcile {
+		status, reconcileErr := s.prepareReconciliationDelegation(ctx, q, d)
+		if reconcileErr != nil {
+			return fail(reconcileErr.Error())
+		}
+		if status != "" {
+			return deduplicateWorkLinks(status)
+		}
+	}
 	if plan := approvedPlan; plan != nil && d.TaskID == "" {
 		if d.Action == "save" || !s.matchesApprovedPlan(ctx, d, plan.Plan) {
 			return fail("the delegation differs from the approved plan")
@@ -454,15 +466,6 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		if d.ReadOnlyRepository == nil && plan.Plan.ReadOnlyRepository != nil {
 			v := *plan.Plan.ReadOnlyRepository
 			d.ReadOnlyRepository = &v
-		}
-	}
-	if d.Reconcile {
-		status, reconcileErr := s.prepareReconciliationDelegation(ctx, q, d)
-		if reconcileErr != nil {
-			return fail(reconcileErr.Error())
-		}
-		if status != "" {
-			return deduplicateWorkLinks(status)
 		}
 	}
 	room, err := s.projectStudioRepo.GetRoomByID(ctx, q.RoomID)
