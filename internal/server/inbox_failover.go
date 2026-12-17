@@ -216,6 +216,7 @@ func pickVisionFallback(owner, agentID, connectionID, provider, current, agentFa
 // Cuan conversation context is supplied to a fresh CLI turn, with the same agent.
 func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, registered *db.Agent, prompt, home, workspace string, limited bool, step func(string, string), attachments ...string) (string, string) {
 	ctx = context.WithValue(ctx, tasteMemberKey{}, owner)
+	isCuanFacade := isPublicCuanIdentity(registered)
 	hasImageAttachment := false
 	for _, file := range attachments {
 		ext := strings.ToLower(filepath.Ext(file))
@@ -251,7 +252,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			step("brain_answered", name)
 		}
 	}
-	if normHarness != "agy" && normHarness != "antigravity" {
+	if !isCuanFacade && normHarness != "agy" && normHarness != "antigravity" {
 		execCtx := ctx
 		if normHarness == "commandcode" {
 			var conn *db.AgentConnection
@@ -350,7 +351,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 	busyRoutes := 0
 	seen := map[string]bool{}
 	triedAccounts := map[string]bool{}
-	hadQuotaFailure := limited
+	hadQuotaFailure := limited && !isCuanFacade
 	var lastNonQuotaFailure string
 	var restriction string
 	// A reply that violates the coordinator contract is a brain-quality signal,
@@ -467,7 +468,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				// — but the Auto deadline itself survives in the "" cooldown.
 				_ = agent.RecordProviderRouteSuccess(owner, route.accountID, route.model)
 			}
-			if isPublicCuanIdentity(registered) {
+			if isCuanFacade {
 				// The room remembers this brain, so the next turn continues on it
 				// instead of on whichever brain happens to probe higher.
 				s.rememberInboxRoomBrain(ctx, owner, route)
@@ -625,7 +626,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			step("recovery_safe", "No provider execution was started; account session slots are full.")
 		}
 		if step != nil {
-			step("capacity_wait", "Waiting for available AI capacity.")
+			step("capacity_wait", "Eligible brains are busy with other sessions. This message will retry automatically.")
 		}
 		return "", inboxQuotaNoBackup
 	}
@@ -633,7 +634,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		// Every permitted route ended on the provider's own deadline. Report the
 		// capacity wait in user terms and keep the message saved for retry.
 		if step != nil {
-			step("capacity_wait", "Waiting for available AI capacity.")
+			step("capacity_wait", "The available brain routes did not reply in time. This message will retry automatically.")
 		}
 		return "", inboxQuotaNoBackup
 	}
@@ -652,7 +653,11 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 	}
 	if step != nil {
 		step("recovery_safe", "Only safe reply activity occurred; no unfinished external operation will be replayed.")
-		step("capacity_wait", "Waiting for available AI capacity.")
+		if attempts > 0 && hadQuotaFailure {
+			step("capacity_wait", "The routes tried reached a usage limit and no alternate route could serve this message. It will retry automatically.")
+		} else {
+			step("capacity_wait", "No eligible brain route was ready for this Inbox message. It will retry automatically.")
+		}
 	}
 	return "", inboxQuotaNoBackup
 }
@@ -793,10 +798,7 @@ func filterOutAccountRoutes(routes []inboxAccountRoute, accountID string) []inbo
 // It is one definition so the pool decision and the profile-home check cannot
 // disagree about who is allowed to span harnesses.
 func isPublicCuanIdentity(a *db.Agent) bool {
-	if a == nil {
-		return false
-	}
-	return a.ID == db.AgentIDCuan || a.Name == db.DefaultAgentHandle || a.Name == "@cuan"
+	return a != nil && a.ID == db.AgentIDCuan
 }
 
 // brainHandlesTurnItself reports whether a harness runs the turn through its own
@@ -1241,7 +1243,10 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			model = profile.ModelID
 		}
 		quotaLive := accountQuotaWindowLive(profile, time.Now())
-		blocked := (isPrimary && limited) || (quotaLive && !profile.AllowModelFallback)
+		// The facade can select a different account from the one that supplied
+		// the caller's quota flag. Only the selected account's own evidence
+		// can block a pooled route.
+		blocked := (isPrimary && limited && (!isCuanFacade || profile == nil)) || (quotaLive && !profile.AllowModelFallback)
 		// The provider's default route was refused. Even when the account is
 		// allowed to fall back to a named model, Auto must not be offered again
 		// until its reset window passes; the explicit models below still are.

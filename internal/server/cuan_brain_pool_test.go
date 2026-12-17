@@ -104,7 +104,9 @@ func TestCuanPoolRoutesToAvailableBrainAcrossHarnesses(t *testing.T) {
 		t.Fatalf("@cuan paired brain %s with home %s instead of its own %s", primary.ID, home, opencodeHome)
 	}
 
-	routes := s.providerRoutes(context.Background(), owner, facade, "", false)
+	// The facade's previous connection was quota-limited. Its flag must
+	// not follow @cuan when the pool picks a different, healthy brain.
+	routes := s.providerRoutes(context.Background(), owner, facade, "", true)
 	if len(routes) == 0 {
 		t.Fatal("@cuan has no usable route")
 	}
@@ -344,9 +346,13 @@ func TestCuanReadOnlyTurnRunsOnBrainWithRoom(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\ncat <<'JSON'\n"+envelope+"\nJSON\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
+	defaultEnvelope := `{"reply":"The facade used its own harness","topic_title":"","action":null}`
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\ncat <<'JSON'\n"+defaultEnvelope+"\nJSON\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "opencode", Harness: "opencode", ModelID: "deepseek-flash", Enabled: true}
 	var trace []string
-	out, failure := s.executeInboxWithFailover(context.Background(), owner, facade, "Analyze this project", home, t.TempDir(), false, func(k, v string) {
+	out, failure := s.executeInboxWithFailover(context.Background(), owner, facade, "Analyze this project", home, t.TempDir(), true, func(k, v string) {
 		trace = append(trace, k+":"+v)
 	})
 	if failure != "" {
@@ -778,14 +784,22 @@ func TestCuanExhaustedPoolDoesNotUseItsOwnDefault(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var waitReason string
 	out, failure := s.executeInboxWithFailover(context.Background(), owner, &db.Agent{
 		ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", Enabled: true,
-	}, "Hello", "", "", false, nil)
+	}, "Hello", "", "", false, func(kind, message string) {
+		if kind == "capacity_wait" {
+			waitReason = message
+		}
+	})
 	if out != "" {
 		t.Fatalf("@cuan answered %q from its own default while every connected brain was limited", out)
 	}
 	if failure != inboxQuotaNoBackup {
 		t.Fatalf("@cuan reported %q instead of waiting for an exhausted pool", failure)
+	}
+	if !strings.Contains(waitReason, "No eligible brain route") {
+		t.Fatalf("expected a message-specific capacity reason, got %q", waitReason)
 	}
 }
 
@@ -798,6 +812,9 @@ func TestPersonaNamedCuanIsNotPrivileged(t *testing.T) {
 	// public identity.
 	persona := &db.Agent{ID: "agent_main", Name: "@cuan", Provider: "agy", Harness: "agy",
 		ConnectionID: primary.ConnectionID}
+	if isPublicCuanIdentity(persona) {
+		t.Fatal("a display name must not enable public pool routing")
+	}
 	home, err := s.inboxAccountProfileHome(context.Background(), primary.OwnerID, persona, primary)
 	if home != primaryHome {
 		t.Fatalf("a persona named @cuan was routed by display name: home=%q want its own %q err=%v", home, primaryHome, err)
