@@ -804,6 +804,12 @@ func ProbeEndpointHealth(ctx context.Context, rawURL string, timeoutSecs int) (*
 // InspectDeploymentStatus inspects live deployment status and compares it with local repository HEAD.
 func InspectDeploymentStatus(ctx context.Context, project, dir, healthURL string) (*DeploymentStatusResult, error) {
 	project = strings.TrimSpace(project)
+	if boundTaskSession() {
+		if strings.TrimSpace(healthURL) != "" {
+			return nil, errors.New("Bound deployment inspection uses the project deployment record. Use the endpoint probe for a separate live check")
+		}
+		return inspectBoundDeploymentStatus(ctx, project)
+	}
 	if project == "" {
 		if envProj := os.Getenv("CUAN_PROJECT_NAME"); envProj != "" {
 			project = envProj
@@ -812,32 +818,23 @@ func InspectDeploymentStatus(ctx context.Context, project, dir, healthURL string
 		}
 	}
 
+	if project == "default" {
+		project = "cuan"
+	}
+	if strings.ContainsAny(project, "/\\") || project == "." || project == ".." {
+		return nil, errors.New("invalid deployment project name")
+	}
 	res := &DeploymentStatusResult{
 		Project:        project,
 		CheckedAt:      time.Now().UTC().Format(time.RFC3339),
 		PendingCommits: []string{},
 	}
 
-	cleanDir, dirErr := sanitizeRepoDir(dir)
-	if dirErr == nil {
-		headOut, _, err := runBoundedCommand(ctx, DefaultTimeout, cleanDir, "git", "rev-parse", "HEAD")
-		if err == nil {
-			fullSHA := strings.TrimSpace(string(headOut))
-			if len(fullSHA) >= 7 {
-				res.LocalHeadSHA = fullSHA
-				res.LocalShortSHA = fullSHA[:7]
-			}
-		}
-
-		branchOut, _, err := runBoundedCommand(ctx, DefaultTimeout, cleanDir, "git", "rev-parse", "--abbrev-ref", "HEAD")
-		if err == nil {
-			res.LocalBranch = strings.TrimSpace(string(branchOut))
-		}
-	}
+	cleanDir := readDeploymentLocalHead(ctx, res, dir)
 
 	probeURL := strings.TrimSpace(healthURL)
 	if probeURL == "" {
-		if project == "cuan" || project == "default" {
+		if project == "cuan" {
 			probeURL = "https://app.cuan.work/healthz"
 		}
 	}
@@ -860,42 +857,25 @@ func InspectDeploymentStatus(ctx context.Context, project, dir, healthURL string
 		}
 	}
 
-	for _, cand := range []string{
-		filepath.Join("/opt", project, "current"),
-		"/opt/cuan/current",
-	} {
-		if fi, err := os.Lstat(cand); err == nil {
-			res.ReleasePath = cand
-			if fi.Mode()&os.ModeSymlink != 0 {
-				if target, err := os.Readlink(cand); err == nil {
-					res.CurrentTarget = target
+	cand := filepath.Join("/opt", project, "current")
+	if fi, err := os.Lstat(cand); err == nil {
+		res.ReleasePath = cand
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if target, err := os.Readlink(cand); err == nil {
+				res.CurrentTarget = target
+			}
+		}
+		if res.LiveCommitSHA == "" {
+			if revBytes, err := os.ReadFile(filepath.Join(cand, "REVISION")); err == nil {
+				res.LiveCommitSHA = strings.TrimSpace(string(revBytes))
+				if len(res.LiveCommitSHA) >= 7 {
+					res.LiveShortSHA = res.LiveCommitSHA[:7]
 				}
 			}
-			if res.LiveCommitSHA == "" {
-				for _, revFile := range []string{
-					filepath.Join(cand, "REVISION"),
-					filepath.Join(res.CurrentTarget, "REVISION"),
-				} {
-					if revBytes, err := os.ReadFile(revFile); err == nil {
-						rev := strings.TrimSpace(string(revBytes))
-						if rev != "" {
-							res.LiveCommitSHA = rev
-							if len(rev) >= 7 {
-								res.LiveShortSHA = rev[:7]
-							}
-							break
-						}
-					}
-				}
-			}
-			break
 		}
 	}
 
 	svcName := project + ".service"
-	if project == "default" {
-		svcName = "cuan.service"
-	}
 	svcOut, _, err := runBoundedCommand(ctx, 2*time.Second, "", "systemctl", "is-active", svcName)
 	if err == nil {
 		res.ServiceStatus = strings.TrimSpace(string(svcOut))
@@ -930,4 +910,49 @@ func InspectDeploymentStatus(ctx context.Context, project, dir, healthURL string
 	}
 
 	return res, nil
+}
+
+// A verifier can read only its registered project ledger. The Cuan host's
+// release files and health endpoint belong to the platform, not the task.
+func inspectBoundDeploymentStatus(ctx context.Context, project string) (*DeploymentStatusResult, error) {
+	deployments, err := GetCuanClient().ListProjectDeployments(ctx, project, 20)
+	if err != nil {
+		return nil, err
+	}
+	projectID, _ := deployments["project_id"].(string)
+	if projectID == "" || deployments["scope"] != "bound_project" {
+		return nil, errors.New("The scoped deployment record did not identify the task project")
+	}
+	recorded, _ := deployments["recorded_deployment_sha"].(string)
+	if recorded == "" {
+		recorded, _ = deployments["live_sha"].(string)
+	}
+	res := &DeploymentStatusResult{
+		Project: projectID, CheckedAt: time.Now().UTC().Format(time.RFC3339),
+		RecordedDeploymentSHA: recorded,
+	}
+	readDeploymentLocalHead(ctx, res, "")
+	return res, nil
+}
+
+func readDeploymentLocalHead(ctx context.Context, res *DeploymentStatusResult, dir string) string {
+	cleanDir, dirErr := sanitizeRepoDir(dir)
+	if dirErr != nil {
+		return ""
+	}
+
+	headOut, _, err := runBoundedCommand(ctx, DefaultTimeout, cleanDir, "git", "rev-parse", "HEAD")
+	if err == nil {
+		fullSHA := strings.TrimSpace(string(headOut))
+		if len(fullSHA) >= 7 {
+			res.LocalHeadSHA = fullSHA
+			res.LocalShortSHA = fullSHA[:7]
+		}
+	}
+
+	branchOut, _, err := runBoundedCommand(ctx, DefaultTimeout, cleanDir, "git", "rev-parse", "--abbrev-ref", "HEAD")
+	if err == nil {
+		res.LocalBranch = strings.TrimSpace(string(branchOut))
+	}
+	return cleanDir
 }

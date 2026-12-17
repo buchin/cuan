@@ -980,13 +980,13 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "inspect_deployment_status",
-		Description: "Inspect live deployment status, release directory metadata, systemd service status, and compare live running commit SHA against local repository HEAD to identify pending unmerged commits.",
+		Description: "Inspect deployment status for the requested project. In a bound task, returns the recorded successful deployment SHA for that project and the local HEAD. A project deployment record does not prove the live runtime; use a separate endpoint probe for that.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"project": map[string]any{
 					"type":        "string",
-					"description": "Target project name (e.g. 'cuan', 'dojo', default: 'cuan')",
+					"description": "Project name or ID. A bound task defaults to its registered project.",
 				},
 				"path": map[string]any{
 					"type":        "string",
@@ -994,7 +994,7 @@ var nativeMCPTools = []mcpToolDefinition{
 				},
 				"health_url": map[string]any{
 					"type":        "string",
-					"description": "Optional live health endpoint URL (default: 'https://app.cuan.work/healthz' for cuan)",
+					"description": "Optional live health endpoint for unbound diagnostics. Bound tasks should use the endpoint probe separately.",
 				},
 			},
 		},

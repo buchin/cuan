@@ -146,19 +146,20 @@ type EndpointHealthResult struct {
 
 // DeploymentStatusResult represents the status of live deployment vs repository HEAD.
 type DeploymentStatusResult struct {
-	Project             string                `json:"project"`
-	LiveCommitSHA       string                `json:"live_commit_sha,omitempty"`
-	LiveShortSHA        string                `json:"live_short_sha,omitempty"`
-	LiveVersion         string                `json:"live_version,omitempty"`
-	LocalHeadSHA        string                `json:"local_head_sha,omitempty"`
-	LocalShortSHA       string                `json:"local_short_sha,omitempty"`
-	LocalBranch         string                `json:"local_branch,omitempty"`
-	Synced              bool                  `json:"synced"`
-	PendingCommitsCount int                   `json:"pending_commits_count"`
-	PendingCommits      []string              `json:"pending_commits,omitempty"`
-	ReleasePath         string                `json:"release_path,omitempty"`
-	CurrentTarget       string                `json:"current_target,omitempty"`
-	ServiceStatus       string                `json:"service_status,omitempty"`
-	EndpointHealth      *EndpointHealthResult `json:"endpoint_health,omitempty"`
-	CheckedAt           string                `json:"checked_at"`
+	RecordedDeploymentSHA string                `json:"recorded_deployment_sha,omitempty"`
+	Project               string                `json:"project"`
+	LiveCommitSHA         string                `json:"live_commit_sha,omitempty"`
+	LiveShortSHA          string                `json:"live_short_sha,omitempty"`
+	LiveVersion           string                `json:"live_version,omitempty"`
+	LocalHeadSHA          string                `json:"local_head_sha,omitempty"`
+	LocalShortSHA         string                `json:"local_short_sha,omitempty"`
+	LocalBranch           string                `json:"local_branch,omitempty"`
+	Synced                bool                  `json:"synced"`
+	PendingCommitsCount   int                   `json:"pending_commits_count"`
+	PendingCommits        []string              `json:"pending_commits,omitempty"`
+	ReleasePath           string                `json:"release_path,omitempty"`
+	CurrentTarget         string                `json:"current_target,omitempty"`
+	ServiceStatus         string                `json:"service_status,omitempty"`
+	EndpointHealth        *EndpointHealthResult `json:"endpoint_health,omitempty"`
+	CheckedAt             string                `json:"checked_at"`
 }

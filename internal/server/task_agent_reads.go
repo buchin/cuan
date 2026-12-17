@@ -407,7 +407,7 @@ func (s *Server) handleTaskAgentReadDeployments(w http.ResponseWriter, r *http.R
 	}
 	limit, _ := parseBoundReadPaging(r)
 	items := []boundDeploymentReadItem{}
-	liveSHA := ""
+	recordedSHA := ""
 	if s.projectDeploymentRepo != nil {
 		deployments, err := s.projectDeploymentRepo.ListByProjectID(r.Context(), projectID, limit)
 		if err != nil {
@@ -415,18 +415,15 @@ func (s *Server) handleTaskAgentReadDeployments(w http.ResponseWriter, r *http.R
 			return
 		}
 		for _, d := range deployments {
-			if liveSHA == "" && d.Status == cuanDB.DeploymentStatusSuccess {
-				liveSHA = d.CommitSHA
+			if recordedSHA == "" && d.Status == cuanDB.DeploymentStatusSuccess {
+				recordedSHA = d.CommitSHA
 			}
 			items = append(items, boundDeploymentReadItemFrom(d))
 		}
 	}
 	resp := map[string]any{
 		"deployments": items, "total": len(items), "project_id": projectID,
-		"live_sha": liveSHA, "scope": "bound_project",
-	}
-	if s.cfg != nil && strings.TrimSpace(s.cfg.CommitSHA) != "" {
-		resp["live_release_commit_sha"] = strings.TrimSpace(s.cfg.CommitSHA)
+		"live_sha": recordedSHA, "recorded_deployment_sha": recordedSHA, "scope": "bound_project",
 	}
 	respondJSON(w, http.StatusOK, resp)
 }

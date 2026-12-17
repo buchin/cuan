@@ -168,3 +168,51 @@ func TestBoundTaskSessionReadsUseScopedCapabilityEndpoints(t *testing.T) {
 		t.Fatalf("bound reads consulted ambient Owner client %d times", ownerHits)
 	}
 }
+
+func TestBoundDeploymentInspectionUsesTheProjectLedger(t *testing.T) {
+	const projectSHA = "1234567890abcdef1234567890abcdef12345678"
+	const platformSHA = "abcdef1234567890abcdef1234567890abcdef12"
+	var calls int
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/api/v1/task-agent/task-123/reads/deployments" || r.Header.Get("Authorization") != "Bearer task-secret-token" {
+			http.Error(w, "wrong request scope", http.StatusUnauthorized)
+			return
+		}
+		if requested := r.URL.Query().Get("project_id"); requested != "" && requested != "bound-project" {
+			http.Error(w, "wrong project", http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"project_id": "bound-project", "scope": "bound_project",
+			"recorded_deployment_sha": projectSHA, "live_release_commit_sha": platformSHA,
+		})
+	}))
+	defer api.Close()
+	capJSON, err := json.Marshal(taskcli.Capability{
+		API: api.URL + "/api/v1/task-agent/task-123", Token: "task-secret-token",
+		TaskID: "task-123", AttemptID: "att-123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", string(capJSON))
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+	t.Setenv("CUAN_PROJECT_NAME", "cuan")
+
+	ctx := context.Background()
+	status, err := InspectDeploymentStatus(ctx, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Project != "bound-project" || status.RecordedDeploymentSHA != projectSHA ||
+		status.LiveCommitSHA != "" || status.EndpointHealth != nil || status.ReleasePath != "" || status.Synced {
+		t.Fatalf("bound inspection used evidence outside the deployment ledger: %+v", status)
+	}
+	if _, err := InspectDeploymentStatus(ctx, "cuan", "", ""); err == nil {
+		t.Fatal("bound inspection accepted a different project")
+	}
+	if _, err := InspectDeploymentStatus(ctx, "", "", api.URL); err == nil || calls != 2 {
+		t.Fatal("bound inspection attempted a live endpoint probe")
+	}
+}

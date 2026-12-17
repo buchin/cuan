@@ -188,8 +188,10 @@ func TestTaskAgentScopedReadsStayInsideBoundProject(t *testing.T) {
 	if strings.Contains(w.Body.String(), "dep_beta1") || strings.Contains(w.Body.String(), "raw log must not leak") || strings.Contains(w.Body.String(), "webhook") {
 		t.Fatal("scoped deployments leaked other project, logs, or secrets", w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), `"live_sha":"`+liveSHA+`"`) {
-		t.Fatal("scoped deployments missing live SHA", w.Body.String())
+	if !strings.Contains(w.Body.String(), `"live_sha":"`+liveSHA+`"`) ||
+		!strings.Contains(w.Body.String(), `"recorded_deployment_sha":"`+liveSHA+`"`) ||
+		strings.Contains(w.Body.String(), `"live_release_commit_sha"`) {
+		t.Fatal("scoped deployment evidence is missing or ambiguous", w.Body.String())
 	}
 	if w := get(base+"/reads/deployments?project_id="+projB.ID, token); w.Code != http.StatusForbidden {
 		t.Fatalf("cross-project deployments list: %d %s", w.Code, w.Body.String())

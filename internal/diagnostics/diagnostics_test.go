@@ -496,3 +496,15 @@ func TestInspectDeploymentStatus(t *testing.T) {
 		t.Errorf("expected synced = false when live SHA differs, got true")
 	}
 }
+
+func TestInspectDeploymentStatusDoesNotUseCuanReleaseForAnUnrelatedProject(t *testing.T) {
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+	res, err := InspectDeploymentStatus(context.Background(), "cuan-fixture-unrelated", createTestGitRepo(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.LiveCommitSHA != "" || res.ReleasePath != "" || res.EndpointHealth != nil || res.Synced {
+		t.Fatalf("inspection borrowed deployment evidence from the Cuan host: %+v", res)
+	}
+}
