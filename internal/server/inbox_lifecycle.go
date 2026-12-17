@@ -512,10 +512,8 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 								step("auto_delegation", "Advancing to the next approved phase automatically.")
 								output = autoDelegation
 							} else {
-								inferenceCtx := ctx
+								inferenceCtx := inboxWorkInferenceContext(ctx, turn)
 								if turn.DirectWork {
-									inferenceCtx = context.WithValue(inferenceCtx, inboxWorkRouteKey{}, true)
-									inferenceCtx = context.WithValue(inferenceCtx, inboxCoordinatorDirectKey{}, true)
 									step("work_intake", "Preparing the requested project task directly from the conversation.")
 								}
 								if s.inboxProposalDecision(ctx, q) {
@@ -607,6 +605,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							directCtx = context.WithValue(directCtx, inboxSchemaRetryKey{}, true)
 							turnCtx, contextErr := s.prepareInboxTurnContext(directCtx, q)
 							if contextErr == nil {
+								directCtx = inboxWorkInferenceContext(directCtx, turnCtx)
 								attachments := s.inboxTargetAttachmentPaths(ctx, q)
 								recOutput, recFailure := s.executeInboxWithFailover(directCtx, q.OwnerID, registered, turnCtx.Prompt, home, turnCtx.Workspace, false, step, attachments...)
 								if recOutput != "" {

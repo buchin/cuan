@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -10,12 +11,30 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
+const inboxTerminalInspectionInstruction = `The owner requested an inspection that requires a terminal. Submit a read-only task for the runner to perform the check and report its actual results or a specific access blocker in this conversation. Do not call tools or report results. Preserve the target and constraints from the owner's request. Use the registered project from context and set authorization_message_id to the target message ID. The application will report the actual scheduling status. Return one raw JSON object with this shape:
+{"reply":"","topic_title":"","action":{"kind":"delegation","payload":{"execution_category":"readonly","project_id":"registered project ID","authorization_message_id":"target message ID","title":"Short task title","description":"Requested inspection and required evidence"}}}`
+
+func terminalInspectionHandoff(output string) string {
+	_, delegation, err := parseInboxDelegation(output)
+	if err != nil || delegation == nil || delegation.TaskID != "" || delegation.Reconcile ||
+		delegation.Action == "save" || delegation.ProjectID == "" || delegation.ExecutionCategory != task.ExecutionCategoryReadOnly {
+		return ""
+	}
+	// Only the application can report whether this task actually started.
+	payload, err := json.Marshal(delegation)
+	if err != nil {
+		return ""
+	}
+	return "```cuan-delegate\n" + string(payload) + "\n```"
+}
+
 type inboxTurnContext struct {
-	Prompt, Workspace string
-	Review            bool
-	DirectWork        bool
-	PostDone          bool
-	PostDoneTask      *task.TaskDetailResponse
+	Prompt, Workspace  string
+	Review             bool
+	DirectWork         bool
+	TerminalInspection bool
+	PostDone           bool
+	PostDoneTask       *task.TaskDetailResponse
 }
 
 func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest) (inboxTurnContext, error) {
@@ -50,10 +69,11 @@ func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest)
 			// already-saved proposal in the conversation; skip the 24KB
 			// repository catalog, UI architecture, and host telemetry dump.
 			prompt = s.inboxCoordinatorTopicContext(ctx, q) + prompt
-		} else if workContext := s.inboxDirectWorkContext(ctx, q); workContext != "" {
+		} else if workContext, terminalInspection := s.inboxDirectWorkContext(ctx, q); workContext != "" {
 			return inboxTurnContext{
-				Prompt:     workContext + s.inboxCoordinatorTopicContext(ctx, q) + prompt,
-				DirectWork: true,
+				Prompt:             workContext + s.inboxCoordinatorTopicContext(ctx, q) + prompt,
+				DirectWork:         true,
+				TerminalInspection: terminalInspection,
 			}, nil
 		} else {
 			var projectContext string
@@ -67,52 +87,69 @@ func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest)
 // Explicit project work can be delegated from the saved conversation. Source
 // inspection belongs to the task runner. This classification only picks a
 // prompt and route. The usual delegation authorization still applies.
-func (s *Server) inboxDirectWorkContext(ctx context.Context, q db.InboxRequest) string {
+func (s *Server) inboxDirectWorkContext(ctx context.Context, q db.InboxRequest) (string, bool) {
 	if s.projectSvc == nil || s.projectStudioRepo == nil {
-		return ""
+		return "", false
 	}
 	message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
 	if err != nil || message == nil || message.RoomID != q.RoomID || message.AuthorType != "user" || message.AuthorID != "operator_user" {
-		return ""
+		return "", false
 	}
 	text, attachments := decodeAttachmentMessage(message.Content)
 	if len(attachments) != 0 || !isDirectProjectWork(text) {
-		return ""
+		return "", false
 	}
 	room, err := s.projectStudioRepo.GetRoomByID(ctx, q.RoomID)
 	if err != nil || room == nil || roomAgentID(room.Topic) == "" || room.ProjectID == "" || room.ProjectID == "default" {
-		return ""
+		return "", false
 	}
 	project, err := s.projectSvc.Get(ctx, room.ProjectID)
 	if err != nil || project == nil || project.IsArchived {
-		return ""
+		return "", false
 	}
-	return fmt.Sprintf("Registered project for this conversation: %q (project_id %q). Use this project for the task unless the user explicitly names a different target.\n\n", project.Name, project.ID)
+	return fmt.Sprintf("Registered project for this conversation: %q (project_id %q). Use this project for the task unless the user explicitly names a different target.\n\n", project.Name, project.ID), isTerminalInspectionRequest(normalizeDirectWorkRequest(text))
+}
+
+func normalizeDirectWorkRequest(text string) string {
+	text = strings.ToLower(strings.Join(strings.Fields(text), " "))
+	text = strings.TrimPrefix(strings.TrimPrefix(text, "tolong "), "please ")
+	return strings.TrimPrefix(text, "coba ")
 }
 
 func isDirectProjectWork(text string) bool {
-	text = strings.ToLower(strings.Join(strings.Fields(text), " "))
-	text = strings.TrimPrefix(strings.TrimPrefix(text, "tolong "), "please ")
-	text = strings.TrimPrefix(text, "coba ")
+	text = normalizeDirectWorkRequest(text)
 	for _, command := range []string{"perbaiki ", "benahin ", "implementasikan ", "kerjakan ", "jalankan task ", "jalankan perbaikan", "fix ", "implement ", "buat task ", "bikin task ", "buat dan langsung jalankan ", "create a task ", "create and run a task "} {
 		if strings.HasPrefix(text, command) {
 			return true
 		}
 	}
-	// Explicit terminal inspections need a runner, so the coordinator can
-	// prepare the handoff from the room context without inspecting the repo.
-	for _, command := range []string{"cek ", "periksa ", "jalankan ", "check ", "inspect ", "run "} {
-		if !strings.HasPrefix(text, command) {
-			continue
-		}
-		for _, access := range []string{" dari terminal ", " via terminal ", " lewat terminal ", " via ssh ", " lewat ssh ", " melalui ssh ", " from the terminal ", " in the terminal ", " over ssh "} {
-			if strings.Contains(text+" ", access) {
-				return true
-			}
-		}
+	return isTerminalInspectionRequest(text)
+}
+
+func isTerminalInspectionRequest(text string) bool {
+	verb, _, _ := strings.Cut(text, " ")
+	switch verb {
+	case "cek", "periksa", "check", "inspect":
+	default:
 		return false
 	}
+	for _, access := range []string{" dari terminal ", " via terminal ", " lewat terminal ", " via ssh ", " lewat ssh ", " melalui ssh ", " from the terminal ", " in the terminal ", " over ssh "} {
+		if strings.Contains(text+" ", access) {
+			return true
+		}
+	}
 	return false
+}
+
+func inboxWorkInferenceContext(ctx context.Context, turn inboxTurnContext) context.Context {
+	if turn.DirectWork {
+		ctx = context.WithValue(ctx, inboxWorkRouteKey{}, true)
+		ctx = context.WithValue(ctx, inboxCoordinatorDirectKey{}, true)
+	}
+	if turn.TerminalInspection {
+		ctx = context.WithValue(ctx, inboxTerminalInspectionKey{}, true)
+	}
+	return ctx
 }
 
 // truncateProjectContextPreservingCritical enforces the byte limit while

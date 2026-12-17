@@ -271,6 +271,23 @@ func TestDirectWorkAndTargetAttachmentScoping(t *testing.T) {
 	}
 }
 
+func TestTerminalInspectionRequiresRunnerHandoff(t *testing.T) {
+	claim := "Kernel version: 6.8.0-138-generic. Task completed successfully as read-only verification."
+	if got := terminalInspectionHandoff(claim); got != "" {
+		t.Fatalf("accepted a result without runner evidence: %q", got)
+	}
+	payload := `{"execution_category":"readonly","project_id":"cuan","authorization_message_id":"source","title":"Cek versi kernel","description":"Jalankan uname dan laporkan keluaran."}`
+	fence := "```cuan-delegate\n" + payload + "\n```"
+	out := terminalInspectionHandoff(claim + "\n\n" + fence)
+	prose, delegation, err := parseInboxDelegation(out)
+	if err != nil || delegation == nil || delegation.ExecutionCategory != task.ExecutionCategoryReadOnly || prose != "" {
+		t.Fatalf("expected only the validated handoff, got %q (%v)", out, err)
+	}
+	if got := terminalInspectionHandoff(strings.Replace(fence, `"readonly"`, `"ops"`, 1)); got != "" {
+		t.Fatalf("accepted a task outside the read-only route: %q", got)
+	}
+}
+
 func TestRequestFailedAccountDeprioritizedAcrossStages(t *testing.T) {
 	s, _, registered, p, b, home, backupHome := setupFailoverFixture(t)
 	owner := p.OwnerID

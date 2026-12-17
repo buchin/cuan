@@ -23,6 +23,7 @@ import (
 )
 
 type inboxRegenerateReplyKey struct{}
+type inboxTerminalInspectionKey struct{}
 type inboxSchemaRetryKey struct{}
 type inboxFormatRepairKey struct{}
 
@@ -61,7 +62,7 @@ func inboxToolFreeBudget(ctx context.Context) time.Duration {
 	if review, _ := ctx.Value(inboxTaskReviewKey{}).(bool); review && ctx.Value(inboxCustomerReplyKey{}) != true {
 		return inboxReviewReplyBudget()
 	}
-	if work, _ := ctx.Value(inboxWorkRouteKey{}).(bool); work {
+	if work, _ := ctx.Value(inboxWorkRouteKey{}).(bool); work && ctx.Value(inboxTerminalInspectionKey{}) != true {
 		return 35 * time.Second
 	}
 	return inboxDirectReplyBudget()
@@ -260,6 +261,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	proposalDecision, _ := ctx.Value(inboxProposalDecisionKey{}).(bool)
 	regenerate, _ := ctx.Value(inboxRegenerateReplyKey{}).(bool)
 	postDone, _ := ctx.Value(inboxPostDoneKey{}).(bool)
+	terminalInspection, _ := ctx.Value(inboxTerminalInspectionKey{}).(bool)
 	directCoordinator = directCoordinator || reconcileRetry || regenerate || proposalDecision || postDone
 	toolFreeReview := snapshotReview && len(attachmentPaths) == 0
 	// Attachment count before any harness strips them: a review that arrived
@@ -425,6 +427,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			}
 			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + guidance + "\n\nYour display name: " + name + "\n\nDirect coordinator response mode: " + mode + " Answer the target message directly using ONLY the supplied conversation context, recorded request outcomes, and task evidence. " + directGuidance + " Follow the coordinator and Scrum Master rules above: do not ask the user for manual screenshots/checks, answer git/commit or research questions directly from supplied context without delegating already-fetched reads, and if an active task is blocked/incomplete or the user confirms with 'gas', emit the appropriate delegation/approval/prompt_choices action directly.\n\nContext data:\n" + prompt
 		}
+		if terminalInspection {
+			system = cuanPrompt.ConversationStyle + "\n\n" + inboxTerminalInspectionInstruction + "\n\nContext data:\n" + prompt
+		}
 		if analysisRecovery {
 			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxDeniedToolRecoverySchema + "\n\n" + cuanPrompt.GetCoordinatorPromptAdditions(workspace) + "\n\n" + inboxAnalysisRecoveryInstruction + "\n\nContext data:\n" + prompt
 		}
@@ -518,6 +523,15 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			output, err = decodeInboxPostDoneResponse(reply)
 		} else {
 			output, err = decodeInboxCoordinatorResponseForMode(reply, analysisRecovery || reconcileRetry, reconcileRetry && !analysisRecovery)
+		}
+		if terminalInspection {
+			if handoff := terminalInspectionHandoff(output); err == nil && handoff != "" {
+				return handoff, ""
+			}
+			if step != nil {
+				step("response_contract", "The terminal inspection needs a read-only task before results can be reported.")
+			}
+			return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 		}
 		if err != nil {
 			if regenerate {
