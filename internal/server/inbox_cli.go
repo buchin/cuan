@@ -120,10 +120,16 @@ func inboxReadOnlyTimeoutFailure(readOnlyAttempt, parentAlive, overflow, stageDe
 	if !readOnlyAttempt || !parentAlive || overflow {
 		return "", false
 	}
-	if isInboxQuotaDiagnostic(diagnostic) {
-		return "", false
-	}
-	if !stageDeadline && !strings.Contains(strings.ToLower(diagnostic), "timeout") {
+	lower := strings.ToLower(diagnostic)
+	if stageDeadline {
+		// The process was stopped by Cuan's own deadline. Its partial
+		// transcript can contain words such as "quota" or numeric IDs.
+		// Require an explicit refusal before cooling down the account.
+		if agent.IsQuotaRefusal(diagnostic) || strings.Contains(lower, "resource_exhausted") ||
+			strings.Contains(lower, "http 429") || strings.Contains(lower, "status code 429") {
+			return "", false
+		}
+	} else if isInboxQuotaDiagnostic(diagnostic) || !strings.Contains(lower, "timeout") {
 		return "", false
 	}
 	return readOnlyStageTimeoutSentinel(toolFreeReview, attachmentsAtEntry), true

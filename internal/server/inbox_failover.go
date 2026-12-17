@@ -449,6 +449,11 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			}
 			return s.executeInboxCLIWithSafety(attemptCtx, registered.Name, targetHarness, prompt, executionHome, executionWorkspace, step, &safe, attachments...)
 		}()
+		if ctx.Err() != nil {
+			// A stopped request cannot publish a late result or treat the
+			// interrupted provider's transcript as new account health evidence.
+			return "", safeInboxProviderFailure(ctx.Err(), "")
+		}
 		if output != "" {
 			if step != nil && (!route.primary || attempts > 1) {
 				step("account_failover_complete", "The reply is ready.")

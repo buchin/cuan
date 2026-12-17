@@ -214,6 +214,18 @@ func TestInboxReadOnlyTimeoutFailureClassifiesQuotaBeforeSentinel(t *testing.T) 
 	if !ok || failure != inboxReviewProviderWaiting {
 		t.Fatalf("stage-deadline tool-free review = (%q, %t), want the review-waiting sentinel", failure, ok)
 	}
+	for _, diagnostic := range []string{"Checking provider quota", "request ID job-429-210"} {
+		failure, ok = inboxReadOnlyTimeoutFailure(true, true, false, true, diagnostic, false, 0)
+		if !ok || failure != inboxProviderCapacityWait {
+			t.Errorf("stage deadline with incidental diagnostic %q = (%q, %t), want capacity wait", diagnostic, failure, ok)
+		}
+	}
+	for _, diagnostic := range []string{"You've hit your usage limit", "provider status code 429", "RESOURCE_EXHAUSTED"} {
+		failure, ok = inboxReadOnlyTimeoutFailure(true, true, false, true, diagnostic, false, 0)
+		if ok || failure != "" {
+			t.Errorf("stage deadline with explicit refusal %q = (%q, %t), want quota classification", diagnostic, failure, ok)
+		}
+	}
 }
 
 // End to end through the CLI harness: a review whose provider exits fast with
