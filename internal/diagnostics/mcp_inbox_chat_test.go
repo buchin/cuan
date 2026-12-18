@@ -733,8 +733,10 @@ func TestInboxChatMCP_ExposesRemoteConnectorIdentityAndExecutesBothQualifiedAndR
 		t.Fatalf("expected 4 responses, got %d: %s", len(lines), out.String())
 	}
 
-	if !strings.Contains(lines[0], `"instructions"`) || !strings.Contains(lines[0], "tebar__create_post") || !strings.Contains(lines[0], "tebar-http") {
-		t.Fatalf("expected initialize instructions to advertise Tebar connector tools, got: %s", lines[0])
+	for _, expected := range []string{`"instructions"`, "tebar__create_post", "tebar-http", "Owner-authenticated Inbox chat session", "get_task", "get_inbox_messages", "send_inbox_message"} {
+		if !strings.Contains(lines[0], expected) {
+			t.Fatalf("expected initialize instructions to advertise connector and Owner tool availability (%q), got: %s", expected, lines[0])
+		}
 	}
 
 	var listResp struct {
@@ -749,16 +751,18 @@ func TestInboxChatMCP_ExposesRemoteConnectorIdentityAndExecutesBothQualifiedAndR
 	for _, tool := range listResp.Result.Tools {
 		found[tool.Name] = tool
 	}
-	for _, expected := range []string{"tebar__list_accounts", "tebar__create_post", "tebar__list_apps"} {
+	for _, expected := range []string{"list_inbox_conversations", "get_inbox_messages", "send_inbox_message", "get_task", "tebar__list_accounts", "tebar__create_post", "tebar__list_apps"} {
 		tool, ok := found[expected]
 		if !ok {
 			t.Fatalf("missing expected remote tool %q in tools/list", expected)
 		}
-		if !strings.Contains(tool.Description, "[Tebar (tebar-http)") {
-			t.Fatalf("expected connector attribution in %q description, got: %q", expected, tool.Description)
-		}
-		if typ, _ := tool.InputSchema["type"].(string); typ != "object" {
-			t.Fatalf("expected object schema for %q, got: %+v", expected, tool.InputSchema)
+		if strings.HasPrefix(expected, "tebar__") {
+			if !strings.Contains(tool.Description, "[Tebar (tebar-http)") {
+				t.Fatalf("expected connector attribution in %q description, got: %q", expected, tool.Description)
+			}
+			if typ, _ := tool.InputSchema["type"].(string); typ != "object" {
+				t.Fatalf("expected object schema for %q, got: %+v", expected, tool.InputSchema)
+			}
 		}
 	}
 

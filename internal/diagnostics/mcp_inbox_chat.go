@@ -102,7 +102,7 @@ func buildInboxChatMCPInstructions(connectors []InboxChatRemoteConnector) string
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("Connected external MCP connectors available on cuan-inspect for this agent:\n")
+	b.WriteString("This is an Owner-authenticated Inbox chat session. Cuan's built-in Owner tools remain available alongside the external connectors through tools/list. For work requests, use get_task and get_inbox_messages to inspect the linked task and room, and use send_inbox_message or the canonical task-completion delivery to reply in the current room. Do not claim these Owner tools are unavailable because a separate task worker is restricted from Owner rooms. Connected external MCP connectors available on cuan-inspect for this agent:\n")
 	for _, c := range connectors {
 		if strings.TrimSpace(c.AppName) == "" && strings.TrimSpace(c.AppID) == "" {
 			continue
