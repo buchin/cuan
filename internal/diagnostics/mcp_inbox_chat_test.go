@@ -136,6 +136,11 @@ func TestInboxChatMCP_AuthenticatedCallsAndRoomTaskInspection(t *testing.T) {
 	const resolveRoom = "11111111-1111-4111-8111-111111111111"
 	t.Setenv("CUAN_AUTH_TOKEN", "ambient-leaked-token")
 	t.Setenv("DATABASE_URL", "postgres://invalid:invalid@127.0.0.1:1/invalid")
+	// A provider launcher may carry a task capability in its environment. The
+	// authenticated Inbox session must clear it so Owner room reads stay on the
+	// short-lived Owner API session instead of the isolated task endpoint.
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "/tmp/stale-task-capability.json")
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "stale-task-capability")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer scoped-chat-token" {

@@ -534,7 +534,7 @@ var nativeMCPTools = []mcpToolDefinition{
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Maximum messages to retrieve (default: 30)",
+					"description": "Maximum messages to retrieve (default: 30, max: 50). Linked tasks and request traces are compact summaries; use get_task for full task details.",
 				},
 			},
 			"required": []string{"room_id"},

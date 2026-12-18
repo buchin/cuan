@@ -524,8 +524,8 @@ func (c *CuanClient) GetConversationSnapshot(ctx context.Context, roomID string,
 	} else {
 		if limit == 0 {
 			limit = 50
-		} else if limit > 500 {
-			limit = 500
+		} else if limit > 50 {
+			limit = 50
 		}
 		endpoint = fmt.Sprintf("/api/v1/chat/conversations/%s/messages?limit=%d", url.PathEscape(roomID), limit)
 	}
@@ -560,24 +560,144 @@ func (c *CuanClient) GetConversationSnapshot(ctx context.Context, roomID string,
 	if data.Messages == nil {
 		data.Messages = []map[string]any{}
 	}
+	compactTasks, moreTasks := compactInboxTaskSummaries(data.Tasks)
+	compactRequests, moreRequests := compactInboxRequestSummaries(data.Requests)
+	data.Tasks = compactTasks
+	data.Requests = compactRequests
 	res := map[string]any{
-		"room_id":        roomID,
-		"messages":       data.Messages,
-		"total":          len(data.Messages),
-		"requests":       data.Requests,
-		"task_count":     data.TaskCount,
-		"active_tasks":   data.ActiveTasks,
-		"review_tasks":   data.ReviewTasks,
-		"queued_tasks":   data.QueuedTasks,
-		"done_tasks":     data.DoneTasks,
-		"failed_tasks":   data.FailedTasks,
-		"canceled_tasks": data.CanceledTasks,
-		"has_more":       data.HasMore,
+		"room_id":           roomID,
+		"messages":          data.Messages,
+		"total":             len(data.Messages),
+		"requests":          data.Requests,
+		"task_count":        data.TaskCount,
+		"active_tasks":      data.ActiveTasks,
+		"review_tasks":      data.ReviewTasks,
+		"queued_tasks":      data.QueuedTasks,
+		"done_tasks":        data.DoneTasks,
+		"failed_tasks":      data.FailedTasks,
+		"canceled_tasks":    data.CanceledTasks,
+		"has_more":          data.HasMore,
+		"tasks_has_more":    moreTasks,
+		"requests_has_more": moreRequests,
 	}
 	if data.Tasks != nil {
 		res["tasks"] = data.Tasks
 	}
 	return res, nil
+}
+
+const (
+	conversationTaskSummaryLimit    = 12
+	conversationRequestSummaryLimit = 12
+)
+
+func compactInboxTaskSummaries(tasks []map[string]any) ([]map[string]any, bool) {
+	active := make([]map[string]any, 0, len(tasks))
+	other := make([]map[string]any, 0, len(tasks))
+	for _, item := range tasks {
+		if item == nil {
+			continue
+		}
+		status, _ := item["status"].(string)
+		switch status {
+		case "queued", "todo", "doing", "in_progress", "working", "review", "blocked":
+			active = append(active, item)
+		default:
+			other = append(other, item)
+		}
+	}
+	ordered := append(active, other...)
+	more := len(ordered) > conversationTaskSummaryLimit
+	if len(ordered) > conversationTaskSummaryLimit {
+		ordered = ordered[:conversationTaskSummaryLimit]
+	}
+
+	compact := make([]map[string]any, 0, len(ordered))
+	for i, item := range ordered {
+		row := make(map[string]any, 12)
+		for _, key := range []string{
+			"id", "title", "status", "execution_category", "summary", "latest_progress",
+			"created_at", "updated_at", "completed_at", "source_room_id", "publication_status",
+		} {
+			if value, ok := item[key]; ok && value != nil {
+				row[key] = value
+			}
+		}
+		if note, ok := item["complete_note"].(string); ok && strings.TrimSpace(note) != "" {
+			limit := 350
+			if i < len(active) {
+				limit = 1800
+			}
+			row["complete_note"] = truncateConversationText(note, limit)
+		}
+		if attempt, ok := item["latest_attempt"].(map[string]any); ok {
+			latest := make(map[string]any, 6)
+			for _, key := range []string{"id", "status", "created_at", "started_at", "finished_at", "exit_code"} {
+				if value, exists := attempt[key]; exists && value != nil {
+					latest[key] = value
+				}
+			}
+			row["latest_attempt"] = latest
+		}
+		compact = append(compact, row)
+	}
+	return compact, more
+}
+
+func compactInboxRequestSummaries(requests []map[string]any) ([]map[string]any, bool) {
+	more := len(requests) > conversationRequestSummaryLimit
+	if more {
+		requests = requests[len(requests)-conversationRequestSummaryLimit:]
+	}
+	compact := make([]map[string]any, 0, len(requests))
+	for _, item := range requests {
+		if item == nil {
+			continue
+		}
+		row := make(map[string]any, 12)
+		for _, key := range []string{"request_id", "message_id", "reply_id", "created_at", "state", "recovery_action", "queue_reason", "step_count", "steps_truncated"} {
+			if value, ok := item[key]; ok && value != nil {
+				row[key] = value
+			}
+		}
+		if safeError, ok := item["safe_error"].(string); ok && safeError != "" {
+			row["safe_error"] = truncateConversationText(safeError, 700)
+		}
+		if steps, ok := item["steps"].([]any); ok {
+			if len(steps) > 6 {
+				steps = steps[len(steps)-6:]
+				row["steps_truncated"] = true
+			}
+			trimmed := make([]map[string]any, 0, len(steps))
+			for _, raw := range steps {
+				step, ok := raw.(map[string]any)
+				if !ok || step == nil {
+					continue
+				}
+				entry := make(map[string]any, 4)
+				for _, key := range []string{"seq", "at", "kind"} {
+					if value, exists := step[key]; exists && value != nil {
+						entry[key] = value
+					}
+				}
+				if text, ok := step["text"].(string); ok && text != "" {
+					entry["text"] = truncateConversationText(text, 450)
+				}
+				trimmed = append(trimmed, entry)
+			}
+			row["steps"] = trimmed
+		}
+		compact = append(compact, row)
+	}
+	return compact, more
+}
+
+func truncateConversationText(value string, maxRunes int) string {
+	runes := []rune(value)
+	if len(runes) <= maxRunes {
+		return value
+	}
+	return string(runes[:maxRunes]) + "… [truncated]"
 }
 
 // ReadInboxAttachment downloads an attachment only after confirming that the
