@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -86,6 +87,90 @@ func TestServer_ExecuteScheduledDevNullShipLogUsesOpsLane(t *testing.T) {
 		return
 	}
 	t.Fatal("scheduled Daily Ship Log task was not created")
+}
+
+func TestServer_ExecuteScheduledDevNullShipLogRepairsLegacyVerifierLane(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	ctx := context.Background()
+	p, err := s.projectSvc.EnsureDefault(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	title := "📢 DevNull Daily Ship Log & Story Drafter"
+	instructions := "Prepare an Inbox approval proposal to post the Daily Ship Log to dev-null.sh. Do not post until the Owner approves."
+	prior, err := s.taskSvc.CreateTask(ctx, "scheduler", task.CreateTaskRequest{
+		ProjectID: p.ID, SourceRoomID: "legacy-shiplog-room", Title: title, Instructions: instructions,
+		ExecutionCategory: task.ExecutionCategoryCode, Status: task.TaskStatusQueued,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := s.taskSvc.CreateAttempt(ctx, prior.ID, "scheduler", task.CreateAttemptRequest{RunnerID: "cuan-runner", AgentName: "agent_cuan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt.Kind = "verification"
+	attempt.Status = task.AttemptStatusFailed
+	attempt.ErrorMessage = "verification source or target commit is unavailable in the project cache"
+	if err := s.taskSvc.Store().UpdateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	blocked := task.TaskStatusBlocked
+	if _, err := s.taskSvc.UpdateTask(ctx, prior.ID, "coordinator", task.UpdateTaskRequest{Status: &blocked}); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, prior.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assessment := reviewAssessmentRecord{
+		RequestID:        "legacy-shiplog-review",
+		InstructionsHash: task.LaunchInstructionsHash(detail.Instructions),
+		EvidenceDigest:   inboxReviewEvidenceDigest(detail),
+		Assessment: inboxReviewEvaluation{
+			RequestedOutcome: "unfinished", VisualInspection: "not_checked", SourceReview: "not_checked",
+			Decision: "revise", Finding: "The approval proposal still needs verification.",
+			RemainingWork: "publication", Explanation: "The task still needs an Inbox proposal.",
+			Revision:      "Submit the existing approved proposal requirements in Inbox.",
+			ManagerAction: "replan", ManagerReason: "The code verifier cannot verify an Inbox proposal.",
+		},
+	}
+	assessmentJSON, err := json.Marshal(assessment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		ID: "legacy-shiplog-review", TaskID: prior.ID, AttemptID: &attempt.ID,
+		ActivityType: reviewAssessmentActivity, Author: "coordinator", Message: string(assessmentJSON),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detail, err = s.taskSvc.GetTaskDetail(ctx, prior.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action := currentTaskReviewAction(detail); action != "replan" {
+		t.Fatalf("fixture review action = %q, want replan; finding=%q", action, currentTaskReviewFinding(detail))
+	}
+
+	schedTask := &scheduler.ScheduledTask{
+		ID: "sch_devnull_shiplog", Title: title,
+		Prompt:    "Draft the Daily Ship Log for dev-null.sh and submit an Inbox approval proposal. Wait for Owner approval before posting.",
+		ProjectID: p.ID,
+	}
+	if err := s.executeScheduledTask(ctx, schedTask); err != nil {
+		t.Fatalf("executeScheduledTask recovery failed: %v", err)
+	}
+	updated, err := s.taskSvc.GetTaskDetail(ctx, prior.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ExecutionCategory != task.ExecutionCategoryOps {
+		t.Fatalf("legacy approval-only routine remained in %q lane, want ops", updated.ExecutionCategory)
+	}
+	if updated.Status != task.TaskStatusBlocked {
+		t.Fatalf("recovery must preserve the blocked state until Cuan resumes the task, got %q", updated.Status)
+	}
 }
 
 // A recurring routine that fires again while its previous instance is still

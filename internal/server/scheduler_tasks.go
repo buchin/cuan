@@ -46,6 +46,14 @@ func (s *Server) executeScheduledTask(ctx context.Context, schedTask *scheduler.
 	// creating a duplicate instance while a prior one is still unresolved; the
 	// next scheduled tick picks the work up once it is done or cancelled.
 	if unresolved, err := s.unresolvedRoutineInstance(ctx, schedTask.Title); err == nil && unresolved != nil {
+		if isDevNullShipLogTask(schedTask.Title, schedTask.Prompt) {
+			if err := s.projectTaskReviewFindings(ctx, []*task.TaskItemResponse{unresolved}); err != nil {
+				return fmt.Errorf("inspect Daily Ship Log recovery decision: %w", err)
+			}
+		}
+		if err := s.recoverLegacyDevNullShipLog(ctx, schedTask, unresolved); err != nil {
+			return err
+		}
 		log.Printf("[Scheduler] Routine %q (%s) skipped: task %s is still %s", schedTask.Title, schedTask.ID, unresolved.ID, unresolved.Status)
 		return nil
 	}
@@ -110,6 +118,68 @@ func (s *Server) executeScheduledTask(ctx context.Context, schedTask *scheduler.
 	}
 
 	s.kickTaskLaunches()
+	return nil
+}
+
+// recoverLegacyDevNullShipLog repairs the one-time lane mismatch created by
+// older scheduler versions. Those tasks were persisted as code work even
+// though their remaining deliverable is an Inbox approval proposal. The repair
+// is gated on the routine identity, recorded cache failure, and coordinator
+// replan decision; it never posts externally.
+func (s *Server) recoverLegacyDevNullShipLog(ctx context.Context, schedTask *scheduler.ScheduledTask, unresolved *task.TaskItemResponse) error {
+	if schedTask == nil || unresolved == nil || s.taskSvc == nil ||
+		!isDevNullShipLogTask(schedTask.Title, schedTask.Prompt) ||
+		unresolved.ExecutionCategory != task.ExecutionCategoryCode ||
+		unresolved.Status != task.TaskStatusBlocked {
+		return nil
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, unresolved.ID)
+	if err != nil {
+		return fmt.Errorf("load legacy Daily Ship Log task: %w", err)
+	}
+	if detail == nil || detail.Status != task.TaskStatusBlocked || detail.ExecutionCategory != task.ExecutionCategoryCode ||
+		!isDevNullShipLogTask(detail.Title, detail.Instructions) {
+		return nil
+	}
+	if currentTaskReviewAction(detail) != "replan" || detail.LatestAttempt == nil ||
+		detail.LatestAttempt.Kind != "verification" || detail.LatestAttempt.Status != task.AttemptStatusFailed ||
+		detail.LatestAttempt.ErrorMessage != "verification source or target commit is unavailable in the project cache" {
+		return nil
+	}
+	for _, stage := range detail.RequiredStages {
+		if strings.EqualFold(strings.TrimSpace(stage), task.StageImplement) {
+			return nil
+		}
+	}
+	if inferred := task.InferExecutionCategoryWithStages(detail.Title, detail.Instructions, detail.RequiredStages); inferred != task.ExecutionCategoryOps {
+		return nil
+	}
+	ops := task.ExecutionCategoryOps
+	if _, err := s.taskSvc.UpdateTask(ctx, detail.ID, "scheduler", task.UpdateTaskRequest{ExecutionCategory: &ops}); err != nil {
+		return fmt.Errorf("repair legacy Daily Ship Log execution lane: %w", err)
+	}
+	log.Printf("[Scheduler] Repaired legacy Daily Ship Log task %s from code to ops after recorded verifier cache failure", detail.ID)
+
+	if s.terminalManager == nil {
+		return nil
+	}
+	ownerID := "owner"
+	if s.authSvc != nil {
+		if id, err := s.authSvc.OwnerID(ctx); err == nil && id != "" {
+			ownerID = id
+		}
+	}
+	response := &delegationResponse{header: make(http.Header)}
+	request, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/internal-queued-launch", nil)
+	s.runTaskAgent(response, request, detail.ID, runTaskAgentPayload{
+		RequestID: db.GenerateUUID(),
+		AgentID:   detail.AssignedAgent,
+		RunnerID:  "cuan-runner",
+		Revision:  "Continue this saved Daily Ship Log task in the ops lane. Verify its claims against current release and task evidence, then submit the Inbox approval proposal with the existing preview requirements. Do not post to dev-null.sh unless the Owner approves the exact proposal.",
+	}, ownerID)
+	if response.code != http.StatusOK && response.code != http.StatusAccepted && response.code != http.StatusConflict {
+		return fmt.Errorf("resume legacy Daily Ship Log task: status %d: %s", response.code, response.body.String())
+	}
 	return nil
 }
 
