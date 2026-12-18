@@ -733,7 +733,7 @@ func TestInboxChatMCP_ExposesRemoteConnectorIdentityAndExecutesBothQualifiedAndR
 		t.Fatalf("expected 4 responses, got %d: %s", len(lines), out.String())
 	}
 
-	for _, expected := range []string{`"instructions"`, "tebar__create_post", "tebar-http", "Owner-authenticated Inbox chat session", "get_task", "get_inbox_messages", "send_inbox_message"} {
+	for _, expected := range []string{`"instructions"`, "tebar__create_post", "tebar-http", "Owner-authenticated Inbox chat session", "cuan-owner-inbox", "mcp__cuan-owner-inbox__get_task", "mcp__cuan-owner-inbox__get_inbox_messages", "mcp__cuan-owner-inbox__send_inbox_message"} {
 		if !strings.Contains(lines[0], expected) {
 			t.Fatalf("expected initialize instructions to advertise connector and Owner tool availability (%q), got: %s", expected, lines[0])
 		}

@@ -40,6 +40,17 @@ func CodexReasoningArgs(effort string) []string {
 // the child environment, so concurrent sessions never write them into the
 // shared account config or expose them in process arguments.
 func CodexMCPArgs(command string, args []string, envKeys []string) []string {
+	return CodexMCPServerArgs("cuan-inspect", command, args, envKeys)
+}
+
+// CodexMCPServerArgs binds a named MCP server to this invocation. Inbox chat
+// uses a distinct name so an inherited task-scoped cuan-inspect server cannot
+// shadow the Owner-authenticated Inbox toolset.
+func CodexMCPServerArgs(serverName, command string, args []string, envKeys []string) []string {
+	serverName = strings.TrimSpace(serverName)
+	if serverName == "" {
+		serverName = "cuan-inspect"
+	}
 	quoteList := func(values []string) string {
 		quoted := make([]string, 0, len(values))
 		for _, value := range values {
@@ -50,9 +61,9 @@ func CodexMCPArgs(command string, args []string, envKeys []string) []string {
 	keys := append([]string(nil), envKeys...)
 	sort.Strings(keys)
 	return []string{
-		"-c", "mcp_servers.cuan-inspect.command=" + strconv.Quote(command),
-		"-c", "mcp_servers.cuan-inspect.args=" + quoteList(args),
-		"-c", "mcp_servers.cuan-inspect.env_vars=" + quoteList(keys),
+		"-c", "mcp_servers." + serverName + ".command=" + strconv.Quote(command),
+		"-c", "mcp_servers." + serverName + ".args=" + quoteList(args),
+		"-c", "mcp_servers." + serverName + ".env_vars=" + quoteList(keys),
 	}
 }
 
@@ -90,26 +101,44 @@ func CodexWorkspaceTrustArgs(workspace string) []string {
 	if err != nil || workspace == string(filepath.Separator) {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
+	cmd.Dir = workspace
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	metadata, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(string(metadata)), "\n")
+	if len(lines) != 2 {
+		return nil
+	}
+	worktreeRoot := filepath.Clean(lines[0])
+	checkout := filepath.Clean(filepath.Dir(lines[1]))
+	rel, err := filepath.Rel(worktreeRoot, workspace)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil
+	}
+	// Only repository configuration can affect this workspace's trust. Global
+	// markers in a temporary root (for example /tmp/.codex) are unrelated to
+	// the checked-out project and must not suppress the scoped decision.
 	for dir := workspace; ; dir = filepath.Dir(dir) {
 		if _, err := os.Lstat(filepath.Join(dir, ".codex")); !os.IsNotExist(err) {
 			return nil
 		}
-		if filepath.Dir(dir) == dir {
+		if dir == worktreeRoot {
 			break
 		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
-	cmd.Dir = workspace
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
-	common, err := cmd.Output()
-	if err != nil {
-		return nil
-	}
-	checkout := filepath.Dir(strings.TrimSuffix(string(common), "\n"))
-	if _, err := os.Lstat(filepath.Join(checkout, ".codex")); !os.IsNotExist(err) {
-		return nil
+	if checkout != worktreeRoot {
+		if _, err := os.Lstat(filepath.Join(checkout, ".codex")); !os.IsNotExist(err) {
+			return nil
+		}
 	}
 	return []string{"-c", "projects={" + strconv.Quote(workspace) + `={trust_level="trusted"}}`}
 }

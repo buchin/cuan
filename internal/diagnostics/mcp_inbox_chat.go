@@ -102,7 +102,7 @@ func buildInboxChatMCPInstructions(connectors []InboxChatRemoteConnector) string
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("This is an Owner-authenticated Inbox chat session. Cuan's built-in Owner tools remain available alongside the external connectors through tools/list. For work requests, use get_task and get_inbox_messages to inspect the linked task and room, and use send_inbox_message or the canonical task-completion delivery to reply in the current room. Do not claim these Owner tools are unavailable because a separate task worker is restricted from Owner rooms. Connected external MCP connectors available on cuan-inspect for this agent:\n")
+	b.WriteString("This is an Owner-authenticated Inbox chat session exposed as the distinct MCP server cuan-owner-inbox. Use tools from mcp__cuan-owner-inbox__* for Owner Inbox work; do not select a separate cuan-inspect server or task-scoped tools. Cuan's built-in Owner tools remain available alongside the external connectors through tools/list. For work requests, use mcp__cuan-owner-inbox__get_task and mcp__cuan-owner-inbox__get_inbox_messages to inspect the linked task and room, and mcp__cuan-owner-inbox__read_inbox_attachment to inspect an exact referenced attachment. Use mcp__cuan-owner-inbox__send_inbox_message only when a user message is explicitly requested, or use the canonical task-completion delivery for accepted task results. Do not claim these Owner tools are unavailable because a separate task worker is restricted from Owner rooms. Connected external MCP connectors available on cuan-owner-inbox for this agent:\n")
 	for _, c := range connectors {
 		if strings.TrimSpace(c.AppName) == "" && strings.TrimSpace(c.AppID) == "" {
 			continue
@@ -132,7 +132,7 @@ func buildInboxChatMCPInstructions(connectors []InboxChatRemoteConnector) string
 		}
 		b.WriteByte('\n')
 	}
-	b.WriteString("Load and invoke these cuan-inspect tools directly when requested for the corresponding external connector.")
+	b.WriteString("Load and invoke these cuan-owner-inbox tools directly when requested for the corresponding external connector.")
 	return b.String()
 }
 

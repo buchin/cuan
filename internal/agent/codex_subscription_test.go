@@ -8,6 +8,24 @@ import (
 	"time"
 )
 
+func TestCodexMCPServerArgsCanIsolateOwnerInboxServerName(t *testing.T) {
+	args := CodexMCPServerArgs("cuan-owner-inbox", "/opt/cuan/bin/cuan", []string{"mcp", "--inbox-chat", "/tmp/session.json"}, nil)
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"mcp_servers.cuan-owner-inbox.command=",
+		"mcp_servers.cuan-owner-inbox.args=",
+		"mcp_servers.cuan-owner-inbox.env_vars=",
+		"--inbox-chat",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing named Inbox MCP override %q in %v", want, args)
+		}
+	}
+	if strings.Contains(joined, "mcp_servers.cuan-inspect.") {
+		t.Fatalf("Inbox MCP override must not collide with cuan-inspect: %v", args)
+	}
+}
+
 func TestReplaceCodexSubscriptionRefreshesExpiredAccountInPlace(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	oldAuth := `{"auth_mode":"chatgpt","tokens":{"access_token":"old-access","refresh_token":"old-refresh"}}`
