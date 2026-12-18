@@ -557,14 +557,16 @@ func queuedLaunchPreparationStop(code string) (state, reason string, ok bool) {
 	return "", "", false
 }
 
-// completedEquivalentTaskID finds a done task in the same conversation and
-// project with the same title that completed after detail was queued. Title
-// equality is deliberately narrow: it is the identity the coordinator itself
-// reused when it re-delegated the same ask ("daftarkan ulang"), and the
-// completion-after-queued ordering keeps a legitimately re-asked task (created
-// after the twin finished) eligible to run again.
+// completedEquivalentTaskID finds a done task created from the same exact
+// source message and instructions, in the same conversation and project, that
+// completed after detail was queued. Title alone is not request identity:
+// recurring scheduler tasks intentionally reuse a title and room across days.
 func (s *Server) completedEquivalentTaskID(ctx context.Context, detail *task.TaskDetailResponse) (string, bool) {
 	if s == nil || s.taskSvc == nil || detail == nil || detail.SourceRoomID == "" {
+		return "", false
+	}
+	sourceMessageID := strings.TrimSpace(detail.SourceMessageID)
+	if sourceMessageID == "" {
 		return "", false
 	}
 	title := strings.TrimSpace(detail.Title)
@@ -583,6 +585,9 @@ func (s *Server) completedEquivalentTaskID(ctx context.Context, detail *task.Tas
 			continue
 		}
 		if !strings.EqualFold(strings.TrimSpace(twin.Title), title) {
+			continue
+		}
+		if strings.TrimSpace(twin.SourceMessageID) != sourceMessageID || task.LaunchInstructionsHash(twin.Instructions) != task.LaunchInstructionsHash(detail.Instructions) {
 			continue
 		}
 		if !twin.UpdatedAt.After(detail.CreatedAt) {

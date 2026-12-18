@@ -430,21 +430,29 @@ func TestCompletedEquivalentTaskIDDetectsQueuedDuplicate(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	store := s.taskSvc.Store()
-	twin := &task.Task{ID: "twin-done", ProjectID: "proj", SourceRoomID: "room-dedup", Title: "Same Work", Status: task.TaskStatusDone, CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-time.Hour)}
+	twin := &task.Task{ID: "twin-done", ProjectID: "proj", SourceRoomID: "room-dedup", SourceMessageID: "source-request-1", Title: "Same Work", Instructions: "Do this exact work.", Status: task.TaskStatusDone, CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-time.Hour)}
 	if err := store.CreateTask(ctx, twin); err != nil {
 		t.Fatal(err)
 	}
 	// The memory store stamps UpdatedAt=CreatedAt on create, so the twin's
 	// completion marker is its CreatedAt (now-2h) below.
-	queued := &task.TaskDetailResponse{Task: task.Task{ID: "queued-dup", ProjectID: "proj", SourceRoomID: "room-dedup", Title: "same work", Status: task.TaskStatusQueued, CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-3 * time.Hour)}}
+	queued := &task.TaskDetailResponse{Task: task.Task{ID: "queued-dup", ProjectID: "proj", SourceRoomID: "room-dedup", SourceMessageID: "source-request-1", Title: "same work", Instructions: "Do this exact work.", Status: task.TaskStatusQueued, CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-3 * time.Hour)}}
 	if id, ok := s.completedEquivalentTaskID(ctx, queued); !ok || id != "twin-done" {
 		t.Fatalf("queued duplicate not detected: %q %v", id, ok)
 	}
-	fresh := &task.TaskDetailResponse{Task: task.Task{ID: "fresh-ask", ProjectID: "proj", SourceRoomID: "room-dedup", Title: "Same Work", Status: task.TaskStatusQueued, CreatedAt: now.Add(-30 * time.Minute), UpdatedAt: now.Add(-30 * time.Minute)}}
+	fresh := &task.TaskDetailResponse{Task: task.Task{ID: "fresh-ask", ProjectID: "proj", SourceRoomID: "room-dedup", SourceMessageID: "source-request-2", Title: "Same Work", Instructions: "Do this exact work.", Status: task.TaskStatusQueued, CreatedAt: now.Add(-30 * time.Minute), UpdatedAt: now.Add(-30 * time.Minute)}}
 	if id, ok := s.completedEquivalentTaskID(ctx, fresh); ok {
 		t.Fatalf("fresh re-ask after completion wrongly deduped to %q", id)
 	}
-	other := &task.TaskDetailResponse{Task: task.Task{ID: "other-work", ProjectID: "proj", SourceRoomID: "room-dedup", Title: "Different Work", Status: task.TaskStatusQueued, CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-3 * time.Hour)}}
+	changedScope := &task.TaskDetailResponse{Task: task.Task{ID: "changed-scope", ProjectID: "proj", SourceRoomID: "room-dedup", SourceMessageID: "source-request-1", Title: "Same Work", Instructions: "Do a different version of this work.", Status: task.TaskStatusQueued, CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-3 * time.Hour)}}
+	if id, ok := s.completedEquivalentTaskID(ctx, changedScope); ok {
+		t.Fatalf("changed instructions wrongly deduped to %q", id)
+	}
+	scheduled := &task.TaskDetailResponse{Task: task.Task{ID: "scheduled-repeat", ProjectID: "proj", SourceRoomID: "room-dedup", Title: "Same Work", Instructions: "Do this exact work.", Status: task.TaskStatusQueued, CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-3 * time.Hour)}}
+	if id, ok := s.completedEquivalentTaskID(ctx, scheduled); ok {
+		t.Fatalf("scheduled task without source-message identity wrongly deduped to %q", id)
+	}
+	other := &task.TaskDetailResponse{Task: task.Task{ID: "other-work", ProjectID: "proj", SourceRoomID: "room-dedup", SourceMessageID: "source-request-1", Title: "Different Work", Instructions: "Do this exact work.", Status: task.TaskStatusQueued, CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-3 * time.Hour)}}
 	if id, ok := s.completedEquivalentTaskID(ctx, other); ok {
 		t.Fatalf("different title wrongly deduped to %q", id)
 	}
