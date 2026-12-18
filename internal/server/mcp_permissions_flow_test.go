@@ -530,4 +530,7 @@ func TestTebarGenericToolNames_EndToEndChatExposureContextAndExecution(t *testin
 	if isInspectionTool("cuan-inspect/tebar__create_post") {
 		t.Fatal("expected mutating prefixed remote tool tebar__create_post not to classify as inspection tool")
 	}
+	if !isInspectionTool("cuan-inspect/read_inbox_attachment") {
+		t.Fatal("expected scoped Inbox attachment reading to classify as inspection")
+	}
 }

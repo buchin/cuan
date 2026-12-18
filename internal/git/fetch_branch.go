@@ -29,7 +29,7 @@ func (c *Client) FetchBoundBranch(ctx context.Context, path, repoURL, branch, to
 	if err = command.Run(); err != nil {
 		detail := strings.ToLower(stderr.String())
 		if strings.Contains(detail, "couldn't find remote ref") {
-			return errors.New("This project's selected version no longer exists. Choose an available version in project settings.")
+			return errors.New("GitHub has no remote branch named \"" + branch + "\". Fetch the configured project branch or create this branch before pushing.")
 		}
 		if strings.Contains(detail, "authentication") || strings.Contains(detail, "could not read username") || strings.Contains(detail, "repository not found") || strings.Contains(detail, "access denied") {
 			return errors.New("Connect GitHub in Settings to access this project's files. Your request is saved.")

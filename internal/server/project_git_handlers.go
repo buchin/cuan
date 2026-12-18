@@ -18,6 +18,7 @@ import (
 
 	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/terminal"
 )
 
@@ -375,10 +376,12 @@ func (s *Server) handlePushProjectRepo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Branch         string `json:"branch"`
-		AllowDefault   bool   `json:"allow_default"`
-		TerminalCommit string `json:"terminal_commit"`
-		TerminalScope  string `json:"terminal_scope"`
+		Branch            string `json:"branch"`
+		AllowDefault      bool   `json:"allow_default"`
+		TerminalCommit    string `json:"terminal_commit"`
+		TerminalScope     string `json:"terminal_scope"`
+		TerminalTaskID    string `json:"terminal_task_id"`
+		TerminalAttemptID string `json:"terminal_attempt_id"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
@@ -395,11 +398,39 @@ func (s *Server) handlePushProjectRepo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.TerminalCommit != "" {
+		if body.TerminalTaskID != "" || body.TerminalAttemptID != "" {
+			s.publishProjectTaskTerminalCommit(w, r, id, body.Branch, body.TerminalCommit, body.TerminalTaskID, body.TerminalAttemptID, body.AllowDefault)
+			return
+		}
 		s.publishProjectTerminalCommit(w, r, id, body.Branch, body.TerminalCommit, body.TerminalScope, body.AllowDefault)
 		return
 	}
 	branch, commit, err = s.projectSvc.PushProjectBranch(r.Context(), id, body.Branch, body.AllowDefault)
 	s.respondProjectPush(w, id, branch, commit, err)
+}
+
+func (s *Server) publishProjectTaskTerminalCommit(w http.ResponseWriter, r *http.Request, projectID, branch, commit, taskID, attemptID string, allowDefault bool) {
+	if s.taskSvc == nil || s.projectSvc == nil || taskID == "" || attemptID == "" {
+		respondJSONError(w, http.StatusBadRequest, "Invalid Owner terminal task binding")
+		return
+	}
+	detail, err := s.taskSvc.GetTaskDetail(r.Context(), taskID)
+	if err != nil || detail == nil || detail.ProjectID != projectID || !task.IsDedicatedTerminalTitle(detail.Title) || detail.LatestAttempt == nil || detail.LatestAttempt.ID != attemptID || detail.LatestAttempt.Status != task.AttemptStatusRunning {
+		respondJSONError(w, http.StatusConflict, "The Owner terminal task or attempt is no longer active")
+		return
+	}
+	projectContext, err := s.projectSvc.TaskContext(r.Context(), projectID, detail.Instructions)
+	if err != nil {
+		respondJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	workspace, err := s.projectSvc.TaskExecutionWorkspace(r.Context(), taskID, detail.Instructions, projectContext)
+	if err != nil {
+		respondJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	branch, commit, err = s.projectSvc.PushProjectTerminalWorkspaceBranch(r.Context(), projectID, branch, commit, workspace, allowDefault)
+	s.respondProjectPush(w, projectID, branch, commit, err)
 }
 
 func (s *Server) publishProjectTerminalCommit(w http.ResponseWriter, r *http.Request, id, branch, commit, scope string, allowDefault bool) {

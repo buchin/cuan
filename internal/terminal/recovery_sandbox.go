@@ -126,7 +126,7 @@ func prepareRecoverySandbox(ctx context.Context, payload ProjectWorkerPayload, b
 
 	hostEnv := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "CUAN_RECOVERY_MCP=1"}
 	scoped := extractCuanMCPEnv(env)
-	for _, name := range []string{"CUAN_API_URL", "CUAN_AUTH_TOKEN", "CUAN_AGENT_ID", "CUAN_PROJECT_TERMINAL_ID", "CUAN_PROJECT_TERMINAL_SCOPE", "CUAN_PROJECT_TERMINAL_GIT", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
+	for _, name := range []string{"CUAN_API_URL", "CUAN_AUTH_TOKEN", "CUAN_AGENT_ID", "CUAN_PROJECT_TERMINAL_ID", "CUAN_PROJECT_TERMINAL_SCOPE", "CUAN_PROJECT_TERMINAL_TASK_ID", "CUAN_PROJECT_TERMINAL_ATTEMPT_ID", "CUAN_PROJECT_TERMINAL_GIT", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
 		if value := scoped[name]; value != "" {
 			hostEnv = append(hostEnv, name+"="+value)
 		}

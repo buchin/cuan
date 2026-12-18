@@ -3425,6 +3425,14 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_GIT", "1")
 				runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_ID", projID)
 				runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_SCOPE", "")
+				terminalAttempt := attempt
+				if terminalAttempt == nil {
+					terminalAttempt, _ = s.taskSvc.Store().GetLatestAttempt(r.Context(), taskID)
+				}
+				if terminalAttempt != nil && terminalAttempt.Status == task.AttemptStatusRunning {
+					runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_TASK_ID", taskID)
+					runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_ATTEMPT_ID", terminalAttempt.ID)
+				}
 				runCfg.Env = append(runCfg.Env, s.projectTerminalGitEnv(r, projID, ownerID)...)
 			}
 		}

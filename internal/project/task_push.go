@@ -202,6 +202,35 @@ func (s *Service) PushProjectTerminalBranch(ctx context.Context, projectID, bran
 	return s.pushProjectBranch(ctx, projectID, branch, commit, scope, allowDefault)
 }
 
+// PushProjectTerminalWorkspaceBranch publishes the exact HEAD from an
+// authenticated Owner terminal task's execution workspace.
+func (s *Service) PushProjectTerminalWorkspaceBranch(ctx context.Context, projectID, branch, commit, workspace string, allowDefault bool) (string, string, error) {
+	if !git.IsCommitHash(commit) || strings.TrimSpace(branch) == "" || strings.TrimSpace(workspace) == "" {
+		return "", "", errors.New("An exact terminal commit, destination branch, and task workspace are required")
+	}
+	current, err := s.store.GetProject(ctx, projectID)
+	if err != nil {
+		return "", "", err
+	}
+	if current == nil {
+		return "", "", ErrProjectNotFound
+	}
+	if strings.TrimSpace(current.RepoURL) == "" {
+		return "", "", errors.New("This project has no connected repository")
+	}
+	token, err := s.repositoryToken(ctx, current.EncryptedToken)
+	if err != nil {
+		return "", "", err
+	}
+	if token == "" {
+		return "", "", ErrGitHubConnectionRequired
+	}
+	if err := s.gitClient.PushProjectTerminalHead(ctx, workspace, current.RepoURL, branch, current.DefaultBranch, commit, token, allowDefault); err != nil {
+		return strings.TrimSpace(branch), commit, err
+	}
+	return strings.TrimSpace(branch), commit, nil
+}
+
 func (s *Service) pushProjectBranch(ctx context.Context, projectID, branch, terminalCommit, scope string, allowDefault bool) (string, string, error) {
 	current, err := s.store.GetProject(ctx, projectID)
 	if err != nil {

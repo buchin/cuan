@@ -89,7 +89,7 @@ func TestExecutionWorkspaceFetchesMissingBaseWithoutChangingFiles(t *testing.T) 
 		t.Fatal("refresh changed source files")
 	}
 	response.DefaultBranch = "missing"
-	if _, err = svc.ExecutionWorkspace(context.Background(), "task-missing", response); err == nil || !strings.Contains(err.Error(), "selected version no longer exists") {
+	if _, err = svc.ExecutionWorkspace(context.Background(), "task-missing", response); err == nil || !strings.Contains(err.Error(), `no remote branch named "missing"`) {
 		t.Fatal("missing branch misreported", err)
 	}
 	if got := run("-C", source, "symbolic-ref", "--short", "HEAD"); got != "main" {

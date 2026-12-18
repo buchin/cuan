@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"bytes"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -58,10 +59,76 @@ func TestInboxChatMCP_ExposesAllNativeToolsAndValidSchemas(t *testing.T) {
 			t.Fatalf("tool %s schema type = %q, want object", tool.Name, typ)
 		}
 	}
-	for _, expected := range []string{"list_inbox_conversations", "get_inbox_messages", "resolve_inbox_conversation", "list_tasks", "get_task", "list_projects", "get_contact"} {
+	for _, expected := range []string{"list_inbox_conversations", "get_inbox_messages", "read_inbox_attachment", "resolve_inbox_conversation", "list_tasks", "get_task", "list_projects", "get_contact"} {
 		if !seen[expected] {
 			t.Fatalf("missing expected tool %s", expected)
 		}
+	}
+}
+
+func TestInboxChatMCP_ReadsOnlyAttachmentReferencedByExactRoomMessage(t *testing.T) {
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
+	const roomID = "11111111-1111-4111-8111-111111111111"
+	const messageID = "22222222-2222-4222-8222-222222222222"
+	const attachmentID = "33333333-3333-4333-8333-333333333333"
+	imageBytes := []byte("image-fixture")
+	downloads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer scoped-chat-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/chat/conversations/" + roomID + "/messages":
+			if r.URL.Query().Get("limit") != "all" || r.URL.Query().Get("redact_customer_credentials") != "1" {
+				http.Error(w, "missing exact snapshot request", http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"messages":[{"id":"` + messageID + `","author_type":"user","attachments":[{"id":"` + attachmentID + `","name":"screen.png","type":"image/png"}]}]}`))
+		case "/api/v1/chat/attachments/" + attachmentID:
+			downloads++
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(imageBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	raw, _ := json.Marshal(InboxChatSession{OwnerID: "owner_1", RoomID: roomID, RequestID: "req_1", APIURL: srv.URL, AuthToken: "scoped-chat-token", ObservedAt: time.Now().UTC()})
+	if err := os.WriteFile(sessionPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	requests := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_inbox_attachment","arguments":{"room_id":"` + roomID + `","message_id":"` + messageID + `","attachment_id":"` + attachmentID + `"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_inbox_attachment","arguments":{"room_id":"` + roomID + `","message_id":"wrong-message","attachment_id":"` + attachmentID + `"}}}`,
+	}, "\n") + "\n"
+	var out, errOut bytes.Buffer
+	if code := RunInboxChatMCP(sessionPath, strings.NewReader(requests), &out, &errOut); code != 0 {
+		t.Fatalf("RunInboxChatMCP failed (%d): %s", code, errOut.String())
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 tool responses, got %d: %s", len(lines), out.String())
+	}
+	var good struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Type string `json:"type"`
+				Data string `json:"data"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &good); err != nil {
+		t.Fatal(err)
+	}
+	if good.Result.IsError || len(good.Result.Content) != 2 || good.Result.Content[1].Type != "image" || good.Result.Content[1].Data != base64.StdEncoding.EncodeToString(imageBytes) {
+		t.Fatalf("attachment image not returned as native MCP image content: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `"isError":true`) || !strings.Contains(lines[1], "not referenced by that message") || downloads != 1 {
+		t.Fatalf("unreferenced attachment was not rejected before download: downloads=%d response=%s", downloads, lines[1])
 	}
 }
 
@@ -459,13 +526,14 @@ func TestInboxChatMCP_IsolationRejectsBoundTaskSessionAndPublicWeb(t *testing.T)
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_task","arguments":{"task_id":"task-ext-1"}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_inbox_conversations","arguments":{"query":"QA Room","status":"discussion"}}}`,
 		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_inbox_conversations","arguments":{"query":"owner-room-secret","status":"all"}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/list"}`,
 	}, "\n") + "\n"
 	if code := RunMCP(strings.NewReader(reqs), &out, &errOut); code != 0 {
 		t.Fatalf("RunMCP failed (%d): %s", code, errOut.String())
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 7 {
-		t.Fatalf("expected 7 lines, got %d: %s", len(lines), out.String())
+	if len(lines) != 8 {
+		t.Fatalf("expected 8 lines, got %d: %s", len(lines), out.String())
 	}
 	// list_inbox_conversations only returns isolated test room
 	if strings.Contains(lines[0], `"isError":true`) || !strings.Contains(lines[0], "iso-room-1") {
@@ -474,6 +542,9 @@ func TestInboxChatMCP_IsolationRejectsBoundTaskSessionAndPublicWeb(t *testing.T)
 	// get_inbox_messages on Owner room returns 403
 	if !strings.Contains(lines[1], `"isError":true`) || !strings.Contains(lines[1], "403") {
 		t.Fatalf("expected 403 rejecting Owner room in bound task session, got: %s", lines[1])
+	}
+	if strings.Contains(lines[7], `"name":"read_inbox_attachment"`) {
+		t.Fatal("bound task sessions must not be offered the Owner Inbox attachment reader")
 	}
 	// list_tasks in a bound task session reads the scoped capability
 	// endpoint (bound project only) instead of an Owner-wide listing.

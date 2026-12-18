@@ -580,6 +580,63 @@ func (c *CuanClient) GetConversationSnapshot(ctx context.Context, roomID string,
 	return res, nil
 }
 
+// ReadInboxAttachment downloads an attachment only after confirming that the
+// exact message in the requested conversation references it. The server API
+// remains the authority for Owner access; callers cannot use this method to
+// fetch an arbitrary attachment ID from another conversation.
+func (c *CuanClient) ReadInboxAttachment(ctx context.Context, roomID, messageID, attachmentID string) (string, string, []byte, error) {
+	roomID, messageID, attachmentID = strings.TrimSpace(roomID), strings.TrimSpace(messageID), strings.TrimSpace(attachmentID)
+	if roomID == "" || messageID == "" || attachmentID == "" {
+		return "", "", nil, fmt.Errorf("room_id, message_id, and attachment_id are required")
+	}
+	snapshot, err := c.GetConversationSnapshot(ctx, roomID, -1)
+	if err != nil {
+		return "", "", nil, err
+	}
+	messages, _ := snapshot["messages"].([]map[string]any)
+	var name, mimeType string
+	found := false
+	for _, message := range messages {
+		id, _ := message["id"].(string)
+		if id != messageID {
+			continue
+		}
+		attachments, _ := message["attachments"].([]any)
+		for _, raw := range attachments {
+			attachment, _ := raw.(map[string]any)
+			id, _ := attachment["id"].(string)
+			if id != attachmentID {
+				continue
+			}
+			name, _ = attachment["name"].(string)
+			mimeType, _ = attachment["type"].(string)
+			found = true
+			break
+		}
+		break
+	}
+	if !found {
+		return "", "", nil, fmt.Errorf("attachment is not referenced by that message in this conversation")
+	}
+	response, err := c.doRequest(ctx, http.MethodGet, "/api/v1/chat/attachments/"+url.PathEscape(attachmentID), nil)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("download inbox attachment: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return "", "", nil, fmt.Errorf("download inbox attachment failed (status %d)", response.StatusCode)
+	}
+	const maxAttachmentBytes = 10 << 20
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxAttachmentBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxAttachmentBytes {
+		return "", "", nil, fmt.Errorf("inbox attachment was empty, incomplete, or exceeded 10 MB")
+	}
+	if contentType := strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]); contentType != "" {
+		mimeType = contentType
+	}
+	return name, mimeType, data, nil
+}
+
 // DeleteMessage deletes a message by its UUID via /api/v1/messages/{id}.
 func (c *CuanClient) DeleteMessage(ctx context.Context, messageID string) (map[string]any, error) {
 	messageID = strings.TrimSpace(messageID)
@@ -1616,10 +1673,10 @@ func (c *CuanClient) UpdateProjectDeploymentConfig(ctx context.Context, id strin
 
 // PushProjectRepo pushes a branch from a project's workspace via the server's saved GitHub connection.
 func (c *CuanClient) PushProjectRepo(ctx context.Context, id, branch string, allowDefault bool) (map[string]any, error) {
-	return c.pushProjectRepo(ctx, id, branch, "", "", allowDefault)
+	return c.pushProjectRepo(ctx, id, branch, "", "", "", "", allowDefault)
 }
 
-func (c *CuanClient) pushProjectRepo(ctx context.Context, id, branch, terminalCommit, scope string, allowDefault bool) (map[string]any, error) {
+func (c *CuanClient) pushProjectRepo(ctx context.Context, id, branch, terminalCommit, scope, taskID, attemptID string, allowDefault bool) (map[string]any, error) {
 	payload := map[string]any{}
 	if strings.TrimSpace(branch) != "" {
 		payload["branch"] = strings.TrimSpace(branch)
@@ -1631,6 +1688,10 @@ func (c *CuanClient) pushProjectRepo(ctx context.Context, id, branch, terminalCo
 		payload["terminal_commit"] = terminalCommit
 		if scope != "" {
 			payload["terminal_scope"] = scope
+		}
+		if taskID != "" && attemptID != "" {
+			payload["terminal_task_id"] = taskID
+			payload["terminal_attempt_id"] = attemptID
 		}
 	}
 	endpoint := fmt.Sprintf("/api/v1/projects/%s/repo/push", url.PathEscape(id))
