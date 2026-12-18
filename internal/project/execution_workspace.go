@@ -201,7 +201,7 @@ func (s *Service) TaskExecutionWorkspace(ctx context.Context, taskID, instructio
 // worktree without fetching, rebasing, reconstructing, or otherwise changing
 // it. Use this for operations that must act on the exact HEAD supplied by an
 // Owner terminal, such as publishing a commit.
-func (s *Service) ExistingTaskExecutionWorkspace(taskID, instructions string, p *ProjectResponse) (string, error) {
+func (s *Service) ExistingTaskExecutionWorkspace(ctx context.Context, taskID, instructions string, p *ProjectResponse) (string, error) {
 	if p == nil {
 		return "", errors.New("Project workspace is unavailable")
 	}
@@ -220,7 +220,27 @@ func (s *Service) ExistingTaskExecutionWorkspace(taskID, instructions string, p 
 	if !ok {
 		return "", ErrExecutionWorkspaceMissing
 	}
+	commonDir, err := exec.CommandContext(ctx, "git", "-C", workspace, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	if err != nil {
+		return "", errors.New("Task workspace Git state is unavailable")
+	}
+	sourceDir, err := exec.CommandContext(ctx, "git", "-C", p.LocalPath, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	if err != nil || strings.TrimSpace(string(commonDir)) != strings.TrimSpace(string(sourceDir)) {
+		return "", errors.New("Task workspace belongs to another repository")
+	}
 	return workspace, nil
+}
+
+// OwnerTerminalTaskExecutionWorkspace creates the isolated workspace on first
+// use, then preserves its current branch and HEAD on every reconnect. Owner
+// terminals may intentionally switch branches, so runner workspace rebasing
+// and managed branch-name checks do not apply to their retained worktree.
+func (s *Service) OwnerTerminalTaskExecutionWorkspace(ctx context.Context, taskID, instructions string, p *ProjectResponse) (string, error) {
+	workspace, err := s.ExistingTaskExecutionWorkspace(ctx, taskID, instructions, p)
+	if errors.Is(err, ErrExecutionWorkspaceMissing) {
+		return s.TaskExecutionWorkspace(ctx, taskID, instructions, p)
+	}
+	return workspace, err
 }
 
 // ProjectTerminalWorkspace prepares a dedicated, isolated Git worktree for interactive project terminal sessions.

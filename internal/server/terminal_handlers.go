@@ -2994,7 +2994,11 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 								return
 							}
 						}
-						workDir, e = s.projectSvc.TaskExecutionWorkspace(r.Context(), taskID, detail.Instructions, project)
+						if isDedicatedTerminalTask {
+							workDir, e = s.projectSvc.OwnerTerminalTaskExecutionWorkspace(r.Context(), taskID, detail.Instructions, project)
+						} else {
+							workDir, e = s.projectSvc.TaskExecutionWorkspace(r.Context(), taskID, detail.Instructions, project)
+						}
 						if errors.Is(e, projectpkg.ErrExecutionWorkspaceMissing) {
 							workDir, e = s.projectSvc.ReconstructTaskExecutionWorkspace(r.Context(), taskID, project)
 						}

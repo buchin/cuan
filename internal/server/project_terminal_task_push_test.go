@@ -105,6 +105,7 @@ func TestOwnerTaskTerminalPushUsesExactTaskWorkspace(t *testing.T) {
 	if taskWorkspace == terminalWorkspace {
 		t.Fatal("fixture requires distinct task and project-terminal workspaces")
 	}
+	run("-C", taskWorkspace, "switch", "-c", "dev")
 	if err := os.WriteFile(filepath.Join(taskWorkspace, "task-result.txt"), []byte("committed from task terminal\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -127,13 +128,14 @@ func TestOwnerTaskTerminalPushUsesExactTaskWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	endpointWorkspace, err := projectSvc.ExistingTaskExecutionWorkspace(created.ID, detail.Instructions, projectContext)
+	endpointWorkspace, err := projectSvc.OwnerTerminalTaskExecutionWorkspace(ctx, created.ID, detail.Instructions, projectContext)
 	if err != nil {
 		t.Fatal(err)
 	}
 	endpointHead := run("-C", endpointWorkspace, "rev-parse", "HEAD")
-	if endpointHead != taskHead {
-		t.Fatalf("fixture did not reproduce endpoint task workspace: path=%s endpoint=%s task=%s instructions=%q", endpointWorkspace, endpointHead, taskHead, detail.Instructions)
+	endpointBranch := run("-C", endpointWorkspace, "symbolic-ref", "--short", "HEAD")
+	if endpointHead != taskHead || endpointBranch != "dev" {
+		t.Fatalf("fixture did not preserve terminal task workspace: path=%s branch=%s endpoint=%s task=%s instructions=%q", endpointWorkspace, endpointBranch, endpointHead, taskHead, detail.Instructions)
 	}
 	server := &Server{projectSvc: projectSvc, taskSvc: taskSvc}
 	recorder := httptest.NewRecorder()
