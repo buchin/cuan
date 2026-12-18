@@ -97,7 +97,10 @@ func TestServer_ExecuteScheduledDevNullShipLogRepairsLegacyVerifierLane(t *testi
 		t.Fatal(err)
 	}
 	title := "📢 DevNull Daily Ship Log & Story Drafter"
-	instructions := "Prepare an Inbox approval proposal to post the Daily Ship Log to dev-null.sh. Do not post until the Owner approves."
+	instructions := "Buat ringkasan cerita Daily Ship Log dan siapkan proposal persetujuan Inbox untuk dev-null.sh. Jangan posting sebelum Owner menyetujui."
+	if inferred := task.InferExecutionCategoryWithStages(title, instructions, nil); inferred != task.ExecutionCategoryCode {
+		t.Fatalf("fixture must reproduce generic inference misclassifying the Indonesian draft instruction: got %q", inferred)
+	}
 	prior, err := s.taskSvc.CreateTask(ctx, "scheduler", task.CreateTaskRequest{
 		ProjectID: p.ID, SourceRoomID: "legacy-shiplog-room", Title: title, Instructions: instructions,
 		ExecutionCategory: task.ExecutionCategoryCode, Status: task.TaskStatusQueued,

@@ -151,9 +151,10 @@ func (s *Server) recoverLegacyDevNullShipLog(ctx context.Context, schedTask *sch
 			return nil
 		}
 	}
-	if inferred := task.InferExecutionCategoryWithStages(detail.Title, detail.Instructions, detail.RequiredStages); inferred != task.ExecutionCategoryOps {
-		return nil
-	}
+	// This exact recurring routine is defined by its approval-only contract.
+	// Generic keyword inference treats words such as "buat ringkasan" (draft a
+	// summary) as implementation, so the explicit absence of an implement stage
+	// and the routine's verified identity are the stronger scope evidence here.
 	ops := task.ExecutionCategoryOps
 	if _, err := s.taskSvc.UpdateTask(ctx, detail.ID, "scheduler", task.UpdateTaskRequest{ExecutionCategory: &ops}); err != nil {
 		return fmt.Errorf("repair legacy Daily Ship Log execution lane: %w", err)
