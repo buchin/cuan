@@ -460,6 +460,20 @@ func TestCoordinatorInstructionUsesOnlyActuallyExposedCapabilities(t *testing.T)
 	}
 }
 
+func TestCoordinatorInstructionRevisesSameTaskForOwnerFollowups(t *testing.T) {
+	for _, required := range []string{
+		"When an unresolved task is already linked to this room",
+		"emit a cuan-delegate task revision with the existing task_id",
+		"original authorization_message_id and project_id",
+		"Do not just say \"I'll continue\"",
+		"or ask for approval again",
+	} {
+		if !strings.Contains(inboxScrumMasterDirectives, required) {
+			t.Fatalf("coordinator is missing follow-up task revision directive %q", required)
+		}
+	}
+}
+
 func TestCoordinatorInstructionProactiveExtension(t *testing.T) {
 	for _, required := range []string{
 		"proactive extension & tool creation protocol",
@@ -769,4 +783,3 @@ func TestCoordinatorProactivityPromptsDoNotForcePassiveNull(t *testing.T) {
 		t.Fatalf("coordinator.md must instruct evaluating referenced room messages and associated tasks")
 	}
 }
-

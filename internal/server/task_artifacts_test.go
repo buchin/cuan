@@ -139,6 +139,72 @@ func TestTaskArtifactJSONContentReachesIndependentReview(t *testing.T) {
 	taskArtifactDeliveryFormatContract(t, false, "json")
 }
 
+func TestBlockedTaskReportCanDeliverEvidenceArtifact(t *testing.T) {
+	s, token, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	owner, err := s.authSvc.ValidateToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	now := time.Now().UTC()
+	request := db.InboxRequest{OwnerID: owner.ID, AgentID: "agent_lifecycle", RoomID: room.RoomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), State: "completed", CreatedAt: now, Deadline: now.Add(time.Hour), PayloadHash: db.GenerateUUID()}
+	if _, _, err := s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, request, &db.ProjectMessage{ID: request.MessageID, RoomID: request.RoomID, AuthorType: "user", Content: "Inspect this operation and report evidence", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.taskSvc.CreateTaskFromMessage(ctx, owner.ID, request.MessageID, task.CreateTaskRequest{SourceRoomID: room.RoomID, ProjectID: "default", Title: "Inspect operation", Instructions: "Report verified findings and attach supporting evidence.", AssignedAgent: request.AgentID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := s.taskSvc.CreateAttempt(ctx, item.ID, owner.ID, task.CreateAttemptRequest{RunnerID: "local_terminal", AgentName: request.AgentID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing := task.TaskStatusDoing
+	if _, err = s.taskSvc.UpdateTask(ctx, item.ID, owner.ID, task.UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	workspace := t.TempDir()
+	env, _, capability, cleanup, err := s.issueTaskAgent(context.WithValue(ctx, taskAgentWorkspaceKey{}, workspace), item.ID, attempt.ID, request.AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	var evidenceDir string
+	for _, value := range env {
+		if strings.HasPrefix(value, "CUAN_TASK_ARTIFACTS_DIR=") {
+			evidenceDir = strings.TrimPrefix(value, "CUAN_TASK_ARTIFACTS_DIR=")
+		}
+	}
+	if evidenceDir == "" {
+		t.Fatal("missing task evidence directory")
+	}
+	if err := os.WriteFile(filepath.Join(evidenceDir, "blocker-proof.txt"), []byte("observed blocker evidence\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"state":"blocked","summary":"Operation is blocked","complete_note":"Verified the missing production capability","artifacts":["session:blocker-proof.txt"]}`
+	req := httptest.NewRequest("POST", "/api/v1/task-agent/"+item.ID, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+capability)
+	response := httptest.NewRecorder()
+	s.Router().ServeHTTP(response, req)
+	if response.Code != 200 {
+		t.Fatalf("blocked report evidence rejected: status=%d body=%s", response.Code, response.Body.String())
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.LatestAttempt == nil || detail.LatestAttempt.ID != attempt.ID {
+		t.Fatal("blocked report lost attempt provenance")
+	}
+	if files := s.taskDeliveredContext(ctx, detail); len(files) != 1 || files[0]["source_attempt_id"] != attempt.ID {
+		t.Fatalf("blocked evidence artifact was not durably delivered: %#v", files)
+	}
+}
+
 func taskArtifactDeliveryFormatContract(t *testing.T, session bool, format string, native ...bool) {
 	s, token, call, _ := inboxFixture(t)
 	ctx := context.Background()

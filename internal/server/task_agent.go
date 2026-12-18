@@ -550,8 +550,8 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 	var artifacts []preparedTaskArtifact
 	artifactOwner := ""
 	if len(report.Artifacts) > 0 {
-		if report.State != "done" && report.State != "review" {
-			respondJSONError(w, 400, "Attach files to a final done or review report")
+		if report.State != "done" && report.State != "review" && report.State != "blocked" {
+			respondJSONError(w, 400, "Attach files to a final review, blocked or done report")
 			return
 		}
 		artifactOwner, e = s.taskArtifactOwner(r.Context(), latest)
