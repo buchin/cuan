@@ -130,6 +130,30 @@ func TestProactiveWatchdogDoesNotTreatInvestigateAndFixCodeTaskAsReportOnly(t *t
 	if updated.Status != task.TaskStatusBlocked {
 		t.Fatalf("code changes with an investigation title and an unfinished review must not auto-complete, got %q", updated.Status)
 	}
+	blockedDetail, err := srv.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := task.TaskStatusReview
+	if _, err := srv.taskSvc.UpdateTask(ctx, item.ID, "coordinator", task.UpdateTaskRequest{Status: &review, ExpectedUpdatedAt: &blockedDetail.UpdatedAt}); err != nil {
+		t.Fatal(err)
+	}
+	reviewDetail, err := srv.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := task.TaskStatusDone
+	if _, err := srv.taskSvc.UpdateTask(ctx, item.ID, "scrum_master", task.UpdateTaskRequest{Status: &done, ExpectedUpdatedAt: &reviewDetail.UpdatedAt}); err != nil {
+		t.Fatal(err)
+	}
+	srv.reconcileVerifiedPublicationTasks(ctx)
+	updated, err = store.GetTask(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status == task.TaskStatusDone {
+		t.Fatal("a scrum_master completion that supersedes an unfinished current review must be reopened")
+	}
 }
 
 // Production msg_c848687d: the live ops work finished and reported (exit 0),

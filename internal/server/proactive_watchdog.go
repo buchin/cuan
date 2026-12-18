@@ -1568,6 +1568,7 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 	if s.taskSvc == nil || s.projectStudioRepo == nil {
 		return
 	}
+	s.reopenWatchdogClosedInboxTasks(ctx)
 
 	reviewTasks, _ := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusReview})
 	blockedTasks, _ := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusBlocked})
