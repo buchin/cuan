@@ -230,6 +230,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 	if claim.ManagedRelease != nil {
 		prompt = "Native managed-release ownership: this developer session owns implementation, local checks and a clean task-branch checkpoint. Reconcile retained task changes with the supplied current project baseline before handoff. When the original scope permits local commits, local merges or rebases and conflict resolution on your private task branch belong to this developer session; preserve unrelated work and existing release gates. Do not push, create a PR, modify the shared/default branch or deploy; the native coordinator owns remote merge and publication after independent source review. An unchanged checkpoint is not a fix for a reported merge conflict. Original publication and independent verification criteria remain pending: preserve them unchanged with factual incomplete evidence in your review report. This ownership overrides generic auto-deploy execution wording, not original scope restrictions or acceptance requirements.\n\n" + prompt
 	}
+	prompt = withTaskRoomContextGuidance(prompt, t.SourceRoomID)
 	prompt += cuanPrompt.ExecutionBudget(deadline, time.Now())
 	if claim.LiveInspection != nil {
 		if err == nil && claim.LiveInspection.Purpose == task.NativeReleaseInspection {
@@ -903,6 +904,13 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			log.Printf("[Runner %s] Post-execution GC: pruned %d stale workspace(s)", r.cfg.RunnerID, pruned)
 		}
 	}
+}
+
+func withTaskRoomContextGuidance(prompt, sourceRoomID string) string {
+	if strings.TrimSpace(sourceRoomID) == "" {
+		return prompt
+	}
+	return prompt + "\n\nBound Inbox access: the approved conversation history and any source attachments available to this attempt are provided in this task context. This task session cannot read Owner Inbox rooms directly. Do not run cuan chat messages or cuan chat download for the source room; inspect the supplied files with native tools. If the history references an attachment that is not supplied, report that exact missing file to the coordinator. Do not ask the Owner or visitor to resend an existing attachment.\n"
 }
 
 // executeAgentSession runs one model session through the brain cluster when

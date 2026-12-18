@@ -35,6 +35,26 @@ func TestEffectiveIdleTimeout(t *testing.T) {
 	}
 }
 
+func TestPTYReportTimingFitsShortAttemptDeadlines(t *testing.T) {
+	for _, scenario := range []struct {
+		name      string
+		timeout   time.Duration
+		wantPoll  time.Duration
+		wantDrain time.Duration
+	}{
+		{"default timing", 0, 2 * time.Second, 1500 * time.Millisecond},
+		{"short task", 3 * time.Second, 375 * time.Millisecond, 750 * time.Millisecond},
+		{"normal task", 10 * time.Minute, 2 * time.Second, 1500 * time.Millisecond},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			poll, drain := ptyReportTiming(scenario.timeout)
+			if poll != scenario.wantPoll || drain != scenario.wantDrain {
+				t.Fatalf("got poll=%v drain=%v, want poll=%v drain=%v", poll, drain, scenario.wantPoll, scenario.wantDrain)
+			}
+		})
+	}
+}
+
 // The watchdog's fast-close only works if the snapshot read behind the PTY
 // report ticker surfaces the newest progress checkpoint alongside the final
 // state — one fetch, no second poll that could pair mismatched moments.

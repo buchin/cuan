@@ -32,6 +32,25 @@ func TestExecutionPromptPreservesAcceptanceWithoutCredentialSnapshot(t *testing.
 	}
 }
 
+func TestBoundTaskInboxContextDoesNotDirectAgentToOwnerRoomTools(t *testing.T) {
+	base := "Inspect the supplied source history and attachments."
+	if got := withTaskRoomContextGuidance(base, " "); got != base {
+		t.Fatalf("unbound task prompt changed: %q", got)
+	}
+	got := withTaskRoomContextGuidance(base, "source-room")
+	for _, required := range []string{
+		"approved conversation history and any source attachments available to this attempt are provided",
+		"cannot read Owner Inbox rooms directly",
+		"Do not run cuan chat messages or cuan chat download",
+		"report that exact missing file to the coordinator",
+		"Do not ask the Owner or visitor to resend an existing attachment",
+	} {
+		if !strings.Contains(got, required) {
+			t.Fatalf("bound task guidance is missing %q: %s", required, got)
+		}
+	}
+}
+
 func TestOrdinaryExecutionKeepsProjectValuesInEnvironmentOnly(t *testing.T) {
 	const privateValue = "private-fixture-environment-value"
 	raw, _ := json.Marshal(map[string]any{"cuan_settings": project.Settings{Goal: "Keep original goal", Instructions: "Preserve approved scope", Environment: "PASSWORD=" + privateValue}})

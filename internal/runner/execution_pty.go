@@ -25,6 +25,26 @@ import (
 	"github.com/buchin/cuan/internal/terminal"
 )
 
+func ptyReportTiming(timeout time.Duration) (time.Duration, time.Duration) {
+	poll, drain := 2*time.Second, 1500*time.Millisecond
+	if timeout <= 0 {
+		return poll, drain
+	}
+	if budget := timeout / 8; budget < poll {
+		poll = budget
+	}
+	if budget := timeout / 4; budget < drain {
+		drain = budget
+	}
+	if poll < 10*time.Millisecond {
+		poll = 10 * time.Millisecond
+	}
+	if drain < 10*time.Millisecond {
+		drain = 10 * time.Millisecond
+	}
+	return poll, drain
+}
+
 // postReportIdleThreshold bounds output silence after the agent has filed a
 // durable progress checkpoint for the attempt. Production evidence: brains
 // repeatedly end their turn at the PTY composer right after a checkpoint
@@ -1072,7 +1092,12 @@ func (r *Runner) executeHarnessInPTY(
 		return reportSnapshot().finalState
 	}
 	// Monitor agent task report completion in background
-	reportCheckTicker := time.NewTicker(2 * time.Second)
+	reportBudget := timeoutDuration
+	if executionDeadline, ok := execCtx.Deadline(); ok {
+		reportBudget = time.Until(executionDeadline)
+	}
+	reportPollInterval, reportDrainInterval := ptyReportTiming(reportBudget)
+	reportCheckTicker := time.NewTicker(reportPollInterval)
 	defer reportCheckTicker.Stop()
 
 	isDedicatedTerminal := (t != nil && (strings.HasPrefix(strings.TrimSpace(t.Title), "Terminal ·") || strings.HasPrefix(strings.TrimSpace(t.Title), "Terminal -") || strings.HasPrefix(strings.TrimSpace(t.Title), "Terminal:"))) ||
@@ -1118,7 +1143,7 @@ func (r *Runner) executeHarnessInPTY(
 				}
 				if hasFreshFinalReport(snap, baselineFinalMarker) {
 					// Drain final output, but do not stop a newer progress turn.
-					drain := time.NewTimer(1500 * time.Millisecond)
+					drain := time.NewTimer(reportDrainInterval)
 					select {
 					case <-execCtx.Done():
 						drain.Stop()

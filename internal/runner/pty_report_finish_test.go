@@ -40,11 +40,15 @@ func TestPTYFinalReportDoesNotHideUnexpectedFailure(t *testing.T) {
 					w.Write([]byte(`{"status":"ok"}`))
 					return
 				}
+				call := calls.Add(1)
 				state := "review"
 				if scenario == "reported-blocker" {
 					state = "blocked"
 				}
-				if scenario == "new-progress" && calls.Add(1) > 1 {
+				if (scenario == "reported-stop" || scenario == "reported-blocker") && call == 1 {
+					state = "progress"
+				}
+				if scenario == "new-progress" && call > 1 {
 					state = "progress"
 				}
 				fmt.Fprintf(w, `{"summary":"Fixture result","complete_note":"Fixture evidence","activities":[{"attempt_id":"attempt-%s","activity_type":"agent_report","new_status":%q}]}`, scenario, state)
