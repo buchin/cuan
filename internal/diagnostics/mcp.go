@@ -547,7 +547,7 @@ var nativeMCPTools = []mcpToolDefinition{
 			"type": "object",
 			"properties": map[string]any{
 				"room_id":       map[string]any{"type": "string", "description": "Inbox room UUID returned by list_inbox_conversations or get_inbox_messages"},
-				"message_id":    map[string]any{"type": "string", "description": "Exact message id that contains the attachment"},
+				"message_id":    map[string]any{"type": "string", "description": "Exact message UUID that contains the attachment"},
 				"attachment_id": map[string]any{"type": "string", "description": "Exact attachment id listed on that message"},
 			},
 			"required":             []string{"room_id", "message_id", "attachment_id"},

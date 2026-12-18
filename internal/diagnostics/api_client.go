@@ -598,7 +598,8 @@ func (c *CuanClient) ReadInboxAttachment(ctx context.Context, roomID, messageID,
 	found := false
 	for _, message := range messages {
 		id, _ := message["id"].(string)
-		if id != messageID {
+		uuid, _ := message["uuid"].(string)
+		if id != messageID && uuid != messageID {
 			continue
 		}
 		attachments, _ := message["attachments"].([]any)

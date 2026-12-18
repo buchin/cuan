@@ -85,7 +85,7 @@ func TestInboxChatMCP_ReadsOnlyAttachmentReferencedByExactRoomMessage(t *testing
 				http.Error(w, "missing exact snapshot request", http.StatusBadRequest)
 				return
 			}
-			_, _ = w.Write([]byte(`{"messages":[{"id":"` + messageID + `","author_type":"user","attachments":[{"id":"` + attachmentID + `","name":"screen.png","type":"image/png"}]}]}`))
+			_, _ = w.Write([]byte(`{"messages":[{"id":2,"uuid":"` + messageID + `","author_type":"user","attachments":[{"id":"` + attachmentID + `","name":"screen.png","type":"image/png"}]}]}`))
 		case "/api/v1/chat/attachments/" + attachmentID:
 			downloads++
 			w.Header().Set("Content-Type", "image/png")
