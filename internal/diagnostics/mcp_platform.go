@@ -2126,7 +2126,7 @@ func UpdateBrandMemory(ctx context.Context, guidelines string) (any, error) {
 }
 
 // RunTask dispatches an execution attempt for a task in Cuan.
-func RunTask(ctx context.Context, taskID, agentID string) (any, error) {
+func RunTask(ctx context.Context, taskID, agentID, revision string) (any, error) {
 	if err := taskSessionOwnerWriteError(); err != nil {
 		return nil, err
 	}
@@ -2138,5 +2138,5 @@ func RunTask(ctx context.Context, taskID, agentID string) (any, error) {
 	if client == nil || !client.IsConfigured() {
 		return nil, fmt.Errorf("Connect Cuan to run tasks")
 	}
-	return client.RunTask(ctx, taskID, agentID)
+	return client.RunTask(ctx, taskID, agentID, revision)
 }

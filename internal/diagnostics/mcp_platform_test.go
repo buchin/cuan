@@ -109,6 +109,20 @@ func TestPlatformMCPToolsList(t *testing.T) {
 	}
 }
 
+func TestRunTaskToolAdvertisesReviewedRevision(t *testing.T) {
+	for _, tool := range nativeMCPTools {
+		if tool.Name != "run_task" {
+			continue
+		}
+		properties, ok := tool.InputSchema["properties"].(map[string]any)
+		if !ok || properties["revision"] == nil {
+			t.Fatal("run_task must expose the revision argument needed to resume reviewed work")
+		}
+		return
+	}
+	t.Fatal("run_task MCP tool is missing")
+}
+
 func TestRecoveryMCPDiscoveryAndDispatch(t *testing.T) {
 	t.Setenv("CUAN_RECOVERY_MCP", "1")
 	t.Setenv("CUAN_PROJECT_TERMINAL_ID", "project")
@@ -192,7 +206,7 @@ func TestPlatformMCPToolsExecution(t *testing.T) {
 		{"update_provider_account", `{"account_id":"acc_123","label":"Custom Brain"}`},
 		{"get_brand_memory", `{}`},
 		{"update_brand_memory", `{"guidelines":"Clean minimal tone"}`},
-		{"run_task", `{"task_id":"test-task-123"}`},
+		{"run_task", `{"task_id":"test-task-123","agent_id":"agent_cuan","revision":"Continue with the current approved review."}`},
 		{"inspect_database_query", `{"query":"SELECT 1 AS num"}`},
 		{"inspect_database_schema", `{}`},
 		{"inspect_app_logs", `{"lines":10}`},

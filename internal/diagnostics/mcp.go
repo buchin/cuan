@@ -855,6 +855,7 @@ var nativeMCPTools = []mcpToolDefinition{
 			"properties": map[string]any{
 				"task_id":  map[string]any{"type": "string", "description": "Task ID to execute"},
 				"agent_id": map[string]any{"type": "string", "description": "Optional agent persona or brain ID"},
+				"revision": map[string]any{"type": "string", "description": "Optional concrete in-scope revision instructions from the current review; required to resume a successfully completed task for revision"},
 			},
 			"required": []string{"task_id"},
 		},
@@ -1649,7 +1650,8 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 		case "run_task":
 			taskID, _ := callParams.Arguments["task_id"].(string)
 			agentID, _ := callParams.Arguments["agent_id"].(string)
-			toolResult, toolErr = RunTask(ctx, taskID, agentID)
+			revision, _ := callParams.Arguments["revision"].(string)
+			toolResult, toolErr = RunTask(ctx, taskID, agentID, revision)
 		case "inspect_database_query":
 			query, _ := callParams.Arguments["query"].(string)
 			limit := 50

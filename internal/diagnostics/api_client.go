@@ -1868,11 +1868,12 @@ func (c *CuanClient) UpdateBrandMemory(ctx context.Context, guidelines string) (
 }
 
 // RunTask dispatches an execution attempt for a task in Cuan.
-func (c *CuanClient) RunTask(ctx context.Context, taskID, agentID string) (map[string]any, error) {
+func (c *CuanClient) RunTask(ctx context.Context, taskID, agentID, revision string) (map[string]any, error) {
 	reqID := db.GenerateUUID()
 	payload := map[string]any{
 		"request_id": reqID,
 		"agent_id":   agentID,
+		"revision":   revision,
 	}
 	endpoint := fmt.Sprintf("/api/v1/tasks/%s/run-agent", url.PathEscape(taskID))
 	resp, err := c.doRequest(ctx, http.MethodPost, endpoint, payload)
