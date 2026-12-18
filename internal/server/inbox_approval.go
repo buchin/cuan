@@ -174,12 +174,7 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 		p.ExecutionCategory = task.NormalizeExecutionCategory(p.ExecutionCategory)
 	}
 	if p.ExecutionCategory == "" {
-		for _, stage := range p.RequiredStages {
-			if stage == "implement" || stage == "publish" {
-				p.ExecutionCategory = task.ExecutionCategoryCode
-				break
-			}
-		}
+		p.ExecutionCategory = task.InferExecutionCategoryWithStages(p.Title, p.Description, p.RequiredStages)
 	}
 	return &p
 }

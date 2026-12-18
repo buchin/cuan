@@ -3,6 +3,8 @@ package server
 import (
 	"strings"
 	"testing"
+
+	"github.com/buchin/cuan/internal/task"
 )
 
 // The approval prompt is the only place the coordinator learns it may declare
@@ -85,5 +87,13 @@ func TestApprovalParserAcceptsExecutionCategoryAndDerivesFromStages(t *testing.T
 	plan2 := parseInboxApprovalPlan(content2)
 	if plan2 == nil || plan2.ExecutionCategory != "code" {
 		t.Fatalf("expected code execution category derived from implement stage, got %+v", plan2)
+	}
+
+	content3 := "Plan.\n\n```cuan-approval\n" +
+		`{"title":"Daily Ship Log approval","description":"Prepare an Inbox approval proposal to post the Daily Ship Log to dev-null.sh; do not post until the Owner approves.","project_id":"p1","required_stages":["verify","publish"]}` +
+		"\n```"
+	plan3 := parseInboxApprovalPlan(content3)
+	if plan3 == nil || plan3.ExecutionCategory != task.ExecutionCategoryOps {
+		t.Fatalf("expected non-code publishing to use ops lane, got %+v", plan3)
 	}
 }

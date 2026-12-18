@@ -53,6 +53,41 @@ func TestServer_ExecuteScheduledTask(t *testing.T) {
 	}
 }
 
+func TestServer_ExecuteScheduledDevNullShipLogUsesOpsLane(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	ctx := context.Background()
+	p, err := s.projectSvc.EnsureDefault(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schedTask := &scheduler.ScheduledTask{
+		ID:        "sch_devnull_shiplog",
+		Title:     "📢 DevNull Daily Ship Log & Story Drafter",
+		Prompt:    "Draft the Daily Ship Log for dev-null.sh and submit an Inbox approval proposal. Wait for Owner approval before posting.",
+		ProjectID: p.ID,
+	}
+	if err := s.executeScheduledTask(ctx, schedTask); err != nil {
+		t.Fatalf("executeScheduledTask failed: %v", err)
+	}
+	tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range tasks {
+		if item.Title != schedTask.Title {
+			continue
+		}
+		if item.ExecutionCategory != task.ExecutionCategoryOps {
+			t.Fatalf("Daily Ship Log approval work entered %q lane, want ops", item.ExecutionCategory)
+		}
+		if !strings.Contains(item.Instructions, "Setuju & Posting") || !strings.Contains(item.Instructions, "Wait for Owner approval before posting") {
+			t.Fatal("ops classification must retain the Inbox approval and human-confirmation requirements")
+		}
+		return
+	}
+	t.Fatal("scheduled Daily Ship Log task was not created")
+}
+
 // A recurring routine that fires again while its previous instance is still
 // unresolved (queued, doing, review or blocked) must not stack a second task:
 // that pile-up is what kept the single code lane permanently behind. A blocked

@@ -107,3 +107,17 @@ func TestInferMultilingualTaskWithImplementStageNeverReadOnly(t *testing.T) {
 		t.Fatalf("Incidental chat words degraded task to readonly")
 	}
 }
+
+func TestInferPublishingStageUsesTheTaskScopeToSelectItsLane(t *testing.T) {
+	opsTitle := "Daily Ship Log approval"
+	opsDescription := "Prepare an Inbox approval proposal to post the Daily Ship Log to dev-null.sh; do not post until the Owner approves."
+	if got := InferExecutionCategoryWithStages(opsTitle, opsDescription, []string{"verify", "publish"}); got != ExecutionCategoryOps {
+		t.Fatalf("external post was classified as %q, want ops", got)
+	}
+
+	codeTitle := "Fix the landing page"
+	codeDescription := "Implement the approved source changes, verify them, then publish the release."
+	if got := InferExecutionCategoryWithStages(codeTitle, codeDescription, []string{"implement", "verify", "publish"}); got != ExecutionCategoryCode {
+		t.Fatalf("code release was classified as %q, want code", got)
+	}
+}

@@ -302,7 +302,7 @@ func (s *Service) createTaskWithID(ctx context.Context, author string, req Creat
 		executionCategory = InferExecutionCategoryWithStages(title, instructions, req.RequiredStages)
 	}
 	for _, stage := range req.RequiredStages {
-		if strings.EqualFold(stage, "implement") || strings.EqualFold(stage, "publish") {
+		if strings.EqualFold(stage, "implement") {
 			if executionCategory == ExecutionCategoryReadOnly {
 				executionCategory = ExecutionCategoryCode
 			}

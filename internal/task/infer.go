@@ -109,11 +109,11 @@ var titleReadonlyTerms = []string{
 }
 
 // InferExecutionCategoryWithStages determines the execution lane taking into account declared required stages.
-// If the task requires implementation or publication, it is strictly classified as code work.
+// Implementation is code work. Publication alone follows the task's actual
+// scope: shipping a code change is code, while publishing an approved post is ops.
 func InferExecutionCategoryWithStages(title, instructions string, requiredStages []string) string {
 	for _, stage := range requiredStages {
-		switch strings.ToLower(strings.TrimSpace(stage)) {
-		case "implement", "publish":
+		if strings.EqualFold(strings.TrimSpace(stage), "implement") {
 			return ExecutionCategoryCode
 		}
 	}
@@ -191,7 +191,7 @@ func InferExecutionCategory(title, instructions string) string {
 		"php artisan", "command artisan", "sync contact", "contact sync",
 		"data sync", "sinkronisasi", "clear cache", "cache:clear", "route:clear",
 		"config:clear", "seed database", "db:seed", "backup data", "maintenance",
-		"operational", "ops task",
+		"operational", "ops task", "dev-null.sh", "approval proposal", "post to ", "posting to ",
 	}
 	for _, s := range opsSignals {
 		if strings.Contains(combined, s) {
