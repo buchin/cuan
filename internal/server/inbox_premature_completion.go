@@ -53,7 +53,7 @@ func (s *Server) reopenWatchdogClosedInboxTasks(ctx context.Context) {
 			continue
 		}
 		detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
-		if err != nil || detail == nil || detail.Status != task.TaskStatusDone || detail.LatestAttempt == nil || detail.LatestAttempt.Status != task.AttemptStatusSucceeded {
+		if err != nil || detail == nil || detail.Status != task.TaskStatusDone || detail.LatestAttempt == nil {
 			continue
 		}
 		verdictActivity, unfinished := currentUnfinishedInboxReview(detail)

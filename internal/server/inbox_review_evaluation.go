@@ -67,6 +67,7 @@ For operational changes (payments, access, records or infrastructure), an invest
 Missing verification is not evidence that a feature is absent, broken or unimplemented. State the specific missing proof rather than inventing a current implementation diagnosis from an incomplete or historical report. When implementation existence is uncertain, revision must first inspect the existing approved project result and preserve working behavior; request implementation only for a concrete established gap. Never demand a rebuild merely to obtain verification evidence. This uncertainty does not permit pass: every original criterion still needs matching current evidence.
 For non-code tasks (such as audits, git inspection, diagnostics, comparisons, investigations, or analysis), concrete verification evidence consists of factual findings, commit SHA comparisons, diagnostic data, or endpoint outputs reported in reported_summary and reported_verification. Do not demand new code, git commits, or file changes for read-only audit or diagnostic requests.
 If a criterion requests reporting findings to Inbox, chat, or customer, the completed report itself (reported_summary, reported_deliverables, and reported_verification) constitutes the delivery for Inbox review; do not demand out-of-band message sending from inside the execution sandbox. On pass, finding is the final user-visible chat reply. Whenever original_request asks for concrete deliverables or outputs—such as a list of published URLs, created resource links or IDs, requested answers, or an audit/comparison/technical investigation—include the actual verified concrete outputs directly in deliverables (and/or finding), using verified values from reported_deliverables, reported_summary, reported_verification, acceptance_checklist, or delivered_text. Never replace concrete requested outputs with a generic statement that they were returned and verified without showing the outputs themselves, and never send the user to an attachment or task details page just to read them. If original_request explicitly requested concrete outputs (such as published URLs) and neither the report nor verified evidence contains the actual outputs, return decision=revise so the worker supplies them. For an ordinary implementation, repair, or operational task where no list of concrete outputs was requested, leave deliverables empty ([]) and describe the observable result and relevant limits in everyday language while keeping hook names, source line numbers, commit hashes, and test inventories in task details unless explicitly requested. Keep outputs easy to scan; use short paragraphs or a compact list when there are several items. Omit internal review procedures and redundant status narration. Never invent missing facts.
+For a task whose requested deliverable is an Owner-facing Inbox approval proposal, keep the worker and coordinator roles separate: the bound worker prepares the complete proposal and its requested artifacts in the current attempt report; it cannot read or write the Owner's room. The platform's canonical task-completion delivery publishes that accepted summary, approval block and delivered images to the linked room. Do not revise a complete, evidence-backed proposal solely because its preview/button is not visible before that completion delivery; requiring delivery before accepting the report is a circular gate. Inspect the exact proposal text, approval payload and supplied relevant images. If they satisfy the request, accept the report so the platform can deliver it, then verify the resulting room message before claiming the preview or approval button is visible. If delivery fails, the unbound Inbox coordinator repairs that delivery; never requeue the worker to access an Owner room it cannot access. This never authorizes clicking the approval button or performing the external action.
 Mere generic claims without factual data or evidence must be treated as unverified. Missing, unverified, contradictory or inadequate evidence requires decision "revise" and a concrete revision describing the gap, target area, checks and finish criteria. A failed execution is not completion. runner_verification contains the runner check output: use its concrete failure to request an in-scope correction rather than asking the owner to diagnose tooling. Preserve prior files and never waive failed required checks. Use blocked only for an external prerequisite the execution agent cannot resolve. Never add scope. For results requested as downloadable files, require delivered_files entries: server paths and file:// links alone are not user delivery. If missing, request a task revision to attach the intended files with task report --artifact before reporting completion.
 
 In explanation, use readable chat paragraphs suited to the actual outcome and concrete remaining issue. Preserve important context without a fixed sentence quota. No greetings, taglines, checklist headings, generic follow-up options, administrative status labels or requests for the owner to diagnose agent-fixable problems. Keep technical commands, package names, revision steps and the full acceptance breakdown in revision and the task evidence, rather than the chat explanation. When publication is pending, held, or unverified, describe it in plain everyday language for non-technical users (e.g., 'Perubahan sudah lolos pemeriksaan, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi'); NEVER use internal git or release jargon such as 'branch tugas', 'branch', 'commit', 'merge', 'PR', or 'rilis aktif' in finding or explanation. Mention a human action only for a specific external prerequisite that truly requires it. Do not claim the visitor has received an internal draft or that deployment succeeded without matching evidence.
@@ -333,31 +334,31 @@ func (s *Server) inboxReviewData(ctx context.Context, d *task.TaskDetailResponse
 	approvedScope, approvedContinuation := s.inboxApprovedTaskScope(ctx, d)
 	ownership := s.executionAcceptanceOwnership(ctx, d)
 	payload := map[string]any{
-		"approved_phase_context":           phaseContext,
-		"approved_task_scope":              approvedScope,
-		"github_connection_observation":    githubReviewObservation(d),
-		"registered_project":               s.registeredReviewProject(ctx, d),
-		"manager_context":                  managerReviewContext(d),
-		"native_execution_timing":          s.inboxReviewTiming(ctx, d),
-		"saved_execution_intent":           s.managerExecutionIntent(ctx, d),
-		"running_project_release":          s.runningProjectRelease(ctx, d),
-		"publication_context":              s.inboxReviewPublication(ctx, d),
-		"execution_scope":                  scope,
-		"original_request":                 truncateProjectText(project.TaskScopeInstructions(d.Instructions), 16000),
-		"saved_project_goal":               truncateProjectText(goal, 2000),
-		"saved_project_instructions":       truncateProjectText(guidance, 4000),
-		"task_status":                      d.Status,
-		"execution_status":                 d.LatestAttempt.Status,
-		"reported_summary":                 truncateProjectText(reported.Summary, 6000),
-		"reported_verification":            truncateProjectText(reported.Verification, 6000),
-		"reported_attempt_id":              reported.AttemptID,
-		"report_provenance":                reported.Provenance,
-		"acceptance_checklist":             checklist,
-		"runner_verification":              truncateProjectText(verification.Current, 6000),
-		"change_evidence":                  task.AttemptChangeEvidence(d),
-		"scope_acceptance_audit":           scopeAcceptanceReviewData(d),
-		"runner_verification_attempt_id":   verification.AttemptID,
-		"runner_verification_provenance":   verification.Provenance,
+		"approved_phase_context":         phaseContext,
+		"approved_task_scope":            approvedScope,
+		"github_connection_observation":  githubReviewObservation(d),
+		"registered_project":             s.registeredReviewProject(ctx, d),
+		"manager_context":                managerReviewContext(d),
+		"native_execution_timing":        s.inboxReviewTiming(ctx, d),
+		"saved_execution_intent":         s.managerExecutionIntent(ctx, d),
+		"running_project_release":        s.runningProjectRelease(ctx, d),
+		"publication_context":            s.inboxReviewPublication(ctx, d),
+		"execution_scope":                scope,
+		"original_request":               truncateProjectText(project.TaskScopeInstructions(d.Instructions), 16000),
+		"saved_project_goal":             truncateProjectText(goal, 2000),
+		"saved_project_instructions":     truncateProjectText(guidance, 4000),
+		"task_status":                    d.Status,
+		"execution_status":               d.LatestAttempt.Status,
+		"reported_summary":               truncateProjectText(reported.Summary, 6000),
+		"reported_verification":          truncateProjectText(reported.Verification, 6000),
+		"reported_attempt_id":            reported.AttemptID,
+		"report_provenance":              reported.Provenance,
+		"acceptance_checklist":           checklist,
+		"runner_verification":            truncateProjectText(verification.Current, 6000),
+		"change_evidence":                task.AttemptChangeEvidence(d),
+		"scope_acceptance_audit":         scopeAcceptanceReviewData(d),
+		"runner_verification_attempt_id": verification.AttemptID,
+		"runner_verification_provenance": verification.Provenance,
 	}
 	setIfNonEmpty := func(key, val string) {
 		if val != "" {

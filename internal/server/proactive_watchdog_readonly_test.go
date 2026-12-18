@@ -63,6 +63,127 @@ func TestProactiveWatchdogCompletesFinishedReadOnlyTaskWithoutCommit(t *testing.
 	}
 }
 
+func TestProactiveWatchdogPreservesUnfinishedReviewForOpsReport(t *testing.T) {
+	ctx := context.Background()
+	srv, _, _, _ := inboxFixture(t)
+	now := time.Now().UTC()
+	roomID, sourceMessageID := db.GenerateUUID(), db.GenerateUUID()
+	if err := srv.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "proj_cuan", Title: "Daily Ship Log"}); err != nil {
+		t.Fatal(err)
+	}
+
+	item := &task.Task{
+		ID: "ops_report_with_unfinished_review", ProjectID: "proj_cuan", SourceRoomID: roomID, SourceMessageID: sourceMessageID,
+		Title: "Daily Ship Log", ExecutionCategory: task.ExecutionCategoryOps, Status: task.TaskStatusBlocked,
+		Summary:      "Draft is saved; Inbox approval card has not been delivered.",
+		CompleteNote: "The current report is blocked because this worker cannot access the Owner Inbox.",
+		CreatedAt:    now.Add(-time.Hour), UpdatedAt: now,
+	}
+	store := srv.taskSvc.Store()
+	if err := store.CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	zero := 0
+	if err := store.CreateAttempt(ctx, &task.TaskAttempt{ID: "ops-report-prior-success", TaskID: item.ID, Status: task.AttemptStatusSucceeded, ExitCode: &zero, CreatedAt: now.Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAttempt(ctx, &task.TaskAttempt{ID: "ops-report-latest-blocked", TaskID: item.ID, Status: task.AttemptStatusFailed, ExitCode: &zero, ErrorMessage: "Agent reported a blocker; saved findings require review.", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	latestAttemptID := "ops-report-latest-blocked"
+	if err := store.CreateActivity(ctx, &task.TaskActivity{
+		ID: "ops-report-latest-report", TaskID: item.ID, AttemptID: &latestAttemptID,
+		ActivityType: "agent_report", Author: "agent_cuan", NewStatus: task.TaskStatusBlocked,
+		Message: "The proposal was not delivered; Owner Inbox access is unavailable to this worker.", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := srv.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := db.InboxRequest{OwnerID: "owner", AgentID: "agent_cuan", RoomID: roomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), State: "completed", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	if _, err = srv.saveReviewAssessment(ctx, detail, request, inboxReviewEvaluation{
+		Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "implementation",
+		Finding: "Inbox approval card is missing.", Explanation: "The requested proposal has not been delivered.",
+		Revision: "Complete delivery of the approved Inbox proposal.", ManagerAction: "replan", ManagerReason: "The current report confirms the requested output is missing.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.reconcileVerifiedPublicationTasks(ctx)
+	updated, err := store.GetTask(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != task.TaskStatusBlocked {
+		t.Fatalf("report-only watchdog must preserve the blocked task while the current review says revise, got %q", updated.Status)
+	}
+}
+
+func TestProactiveWatchdogReopensPrematureDoneAfterFailedAttempt(t *testing.T) {
+	ctx := context.Background()
+	srv, _, _, _ := inboxFixture(t)
+	now := time.Now().UTC()
+	roomID := db.GenerateUUID()
+	if err := srv.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "proj_cuan", Title: "Daily Ship Log"}); err != nil {
+		t.Fatal(err)
+	}
+	item := &task.Task{
+		ID: "ops_report_premature_done", ProjectID: "proj_cuan", SourceRoomID: roomID, SourceMessageID: db.GenerateUUID(),
+		Title: "Daily Ship Log", ExecutionCategory: task.ExecutionCategoryOps, Status: task.TaskStatusDone,
+		Summary: "Draft saved; approval card is still missing.", CompleteNote: "The current attempt reports the missing approval card.",
+		CreatedAt: now.Add(-time.Hour), UpdatedAt: now,
+	}
+	store := srv.taskSvc.Store()
+	if err := store.CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	zero := 0
+	if err := store.CreateAttempt(ctx, &task.TaskAttempt{ID: "ops-report-prior-success-for-reopen", TaskID: item.ID, Status: task.AttemptStatusSucceeded, ExitCode: &zero, CreatedAt: now.Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAttempt(ctx, &task.TaskAttempt{ID: "ops-report-failed-latest", TaskID: item.ID, Status: task.AttemptStatusFailed, ExitCode: &zero, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	latestAttemptID := "ops-report-failed-latest"
+	if err := store.CreateActivity(ctx, &task.TaskActivity{
+		ID: "ops-report-failed-latest-report", TaskID: item.ID, AttemptID: &latestAttemptID,
+		ActivityType: "agent_report", Author: "agent_cuan", NewStatus: task.TaskStatusBlocked,
+		Message: "The approval card was not delivered.", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := srv.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := db.InboxRequest{OwnerID: "owner", AgentID: "agent_cuan", RoomID: roomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), State: "completed", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	if _, err := srv.saveReviewAssessment(ctx, detail, request, inboxReviewEvaluation{
+		Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "implementation",
+		Finding: "The approval card was not delivered.", Explanation: "The current result is incomplete.",
+		Revision: "Deliver the approved Inbox proposal.", ManagerAction: "replan", ManagerReason: "The requested output remains missing.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateActivity(ctx, &task.TaskActivity{
+		ID: "ops-report-premature-done", TaskID: item.ID,
+		ActivityType: task.ActivityTypeStatusChange, Author: "scrum_master", NewStatus: task.TaskStatusDone,
+		Message: "Watchdog marked the report done despite its current unfinished review.", CreatedAt: now.Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.reopenWatchdogClosedInboxTasks(ctx)
+	updated, err := store.GetTask(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != task.TaskStatusReview {
+		t.Fatalf("watchdog should reopen a prematurely completed task even when its latest attempt failed, got %q", updated.Status)
+	}
+}
+
 func TestProactiveWatchdogDoesNotTreatInvestigateAndFixCodeTaskAsReportOnly(t *testing.T) {
 	srv, _, _, _ := inboxFixture(t)
 	ctx := context.Background()

@@ -42,3 +42,27 @@ func TestReviewInstructionRetainsPresentNativeObservationsVerbatim(t *testing.T)
 		}
 	}
 }
+
+func TestReviewInstructionAllowsCanonicalDeliveryOfInboxApprovalProposal(t *testing.T) {
+	for _, required := range []string{
+		"the bound worker prepares the complete proposal",
+		"The platform's canonical task-completion delivery publishes that accepted summary",
+		"Do not revise a complete, evidence-backed proposal solely because its preview/button is not visible before that completion delivery",
+		"the unbound Inbox coordinator repairs that delivery",
+		"This never authorizes clicking the approval button or performing the external action",
+	} {
+		if !strings.Contains(inboxReviewEvaluationInstruction, required) {
+			t.Fatalf("review policy is missing Inbox approval delivery rule %q", required)
+		}
+	}
+	short := inboxReviewInstruction(`{"original_request":"Prepare a proposal for Owner approval in Inbox"}`)
+	for _, required := range []string{
+		"canonical task-completion delivery publishes that accepted summary",
+		"circular gate",
+		"unbound Inbox coordinator repairs that delivery",
+	} {
+		if !strings.Contains(short, required) {
+			t.Fatalf("Inbox approval delivery rule was omitted without native observations: %q", required)
+		}
+	}
+}

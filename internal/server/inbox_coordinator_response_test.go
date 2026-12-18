@@ -474,6 +474,19 @@ func TestCoordinatorInstructionRevisesSameTaskForOwnerFollowups(t *testing.T) {
 	}
 }
 
+func TestCoordinatorInstructionKeepsOwnerInboxDeliveryOutOfBoundWorkers(t *testing.T) {
+	for _, required := range []string{
+		"Do not loop an Owner-facing Inbox deliverable back into a bound worker",
+		"As the unbound Inbox coordinator, read the linked task report and inspect the current room yourself",
+		"use the canonical task completion delivery and verify the resulting room message",
+		"Keep external execution behind the Owner's explicit approval",
+	} {
+		if !strings.Contains(inboxScrumMasterDirectives, required) {
+			t.Fatalf("coordinator is missing task/Owner Inbox boundary rule %q", required)
+		}
+	}
+}
+
 func TestCoordinatorInstructionProactiveExtension(t *testing.T) {
 	for _, required := range []string{
 		"proactive extension & tool creation protocol",

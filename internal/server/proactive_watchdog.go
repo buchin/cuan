@@ -1783,6 +1783,13 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			strings.Contains(strings.ToLower(detail.Title), "audit"))) ||
 			detail.ExecutionCategory == task.ExecutionCategoryOps ||
 			detail.ExecutionCategory == task.ExecutionCategoryReadOnly
+		// A retained report is not accepted work when the current coordinator
+		// verdict still says it is incomplete. This is especially important for
+		// report-only ops tasks with an empty checklist: the vacuous all-DoD
+		// condition must not let the watchdog overwrite a revise/blocked verdict.
+		if _, unfinished := currentUnfinishedInboxReview(detail); unfinished {
+			continue
+		}
 		// A task with no DoD checklist at all cannot be judged by "every item
 		// complete"; 42 tasks already reached done that way. Treat an empty
 		// checklist as satisfied and let the report requirement below decide.
