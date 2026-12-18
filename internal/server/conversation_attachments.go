@@ -82,6 +82,16 @@ func loadAttachment(owner, id string) (conversationAttachment, string, error) {
 	}
 	return a, path, nil
 }
+
+// loadInboxAttachment resolves files already referenced by a message in an
+// Owner-visible Inbox room. Customer uploads use the shared visitor store;
+// Owner uploads use the authenticated Owner store.
+func loadInboxAttachment(owner, id string) (conversationAttachment, string, error) {
+	if a, path, err := loadAttachment(owner, id); err == nil {
+		return a, path, nil
+	}
+	return loadAttachment("visitor", id)
+}
 func findAttachmentAcrossOwners(id string) (conversationAttachment, string, error) {
 	var a conversationAttachment
 	if !db.IsValidUUID(id) {
@@ -499,7 +509,7 @@ func attachmentContextWithBudget(owner string, ids []string, textBudget int) str
 	var b strings.Builder
 	hasImage := false
 	for _, id := range ids {
-		a, path, err := loadAttachment(owner, id)
+		a, path, err := loadInboxAttachment(owner, id)
 		if err != nil {
 			b.WriteString("\n[Attachment unavailable; ask the user to upload it again.]\n")
 			continue
@@ -585,9 +595,16 @@ func (s *Server) inboxAttachmentIDs(ctx context.Context, q db.InboxRequest) []st
 	}
 	selected := []db.ProjectMessage{}
 	for _, m := range messages {
-		if m.AuthorType == "user" && allowed[m.ID] {
-			selected = append(selected, m)
+		if m.AuthorType != "user" || m.CreatedAt.After(q.CreatedAt) {
+			continue
 		}
+		// Owner messages must correspond to an accepted request at or before
+		// this request. Customer messages have no Owner request row, but their
+		// room reference is the authorization boundary for their uploads.
+		if m.AuthorID == "operator_user" && !allowed[m.ID] {
+			continue
+		}
+		selected = append(selected, m)
 	}
 	if len(selected) > 20 {
 		selected = selected[len(selected)-20:]
@@ -599,7 +616,7 @@ func (s *Server) inboxAttachmentIDs(ctx context.Context, q db.InboxRequest) []st
 			}
 		}
 		if !targetPresent {
-			if target, e := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID); e == nil && target != nil && target.RoomID == q.RoomID && target.AuthorType == "user" {
+			if target, e := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID); e == nil && target != nil && target.RoomID == q.RoomID && target.AuthorType == "user" && !target.CreatedAt.After(q.CreatedAt) && (target.AuthorID != "operator_user" || allowed[target.ID]) {
 				selected = append([]db.ProjectMessage{*target}, selected...)
 			}
 		}
@@ -610,7 +627,7 @@ func (s *Server) inboxAttachmentIDs(ctx context.Context, q db.InboxRequest) []st
 		_, refs := decodeAttachmentMessage(selected[i].Content)
 		for _, id := range refs {
 			if !seen[id] && len(ids) < 15 {
-				if _, _, e := loadAttachment(q.OwnerID, id); e == nil {
+				if _, _, e := loadInboxAttachment(q.OwnerID, id); e == nil {
 					ids = append(ids, id)
 					seen[id] = true
 				}
@@ -622,7 +639,7 @@ func (s *Server) inboxAttachmentIDs(ctx context.Context, q db.InboxRequest) []st
 func (s *Server) inboxAttachmentPaths(ctx context.Context, q db.InboxRequest) []string {
 	paths := []string{}
 	for _, id := range s.inboxAttachmentIDs(ctx, q) {
-		if _, p, e := loadAttachment(q.OwnerID, id); e == nil {
+		if _, p, e := loadInboxAttachment(q.OwnerID, id); e == nil {
 			paths = append(paths, p)
 		}
 	}

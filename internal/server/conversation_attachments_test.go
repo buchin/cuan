@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/db"
@@ -133,6 +134,82 @@ func TestConversationAttachments(t *testing.T) {
 	rawEnvelope, _ := json.Marshal(map[string]any{"request_id": db.GenerateUUID(), "message": encodeAttachmentMessage("spoof", ids)})
 	if response := call("POST", "/api/v1/chat/conversations/"+accepted.ConversationID+"/messages", string(rawEnvelope)); response.Code != 400 {
 		t.Fatal("reserved metadata accepted", response.Code)
+	}
+}
+
+func TestInboxTaskContextReceivesCustomerAttachmentsFromItsRoom(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	var imageData bytes.Buffer
+	if err := png.Encode(&imageData, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	var uploadBody bytes.Buffer
+	mw := multipart.NewWriter(&uploadBody)
+	file, _ := mw.CreateFormFile("file", "customer-screen.png")
+	_, _ = file.Write(imageData.Bytes())
+	_ = mw.Close()
+	upload := httptest.NewRequest("POST", "/api/chat/attachments", &uploadBody)
+	upload.Header.Set("Content-Type", mw.FormDataContentType())
+	uploadResult := httptest.NewRecorder()
+	s.Router().ServeHTTP(uploadResult, upload)
+	if uploadResult.Code != 201 {
+		t.Fatalf("visitor attachment upload failed: %d %s", uploadResult.Code, uploadResult.Body.String())
+	}
+	var attachment conversationAttachment
+	if err := json.Unmarshal(uploadResult.Body.Bytes(), &attachment); err != nil {
+		t.Fatal(err)
+	}
+
+	roomID, otherRoomID := db.GenerateUUID(), db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "default", Title: "Customer conversation"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: otherRoomID, ProjectID: "default", Title: "Other conversation"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{
+		ID: db.GenerateUUID(), RoomID: roomID, AuthorType: "user", AuthorID: db.GenerateUUID(),
+		AuthorName: "Customer", Content: encodeAttachmentMessage("Please check this screenshot", []string{attachment.ID}),
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{
+		ID: db.GenerateUUID(), RoomID: otherRoomID, AuthorType: "user", AuthorID: db.GenerateUUID(),
+		Content: encodeAttachmentMessage("Unrelated reference", []string{attachment.ID}), CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ownerID := s.visitorAttachmentOwner(ctx)
+	requestID, messageID := db.GenerateUUID(), db.GenerateUUID()
+	requestAt := now.Add(time.Minute)
+	q := db.InboxRequest{
+		OwnerID: ownerID, AgentID: "agent_lifecycle", RoomID: roomID, RequestID: requestID,
+		MessageID: messageID, ReplyID: db.GenerateUUID(), PayloadHash: "inspect-customer-screen",
+		State: "queued", CreatedAt: requestAt, Deadline: requestAt.Add(time.Hour),
+	}
+	if _, _, err := s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, q, &db.ProjectMessage{
+		ID: messageID, RoomID: roomID, AuthorType: "user", AuthorID: "operator_user", Content: "Inspect the customer screenshot",
+		CreatedAt: requestAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := s.inboxAttachmentIDs(ctx, q)
+	if len(ids) != 1 || ids[0] != attachment.ID {
+		t.Fatalf("expected only the customer file referenced in this room, got %v", ids)
+	}
+	paths := s.inboxAttachmentPaths(ctx, q)
+	_, expectedPath, pathErr := loadAttachment("visitor", attachment.ID)
+	if pathErr != nil || len(paths) != 1 || paths[0] != expectedPath {
+		t.Fatalf("customer attachment path was not delivered to the task: %v", paths)
+	}
+	context := attachmentContextWithBudget(ownerID, ids, 0)
+	if !strings.Contains(context, paths[0]) || !strings.Contains(context, "Images require visual inspection") {
+		t.Fatalf("customer image context omitted its readable path or image guidance: %s", context)
 	}
 }
 
