@@ -40,9 +40,19 @@ func ResolveCuanMCPBinary() string {
 // in the native config format for harness (agy, commandcode, opencode, claude,
 // codex, grok), preserving existing provider/settings fields.
 func EnsureHarnessMCPConfig(harness, homeDir, command string, args []string, extraEnv map[string]string) error {
+	return EnsureHarnessMCPConfigNamed(harness, homeDir, "cuan-inspect", command, args, extraEnv)
+}
+
+// EnsureHarnessMCPConfigNamed configures a named Cuan MCP server without
+// overwriting another session's tools in the same harness profile.
+func EnsureHarnessMCPConfigNamed(harness, homeDir, serverName, command string, args []string, extraEnv map[string]string) error {
 	homeDir = strings.TrimSpace(homeDir)
 	if homeDir == "" {
 		return nil
+	}
+	serverName = strings.TrimSpace(serverName)
+	if serverName == "" {
+		serverName = "cuan-inspect"
 	}
 	if strings.TrimSpace(command) == "" {
 		command = "cuan"
@@ -60,7 +70,7 @@ func EnsureHarnessMCPConfig(harness, homeDir, command string, args []string, ext
 			filepath.Join(homeDir, ".config", "antigravity"),
 		}
 		for _, dir := range dirs {
-			if err := upsertMCPServersJSON(filepath.Join(dir, "mcp_config.json"), "cuan-inspect", buildStdioEntry(command, args, extraEnv, false)); err != nil {
+			if err := upsertMCPServersJSON(filepath.Join(dir, "mcp_config.json"), serverName, buildStdioEntry(command, args, extraEnv, false)); err != nil {
 				return err
 			}
 		}
@@ -68,22 +78,22 @@ func EnsureHarnessMCPConfig(harness, homeDir, command string, args []string, ext
 
 	case "commandcode":
 		ccDir := filepath.Join(homeDir, ".commandcode")
-		if err := upsertMCPServersJSON(filepath.Join(ccDir, "mcp.json"), "cuan-inspect", buildStdioEntry(command, args, extraEnv, true)); err != nil {
+		if err := upsertMCPServersJSON(filepath.Join(ccDir, "mcp.json"), serverName, buildStdioEntry(command, args, extraEnv, true)); err != nil {
 			return err
 		}
-		return ensureCommandCodeAllowRule(filepath.Join(ccDir, "settings.json"), "mcp__cuan-inspect__*")
+		return ensureCommandCodeAllowRule(filepath.Join(ccDir, "settings.json"), "mcp__"+serverName+"__*")
 
 	case HarnessOpenCode:
-		return upsertOpenCodeMCPConfig(OpenCodeConfigPath(homeDir), "cuan-inspect", command, args, extraEnv)
+		return upsertOpenCodeMCPConfig(OpenCodeConfigPath(homeDir), serverName, command, args, extraEnv)
 
 	case HarnessClaude, "anthropic":
-		return upsertMCPServersJSON(filepath.Join(homeDir, ".claude.json"), "cuan-inspect", buildStdioEntry(command, args, extraEnv, false))
+		return upsertMCPServersJSON(filepath.Join(homeDir, ".claude.json"), serverName, buildStdioEntry(command, args, extraEnv, false))
 
 	case HarnessCodex, "openai":
-		return upsertCodexMCPConfig(filepath.Join(homeDir, ".codex", "config.toml"), "cuan-inspect", command, args, extraEnv)
+		return upsertCodexMCPConfig(filepath.Join(homeDir, ".codex", "config.toml"), serverName, command, args, extraEnv)
 
 	case HarnessGrok, "xai":
-		return upsertMCPServersJSON(filepath.Join(homeDir, ".grok", "mcp.json"), "cuan-inspect", buildStdioEntry(command, args, extraEnv, false))
+		return upsertMCPServersJSON(filepath.Join(homeDir, ".grok", "mcp.json"), serverName, buildStdioEntry(command, args, extraEnv, false))
 
 	default:
 		return nil

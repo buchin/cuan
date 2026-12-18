@@ -40,7 +40,7 @@ func TestPrepareInboxNonAgyMCPOverlay(t *testing.T) {
 		t.Fatalf("expected auth.json copied into overlay: err=%v raw=%s", err, authRaw)
 	}
 	mcpRaw, err := os.ReadFile(filepath.Join(overlayHome, ".commandcode", "mcp.json"))
-	if err != nil || !strings.Contains(string(mcpRaw), "/tmp/session-123.json") {
+	if err != nil || !strings.Contains(string(mcpRaw), "/tmp/session-123.json") || !strings.Contains(string(mcpRaw), "cuan-owner-inbox") {
 		t.Fatalf("expected chat mcp.json in overlay: err=%v raw=%s", err, mcpRaw)
 	}
 	// Persistent brain home must remain untouched
@@ -70,7 +70,7 @@ func TestPrepareInboxNonAgyMCPOverlay(t *testing.T) {
 		t.Fatal("expected OPENCODE_CONFIG in overlay env")
 	}
 	ocRaw, err := os.ReadFile(ocCfg)
-	if err != nil || !strings.Contains(string(ocRaw), "kiro/deepseek") || !strings.Contains(string(ocRaw), "/tmp/session-oc.json") {
+	if err != nil || !strings.Contains(string(ocRaw), "kiro/deepseek") || !strings.Contains(string(ocRaw), "/tmp/session-oc.json") || !strings.Contains(string(ocRaw), "cuan-owner-inbox") {
 		t.Fatalf("unexpected opencode overlay config: err=%v raw=%s", err, ocRaw)
 	}
 
@@ -82,5 +82,13 @@ func TestPrepareInboxNonAgyMCPOverlay(t *testing.T) {
 	defer clCleanup()
 	if !slices.Contains(clArgs, "--mcp-config") || !slices.Contains(clArgs, "--strict-mcp-config") {
 		t.Fatalf("expected --mcp-config and --strict-mcp-config in %v", clArgs)
+	}
+	for i, arg := range clArgs {
+		if arg == "--mcp-config" && i+1 < len(clArgs) {
+			clRaw, readErr := os.ReadFile(clArgs[i+1])
+			if readErr != nil || !strings.Contains(string(clRaw), "cuan-owner-inbox") {
+				t.Fatalf("expected isolated Owner Inbox MCP name in Claude config: err=%v raw=%s", readErr, clRaw)
+			}
+		}
 	}
 }

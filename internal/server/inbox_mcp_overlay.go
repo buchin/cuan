@@ -39,7 +39,7 @@ func prepareInboxNonAgyMCPOverlay(binary, home, chatSession string, env, args []
 			cleanup()
 			return noop, env, args, err
 		}
-		if err := agent.EnsureHarnessMCPConfig("commandcode", ccOverlayHome, cuanBin, mcpArgs, nil); err != nil {
+		if err := agent.EnsureHarnessMCPConfigNamed("commandcode", ccOverlayHome, "cuan-owner-inbox", cuanBin, mcpArgs, nil); err != nil {
 			cleanup()
 			return noop, env, args, err
 		}
@@ -52,7 +52,7 @@ func prepareInboxNonAgyMCPOverlay(binary, home, chatSession string, env, args []
 			cleanup()
 			return noop, env, args, err
 		}
-		if err := agent.EnsureHarnessMCPConfig(agent.HarnessOpenCode, overlayDir, cuanBin, mcpArgs, nil); err != nil {
+		if err := agent.EnsureHarnessMCPConfigNamed(agent.HarnessOpenCode, overlayDir, "cuan-owner-inbox", cuanBin, mcpArgs, nil); err != nil {
 			cleanup()
 			return noop, env, args, err
 		}
@@ -60,7 +60,7 @@ func prepareInboxNonAgyMCPOverlay(binary, home, chatSession string, env, args []
 
 	case "claude":
 		mcpFile := filepath.Join(overlayDir, "claude_mcp.json")
-		if err := agent.WriteStdioMCPConfigFile(mcpFile, "cuan-inspect", cuanBin, mcpArgs, nil); err != nil {
+		if err := agent.WriteStdioMCPConfigFile(mcpFile, "cuan-owner-inbox", cuanBin, mcpArgs, nil); err != nil {
 			cleanup()
 			return noop, env, args, err
 		}
@@ -71,7 +71,7 @@ func prepareInboxNonAgyMCPOverlay(binary, home, chatSession string, env, args []
 			cleanup()
 			return noop, env, args, err
 		}
-		if err := agent.EnsureHarnessMCPConfig(agent.HarnessGrok, overlayDir, cuanBin, mcpArgs, nil); err != nil {
+		if err := agent.EnsureHarnessMCPConfigNamed(agent.HarnessGrok, overlayDir, "cuan-owner-inbox", cuanBin, mcpArgs, nil); err != nil {
 			cleanup()
 			return noop, env, args, err
 		}

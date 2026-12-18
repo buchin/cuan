@@ -603,7 +603,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		binary = "claude"
 		allowedClaudeTools := "Read,Glob,Grep"
 		if chatSession != "" {
-			allowedClaudeTools = "Read,Glob,Grep,mcp__cuan-inspect__*"
+			allowedClaudeTools = "Read,Glob,Grep,mcp__cuan-owner-inbox__*"
 		}
 		if len(system) > agyMaxArgPromptBytes {
 			args = []string{"-p", "--permission-mode", "plan", "--allowedTools", allowedClaudeTools, "--tools", "Read,Glob,Grep", "--output-format", "text"}
