@@ -159,15 +159,27 @@ func (tm *TaskManager) load() {
 	var list []*ScheduledTask
 	if err := json.Unmarshal(data, &list); err == nil {
 		now := time.Now()
+		recoveredInterruptedRun := false
 		for _, t := range list {
 			if t.Timezone == "" {
 				t.Timezone = "Asia/Jakarta"
+			}
+			// A running callback belongs to the old server process and cannot
+			// survive a restart. Persisted Running otherwise blocks both the next
+			// scheduled tick and manual triggers forever.
+			if t.LastStatus == StatusRunning {
+				t.LastStatus = StatusFailed
+				t.LastError = "previous run was interrupted by a server restart"
+				recoveredInterruptedRun = true
 			}
 			if t.Enabled {
 				next := calculateTaskNextRun(t, now)
 				t.NextRunAt = &next
 			}
 			tm.tasks[t.ID] = t
+		}
+		if recoveredInterruptedRun {
+			_ = tm.save()
 		}
 	}
 }

@@ -88,6 +88,55 @@ func TestTaskManager_Lifecycle(t *testing.T) {
 	}
 }
 
+func TestTaskManager_RecoversPersistedRunningTaskAfterRestart(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "cuan-task-restart-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tmpDir)
+	storagePath := filepath.Join(tmpDir, "scheduled_tasks.json")
+	tm := NewTaskManager(storagePath)
+	item, err := tm.CreateTask(&ScheduledTask{
+		Title: "Recover after restart", Prompt: "Submit the saved approval proposal", ScheduleType: ScheduleDaily,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm.mu.Lock()
+	tm.tasks[item.ID].LastStatus = StatusRunning
+	interruptedAt := time.Now().Add(-24 * time.Hour)
+	tm.tasks[item.ID].LastRunAt = &interruptedAt
+	if err := tm.save(); err != nil {
+		tm.mu.Unlock()
+		t.Fatal(err)
+	}
+	tm.mu.Unlock()
+
+	executed := make(chan string, 1)
+	restarted := NewTaskManager(storagePath, func(_ context.Context, task *ScheduledTask) error {
+		executed <- task.ID
+		return nil
+	})
+	recovered, ok := restarted.GetTask(item.ID)
+	if !ok {
+		t.Fatal("scheduled task disappeared during restart recovery")
+	}
+	if recovered.LastStatus != StatusFailed || recovered.LastError != "previous run was interrupted by a server restart" {
+		t.Fatalf("persisted in-flight state was not recovered: status=%q error=%q", recovered.LastStatus, recovered.LastError)
+	}
+	if err := restarted.TriggerTask(context.Background(), item.ID); err != nil {
+		t.Fatalf("manual trigger remained blocked after restart recovery: %v", err)
+	}
+	select {
+	case got := <-executed:
+		if got != item.ID {
+			t.Fatalf("executed task %q, want %q", got, item.ID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("recovered task trigger did not execute")
+	}
+}
+
 func TestTaskManager_AutoRunDueTasks(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "cuan-task-due-test-*")
 	if err != nil {
