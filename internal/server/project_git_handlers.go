@@ -424,7 +424,7 @@ func (s *Server) publishProjectTaskTerminalCommit(w http.ResponseWriter, r *http
 		respondJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	workspace, err := s.projectSvc.TaskExecutionWorkspace(r.Context(), taskID, detail.Instructions, projectContext)
+	workspace, err := s.projectSvc.ExistingTaskExecutionWorkspace(taskID, detail.Instructions, projectContext)
 	if err != nil {
 		respondJSONError(w, http.StatusBadRequest, err.Error())
 		return

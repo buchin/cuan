@@ -197,6 +197,32 @@ func (s *Service) TaskExecutionWorkspace(ctx context.Context, taskID, instructio
 	return s.ExecutionWorkspace(ctx, taskID, p)
 }
 
+// ExistingTaskExecutionWorkspace resolves a task's already-created execution
+// worktree without fetching, rebasing, reconstructing, or otherwise changing
+// it. Use this for operations that must act on the exact HEAD supplied by an
+// Owner terminal, such as publishing a commit.
+func (s *Service) ExistingTaskExecutionWorkspace(taskID, instructions string, p *ProjectResponse) (string, error) {
+	if p == nil {
+		return "", errors.New("Project workspace is unavailable")
+	}
+	at, markerLen := findSnapshotMarker(instructions)
+	if at < 0 {
+		return p.LocalPath, nil
+	}
+	var snapshot taskProjectSnapshot
+	if json.Unmarshal([]byte(snapshotBody(instructions, at, markerLen)), &snapshot) != nil {
+		return "", errors.New("Task project context is invalid")
+	}
+	if !snapshot.IsolatedRepository {
+		return p.LocalPath, nil
+	}
+	workspace, ok := s.TaskWorkspaceDir(taskID, p)
+	if !ok {
+		return "", ErrExecutionWorkspaceMissing
+	}
+	return workspace, nil
+}
+
 // ProjectTerminalWorkspace prepares a dedicated, isolated Git worktree for interactive project terminal sessions.
 // Uncommitted edits, scratch scripts, and local work are preserved and isolated from runner tasks.
 func (s *Service) ProjectTerminalWorkspace(ctx context.Context, projectID string, p *ProjectResponse) (string, error) {
