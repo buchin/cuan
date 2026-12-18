@@ -1776,9 +1776,10 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 		// check required the note to literally contain "berhasil", "lulus" or
 		// "100%", so a finished audit with a clean Indonesian report stayed
 		// blocked forever (production: msg_28fd0469 met 5/5 DoD, never done).
-		isNonPublishing := isInvestigationOrNonCodeText(detail.Title) ||
+		isExplicitCodeTask := detail.ExecutionCategory == task.ExecutionCategoryCode
+		isNonPublishing := (!isExplicitCodeTask && (isInvestigationOrNonCodeText(detail.Title) ||
 			strings.Contains(strings.ToLower(detail.Title), "pemeliharaan") ||
-			strings.Contains(strings.ToLower(detail.Title), "audit") ||
+			strings.Contains(strings.ToLower(detail.Title), "audit"))) ||
 			detail.ExecutionCategory == task.ExecutionCategoryOps ||
 			detail.ExecutionCategory == task.ExecutionCategoryReadOnly
 		// A task with no DoD checklist at all cannot be judged by "every item

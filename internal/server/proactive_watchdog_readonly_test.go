@@ -63,6 +63,75 @@ func TestProactiveWatchdogCompletesFinishedReadOnlyTaskWithoutCommit(t *testing.
 	}
 }
 
+func TestProactiveWatchdogDoesNotTreatInvestigateAndFixCodeTaskAsReportOnly(t *testing.T) {
+	srv, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	roomID, sourceMessageID := db.GenerateUUID(), db.GenerateUUID()
+	if err := srv.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "proj_dracin", Title: "Dracin"}); err != nil {
+		t.Fatal(err)
+	}
+	ownerID := "owner-code-investigation"
+	origin := db.InboxRequest{
+		OwnerID: ownerID, AgentID: "agent_cuan", RoomID: roomID, RequestID: db.GenerateUUID(),
+		MessageID: sourceMessageID, ReplyID: db.GenerateUUID(), PayloadHash: db.GenerateUUID(),
+		State: "completed", CreatedAt: now.Add(-time.Hour), Deadline: now.Add(time.Hour),
+	}
+	if _, _, err := srv.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, origin, &db.ProjectMessage{
+		ID: sourceMessageID, RoomID: roomID, AuthorType: "user", AuthorID: "operator_user",
+		Content: "Investigasi dan perbaiki error EOF", CreatedAt: origin.CreatedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	item := &task.Task{
+		ID: "msg_investigate_and_fix_code", ProjectID: "proj_dracin", SourceRoomID: roomID, SourceMessageID: sourceMessageID,
+		Title:             "Investigasi dan perbaiki error EOF saat unggah paket Dracin ke VPS",
+		ExecutionCategory: task.ExecutionCategoryCode, Status: task.TaskStatusBlocked,
+		BranchName: "task/inbox-investigation", CommitSHA: "57737e4ccad50825c320b6ecfa4b5a5bc0f97285",
+		DiffSummary:  "launcher/internal/sshclient/ssh.go | 24 +++++",
+		Summary:      "Uploader diperbaiki dan tes lokal lulus.",
+		CompleteNote: "Penyebab EOF customer dan pemasangan normal di VPS uji masih belum diketahui.",
+		DoDChecklist: []task.DoDItem{{ID: "customer-cause", Text: "Temukan penyebab EOF customer", Completed: true, Evidence: "Penyebab belum terkonfirmasi."}},
+		CreatedAt:    now.Add(-time.Hour), UpdatedAt: now,
+	}
+	store := srv.taskSvc.Store()
+	if err := store.CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	zero := 0
+	if err := store.CreateAttempt(ctx, &task.TaskAttempt{
+		ID: "att_investigate_and_fix_code", TaskID: item.ID, RunnerID: "runner-01", Status: task.AttemptStatusSucceeded,
+		ExitCode: &zero, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := srv.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewRequest := db.InboxRequest{
+		OwnerID: ownerID, AgentID: origin.AgentID, RoomID: roomID, RequestID: db.GenerateUUID(),
+		MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), PayloadHash: db.GenerateUUID(),
+		State: "completed", CreatedAt: now.Add(time.Minute), Deadline: now.Add(time.Hour),
+	}
+	if _, err := srv.saveReviewAssessment(ctx, detail, reviewRequest, inboxReviewEvaluation{
+		Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "publication",
+		Finding: "The verified source is not published to the authorized branch.", Explanation: "The original task remains unfinished.",
+		Revision: "Continue the authorized verification.", ManagerAction: "replan", ManagerReason: "The existing evidence does not satisfy the original request.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.reconcileVerifiedPublicationTasks(ctx)
+	updated, err := store.GetTask(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != task.TaskStatusBlocked {
+		t.Fatalf("code changes with an investigation title and an unfinished review must not auto-complete, got %q", updated.Status)
+	}
+}
+
 // Production msg_c848687d: the live ops work finished and reported (exit 0),
 // but the runner marked the attempt failed because its local read-only scope
 // check could not prove the checkout was unchanged. The audit's deliverable is
