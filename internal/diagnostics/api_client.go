@@ -717,7 +717,7 @@ func (c *CuanClient) ReadInboxAttachment(ctx context.Context, roomID, messageID,
 	var name, mimeType string
 	found := false
 	for _, message := range messages {
-		id, _ := message["id"].(string)
+		id := fmt.Sprint(message["id"])
 		uuid, _ := message["uuid"].(string)
 		if id != messageID && uuid != messageID {
 			continue
@@ -725,7 +725,7 @@ func (c *CuanClient) ReadInboxAttachment(ctx context.Context, roomID, messageID,
 		attachments, _ := message["attachments"].([]any)
 		for _, raw := range attachments {
 			attachment, _ := raw.(map[string]any)
-			id, _ := attachment["id"].(string)
+			id := fmt.Sprint(attachment["id"])
 			if id != attachmentID {
 				continue
 			}
