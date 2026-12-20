@@ -58,3 +58,19 @@ failure.
 Disabling the watcher is only appropriate where a lost webhook is acceptable.
 With it enabled, a push to an auto-deploy branch always produces a deployment
 without anyone watching GitHub's delivery log.
+
+## Private repositories
+
+A private repository deploy reads the branch head and fetches the release
+commit with the project's stored token (the repository token saved on the
+project). The token reaches the fetch through the same terminal askpass
+machinery used by project terminals; no server-side git credential file or
+credential helper is required.
+
+Public repositories need no token: their fetch stays anonymous, and adding
+the askpass environment does not change that because git only consults it
+when a credential is needed.
+
+A project without a token cannot fetch a private repository. The deployment's
+Source Checkout step then fails and logs `private repo and no project token`
+instead of git's cryptic `could not read Username for https://...`.

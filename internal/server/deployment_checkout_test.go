@@ -18,7 +18,7 @@ func TestProjectDeployCheckoutPreservesTerminalWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := git("status", "--porcelain")
-	release, actual, err := prepareIsolatedDeploymentCheckout(context.Background(), source, "project", "main", head, io.Discard)
+	release, actual, err := prepareIsolatedDeploymentCheckout(context.Background(), source, "project", "main", head, io.Discard, nil)
 	if err != nil || actual != head || release == source {
 		t.Fatalf("isolated checkout = %q, %q, %v", release, actual, err)
 	}

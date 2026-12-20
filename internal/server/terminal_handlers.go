@@ -4005,6 +4005,29 @@ func (s *Server) projectTerminalGitEnv(r *http.Request, projectID, ownerID strin
 	}
 }
 
+// projectHasRepositoryToken reports whether the project service can resolve a
+// repository credential, preferring its decrypted project token.
+func (s *Server) projectHasRepositoryToken(ctx context.Context, projectID string) bool {
+	if s.projectSvc == nil || projectID == "" {
+		return false
+	}
+	token, err := s.projectSvc.RepositoryToken(ctx, projectID)
+	return err == nil && strings.TrimSpace(token) != ""
+}
+
+// projectDeployGitEnv reuses the terminal askpass machinery to build the git
+// environment for deployment checkout commands, which run without an HTTP
+// request. The terminal-scoped token is signed with the project ID as the
+// owner identifier; the git-credentials endpoint scopes by project ID only.
+// It returns nil when the project has no stored token, so public
+// repositories keep working with anonymous fetch.
+func (s *Server) projectDeployGitEnv(ctx context.Context, projectID string) []string {
+	if !s.projectHasRepositoryToken(ctx, projectID) {
+		return nil
+	}
+	return s.projectTerminalGitEnv(nil, projectID, projectID)
+}
+
 // POST /api/v1/projects/{id}/terminal/rotate-git-token
 // Rotates the git askpass token for an existing terminal session without restarting the PTY.
 // Overwrites the on-disk config file that cuan-git-askpass reads on every git operation,
