@@ -20,6 +20,32 @@ type blockedResultStore struct {
 	once    sync.Once
 }
 
+type orderedDeliveryStore struct {
+	*task.MemoryStore
+	calls []string
+}
+
+func (s *orderedDeliveryStore) InboxDeliveryTaskIDs(ctx context.Context) ([]string, error) {
+	s.calls = append(s.calls, "delivery")
+	return s.MemoryStore.InboxDeliveryTaskIDs(ctx)
+}
+
+func (s *orderedDeliveryStore) OperationalAcceptanceTaskIDs(context.Context) ([]string, error) {
+	s.calls = append(s.calls, "historical audit")
+	return nil, nil
+}
+
+func TestInboxDeliveryDiscoversLiveWorkBeforeHistoricalAudits(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	store := &orderedDeliveryStore{MemoryStore: task.NewMemoryStore()}
+	s.taskSvc = task.NewService(store, nil)
+	s.inboxLegacyAuditNext.Store(0)
+	s.deliverInboxTaskUpdates(context.Background())
+	if got := strings.Join(store.calls, ", "); got != "delivery, historical audit" {
+		t.Fatalf("unexpected scan order %q", got)
+	}
+}
+
 func (b *blockedResultStore) GetTask(ctx context.Context, id string) (*task.Task, error) {
 	if id == "slow-history" {
 		b.once.Do(func() { close(b.entered) })

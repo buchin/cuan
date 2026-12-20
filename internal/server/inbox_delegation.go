@@ -931,19 +931,6 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 	s.reconcileLegacyScopeAcceptances(ctx)
 	stage = "phase_handoffs"
 	s.recoverPhaseHandoffs(ctx)
-	// These re-evaluate already-recorded task history under a corrected policy,
-	// not live work. Their candidates do not converge (e.g. 184 visual-audit
-	// rows, 50 re-fetched per pass via GetTaskDetail), so running them on the 5s
-	// delivery tick re-reads the same rows forever and starves live delivery.
-	// Bound them to the same cadence the scope audit already uses.
-	if s.inboxLegacyAuditDue(time.Now().Unix()) {
-		stage = "operational_audit"
-		s.reconcileOperationalAcceptances(ctx)
-		stage = "visual_audit"
-		s.reconcileVisualAcceptances(ctx)
-		stage = "publication_audit"
-		s.reconcileLegacyPublicationAcceptances(ctx)
-	}
 	stage = "customer_replies"
 	s.queueAcceptedCustomerReplies(ctx)
 	stage = "candidate_discovery"
@@ -1031,6 +1018,17 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 			s.queueInboxTaskReview(ctx, detail)
 		}
 
+	}
+	// Give live delivery the scan's time budget first. Historical audits
+	// keep their cadence and run under the same cluster-wide delivery lease.
+	currentTask = ""
+	if ctx.Err() == nil && s.inboxLegacyAuditDue(time.Now().Unix()) {
+		stage = "operational_audit"
+		s.reconcileOperationalAcceptances(ctx)
+		stage = "visual_audit"
+		s.reconcileVisualAcceptances(ctx)
+		stage = "publication_audit"
+		s.reconcileLegacyPublicationAcceptances(ctx)
 	}
 	stage, currentTask = "completed", ""
 }
