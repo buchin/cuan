@@ -49,6 +49,15 @@ func (s *Server) executeScheduledTask(ctx context.Context, schedTask *scheduler.
 	// next scheduled tick picks the work up once it is done or cancelled.
 	if unresolved, err := s.unresolvedRoutineInstance(ctx, schedTask.Title); err == nil && unresolved != nil {
 		if isDevNullShipLogTask(schedTask.Title, schedTask.Prompt) {
+			if unresolved.Status == task.TaskStatusBlocked && unresolved.ExecutionCategory == task.ExecutionCategoryOps {
+				detail, err := s.taskSvc.GetTaskDetail(ctx, unresolved.ID)
+				if err != nil {
+					return fmt.Errorf("load unresolved Daily Ship Log: %w", err)
+				}
+				if detail != nil && detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusSucceeded {
+					s.queueInboxTaskReview(ctx, detail)
+				}
+			}
 			if err := s.projectTaskReviewFindings(ctx, []*task.TaskItemResponse{unresolved}); err != nil {
 				return fmt.Errorf("inspect Daily Ship Log recovery decision: %w", err)
 			}

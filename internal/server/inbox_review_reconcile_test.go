@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/scheduler"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -97,6 +98,72 @@ func seedReadOnlyReviewEvidence(t *testing.T, s *Server, d *task.TaskDetailRespo
 		if err := s.taskSvc.Store().CreateActivity(ctx, a); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestScheduledShipLogReviewsSavedDraftOnce(t *testing.T) {
+	s, d, old := stalledReviewFixture(t, "completed")
+	ctx := context.Background()
+	store := s.taskSvc.Store()
+	d.Title = "DevNull Daily Ship Log"
+	d.Instructions = "Prepare the Daily Ship Log draft for dev-null.sh and request Owner approval."
+	d.Summary = "Hari ini Cuan mempercepat pemeriksaan Inbox."
+	d.Status = task.TaskStatusBlocked
+	d.ExecutionCategory = task.ExecutionCategoryOps
+	if err := store.UpdateTask(ctx, &d.Task); err != nil {
+		t.Fatal(err)
+	}
+	attemptID := &d.LatestAttempt.ID
+	if err := store.CreateActivity(ctx, &task.TaskActivity{
+		ID: "ship-log-draft", TaskID: d.ID, AttemptID: attemptID, ActivityType: "agent_report",
+		Author: d.AssignedAgent, NewStatus: task.TaskStatusReview, Message: d.Summary,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(reviewAssessmentRecord{
+		RequestID: old.RequestID, InstructionsHash: task.LaunchInstructionsHash(d.Instructions),
+		EvidenceDigest: inboxReviewEvidenceDigest(d),
+		Assessment: inboxReviewEvaluation{
+			Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "implementation",
+			Finding: "No Inbox delivery receipt", Explanation: "The draft exists but the card was not observed.",
+			Revision: "Deliver the card and check it in Inbox.",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateActivity(ctx, &task.TaskActivity{
+		ID: "ship-log-old-review", TaskID: d.ID, AttemptID: attemptID, ActivityType: reviewAssessmentActivity,
+		Author: "coordinator", Message: string(raw),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sched := &scheduler.ScheduledTask{ID: "ship-log", Title: d.Title, Prompt: d.Instructions, ProjectID: d.ProjectID}
+	for i := 0; i < 2; i++ {
+		if err := s.executeScheduledTask(ctx, sched); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requests := reviewRequests(t, s, old.RoomID)
+	if len(requests) != 2 {
+		t.Fatalf("expected the old and one corrected review, got %d", len(requests))
+	}
+	for _, q := range requests {
+		if q.RequestID == old.RequestID {
+			continue
+		}
+		msg, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+		if err != nil || msg == nil || !strings.Contains(msg.Content, preparedShipLogApprovalReviewMarker) {
+			t.Fatalf("corrected review did not identify its approval context: %v", err)
+		}
+	}
+	fresh, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil || fresh.Status != task.TaskStatusBlocked || fresh.LatestAttempt.ID != *attemptID {
+		t.Fatalf("the re-review must retain the worker attempt and defer acceptance to the coordinator: %v", err)
 	}
 }
 

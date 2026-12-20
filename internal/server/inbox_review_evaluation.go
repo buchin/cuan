@@ -407,13 +407,7 @@ func (s *Server) inboxReviewData(ctx context.Context, d *task.TaskDetailResponse
 	if len(imgs) > 0 {
 		payload["delivered_images"] = imgs
 	}
-	if d.SourceRoomID != "" && reported.Provenance == "current_attempt_report" && strings.TrimSpace(reported.Summary) != "" && isDevNullShipLogTask(d.Title, reported.Summary) {
-		previewTask := *d
-		previewTask.Summary = reported.Summary
-		if plan := parseInboxApprovalPlan(formatDevNullProposalForInbox(&previewTask, len(imgs) > 0)); plan != nil {
-			payload["prepared_inbox_approval"] = plan
-		}
-	}
+	setIfNonNil("prepared_inbox_approval", preparedShipLogApproval(d, reported, len(imgs) > 0))
 	setIfNonNil("native_visual_verification", nativeVisualReviewData(d))
 	setIfNonNil("verification_context", s.verificationReviewContext(ctx, d))
 	setIfNonNil("verifier_correction_context", s.verifierCorrectionContext(ctx, d))

@@ -60,6 +60,41 @@ func launchBlocksReview(detail *task.TaskDetailResponse) bool {
 	return detail.Launch.State == "queued" || detail.Launch.State == "claimed"
 }
 
+const preparedShipLogApprovalReviewMarker = "Review prepared Ship Log approval: v1"
+
+func preparedShipLogApproval(d *task.TaskDetailResponse, reported inboxReportedEvidence, hasImages bool) *inboxApprovalPlan {
+	if d.SourceRoomID == "" || reported.Provenance != "current_attempt_report" || strings.TrimSpace(reported.Summary) == "" || !isDevNullShipLogTask(d.Title, reported.Summary) {
+		return nil
+	}
+	previewTask := *d
+	previewTask.Summary = reported.Summary
+	return parseInboxApprovalPlan(formatDevNullProposalForInbox(&previewTask, hasImages))
+}
+
+// An older review could ask the worker to deliver the card that Cuan only
+// delivers after acceptance. Reuse the saved draft in one corrected review.
+func (s *Server) needsPreparedShipLogReview(ctx context.Context, d *task.TaskDetailResponse, requests []db.InboxRequest) bool {
+	if d.Status != task.TaskStatusBlocked || d.ExecutionCategory != task.ExecutionCategoryOps || d.LatestAttempt.Status != task.AttemptStatusSucceeded ||
+		!isDevNullShipLogTask(d.Title, d.Instructions) || preparedShipLogApproval(d, inboxReportEvidence(d), false) == nil {
+		return false
+	}
+	for _, q := range requests {
+		if q.State != "completed" || q.RoomID != d.SourceRoomID {
+			continue
+		}
+		assessment, ok := reviewAssessment(d, q.RequestID)
+		if !ok || assessment.Decision != "revise" {
+			continue
+		}
+		message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+		if err == nil && message != nil && message.AuthorType == "system" && message.AuthorID == "cuan_work_review" &&
+			strings.Contains(message.Content, "/tasks/"+d.ID) && !strings.Contains(message.Content, preparedShipLogApprovalReviewMarker) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *task.TaskDetailResponse, release string) bool {
 	gate := "eligibility"
 	defer func() {
@@ -226,7 +261,8 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 		return true
 	}
 	recoverSnapshot := s.reviewSnapshotRecoveryAuthorized(ctx, detail, *origin)
-	if recoverSnapshot && taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, detail)) >= 3 {
+	refreshShipLog := recoverSnapshot && s.needsPreparedShipLogReview(ctx, detail, requests)
+	if recoverSnapshot && !refreshShipLog && taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, detail)) >= 3 {
 		latest, found := reviewAssessment(detail, "")
 		if found && latest.RemainingWork == "verification" {
 			for _, reviewed := range requests {
@@ -251,7 +287,7 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 	// terminal on unchanged evidence, and re-reviewing it per watchdog cycle
 	// or deploy burns a coordinator call forever (production Fase 2 task).
 	gate = "budget_capped_revise"
-	if s.terminalBudgetCappedRevise(ctx, detail) {
+	if !refreshShipLog && s.terminalBudgetCappedRevise(ctx, detail) {
 		return false
 	}
 	// An infrastructure interruption replaces the attempt without changing the
@@ -276,7 +312,7 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 	defer s.inboxSingleFlightRelease("review-queue:" + detail.LatestAttempt.ID)
 
 	gate = "verdict_current"
-	if recoverSnapshot && s.reviewBundleVerdictCurrent(ctx, detail, requests) && s.inboxReviewVerdictExists(ctx, detail) {
+	if recoverSnapshot && !refreshShipLog && s.reviewBundleVerdictCurrent(ctx, detail, requests) && s.inboxReviewVerdictExists(ctx, detail) {
 		if release == "" {
 			return false
 		}
@@ -288,6 +324,9 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 	}
 
 	key := baseKey
+	if refreshShipLog {
+		key += ":prepared-approval:" + inboxReviewEvidenceDigest(detail)
+	}
 	requestID := delegationMessageID(key)
 	// Reconcile terminal legacy reviews using current snapshots, with deterministic
 	// keys and a bounded retry. Never replay the original provider or user execution.
@@ -309,6 +348,9 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 		}
 		if matched == nil {
 			break
+		}
+		if refreshShipLog {
+			return false
 		}
 		if matched.State == "queued" || matched.State == "running" || matched.State == "cancelling" {
 			return false
@@ -441,6 +483,9 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 	content := fmt.Sprintf("Review the result for [%s](%s).\n\nProject: %s. Current task: %s; execution: %s.\n\nOriginal request and approved scope:\n%s\n\nReported result:\n%s\n\nVerification evidence:\n%s\n\nExecution limitation:\n%s\n\nReview the supplied task snapshot against the request without calling native tools, inspecting files or running commands. A failed attempt or missing verification is not completion. Have the task session inspect its existing workspace, perform checks and correct the concrete gap within the original approval; do not attempt that execution in Inbox. Report the outcome here in the user's language and distinguish reported evidence from checks actually observed. For a fix within approved scope emit a cuan-delegate block with a concrete revision of task_id %s; do not create duplicate work or ask the user to operate tasks. Ask for approval only for new scope. This automated result is not new user authorization.", detail.Title, taskWebPath(detail.ProjectID, detail.ID), detail.ProjectID, detail.Status, detail.LatestAttempt.Status, truncateProjectText(project.TaskScopeInstructions(detail.Instructions), 9000), truncateProjectText(reported.Summary, 6000), truncateProjectText(reported.Verification, 6000), truncateProjectText(detail.LatestAttempt.ErrorMessage, 1000), detail.ID)
 	content += fmt.Sprintf("\n\nReport provenance: %s; reported attempt: %s.\n\nHistorical task state (reference only, not current verification):\n%s\n%s\nPrior report from attempt %s:\n%s", reported.Provenance, reported.AttemptID, truncateProjectText(reported.HistoricalSummary, 3000), truncateProjectText(reported.HistoricalVerification, 3000), reported.HistoricalAttemptID, truncateProjectText(reported.HistoricalReport, 3000))
 	content += "\n\nReview evidence digest: " + inboxReviewEvidenceDigest(detail)
+	if preparedShipLogApproval(detail, reported, false) != nil {
+		content += "\n" + preparedShipLogApprovalReviewMarker
+	}
 	for _, policy := range inboxReviewPolicies() {
 		content += "\n" + policy
 	}
