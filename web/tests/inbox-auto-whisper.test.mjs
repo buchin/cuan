@@ -13,22 +13,23 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const inboxViewPath = path.resolve(__dirname, '../src/features/inbox/InboxView.tsx')
 const localesIdPath = path.resolve(__dirname, '../src/locales/id.json')
 
-test('1. Inbox composer: Reply mode tab bar is completely eliminated (DoD 1)', () => {
+test('1. Inbox composer: customer rooms have reply tabs; direct agent rooms do not', () => {
   const inboxViewSrc = fs.readFileSync(inboxViewPath, 'utf8')
 
-  // The old tab buttons and tablist must not exist in InboxView
   assert.ok(
-    !inboxViewSrc.includes('id="compose-public-tab"'),
-    'compose-public-tab must be removed from InboxView',
+    inboxViewSrc.includes("activeContact.type === 'customer' && (") && inboxViewSrc.includes('id="compose-public-tab"'),
+    'customer conversations must expose the public reply tab',
   )
   assert.ok(
-    !inboxViewSrc.includes('id="compose-internal-tab"'),
-    'compose-internal-tab must be removed from InboxView',
+    inboxViewSrc.includes('id="compose-internal-tab"'),
+    'customer conversations must expose the internal note tab',
   )
   assert.ok(
-    !inboxViewSrc.includes('role="tablist" aria-label={t(\'Reply mode\')}'),
-    'Reply mode tablist must be removed from InboxView',
+    inboxViewSrc.includes('role="tablist"') && inboxViewSrc.includes('aria-label={t(\'Reply mode\')}'),
+    'reply tabs must be grouped and labelled accessibly',
   )
+
+  assert.ok(inboxViewSrc.includes("activeContact.type === 'customer' && (\n                  <div\n                    role=\"tablist\""), 'direct agent rooms must not render customer reply tabs')
 
   // Composer retains clean wrapper without dead zone
   assert.ok(

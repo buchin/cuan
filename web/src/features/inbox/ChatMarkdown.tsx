@@ -17,8 +17,6 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, Copy } from 'lucide-react'
 import { MermaidDiagram } from '../../components/ui/MermaidDiagram'
-import { TaskCard } from './TaskCard'
-import { RoomCard } from './RoomCard'
 import { ChatTechnicalDetails, parseChatTechnicalDetails } from './ChatTechnicalDetails'
 import type { Task } from '../../api/types'
 import {
@@ -169,9 +167,7 @@ function prepareChatMarkdown(raw: string): string {
 export const ChatMarkdown = memo(function ChatMarkdown({
   content,
   className,
-  hideTaskCard = false,
   onTaskClick,
-  isCustomerRoom = false,
 }: {
   content: string
   className?: string
@@ -199,9 +195,6 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         const taskMatch = href.split(/[?#]/)[0].match(/^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/([A-Za-z0-9_-]+)$/)
         const taskId = taskMatch ? taskMatch[1] : extractTaskId(href)
         if (taskId) {
-          if (!hideTaskCard) {
-            return <TaskCard taskId={taskId} className="my-2" onClick={onTaskClick} isCustomerRoom={isCustomerRoom} />
-          }
           return (
             <a
               href={href}
@@ -211,7 +204,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
                   onTaskClick({ id: taskId } as any)
                 }
               }}
-              className="text-primary hover:underline font-medium inline-flex items-center gap-1"
+              data-chat-reference="task"
+              className="text-primary hover:underline font-medium"
             >
               {children}
             </a>
@@ -221,7 +215,15 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         const chatMatch = href.split(/[?#]/)[0].match(/^\/chat\/([A-Za-z0-9_-]+)$/)
         const roomId = inboxMatch ? inboxMatch[1] : chatMatch ? chatMatch[1] : extractConversationRoomId(href)
         if (roomId) {
-          return <RoomCard roomId={roomId} className="my-2" />
+          return (
+            <a
+              href={`/inbox/${encodeURIComponent(roomId)}`}
+              data-chat-reference="room"
+              className="text-primary hover:underline font-medium"
+            >
+              {children}
+            </a>
+          )
         }
         return (
           <a
@@ -250,7 +252,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         </div>
       ),
     }),
-    [onTaskClick, isCustomerRoom]
+    [onTaskClick]
   )
 
   return (

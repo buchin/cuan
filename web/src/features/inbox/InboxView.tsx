@@ -603,6 +603,30 @@ export function InboxView({
     () => taskMessageBindings(linkedTasks, messages, requests, activeContact?.type === 'customer'),
     [linkedTasks, messages, requests, activeContact?.type],
   )
+  const linkedTasksByMessageId = useMemo(() => {
+    const byMessage = new Map<string, Task[]>()
+    for (const task of linkedTasks) {
+      const messageId = latestMessageIdPerTask.get(task.id)
+      if (!messageId) continue
+      const tasksForMessage = byMessage.get(messageId)
+      if (tasksForMessage) tasksForMessage.push(task)
+      else byMessage.set(messageId, [task])
+    }
+    return byMessage
+  }, [linkedTasks, latestMessageIdPerTask])
+  const linkedTaskById = useMemo(
+    () => new Map(linkedTasks.map((task) => [task.id, task])),
+    [linkedTasks],
+  )
+  const linkedTaskBySourceMessageId = useMemo(() => {
+    const byMessage = new Map<string, Task>()
+    for (const task of linkedTasks) {
+      if (task.source_message_id && !byMessage.has(task.source_message_id)) {
+        byMessage.set(task.source_message_id, task)
+      }
+    }
+    return byMessage
+  }, [linkedTasks])
   const [inputMessage, setInputMessage] = useState('')
   const uploads = useAttachments(
     'cuan-inbox-attachments:' +
@@ -738,11 +762,17 @@ export function InboxView({
   }, [deletingMessage, deletingBusy, activeContact, editingMessage, t, onContactUpdated])
 
   // Real-time auto-whisper when mentioning an agent in customer conversations
-  const isWhisper = isComposerWhisper(activeContact?.type, inputMessage)
+  const [customerReplyMode, setCustomerReplyMode] = useState<'public' | 'internal'>('public')
+  useEffect(() => {
+    setCustomerReplyMode('public')
+  }, [activeContact?.id])
+  const isWhisper = activeContact?.type === 'customer' &&
+    (customerReplyMode === 'internal' || isComposerWhisper(activeContact.type, inputMessage))
   const detectedMention = activeContact?.type === 'customer' ? extractMentionHandle(inputMessage) : ''
   const whisperHandle = detectedMention || '@cuan'
 
   const setWhisperMode = useCallback((val: boolean) => {
+    setCustomerReplyMode(val ? 'internal' : 'public')
     if (val && activeContact?.type === 'customer') {
       setInputMessage((current) => {
         const trimmed = current.trim()
@@ -1880,7 +1910,7 @@ export function InboxView({
                   return null
                 }
 
-                const linkedTasksForMsg = linkedTasks.filter(task => latestMessageIdPerTask.get(task.id) === (msg.uuid || String(msg.id)))
+                const linkedTasksForMsg = linkedTasksByMessageId.get(msg.uuid || String(msg.id)) || []
                 const linkedTaskForMsg = linkedTasksForMsg[0]
 
                 // Suppress obsolete stopped launch notifications if the task already succeeded/review/done
@@ -1888,7 +1918,7 @@ export function InboxView({
                 if (msgContent.includes('This pending launch has stopped') || msgContent.includes('Pekerjaan telah dihentikan')) {
                   const taskIdMatch = msgContent.match(/\/tasks\/([A-Za-z0-9_-]+)/)
                   if (taskIdMatch) {
-                    const matchedTask = linkedTasks.find((t) => t.id === taskIdMatch[1])
+                    const matchedTask = linkedTaskById.get(taskIdMatch[1])
                     if (
                       matchedTask &&
                       (matchedTask.status === 'review' ||
@@ -2321,7 +2351,7 @@ export function InboxView({
                       )}
 
                       {(() => {
-                        const task = isOutgoing && msg.uuid ? linkedTasks.find((t) => t.source_message_id === msg.uuid) : undefined
+                        const task = isOutgoing && msg.uuid ? linkedTaskBySourceMessageId.get(msg.uuid) : undefined
                         if (!task) return null
                         const isActive = taskExecutionActive(task)
                         const displayStatus = workDisplayStatus(task)
@@ -3057,6 +3087,45 @@ export function InboxView({
                     >
                       {resolving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Undo2 className="h-3.5 w-3.5" />}
                       <span>{t('Buka kembali')}</span>
+                    </button>
+                  </div>
+                )}
+                {activeContact.type === 'customer' && (
+                  <div
+                    role="tablist"
+                    aria-label={t('Reply mode')}
+                    className="mb-1 flex items-center gap-4 px-1"
+                    data-testid="customer-reply-mode-tabs"
+                  >
+                    <button
+                      type="button"
+                      id="compose-public-tab"
+                      role="tab"
+                      aria-selected={!isWhisper}
+                      onClick={() => setWhisperMode(false)}
+                      className={cn(
+                        'min-h-11 border-b-2 px-1 text-xs transition-colors',
+                        !isWhisper
+                          ? 'border-foreground/70 text-foreground font-medium'
+                          : 'border-transparent text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {t('Public reply')}
+                    </button>
+                    <button
+                      type="button"
+                      id="compose-internal-tab"
+                      role="tab"
+                      aria-selected={isWhisper}
+                      onClick={() => setWhisperMode(true)}
+                      className={cn(
+                        'min-h-11 border-b-2 px-1 text-xs transition-colors',
+                        isWhisper
+                          ? 'border-foreground/70 text-foreground font-medium'
+                          : 'border-transparent text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {t('Internal note')}
                     </button>
                   </div>
                 )}
