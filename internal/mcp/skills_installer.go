@@ -564,18 +564,19 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		connectedAt = &now
 	}
 	app := &App{
-		ID:           cfg.ID,
-		Name:         cfg.Name,
-		Description:  cfg.Description,
-		Icon:         "plug",
-		Category:     "connector",
-		Status:       status,
-		BaseURL:      cfg.BaseURL,
-		Transport:    string(cfg.Transport),
-		IsCustom:     true,
-		ConnectedAt:  connectedAt,
-		Capabilities: toolNames,
-		Error:        errMsg,
+		ID:                  cfg.ID,
+		Name:                cfg.Name,
+		Description:         cfg.Description,
+		Icon:                "plug",
+		Category:            "connector",
+		Status:              status,
+		BaseURL:             cfg.BaseURL,
+		Transport:           string(cfg.Transport),
+		IsCustom:            true,
+		ConnectionSupported: true,
+		ConnectedAt:         connectedAt,
+		Capabilities:        toolNames,
+		Error:               errMsg,
 	}
 	if app.Description == "" {
 		if status == "connected" {
@@ -869,11 +870,11 @@ func (r *Registry) isAppAllowedLocked(normAgent, appID string) bool {
 }
 
 type resolvedRemoteMCPTool struct {
-	app        *App
-	client     *Client
-	rawName    string
-	allowed    bool
-	exposed    string
+	app     *App
+	client  *Client
+	rawName string
+	allowed bool
+	exposed string
 }
 
 func (r *Registry) resolveRemoteMCPToolLocked(normAgent, toolName string) (resolvedRemoteMCPTool, bool, error) {

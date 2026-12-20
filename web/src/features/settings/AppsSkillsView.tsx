@@ -412,6 +412,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               {apps.map((app) => {
                 const isConnected = app.status === 'connected'
                 const isError = app.status === 'error'
+                const canConnect = app.connection_supported || app.is_custom
                 const capabilitiesCount = app.capabilities?.length ?? 0
                 const hasDetails = capabilitiesCount > 0 || Boolean(app.is_custom || app.base_url)
 
@@ -451,7 +452,9 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                               }`}
                               data-testid={`app-status-${app.id}`}
                             >
-                              {isConnected
+                              {!canConnect
+                                ? t('Not available')
+                                : isConnected
                                 ? t('Connected')
                                 : isError
                                 ? t('Connection Error')
@@ -565,7 +568,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                             <RefreshCw className="h-3.5 w-3.5" />
                             <span>{t('Reconnect')}</span>
                           </button>
-                        ) : (
+                        ) : canConnect ? (
                           <button
                             type="button"
                             onClick={() => handleOpenConnect(app)}
@@ -575,6 +578,10 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                             <Plug className="h-3.5 w-3.5" />
                             <span>{t('1-Click Connect')}</span>
                           </button>
+                        ) : (
+                          <p className="text-sm text-muted-foreground">
+                            {app.description || t('This connection is not available yet.')}
+                          </p>
                         )}
                       </div>
                     </div>

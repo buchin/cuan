@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -24,18 +25,8 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	}
 
 	// Connect app
-	connected, err := reg.ConnectApp("google_sheets", "warung.berkah@gmail.com")
-	if err != nil {
-		t.Fatalf("failed to connect app: %v", err)
-	}
-	if connected.Status != "connected" {
-		t.Errorf("expected status connected, got %s", connected.Status)
-	}
-	if connected.Account != "warung.berkah@gmail.com" {
-		t.Errorf("expected account warung.berkah@gmail.com, got %s", connected.Account)
-	}
-	if connected.ConnectedAt == nil {
-		t.Errorf("expected non-nil connected_at")
+	if _, err := reg.ConnectApp("google_sheets", "warung.berkah@gmail.com"); !errors.Is(err, ErrAppConnectionUnavailable) {
+		t.Fatalf("expected unsupported connection error, got %v", err)
 	}
 
 	// Disconnect app
@@ -125,16 +116,12 @@ func TestRegistry_BuiltInConnectorsAndTools(t *testing.T) {
 		t.Errorf("expected resp.IsError = true")
 	}
 
-	// Connect Google Sheets and test again
-	_, _ = reg.ConnectApp("google_sheets", "pemilik.warung@gmail.com")
+	// A missing OAuth flow must not be replaceable by setting a placeholder account.
 	resp, err = reg.ExecuteTool(ctx, "google_sheets_append_row", map[string]any{
 		"values": []any{"2026-10-30", "Indomaret", 173000},
 	})
-	if err != nil {
-		t.Fatalf("expected success after connecting, got %v", err)
-	}
-	if resp.IsError || len(resp.Content) == 0 {
-		t.Fatalf("expected non-error response with content: %+v", resp)
+	if err == nil || resp == nil || !resp.IsError {
+		t.Fatalf("expected tool to reject unsupported Google Sheets operation: resp=%+v err=%v", resp, err)
 	}
 
 	// 2. Test Vision Receipt Extractor
@@ -154,6 +141,16 @@ TUNAI: Rp 200.000
 	}
 	if visionResp.IsError || len(visionResp.Content) == 0 {
 		t.Fatalf("vision extractor returned error: %+v", visionResp)
+	}
+	for _, args := range []map[string]any{{}, {"image_url": "https://example.test/receipt.jpg"}} {
+		resp, err := reg.ExecuteTool(ctx, "vision_extract_receipt", args)
+		if err == nil || resp == nil || !resp.IsError {
+			t.Errorf("expected unsupported or empty receipt input to fail clearly, args=%v resp=%+v err=%v", args, resp, err)
+		}
+	}
+	partial := ParseReceiptData("TOTAL: Rp 100.000")
+	if partial.Date != "" || len(partial.Items) != 0 {
+		t.Errorf("expected missing receipt details to remain missing, got %+v", partial)
 	}
 
 	var extraction ReceiptExtraction

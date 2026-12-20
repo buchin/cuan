@@ -74,6 +74,10 @@ func (s *Server) handleConnectApp(w http.ResponseWriter, r *http.Request) {
 
 	app, err := reg.ConnectApp(id, req.Account)
 	if err != nil {
+		if errors.Is(err, mcp.ErrAppConnectionUnavailable) {
+			respondJSONError(w, http.StatusNotImplemented, err.Error())
+			return
+		}
 		respondJSONError(w, http.StatusNotFound, err.Error())
 		return
 	}

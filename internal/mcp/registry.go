@@ -17,6 +17,9 @@ import (
 // ErrPermissionDenied indicates an agent lacks permission to access a skill or MCP tool.
 var ErrPermissionDenied = errors.New("agent does not have permission to use this skill")
 
+// ErrAppConnectionUnavailable indicates the app has no implemented auth flow yet.
+var ErrAppConnectionUnavailable = errors.New("this app does not have a supported connection flow yet")
+
 var defaultKnownSkillAgents = []string{
 	"agent_cuan",
 	"agent_cc",
@@ -112,17 +115,17 @@ func NewRegistry() *Registry {
 		ID:          SkillGoogleSheetsSyncID,
 		AppID:       AppGoogleSheetsID,
 		Name:        "Google Sheets Sync",
-		Description: "Mencatat transaksi dan mutasi keuangan secara otomatis ke spreadsheet Google terpilih.",
+		Description: "Belum tersedia karena koneksi Google Sheets belum didukung; data tidak akan disinkronkan.",
 		Icon:        "table",
 		Category:    "finance",
-		Enabled:     true,
+		Enabled:     false,
 		Tools: []string{
 			"google_sheets_append_row",
 			"google_sheets_read_sheet",
 		},
 		BoundAgents: []string{"agent_cuan"},
-		CreatedAt: now,
-		UpdatedAt: now,
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
 	r.skills[sheetsSkill.ID] = sheetsSkill
 
@@ -131,7 +134,7 @@ func NewRegistry() *Registry {
 	for _, a := range knownAgents {
 		r.agentSkills[a] = map[string]bool{
 			SkillVisionReceiptExtractorID: true,
-			SkillGoogleSheetsSyncID:       true,
+			SkillGoogleSheetsSyncID:       false,
 		}
 	}
 
@@ -139,7 +142,7 @@ func NewRegistry() *Registry {
 	r.RegisterTool(
 		ToolDefinition{
 			Name:        "google_sheets_append_row",
-			Description: "Append a row of transaction or record data into the connected Google Sheet.",
+			Description: "Unavailable: Google Sheets OAuth and API access are not implemented, so this tool cannot write records.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -156,7 +159,7 @@ func NewRegistry() *Registry {
 	r.RegisterTool(
 		ToolDefinition{
 			Name:        "google_sheets_read_sheet",
-			Description: "Read rows from a connected Google Sheet within a specified range.",
+			Description: "Unavailable: Google Sheets OAuth and API access are not implemented, so this tool cannot read records.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -171,7 +174,7 @@ func NewRegistry() *Registry {
 	r.RegisterTool(
 		ToolDefinition{
 			Name:        "vision_extract_receipt",
-			Description: "Extract structured financial JSON data (merchant, date, total amount, items, category) from receipt text, OCR output, or image input.",
+			Description: "Parse structured financial fields from receipt text or OCR text. Image OCR is not implemented; image inputs return an explicit error.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -339,6 +342,9 @@ func (r *Registry) ConnectApp(id string, account string) (*App, error) {
 	if !ok {
 		return nil, fmt.Errorf("app with id '%s' not found", id)
 	}
+	if !app.ConnectionSupported {
+		return nil, ErrAppConnectionUnavailable
+	}
 
 	if account == "" {
 		account = "toko.berkah@gmail.com"
@@ -422,6 +428,12 @@ func (r *Registry) ActiveSkillsForAgent(agentID string) []*Skill {
 		}
 		if normAgent != "" && (agentBindings == nil || !agentBindings[s.ID]) {
 			continue
+		}
+		if s.AppID != "" {
+			app := r.apps[s.AppID]
+			if app == nil || !app.ConnectionSupported || app.Status != "connected" {
+				continue
+			}
 		}
 		copySkill := *s
 		active = append(active, &copySkill)
@@ -575,6 +587,10 @@ func (r *Registry) GetAgentSkills(agentID string) ([]AgentSkillView, error) {
 		if agentBindings != nil {
 			enabled = agentBindings[s.ID]
 		}
+		if enabled && s.AppID != "" {
+			app := r.apps[s.AppID]
+			enabled = app != nil && app.ConnectionSupported && app.Status == "connected"
+		}
 		views = append(views, AgentSkillView{
 			SkillID:     s.ID,
 			Name:        s.Name,
@@ -610,6 +626,16 @@ func (r *Registry) UpdateAgentSkills(agentID string, inputs []AgentSkillInput) (
 		r.agentSkills[normAgent] = make(map[string]bool)
 	}
 
+	for _, input := range inputs {
+		if skill, ok := r.skills[input.SkillID]; ok {
+			if input.Enabled && skill.AppID != "" {
+				app := r.apps[skill.AppID]
+				if app == nil || !app.ConnectionSupported || app.Status != "connected" {
+					return nil, ErrAppConnectionUnavailable
+				}
+			}
+		}
+	}
 	for _, input := range inputs {
 		if _, ok := r.skills[input.SkillID]; ok {
 			r.agentSkills[normAgent][input.SkillID] = input.Enabled

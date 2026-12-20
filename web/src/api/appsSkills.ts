@@ -7,6 +7,7 @@ export interface App {
   icon: string
   category: string // "productivity", "finance", "messaging", etc.
   status: 'connected' | 'disconnected' | 'error'
+  connection_supported: boolean
   account?: string
   connected_at?: string
   capabilities: string[]

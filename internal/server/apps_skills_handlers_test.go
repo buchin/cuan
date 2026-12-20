@@ -67,19 +67,8 @@ func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
 	w = httptest.NewRecorder()
 	s.router.ServeHTTP(w, req)
 
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK from connect, got %d: %s", w.Code, w.Body.String())
-	}
-
-	var connectResp struct {
-		Status string   `json:"status"`
-		App    *mcp.App `json:"app"`
-	}
-	if err := json.NewDecoder(w.Body).Decode(&connectResp); err != nil {
-		t.Fatalf("failed to decode connect response: %v", err)
-	}
-	if connectResp.App.Status != "connected" || connectResp.App.Account != "pemilik.warung@gmail.com" {
-		t.Errorf("expected connected status and account, got %+v", connectResp.App)
+	if w.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501 for unsupported OAuth flow, got %d: %s", w.Code, w.Body.String())
 	}
 
 	// 3. POST /api/v1/apps/google_sheets/disconnect
@@ -89,17 +78,6 @@ func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from disconnect, got %d: %s", w.Code, w.Body.String())
-	}
-
-	var disconnectResp struct {
-		Status string   `json:"status"`
-		App    *mcp.App `json:"app"`
-	}
-	if err := json.NewDecoder(w.Body).Decode(&disconnectResp); err != nil {
-		t.Fatalf("failed to decode disconnect response: %v", err)
-	}
-	if disconnectResp.App.Status != "disconnected" || disconnectResp.App.Account != "" {
-		t.Errorf("expected disconnected status, got %+v", disconnectResp.App)
 	}
 
 	// 4. GET /api/v1/skills
@@ -157,26 +135,8 @@ func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
 	w = httptest.NewRecorder()
 	s.router.ServeHTTP(w, req)
 
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK from PUT agent skills, got %d: %s", w.Code, w.Body.String())
-	}
-
-	var putResp struct {
-		Status  string               `json:"status"`
-		AgentID string               `json:"agent_id"`
-		Skills  []mcp.AgentSkillView `json:"skills"`
-	}
-	if err := json.NewDecoder(w.Body).Decode(&putResp); err != nil {
-		t.Fatalf("failed to decode PUT response: %v", err)
-	}
-
-	for _, sk := range putResp.Skills {
-		if sk.SkillID == "vision_receipt_extractor" && sk.Enabled {
-			t.Errorf("expected vision_receipt_extractor to be disabled for agent_sm")
-		}
-		if sk.SkillID == "google_sheets_sync" && !sk.Enabled {
-			t.Errorf("expected google_sheets_sync to be enabled for agent_sm")
-		}
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when enabling skill with unavailable app, got %d: %s", w.Code, w.Body.String())
 	}
 }
 

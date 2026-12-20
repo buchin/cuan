@@ -23,122 +23,37 @@ const (
 // NewGoogleSheetsApp creates the default App representation for Google Sheets.
 func NewGoogleSheetsApp() *App {
 	return &App{
-		ID:          AppGoogleSheetsID,
-		Name:        "Google Sheets",
-		Description: "Sinkronisasi otomatis pembukuan dan catatan keuangan ke Google Spreadsheet dengan koneksi 1-klik yang mudah.",
-		Icon:        "sheet",
-		Category:    "productivity",
-		Status:      "disconnected",
-		Capabilities: []string{
-			"read_sheets",
-			"append_rows",
-			"sync_transactions",
-		},
+		ID:                  AppGoogleSheetsID,
+		Name:                "Google Sheets",
+		Description:         "Koneksi Google Sheets belum tersedia. Data tidak akan dibaca atau ditulis sampai integrasi OAuth resmi diaktifkan.",
+		Icon:                "sheet",
+		Category:            "productivity",
+		Status:              "disconnected",
+		Capabilities:        []string{},
+		ConnectionSupported: false,
 	}
 }
 
 // GoogleSheetsAppendRowHandler executes appending a financial or structured record to a Google Sheet.
 func GoogleSheetsAppendRowHandler(reg *Registry) ToolHandler {
 	return func(ctx context.Context, args map[string]any) (*ToolCallResponse, error) {
-		app, err := reg.GetApp(AppGoogleSheetsID)
-		if err != nil || app.Status != "connected" {
-			return &ToolCallResponse{
-				IsError: true,
-				Content: []ToolContent{
-					{
-						Type: "text",
-						Text: "Google Sheets is not connected. Please connect your Google account in Settings -> Apps & Skills.",
-					},
-				},
-			}, errors.New("google sheets app is not connected")
-		}
-
-		spreadsheetID, _ := args["spreadsheet_id"].(string)
-		if spreadsheetID == "" {
-			spreadsheetID = "default_cuan_ledger"
-		}
-		sheetName, _ := args["sheet_name"].(string)
-		if sheetName == "" {
-			sheetName = "Catatan Keuangan"
-		}
-
-		values, ok := args["values"]
-		if !ok {
-			return &ToolCallResponse{
-				IsError: true,
-				Content: []ToolContent{
-					{
-						Type: "text",
-						Text: "Error: missing 'values' argument for google_sheets_append_row",
-					},
-				},
-			}, errors.New("missing values")
-		}
-
-		encodedValues, _ := json.Marshal(values)
-
-		successMsg := fmt.Sprintf(
-			"Successfully appended row to Google Sheet [%s / %s] using connected account (%s). Data: %s",
-			spreadsheetID,
-			sheetName,
-			app.Account,
-			string(encodedValues),
-		)
-
-		return &ToolCallResponse{
-			IsError: false,
-			Content: []ToolContent{
-				{
-					Type: "text",
-					Text: successMsg,
-				},
-			},
-		}, nil
+		return unavailableGoogleSheetsTool("Google Sheets write")
 	}
 }
 
 // GoogleSheetsReadSheetHandler reads rows from a connected Google Sheet.
 func GoogleSheetsReadSheetHandler(reg *Registry) ToolHandler {
 	return func(ctx context.Context, args map[string]any) (*ToolCallResponse, error) {
-		app, err := reg.GetApp(AppGoogleSheetsID)
-		if err != nil || app.Status != "connected" {
-			return &ToolCallResponse{
-				IsError: true,
-				Content: []ToolContent{
-					{
-						Type: "text",
-						Text: "Google Sheets is not connected. Please connect your Google account in Settings -> Apps & Skills.",
-					},
-				},
-			}, errors.New("google sheets app is not connected")
-		}
-
-		spreadsheetID, _ := args["spreadsheet_id"].(string)
-		rangeQuery, _ := args["range"].(string)
-		if rangeQuery == "" {
-			rangeQuery = "Sheet1!A1:Z50"
-		}
-
-		result := map[string]any{
-			"spreadsheet_id": spreadsheetID,
-			"account":        app.Account,
-			"range":          rangeQuery,
-			"rows": []map[string]any{
-				{"Tanggal": "2026-10-30", "Merchant": "Indomaret", "Kategori": "Belanja Operasional", "Total": 173000},
-			},
-		}
-
-		jsonBytes, _ := json.Marshal(result)
-		return &ToolCallResponse{
-			IsError: false,
-			Content: []ToolContent{
-				{
-					Type: "text",
-					Text: string(jsonBytes),
-				},
-			},
-		}, nil
+		return unavailableGoogleSheetsTool("Google Sheets read")
 	}
+}
+
+func unavailableGoogleSheetsTool(operation string) (*ToolCallResponse, error) {
+	err := fmt.Errorf("%s is unavailable because Google Sheets OAuth and API access are not implemented", operation)
+	return &ToolCallResponse{
+		IsError: true,
+		Content: []ToolContent{{Type: "text", Text: err.Error()}},
+	}, err
 }
 
 // ============================================================================
@@ -155,7 +70,7 @@ func NewVisionReceiptExtractorSkill() *Skill {
 	return &Skill{
 		ID:          SkillVisionReceiptExtractorID,
 		Name:        "Vision Receipt Extractor",
-		Description: "Ekstraksi otomatis foto nota/struk belanja menjadi data keuangan terstruktur (merchant, tanggal, total nominal, item belanja, dan kategori pengeluaran).",
+		Description: "Ekstraksi data terstruktur dari teks struk atau hasil OCR. Pemrosesan gambar langsung belum tersedia.",
 		Icon:        "receipt",
 		Category:    "vision",
 		Enabled:     true,
@@ -163,23 +78,28 @@ func NewVisionReceiptExtractorSkill() *Skill {
 			"vision_extract_receipt",
 		},
 		BoundAgents: []string{"agent_cuan"},
-		CreatedAt: now,
-		UpdatedAt: now,
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
 }
 
-// VisionExtractReceiptHandler parses raw receipt text, structured text, or OCR inputs into structured JSON.
+// VisionExtractReceiptHandler parses receipt or OCR text into structured JSON.
 func VisionExtractReceiptHandler() ToolHandler {
 	return func(ctx context.Context, args map[string]any) (*ToolCallResponse, error) {
+		if img, ok := args["image_url"].(string); ok && img != "" {
+			return receiptExtractionUnavailable("Image OCR is not implemented; provide receipt_text or OCR text instead.")
+		}
+		if img, ok := args["image_base64"].(string); ok && img != "" {
+			return receiptExtractionUnavailable("Image OCR is not implemented; provide receipt_text or OCR text instead.")
+		}
 		rawInput := ""
 		if txt, ok := args["receipt_text"].(string); ok && txt != "" {
 			rawInput = txt
-		} else if img, ok := args["image_url"].(string); ok && img != "" {
-			rawInput = img
-		} else if b64, ok := args["image_base64"].(string); ok && b64 != "" {
-			rawInput = b64
 		} else if content, ok := args["content"].(string); ok && content != "" {
 			rawInput = content
+		}
+		if strings.TrimSpace(rawInput) == "" {
+			return receiptExtractionUnavailable("No receipt or OCR text was provided.")
 		}
 
 		extraction := ParseReceiptData(rawInput)
@@ -201,6 +121,14 @@ func VisionExtractReceiptHandler() ToolHandler {
 	}
 }
 
+func receiptExtractionUnavailable(message string) (*ToolCallResponse, error) {
+	err := errors.New(message)
+	return &ToolCallResponse{
+		IsError: true,
+		Content: []ToolContent{{Type: "text", Text: message}},
+	}, err
+}
+
 var knownMerchants = []string{
 	"Indomaret", "Alfamart", "Superindo", "Hypermart", "Transmart",
 	"Starbucks", "Kopi Kenangan", "Janji Jiwa", "Fore Coffee",
@@ -218,7 +146,7 @@ var itemLineRegex = regexp.MustCompile(`(?i)(?:^|\n)\s*(\d+x|\d+\s+)?([a-zA-Z0-9
 func ParseReceiptData(input string) *ReceiptExtraction {
 	extraction := &ReceiptExtraction{
 		Merchant:    "Toko / Merchant Umum",
-		Date:        time.Now().Format("2006-01-02"),
+		Date:        "",
 		TotalAmount: 0,
 		Currency:    "IDR",
 		Items:       make([]ReceiptItem, 0),
@@ -305,15 +233,7 @@ func ParseReceiptData(input string) *ReceiptExtraction {
 		}
 	}
 
-	// If no items were parsed but we have a total, add a single fallback item
-	if len(extraction.Items) == 0 && extraction.TotalAmount > 0 {
-		extraction.Items = append(extraction.Items, ReceiptItem{
-			Name:     extraction.Merchant,
-			Quantity: 1,
-			Price:    extraction.TotalAmount,
-			Total:    extraction.TotalAmount,
-		})
-	} else if extraction.TotalAmount == 0 && len(extraction.Items) > 0 {
+	if extraction.TotalAmount == 0 && len(extraction.Items) > 0 {
 		var sum float64
 		for _, item := range extraction.Items {
 			sum += item.Total

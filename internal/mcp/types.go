@@ -4,19 +4,20 @@ import "time"
 
 // App represents an integrated third-party application or service (e.g. Google Sheets, remote MCP).
 type App struct {
-	ID           string     `json:"id"`
-	Name         string     `json:"name"`
-	Description  string     `json:"description"`
-	Icon         string     `json:"icon"`
-	Category     string     `json:"category"` // "productivity", "finance", "messaging", "connector", etc.
-	Status       string     `json:"status"`   // "connected", "disconnected", "error"
-	Account      string     `json:"account,omitempty"`
-	BaseURL      string     `json:"base_url,omitempty"`
-	Transport    string     `json:"transport,omitempty"` // "http", "sse"
-	IsCustom     bool       `json:"is_custom,omitempty"`
-	ConnectedAt  *time.Time `json:"connected_at,omitempty"`
-	Capabilities []string   `json:"capabilities"`
-	Error        string     `json:"error,omitempty"`
+	ID                  string     `json:"id"`
+	Name                string     `json:"name"`
+	Description         string     `json:"description"`
+	Icon                string     `json:"icon"`
+	Category            string     `json:"category"` // "productivity", "finance", "messaging", "connector", etc.
+	Status              string     `json:"status"`   // "connected", "disconnected", "error"
+	ConnectionSupported bool       `json:"connection_supported"`
+	Account             string     `json:"account,omitempty"`
+	BaseURL             string     `json:"base_url,omitempty"`
+	Transport           string     `json:"transport,omitempty"` // "http", "sse"
+	IsCustom            bool       `json:"is_custom,omitempty"`
+	ConnectedAt         *time.Time `json:"connected_at,omitempty"`
+	Capabilities        []string   `json:"capabilities"`
+	Error               string     `json:"error,omitempty"`
 }
 
 // Skill represents a modular intelligent capability that can be assigned to agents.
