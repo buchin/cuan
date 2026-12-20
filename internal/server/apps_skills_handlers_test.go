@@ -67,8 +67,8 @@ func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
 	w = httptest.NewRecorder()
 	s.router.ServeHTTP(w, req)
 
-	if w.Code != http.StatusNotImplemented {
-		t.Fatalf("expected 501 for unsupported OAuth flow, got %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected generic connect to reject the OAuth-only flow, got %d: %s", w.Code, w.Body.String())
 	}
 
 	// 3. POST /api/v1/apps/google_sheets/disconnect

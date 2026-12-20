@@ -1,0 +1,69 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func TestGoogleSheetsOAuthStartIsOwnerBoundAndUsesNarrowConsent(t *testing.T) {
+	s, token := setupTestChatServer(t)
+	t.Setenv("CUAN_GOOGLE_SHEETS_CLIENT_ID", "fixture-client")
+	t.Setenv("CUAN_GOOGLE_SHEETS_CLIENT_SECRET", "fixture-secret")
+	t.Setenv("CUAN_GOOGLE_SHEETS_REDIRECT_URL", "https://cuan.example/api/v1/integrations/google-sheets/oauth/callback")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/apps/google-sheets/oauth", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.Router().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("start Google Sheets sign-in: %d %s", w.Code, w.Body.String())
+	}
+	var response map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	authorize, err := url.Parse(response["authorize_url"])
+	if err != nil || authorize.Host != "accounts.google.com" || authorize.Path != "/o/oauth2/v2/auth" {
+		t.Fatalf("unexpected authorization URL: %q", response["authorize_url"])
+	}
+	q := authorize.Query()
+	if q.Get("client_id") != "fixture-client" || q.Get("redirect_uri") != "https://cuan.example/api/v1/integrations/google-sheets/oauth/callback" || q.Get("response_type") != "code" || q.Get("access_type") != "offline" || q.Get("code_challenge_method") != "S256" || !strings.Contains(q.Get("scope"), googleSheetsScope) || strings.Contains(response["authorize_url"], "fixture-secret") {
+		t.Fatal("authorization request omitted OAuth safeguards or exposed a secret")
+	}
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "cuan_google_sheets_oauth" || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteLaxMode {
+		t.Fatal("Google OAuth browser binding cookie is not private")
+	}
+
+	callback := "/api/v1/integrations/google-sheets/oauth/callback?state=" + q.Get("state") + "&error=access_denied"
+	wrong := httptest.NewRecorder()
+	s.Router().ServeHTTP(wrong, httptest.NewRequest(http.MethodGet, callback, nil))
+	if !strings.Contains(wrong.Header().Get("Location"), "google_sheets_status=expired") {
+		t.Fatal("callback accepted OAuth state without its browser cookie")
+	}
+	request := httptest.NewRequest(http.MethodGet, callback, nil)
+	request.AddCookie(cookies[0])
+	done := httptest.NewRecorder()
+	s.Router().ServeHTTP(done, request)
+	if done.Code != http.StatusSeeOther || !strings.Contains(done.Header().Get("Location"), "google_sheets_status=cancelled") {
+		t.Fatalf("OAuth denial should return a clear cancelled status: %d %s", done.Code, done.Header().Get("Location"))
+	}
+}
+
+func TestGoogleSheetsOAuthReportsMissingApplicationSetup(t *testing.T) {
+	s, token := setupTestChatServer(t)
+	t.Setenv("CUAN_GOOGLE_SHEETS_CLIENT_ID", "")
+	t.Setenv("CUAN_GOOGLE_SHEETS_CLIENT_SECRET", "")
+	t.Setenv("CUAN_GOOGLE_SHEETS_REDIRECT_URL", "")
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/apps/google-sheets/oauth", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.Router().ServeHTTP(w, req)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "not configured") {
+		t.Fatalf("missing provider setup should be explicit: %d %s", w.Code, w.Body.String())
+	}
+}

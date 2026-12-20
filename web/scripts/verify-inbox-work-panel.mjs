@@ -292,6 +292,9 @@ import {ProjectWorkView} from '/src/features/projects/ProjectWorkView.tsx';
 import {InboxSubPanel} from '/src/features/inbox/InboxSubPanel.tsx';
 import {StudioView} from '/src/features/inbox/StudioView.tsx';
 import {SettingsView} from '/src/features/settings/SettingsView.tsx';
+import {AppsSkillsView} from '/src/features/settings/AppsSkillsView.tsx';
+import {IconButton} from '/src/components/ui/IconButton.tsx';
+import {Plus} from 'lucide-react';
 import {SchedulesView} from '/src/features/schedules/SchedulesView.tsx';
 import {ContactsView} from '/src/features/contacts/ContactsView.tsx';
 import {ProjectsWorkspace} from '/src/features/projects/ProjectsWorkspace.tsx';
@@ -305,6 +308,10 @@ function Scene({projects,projectFilter,onProjectFilterChange}){
   const parts=location.pathname.split('/').filter(Boolean);
   if(location.pathname==='/fixture-schedules'){
     return React.createElement('main',{className:'h-full w-full overflow-auto px-4 py-6 sm:px-8'},React.createElement(SchedulesView,{embedded:true}))
+  }
+  if(location.pathname==='/settings'||location.pathname.startsWith('/settings/')){
+    if(location.pathname==='/settings/apps-skills')return React.createElement('main',{className:'h-full w-full overflow-y-auto bg-background px-3 py-6 sm:px-6'},React.createElement(AppsSkillsView,{}))
+    return React.createElement('div',{className:'h-full flex-1 overflow-y-auto bg-background px-3 py-6 sm:px-6'},React.createElement(ThemeProvider,null,React.createElement(SettingsView,{})))
   }
   if(parts[0]==='tasks' && parts[1] && parts[2]==='sessions'){
     const tId=decodeURIComponent(parts[1]);
@@ -365,8 +372,10 @@ function AppFixture(){
     return React.createElement('main',{className:'h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col'},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
   }
   if(location.pathname==='/fixture-schedules')return React.createElement(Scene,{projects:inboxProjectsFixture});
-  const currentTab=location.pathname.startsWith('/studio')?'studio':location.pathname.startsWith('/contacts')?'contacts':isSession?'tasks':(parts[0]==='projects'&&(parts[2]==='tasks'||parts[2]==='deployments'))?'projects':'inbox';
-  return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop,projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter})},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
+  const currentTab=location.pathname.startsWith('/studio')?'studio':location.pathname.startsWith('/contacts')?'contacts':parts[0]==='settings'?'settings':isSession?'tasks':(parts[0]==='projects'&&(parts[2]==='tasks'||parts[2]==='deployments'))?'projects':'inbox';
+  const settingsPageTitle=parts[0]==='settings'&&['agent','agents','ai-providers'].includes(parts[1])?'Asisten & Otak AI':undefined;
+  const headerActions=settingsPageTitle?React.createElement(IconButton,{label:'Tambah otak AI',onClick:noop},React.createElement(Plus,{className:'h-4 w-4'})):undefined;
+  return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,pageTitle:settingsPageTitle,pageTitleIsContent:Boolean(settingsPageTitle),headerActions,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop,projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter})},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
 }
 createRoot(document.getElementById('root')).render(React.createElement(BrowserRouter,null,React.createElement(LanguageProvider,null,React.createElement(AuthProvider,null,React.createElement(AppFixture)))));`
 const webRoot=path.resolve('web')
@@ -384,7 +393,7 @@ await fs.mkdir(viteCacheDir,{recursive:true,mode:0o700})
 // directory so the terminal is laid out with the same fonts production uses.
 const fsAllowDirs=[webRoot,await fs.realpath(path.join(webRoot,'node_modules')).catch(()=>path.join(webRoot,'node_modules'))]
 const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:viteCacheDir,server:{host:'127.0.0.1',port:0,fs:{allow:fsAllowDirs},},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
- if(req.url.startsWith('/fixture-schedules')||req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||/^\/projects\/[^/]+\/deployments(\?|$)/.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/contacts')||req.url.startsWith('/audit-peek')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
+ if(req.url.startsWith('/fixture-schedules')||req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||/^\/projects\/[^/]+\/deployments(\?|$)/.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/contacts')||req.url.startsWith('/audit-peek')||req.url.startsWith('/settings/')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
  else next()
 })}}]})
 await server.listen()
@@ -641,7 +650,16 @@ try{
    const pathname=new URL(route.request().url()).pathname
    if(!pathname.startsWith('/api/'))return route.continue()
    let data={}
-   if(pathname==='/api/system/scheduler/tasks'){
+   if(pathname==='/api/v1/apps'){
+     data={status:'success',total:1,apps:[{id:'google_sheets',name:'Google Sheets',description:'Hubungkan akun Google untuk memakai spreadsheet.',icon:'sheet',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]}]}
+   }
+   else if(pathname==='/api/v1/apps/google-sheets/oauth'){
+     data={configured:false,connected:false}
+   }
+   else if(pathname==='/api/v1/skills'){
+     data={status:'success',total:1,skills:[{id:'google_sheets_sync',app_id:'google_sheets',name:'Google Sheets Sync',description:'Tool Sheets resmi untuk Cuan.',icon:'table',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false}]}
+   }
+   else if(pathname==='/api/system/scheduler/tasks'){
      const nextRun=new Date(Date.now()+19*60_000).toISOString()
      data={tasks:[
        {id:'weekly-review',title:'Ringkasan mingguan',prompt:'Rangkum pekerjaan tim.',enabled:true,last_status:'success',next_run_at:nextRun},
@@ -2739,8 +2757,23 @@ try{
     await page.screenshot({ path: path.join(output, `settings-bottom-${width}.png`), fullPage: true })
   }
 
+  if(shouldCapture(path.join(output,`apps-skills-${width}.png`))){
+    await page.goto(new URL('/settings/apps-skills', origin).href, { waitUntil: 'domcontentloaded' })
+    const connectSheets=page.getByTestId('connect-btn-google_sheets')
+    await connectSheets.waitFor({state:'visible'})
+    await page.getByText('Google Sheets',{exact:true}).first().waitFor({state:'visible'})
+    await connectSheets.click()
+    await page.getByText('Login Google Sheets belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
+    await page.screenshot({path:path.join(output,`apps-skills-${width}.png`),fullPage:true})
+    checks.push({width,apps_skills_google_sheets_oauth_setup_state:true})
+    await page.goBack({waitUntil:'domcontentloaded'})
+  }
+
+  if(wantsArea('account')){
   const agentSettingsLink = settingsNav.getByRole('link', { name: /Asisten & Otak AI/ })
-  await agentSettingsLink.click()
+  const agentSettingsHref=await agentSettingsLink.getAttribute('href')
+  assert.equal(agentSettingsHref,'/settings/agent','Settings navigation must link to the assistant and AI brain page')
+  await page.goto(new URL(agentSettingsHref,origin).href,{waitUntil:'domcontentloaded'})
   const brainTab = page.getByRole('tab', { name: 'AI Brain', exact: true })
   const assistantTab = page.getByRole('tab', { name: 'Asisten', exact: true })
   const brainPanel = page.getByRole('tabpanel', { name: 'AI Brain', exact: true })
@@ -2887,6 +2920,7 @@ try{
   settingsRole = 'owner'
   assistantName = agents[0].name
   console.log(`Assistant & AI Brain: Owner/Member, aliases and tab history verified at ${width}px`)
+  }
 
   // Verify project notification settings: channel list, event toggle, and test action
   await page.evaluate(()=>document.documentElement.classList.remove('dark'))

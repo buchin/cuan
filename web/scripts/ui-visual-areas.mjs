@@ -129,6 +129,23 @@ const AREA_CAPTURES = {
   settings: [
     'schedules-390.png',
     'schedules-1440.png',
+    'settings-390.png',
+    'settings-1440.png',
+    'apps-skills-390.png',
+    'apps-skills-1440.png',
+    'settings-bottom-390.png',
+    'settings-instabox-running-390.png',
+    'settings-instabox-running-1440.png',
+    'settings-instabox-paused-390.png',
+    'settings-instabox-paused-1440.png',
+    'settings-notify-light-390.png',
+    'settings-notify-dark-390.png',
+    'settings-notify-light-1440.png',
+    'settings-notify-dark-1440.png',
+  ],
+  account: [
+    'account-390.png',
+    'account-1440.png',
     'codex-subscription-usage-390.png',
     'codex-subscription-usage-1440.png',
     'assistant-settings-390.png',
@@ -143,19 +160,7 @@ const AREA_CAPTURES = {
     'brain-identities-dark-1440.png',
     'brain-identity-drawer-390.png',
     'brain-identity-drawer-1440.png',
-    'settings-390.png',
-    'settings-1440.png',
-    'settings-bottom-390.png',
-    'settings-instabox-running-390.png',
-    'settings-instabox-running-1440.png',
-    'settings-instabox-paused-390.png',
-    'settings-instabox-paused-1440.png',
-    'settings-notify-light-390.png',
-    'settings-notify-dark-390.png',
-    'settings-notify-light-1440.png',
-    'settings-notify-dark-1440.png',
   ],
-  account: ['account-390.png', 'account-1440.png'],
   navigation: [
     'desktop-navigation-active-inbox.png',
     'desktop-navigation-active-studio.png',
@@ -268,6 +273,12 @@ function changedFileAreas(value) {
   const lower = path.toLowerCase()
   const base = lower.slice(lower.lastIndexOf('/') + 1)
 
+  // Locale dictionaries provide translated copy but do not identify a screen
+  // on their own. Let the changed component select its owner area instead of
+  // adding a broad navigation area that can crowd out focused settings shots.
+  if (lower.startsWith('web/src/locales/')) return []
+  if (lower === 'web/src/api/appsskills.ts') return ['settings']
+  if (lower === 'web/src/features/settings/appsskillsview.tsx') return ['settings']
   if (MERMAID_LOADER_FILES.has(lower)) return ['diagrams']
   if (lower === 'internal/server/inbox_resolution_approval.go') return ['inbox']
   if (isGlobalVisualInput(path)) return [...FULL_FALLBACK_AREAS]

@@ -66,6 +66,10 @@ func (s *Server) handleConnectApp(w http.ResponseWriter, r *http.Request) {
 		respondJSONError(w, http.StatusBadRequest, "app id is required")
 		return
 	}
+	if id == mcp.AppGoogleSheetsID {
+		respondJSONError(w, http.StatusBadRequest, "Use Google sign-in to connect Google Sheets.")
+		return
+	}
 
 	var req struct {
 		Account string `json:"account"`
@@ -616,8 +620,19 @@ func (s *Server) disconnectAndPersistRemoteMCP(ctx context.Context, id string) (
 	if err != nil {
 		return nil, err
 	}
-	if app.IsCustom && s.remoteMCPRepo != nil {
+	if (app.IsCustom || id == mcp.AppGoogleSheetsID) && s.remoteMCPRepo != nil {
 		if existing, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(ctx, id); getErr == nil && existing != nil {
+			if id == mcp.AppGoogleSheetsID {
+				_, env := s.decryptRemoteMCPConfigSecrets(existing.ID, existing.APIKeyEncrypted)
+				if refresh := strings.TrimSpace(env["MCP_OAUTH_REFRESH_TOKEN"]); refresh != "" {
+					if err := revokeGoogleSheetsToken(ctx, refresh); err != nil {
+						log.Printf("[Apps] Google Sheets token revocation could not be confirmed")
+					}
+				}
+				// Local access is removed even when Google's revoke endpoint is
+				// temporarily unavailable.
+				existing.APIKeyEncrypted = ""
+			}
 			existing.Enabled = false
 			if upErr := s.remoteMCPRepo.UpsertRemoteMCPConnector(ctx, existing); upErr != nil {
 				log.Printf("[Apps] Failed to persist disabled state for remote MCP %s: %v", id, upErr)

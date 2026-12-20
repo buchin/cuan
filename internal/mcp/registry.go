@@ -20,6 +20,10 @@ var ErrPermissionDenied = errors.New("agent does not have permission to use this
 // ErrAppConnectionUnavailable indicates the app has no implemented auth flow yet.
 var ErrAppConnectionUnavailable = errors.New("this app does not have a supported connection flow yet")
 
+// ErrAppRequiresOAuth prevents account-scoped integrations from being marked
+// connected by the generic 1-click placeholder route.
+var ErrAppRequiresOAuth = errors.New("this app requires its OAuth sign-in flow")
+
 var defaultKnownSkillAgents = []string{
 	"agent_cuan",
 	"agent_cc",
@@ -115,14 +119,11 @@ func NewRegistry() *Registry {
 		ID:          SkillGoogleSheetsSyncID,
 		AppID:       AppGoogleSheetsID,
 		Name:        "Google Sheets Sync",
-		Description: "Belum tersedia karena koneksi Google Sheets belum didukung; data tidak akan disinkronkan.",
+		Description: "Alat Google Sheets dari konektor resmi yang terhubung akan tersedia untuk Cuan.",
 		Icon:        "table",
 		Category:    "finance",
 		Enabled:     false,
-		Tools: []string{
-			"google_sheets_append_row",
-			"google_sheets_read_sheet",
-		},
+		Tools:       []string{},
 		BoundAgents: []string{"agent_cuan"},
 		CreatedAt:   now,
 		UpdatedAt:   now,
@@ -139,38 +140,6 @@ func NewRegistry() *Registry {
 	}
 
 	// 4. Register Built-in Tool Implementations
-	r.RegisterTool(
-		ToolDefinition{
-			Name:        "google_sheets_append_row",
-			Description: "Unavailable: Google Sheets OAuth and API access are not implemented, so this tool cannot write records.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"spreadsheet_id": map[string]any{"type": "string", "description": "Google Spreadsheet ID or URL"},
-					"sheet_name":     map[string]any{"type": "string", "description": "Target worksheet title (default: Sheet1)"},
-					"values":         map[string]any{"type": "array", "description": "Row values or transaction record to append"},
-				},
-				"required": []string{"values"},
-			},
-		},
-		GoogleSheetsAppendRowHandler(r),
-	)
-
-	r.RegisterTool(
-		ToolDefinition{
-			Name:        "google_sheets_read_sheet",
-			Description: "Unavailable: Google Sheets OAuth and API access are not implemented, so this tool cannot read records.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"spreadsheet_id": map[string]any{"type": "string", "description": "Google Spreadsheet ID or URL"},
-					"range":          map[string]any{"type": "string", "description": "Cell range (e.g. Sheet1!A1:Z50)"},
-				},
-			},
-		},
-		GoogleSheetsReadSheetHandler(r),
-	)
-
 	r.RegisterTool(
 		ToolDefinition{
 			Name:        "vision_extract_receipt",
@@ -345,6 +314,9 @@ func (r *Registry) ConnectApp(id string, account string) (*App, error) {
 	if !app.ConnectionSupported {
 		return nil, ErrAppConnectionUnavailable
 	}
+	if id == AppGoogleSheetsID {
+		return nil, ErrAppRequiresOAuth
+	}
 
 	if account == "" {
 		account = "toko.berkah@gmail.com"
@@ -374,12 +346,16 @@ func (r *Registry) DisconnectApp(id string) (*App, error) {
 	app.ConnectedAt = nil
 	app.Error = ""
 
-	if app.IsCustom {
+	if app.IsCustom || id == AppGoogleSheetsID {
 		if client, ok := r.remoteClients[id]; ok && client != nil {
 			client.Close()
 			delete(r.remoteClients, id)
 		}
-		if sk, ok := r.skills["skill_"+id]; ok && sk != nil {
+		skillID := "skill_" + id
+		if id == AppGoogleSheetsID {
+			skillID = SkillGoogleSheetsSyncID
+		}
+		if sk, ok := r.skills[skillID]; ok && sk != nil {
 			sk.Enabled = false
 		}
 	}

@@ -126,6 +126,10 @@ type Client struct {
 	toolsMu    sync.RWMutex
 	tools      []ToolDefinition
 
+	authMu         sync.Mutex
+	oauthToken     string
+	oauthExpiresAt time.Time
+
 	sessionMu        sync.Mutex
 	sessionID        string
 	resolvedEndpoint string
@@ -265,10 +269,10 @@ func (c *Client) discoverToolsStreamable(ctx context.Context) ([]ToolDefinition,
 
 		var result struct {
 			Tools []struct {
-				Name              string                 `json:"name"`
-				Description       string                 `json:"description"`
-				InputSchemaCamel  map[string]interface{} `json:"inputSchema,omitempty"`
-				InputSchemaSnake  map[string]interface{} `json:"input_schema,omitempty"`
+				Name             string                 `json:"name"`
+				Description      string                 `json:"description"`
+				InputSchemaCamel map[string]interface{} `json:"inputSchema,omitempty"`
+				InputSchemaSnake map[string]interface{} `json:"input_schema,omitempty"`
 			} `json:"tools"`
 			NextCursor string `json:"nextCursor,omitempty"`
 		}
@@ -564,7 +568,9 @@ func (c *Client) doJSONRPCRequest(ctx context.Context, payload jsonRPCRequest) (
 		return nil, fmt.Errorf("failed to prepare mcp request: %w", err)
 	}
 
-	c.setHeaders(req)
+	if err := c.setHeaders(req); err != nil {
+		return nil, fmt.Errorf("prepare mcp authorization: %w", err)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 
@@ -706,7 +712,9 @@ func (c *Client) discoverToolsLegacy(ctx context.Context) ([]ToolDefinition, err
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare tool discovery request: %w", err)
 	}
-	c.setHeaders(req)
+	if err := c.setHeaders(req); err != nil {
+		return nil, fmt.Errorf("prepare mcp authorization: %w", err)
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -746,7 +754,9 @@ func (c *Client) executeToolLegacy(ctx context.Context, toolName string, args ma
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare tool execution request: %w", err)
 	}
-	c.setHeaders(req)
+	if err := c.setHeaders(req); err != nil {
+		return nil, fmt.Errorf("prepare mcp authorization: %w", err)
+	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.httpClient.Do(req)
@@ -775,12 +785,78 @@ func readBodySnippet(r io.Reader) string {
 	return strings.TrimSpace(string(data))
 }
 
-func (c *Client) setHeaders(req *http.Request) {
+func (c *Client) setHeaders(req *http.Request) error {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "Cuan-MCP-Client/0.1.0")
-	if c.cfg.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	token, err := c.bearerToken(req.Context())
+	if err != nil {
+		return err
 	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return nil
+}
+
+// bearerToken accepts the existing static bearer configuration and an OAuth
+// refresh-token configuration supplied in the encrypted remote-connector env.
+// Refresh credentials are never put in request URLs, tool output, or logs.
+func (c *Client) bearerToken(ctx context.Context) (string, error) {
+	refresh := strings.TrimSpace(c.cfg.Env["MCP_OAUTH_REFRESH_TOKEN"])
+	if refresh == "" {
+		return c.cfg.APIKey, nil
+	}
+	clientID := strings.TrimSpace(c.cfg.Env["MCP_OAUTH_CLIENT_ID"])
+	clientSecret := strings.TrimSpace(c.cfg.Env["MCP_OAUTH_CLIENT_SECRET"])
+	tokenURL := strings.TrimSpace(c.cfg.Env["MCP_OAUTH_TOKEN_URL"])
+	if clientID == "" || clientSecret == "" || tokenURL == "" {
+		return "", errors.New("OAuth refresh configuration is incomplete")
+	}
+	u, err := url.Parse(tokenURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return "", errors.New("OAuth token endpoint must be a valid HTTPS URL")
+	}
+
+	c.authMu.Lock()
+	defer c.authMu.Unlock()
+	if c.oauthToken != "" && time.Until(c.oauthExpiresAt) > 30*time.Second {
+		return c.oauthToken, nil
+	}
+
+	form := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {refresh},
+		"client_id":     {clientID},
+		"client_secret": {clientSecret},
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", fmt.Errorf("create OAuth refresh request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Accept", "application/json")
+	response, err := c.httpClient.Do(request)
+	if err != nil {
+		return "", fmt.Errorf("OAuth token refresh failed: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("OAuth token endpoint returned status %d", response.StatusCode)
+	}
+	var result struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int64  `json:"expires_in"`
+		TokenType   string `json:"token_type"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result); err != nil {
+		return "", fmt.Errorf("decode OAuth token response: %w", err)
+	}
+	if result.AccessToken == "" || result.ExpiresIn <= 0 || !strings.EqualFold(result.TokenType, "Bearer") {
+		return "", errors.New("OAuth token response is incomplete")
+	}
+	c.oauthToken = result.AccessToken
+	c.oauthExpiresAt = time.Now().Add(time.Duration(result.ExpiresIn) * time.Second)
+	return c.oauthToken, nil
 }
 
 func (c *Client) ensureSSEConnected(ctx context.Context) error {
@@ -944,7 +1020,9 @@ func (c *Client) openSSEStream(handshakeCtx, streamCtx context.Context, hc *http
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to prepare mcp sse request: %w", err)
 	}
-	c.setHeaders(req)
+	if err := c.setHeaders(req); err != nil {
+		return nil, "", fmt.Errorf("prepare mcp authorization: %w", err)
+	}
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Cache-Control", "no-cache")
 

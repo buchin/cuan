@@ -141,6 +141,8 @@ func (s *Server) registerAgentV1Routes(r chi.Router) {
 	// Apps & Skills catalog in /api/v1 (Sprint 49)
 	r.Route("/apps", func(apr chi.Router) {
 		apr.Get("/", s.handleListApps)
+		apr.Get("/google-sheets/oauth", s.handleGoogleSheetsOAuth)
+		apr.Post("/google-sheets/oauth", s.handleGoogleSheetsOAuth)
 		apr.Post("/connect-remote", s.handleConnectRemoteApp)
 		apr.Post("/{id}/connect", s.handleConnectApp)
 		apr.Post("/{id}/disconnect", s.handleDisconnectApp)

@@ -75,6 +75,65 @@ func TestMCPClient_DiscoverTools(t *testing.T) {
 	}
 }
 
+func TestMCPClientRefreshesOAuthBearerForRemoteMCP(t *testing.T) {
+	var calls int
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/token" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse token form: %v", err)
+		}
+		if r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("refresh_token") != "refresh-fixture" || r.Form.Get("client_id") != "client-fixture" || r.Form.Get("client_secret") != "secret-fixture" {
+			t.Errorf("unexpected OAuth refresh form: %#v", r.Form)
+		}
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"access-fixture","token_type":"Bearer","expires_in":3600}`))
+	}))
+	defer server.Close()
+
+	c := NewClient(ServerConfig{
+		Env: map[string]string{
+			"MCP_OAUTH_CLIENT_ID":     "client-fixture",
+			"MCP_OAUTH_CLIENT_SECRET": "secret-fixture",
+			"MCP_OAUTH_REFRESH_TOKEN": "refresh-fixture",
+			"MCP_OAUTH_TOKEN_URL":     server.URL + "/token",
+		},
+	}, server.Client())
+	defer c.Close()
+
+	for i := 0; i < 2; i++ {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://mcp.example/mcp", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.setHeaders(req); err != nil {
+			t.Fatalf("set headers: %v", err)
+		}
+		if got := req.Header.Get("Authorization"); got != "Bearer access-fixture" {
+			t.Fatalf("authorization header = %q", got)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("expected a single cached token refresh, got %d", calls)
+	}
+}
+
+func TestMCPClientRejectsUnsafeOAuthTokenURL(t *testing.T) {
+	c := NewClient(ServerConfig{Env: map[string]string{
+		"MCP_OAUTH_CLIENT_ID":     "client-fixture",
+		"MCP_OAUTH_CLIENT_SECRET": "secret-fixture",
+		"MCP_OAUTH_REFRESH_TOKEN": "refresh-fixture",
+		"MCP_OAUTH_TOKEN_URL":     "http://127.0.0.1/token",
+	}})
+	defer c.Close()
+	if _, err := c.bearerToken(context.Background()); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+		t.Fatalf("unsafe token endpoint should fail closed, got %v", err)
+	}
+}
+
 func TestMCPClient_ExecuteTool(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/mcp/tools/call" {

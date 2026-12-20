@@ -25,35 +25,13 @@ func NewGoogleSheetsApp() *App {
 	return &App{
 		ID:                  AppGoogleSheetsID,
 		Name:                "Google Sheets",
-		Description:         "Koneksi Google Sheets belum tersedia. Data tidak akan dibaca atau ditulis sampai integrasi OAuth resmi diaktifkan.",
+		Description:         "Hubungkan akun Google untuk memberi Cuan akses ke tool Google Sheets yang tersedia.",
 		Icon:                "sheet",
 		Category:            "productivity",
 		Status:              "disconnected",
 		Capabilities:        []string{},
-		ConnectionSupported: false,
+		ConnectionSupported: true,
 	}
-}
-
-// GoogleSheetsAppendRowHandler executes appending a financial or structured record to a Google Sheet.
-func GoogleSheetsAppendRowHandler(reg *Registry) ToolHandler {
-	return func(ctx context.Context, args map[string]any) (*ToolCallResponse, error) {
-		return unavailableGoogleSheetsTool("Google Sheets write")
-	}
-}
-
-// GoogleSheetsReadSheetHandler reads rows from a connected Google Sheet.
-func GoogleSheetsReadSheetHandler(reg *Registry) ToolHandler {
-	return func(ctx context.Context, args map[string]any) (*ToolCallResponse, error) {
-		return unavailableGoogleSheetsTool("Google Sheets read")
-	}
-}
-
-func unavailableGoogleSheetsTool(operation string) (*ToolCallResponse, error) {
-	err := fmt.Errorf("%s is unavailable because Google Sheets OAuth and API access are not implemented", operation)
-	return &ToolCallResponse{
-		IsError: true,
-		Content: []ToolContent{{Type: "text", Text: err.Error()}},
-	}, err
 }
 
 // ============================================================================

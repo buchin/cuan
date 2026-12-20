@@ -114,6 +114,42 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
     loadData()
   }, [])
 
+  useEffect(() => {
+    const status = new URLSearchParams(window.location.search).get('google_sheets_status')
+    if (!status) return
+    const messages: Record<string, { type: 'success' | 'error'; message: string }> = {
+      connected: { type: 'success', message: t('Google Sheets connected. Enable its skill for Cuan to use the tools.') },
+      cancelled: { type: 'error', message: t('Google Sheets sign-in was cancelled. Your other work is unchanged.') },
+      expired: { type: 'error', message: t('Google Sheets sign-in expired. Try connecting again.') },
+      failed: { type: 'error', message: t('Google Sheets could not connect. Check access and try again.') },
+      unavailable: { type: 'error', message: t('Google Sheets sign-in is not configured yet.') },
+    }
+    setActionFeedback(messages[status] || messages.failed)
+    const next = new URL(window.location.href)
+    next.searchParams.delete('google_sheets_status')
+    window.history.replaceState({}, '', `${next.pathname}${next.search}${next.hash}`)
+    if (status === 'connected') void loadData(true)
+  }, [])
+
+  const handleConnectGoogleSheets = async () => {
+    setActionFeedback(null)
+    try {
+      const availability = await appsSkillsApi.getGoogleSheetsOAuth()
+      if (!availability.configured) {
+        setActionFeedback({ type: 'error', message: t('Google Sheets sign-in is not configured yet.') })
+        return
+      }
+      const result = await appsSkillsApi.beginGoogleSheetsOAuth()
+      const url = new URL(result.authorize_url)
+      if (url.origin !== 'https://accounts.google.com' || url.pathname !== '/o/oauth2/v2/auth') {
+        throw new Error('Unexpected Google authorization address')
+      }
+      window.location.assign(url.href)
+    } catch {
+      setActionFeedback({ type: 'error', message: t('Google Sheets could not connect. Check access and try again.') })
+    }
+  }
+
   const handleOpenConnect = (app: App) => {
     setConnectingAppId(app.id)
     setAccountInput(app.account || 'bisnis@cuan.id')
@@ -571,12 +607,12 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                         ) : canConnect ? (
                           <button
                             type="button"
-                            onClick={() => handleOpenConnect(app)}
+                            onClick={() => app.id === 'google_sheets' ? void handleConnectGoogleSheets() : handleOpenConnect(app)}
                             className="min-h-11 sm:min-h-8 inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.99] shadow-2xs cursor-pointer"
                             data-testid={`connect-btn-${app.id}`}
                           >
                             <Plug className="h-3.5 w-3.5" />
-                            <span>{t('1-Click Connect')}</span>
+                            <span>{app.id === 'google_sheets' ? t('Connect Google Sheets') : t('1-Click Connect')}</span>
                           </button>
                         ) : null}
                       </div>

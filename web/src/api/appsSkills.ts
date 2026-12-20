@@ -90,6 +90,17 @@ export const appsSkillsApi = {
     })
   },
 
+  async getGoogleSheetsOAuth(): Promise<{ configured: boolean; connected: boolean }> {
+    return apiFetch<{ configured: boolean; connected: boolean }>('/api/v1/apps/google-sheets/oauth')
+  },
+
+  async beginGoogleSheetsOAuth(): Promise<{ authorize_url: string }> {
+    return apiFetch<{ authorize_url: string }>('/api/v1/apps/google-sheets/oauth', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    })
+  },
+
   /**
    * 1-Click disconnect an external app.
    */

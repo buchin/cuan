@@ -25,8 +25,8 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	}
 
 	// Connect app
-	if _, err := reg.ConnectApp("google_sheets", "warung.berkah@gmail.com"); !errors.Is(err, ErrAppConnectionUnavailable) {
-		t.Fatalf("expected unsupported connection error, got %v", err)
+	if _, err := reg.ConnectApp("google_sheets", "warung.berkah@gmail.com"); !errors.Is(err, ErrAppRequiresOAuth) {
+		t.Fatalf("expected OAuth-only connection error, got %v", err)
 	}
 
 	// Disconnect app
@@ -105,23 +105,14 @@ func TestRegistry_BuiltInConnectorsAndTools(t *testing.T) {
 		t.Errorf("expected at least 5 tools, got %d", len(tools))
 	}
 
-	// 1. Test Google Sheets disconnected error
-	resp, err := reg.ExecuteTool(ctx, "google_sheets_append_row", map[string]any{
-		"values": []any{"2026-10-30", "Indomaret", 173000},
-	})
-	if err == nil {
-		t.Errorf("expected error when google sheets is disconnected")
+	// No placeholder Sheets tool may pretend to work while Google is disconnected.
+	for _, tool := range tools {
+		if strings.HasPrefix(tool.Name, "google_sheets_") {
+			t.Fatalf("disconnected Google Sheets must not expose a fake tool: %s", tool.Name)
+		}
 	}
-	if resp == nil || !resp.IsError {
-		t.Errorf("expected resp.IsError = true")
-	}
-
-	// A missing OAuth flow must not be replaceable by setting a placeholder account.
-	resp, err = reg.ExecuteTool(ctx, "google_sheets_append_row", map[string]any{
-		"values": []any{"2026-10-30", "Indomaret", 173000},
-	})
-	if err == nil || resp == nil || !resp.IsError {
-		t.Fatalf("expected tool to reject unsupported Google Sheets operation: resp=%+v err=%v", resp, err)
+	if _, err := reg.ConnectApp("google_sheets", "placeholder@example.test"); !errors.Is(err, ErrAppRequiresOAuth) {
+		t.Fatalf("Google Sheets generic connect must require OAuth, got %v", err)
 	}
 
 	// 2. Test Vision Receipt Extractor
