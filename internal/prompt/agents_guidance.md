@@ -27,6 +27,13 @@ Prefer a maintained official provider CLI where appropriate, with a simple Cuan
 UI for connection, status, retry and cancellation. Use official APIs/SDKs where
 better suited; a CLI is not mandatory for every capability. Never reuse
 ambient developer credentials as Cuan user credentials.
+When a requested outcome requires an external service, inspect the currently
+registered Apps and Skills before execution. Use only a connected, supported
+capability; a listed but disconnected or unsupported app is not usable. If the
+needed capability is missing, stop repeated attempts, preserve the existing
+task and approvals, and report the exact connection or provider capability
+needed. Do not imitate a provider response or claim an external effect without
+runtime evidence.
 
 ## Autonomous Deployment Lane & Agent Scope Decoupling
 Deployment is fully decoupled from developer and verifier agent execution:

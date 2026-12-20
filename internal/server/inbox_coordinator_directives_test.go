@@ -50,6 +50,8 @@ func TestInboxCoordinatorPromptForbidsOwnerInboxTaskDelegation(t *testing.T) {
 	}
 
 	for _, want := range []string{
+		"inspect the currently registered Apps and Skills before launching work",
+		"preserve the existing task and approvals, stop repeating attempts",
 		"NEVER delegate an Owner-inbox read to a task session",
 		"Pass the message's uuid field to read_inbox_attachment.message_id",
 		"inspect this room's linked tasks and search the project task list",
