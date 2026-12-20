@@ -111,6 +111,8 @@ func NewRegistry() *Registry {
 	r.apps[sheetsApp.ID] = sheetsApp
 	driveApp := NewGoogleDriveApp()
 	r.apps[driveApp.ID] = driveApp
+	tasksApp := NewGoogleTasksApp()
+	r.apps[tasksApp.ID] = tasksApp
 
 	// 2. Register Built-in Skills
 	visionSkill := NewVisionReceiptExtractorSkill()
@@ -145,6 +147,20 @@ func NewRegistry() *Registry {
 		UpdatedAt:   now,
 	}
 	r.skills[driveSkill.ID] = driveSkill
+	tasksSkill := &Skill{
+		ID:          SkillGoogleTasksSyncID,
+		AppID:       AppGoogleTasksID,
+		Name:        "Google Tasks",
+		Description: "Kelola daftar dan tugas Google yang terhubung melalui konektor resmi.",
+		Icon:        "tasks",
+		Category:    "productivity",
+		Enabled:     false,
+		Tools:       []string{},
+		BoundAgents: []string{"agent_cuan"},
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	r.skills[tasksSkill.ID] = tasksSkill
 
 	// 3. Register default bindings for known agents
 	knownAgents := []string{"agent_cuan"}
@@ -153,6 +169,7 @@ func NewRegistry() *Registry {
 			SkillVisionReceiptExtractorID: true,
 			SkillGoogleSheetsSyncID:       false,
 			SkillGoogleDriveSyncID:        false,
+			SkillGoogleTasksSyncID:        false,
 		}
 	}
 
@@ -331,7 +348,7 @@ func (r *Registry) ConnectApp(id string, account string) (*App, error) {
 	if !app.ConnectionSupported {
 		return nil, ErrAppConnectionUnavailable
 	}
-	if id == AppGoogleSheetsID || id == AppGoogleDriveID {
+	if IsGoogleWorkspaceAppID(id) {
 		return nil, ErrAppRequiresOAuth
 	}
 
@@ -363,7 +380,7 @@ func (r *Registry) DisconnectApp(id string) (*App, error) {
 	app.ConnectedAt = nil
 	app.Error = ""
 
-	if app.IsCustom || id == AppGoogleSheetsID || id == AppGoogleDriveID {
+	if app.IsCustom || IsGoogleWorkspaceAppID(id) {
 		if client, ok := r.remoteClients[id]; ok && client != nil {
 			client.Close()
 			delete(r.remoteClients, id)
@@ -373,6 +390,8 @@ func (r *Registry) DisconnectApp(id string) (*App, error) {
 			skillID = SkillGoogleSheetsSyncID
 		} else if id == AppGoogleDriveID {
 			skillID = SkillGoogleDriveSyncID
+		} else if id == AppGoogleTasksID {
+			skillID = SkillGoogleTasksSyncID
 		}
 		if sk, ok := r.skills[skillID]; ok && sk != nil {
 			sk.Enabled = false

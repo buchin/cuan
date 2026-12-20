@@ -49,7 +49,7 @@ func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
 	}
 
 	// Verify Google Sheets is listed
-	var foundSheets, foundDrive bool
+	var foundSheets, foundDrive, foundTasks bool
 	for _, app := range appsResp.Apps {
 		if app.ID == "google_sheets" {
 			foundSheets = true
@@ -57,12 +57,18 @@ func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
 		if app.ID == "google_drive" {
 			foundDrive = true
 		}
+		if app.ID == "google_tasks" {
+			foundTasks = true
+		}
 	}
 	if !foundSheets {
 		t.Errorf("expected google_sheets in apps catalog")
 	}
 	if !foundDrive {
 		t.Errorf("expected google_drive in apps catalog")
+	}
+	if !foundTasks {
+		t.Errorf("expected google_tasks in apps catalog")
 	}
 
 	// 2. POST /api/v1/apps/google_sheets/connect

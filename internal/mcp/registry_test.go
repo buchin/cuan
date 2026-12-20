@@ -27,6 +27,13 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	if _, err := reg.ConnectApp(AppGoogleDriveID, "user@example.com"); !errors.Is(err, ErrAppRequiresOAuth) {
 		t.Fatalf("Google Drive generic connect must require OAuth, got %v", err)
 	}
+	tasksApp, err := reg.GetApp(AppGoogleTasksID)
+	if err != nil || tasksApp.Name != "Google Tasks" || !tasksApp.ConnectionSupported {
+		t.Fatalf("unexpected Google Tasks app registration: app=%+v err=%v", tasksApp, err)
+	}
+	if _, err := reg.ConnectApp(AppGoogleTasksID, "user@example.com"); !errors.Is(err, ErrAppRequiresOAuth) {
+		t.Fatalf("Google Tasks generic connect must require OAuth, got %v", err)
+	}
 	if app.Status != "disconnected" {
 		t.Errorf("expected initial status disconnected, got %s", app.Status)
 	}
@@ -44,6 +51,10 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	driveDisconnected, err := reg.DisconnectApp(AppGoogleDriveID)
 	if err != nil || driveDisconnected.Status != "disconnected" {
 		t.Fatalf("Google Drive disconnect failed: app=%+v err=%v", driveDisconnected, err)
+	}
+	tasksDisconnected, err := reg.DisconnectApp(AppGoogleTasksID)
+	if err != nil || tasksDisconnected.Status != "disconnected" {
+		t.Fatalf("Google Tasks disconnect failed: app=%+v err=%v", tasksDisconnected, err)
 	}
 	if disconnected.Status != "disconnected" {
 		t.Errorf("expected status disconnected, got %s", disconnected.Status)

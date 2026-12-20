@@ -46,8 +46,11 @@ test('Apps & Skills keeps its localized OAuth screen captures in the settings ar
   const captures = workflowCaptureNamesForAreas(areas)
   assert.ok(captures.includes('apps-skills-390.png'))
   assert.ok(captures.includes('apps-skills-1440.png'))
+  assert.ok(captures.includes('apps-skills-tasks-390.png'))
   assert.ok(captures.length <= 32)
   assert.ok(fixtureSource.includes('apps_skills_google_sheets_oauth_setup_state'))
+  assert.ok(fixtureSource.includes('apps_skills_google_drive_oauth_setup_state'))
+  assert.ok(fixtureSource.includes('apps_skills_google_tasks_oauth_setup_state'))
 })
 
 // The shared markdown/diagram surfaces own diagrams+inbox+session, whose
@@ -214,10 +217,10 @@ test('every curated capture exists in the real fixtures', () => {
 test('selected areas stay within the native receipt budget', () => {
   // Explicitly requesting every area (diagrams included) is a genuine
   // diagram request: the bounded full package plus the diagrams captures.
-  assert.equal(workflowCaptureNamesForAreas(VISUAL_AREAS).length, 21)
-  // 21 workflow + 10 diagram captures (chat + file preview).
-  assert.equal(captureNamesForAreas(VISUAL_AREAS).length, 31)
-  assert.equal(captureNamesForAreas(NON_DIAGRAM_AREAS).length, 21)
+  assert.equal(workflowCaptureNamesForAreas(VISUAL_AREAS).length, 22)
+  // 22 workflow + 10 diagram captures (chat + file preview).
+  assert.equal(captureNamesForAreas(VISUAL_AREAS).length, 32)
+  assert.equal(captureNamesForAreas(NON_DIAGRAM_AREAS).length, 22)
   assert.equal(mermaidCaptureNamesForAreas(NON_DIAGRAM_AREAS).length, 0)
   for (const area of VISUAL_AREAS) {
     const names = captureNamesForAreas([area])

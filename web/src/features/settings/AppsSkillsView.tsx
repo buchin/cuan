@@ -14,6 +14,7 @@ import {
   Receipt,
   Table,
   HardDrive,
+  ListChecks,
   Unplug,
   ArrowRight,
   Plus,
@@ -36,6 +37,12 @@ export interface AppsSkillsViewProps {
   showHeading?: boolean
   initialTab?: 'apps' | 'skills'
 }
+
+const googleWorkspaceServices = {
+  google_sheets: 'Google Sheets',
+  google_drive: 'Google Drive',
+  google_tasks: 'Google Tasks',
+} as const
 
 export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: AppsSkillsViewProps) {
   const { t } = useLanguage()
@@ -117,8 +124,11 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
-    const statusKey = params.has('google_drive_status') ? 'google_drive_status' : 'google_sheets_status'
-    const appName = statusKey === 'google_drive_status' ? 'Google Drive' : 'Google Sheets'
+    const statusAppId = (Object.keys(googleWorkspaceServices) as Array<keyof typeof googleWorkspaceServices>)
+      .find((appId) => params.has(`${appId}_status`))
+    if (!statusAppId) return
+    const statusKey = `${statusAppId}_status`
+    const appName = googleWorkspaceServices[statusAppId]
     const status = params.get(statusKey)
     if (!status) return
     const messages: Record<string, { type: 'success' | 'error'; message: string }> = {
@@ -135,8 +145,8 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
     if (status === 'connected') void loadData(true)
   }, [])
 
-  const handleConnectGoogleWorkspace = async (appId: 'google_sheets' | 'google_drive') => {
-    const appName = appId === 'google_drive' ? 'Google Drive' : 'Google Sheets'
+  const handleConnectGoogleWorkspace = async (appId: keyof typeof googleWorkspaceServices) => {
+    const appName = googleWorkspaceServices[appId]
     setActionFeedback(null)
     try {
       const availability = await appsSkillsApi.getGoogleWorkspaceOAuth(appId)
@@ -470,6 +480,8 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                           <Table className="h-4 w-4" />
                         ) : app.icon === 'drive' || app.id.includes('drive') ? (
                           <HardDrive className="h-4 w-4" />
+                        ) : app.icon === 'tasks' || app.id.includes('tasks') ? (
+                          <ListChecks className="h-4 w-4" />
                         ) : (
                           <Plug className="h-4 w-4" />
                         )}
@@ -614,12 +626,12 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                         ) : canConnect ? (
                           <button
                             type="button"
-                            onClick={() => app.id === 'google_sheets' || app.id === 'google_drive' ? void handleConnectGoogleWorkspace(app.id) : handleOpenConnect(app)}
+                            onClick={() => app.id in googleWorkspaceServices ? void handleConnectGoogleWorkspace(app.id as keyof typeof googleWorkspaceServices) : handleOpenConnect(app)}
                             className="min-h-11 sm:min-h-8 inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.99] shadow-2xs cursor-pointer"
                             data-testid={`connect-btn-${app.id}`}
                           >
                             <Plug className="h-3.5 w-3.5" />
-                            <span>{app.id === 'google_sheets' ? t('Connect Google Sheets') : app.id === 'google_drive' ? t('Connect Google Drive') : t('1-Click Connect')}</span>
+                            <span>{app.id in googleWorkspaceServices ? t(`Connect ${googleWorkspaceServices[app.id as keyof typeof googleWorkspaceServices]}`) : t('1-Click Connect')}</span>
                           </button>
                         ) : null}
                       </div>

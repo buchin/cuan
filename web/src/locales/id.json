@@ -2431,6 +2431,7 @@
   "Remote MCP reconnected successfully! Tools updated.": "MCP Remote berhasil disambungkan ulang! Tools diperbarui.",
   "Connect Google Sheets": "Hubungkan Google Sheets",
   "Connect Google Drive": "Hubungkan Google Drive",
+  "Connect Google Tasks": "Hubungkan Google Tasks",
   "{service} connected. Enable its skill for Cuan to use the tools.": "{service} berhasil terhubung. Aktifkan skill-nya agar Cuan dapat memakai tool.",
   "{service} sign-in was cancelled. Your other work is unchanged.": "Login {service} dibatalkan. Pekerjaan lain tetap utuh.",
   "{service} sign-in expired. Try connecting again.": "Login {service} kedaluwarsa. Coba hubungkan lagi.",

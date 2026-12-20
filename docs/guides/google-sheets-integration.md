@@ -9,8 +9,9 @@ which spreadsheets and files can be read or changed.
 
 The Cuan server needs a Google OAuth web client before an Owner can connect:
 
-1. Create or choose a Google Cloud project and enable Google Sheets API, Sheets
-   MCP API, Google Drive API, and Drive MCP API.
+1. Create or choose a Google Cloud project and enable the APIs for services
+   Cuan will use: Google Sheets API and Sheets MCP API, Google Drive API and
+   Drive MCP API, and Tasks MCP API. The Google Tasks API is not required.
 2. Create a web OAuth client and enable **Use this client for an AI-powered
    agent** in Google Auth Platform.
 3. Add the exact callback URL for this Cuan installation as an authorized
@@ -28,13 +29,14 @@ generally available.
 
 ## Connect and use
 
-Open **Settings → Apps & Skills**, then connect Google Sheets or Google Drive
-and complete Google's consent screen. Cuan requests offline access and only the
-scopes needed for the selected service:
+Open **Settings → Apps & Skills**, then connect Google Sheets, Google Drive, or
+Google Tasks and complete Google's consent screen. Cuan requests offline access
+and only the scopes needed for the selected service:
 
 - Google Sheets: `drive.readonly`, `drive.file`, `spreadsheets.readonly`, and
   `spreadsheets`.
 - Google Drive: `drive.readonly` and `drive.file`.
+- Google Tasks: `tasks.readonly` and `tasks`.
 
 Enable that service's skill for Cuan after sign-in.
 
@@ -46,6 +48,10 @@ policy. Some calls to shared or external resources may still ask Google for
 approval and stop without running. Cuan reports those calls as failed instead
 of treating an approval request as a successful write. No approval state is
 cached or replayed.
+
+Google Tasks lets Cuan list and read task lists, create and update tasks, move
+them between lists, and mark them complete. Delete operations are excluded by
+the `/mcp/v1self` endpoint.
 
 Disconnect each service in Apps & Skills to remove its saved connector and
 revoke its refresh token. If access expires or is revoked at Google, disconnect

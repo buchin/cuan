@@ -20,10 +20,12 @@ const (
 	SkillGoogleSheetsSyncID = "google_sheets_sync"
 	AppGoogleDriveID        = "google_drive"
 	SkillGoogleDriveSyncID  = "google_drive_sync"
+	AppGoogleTasksID        = "google_tasks"
+	SkillGoogleTasksSyncID  = "google_tasks_sync"
 )
 
 func IsGoogleWorkspaceAppID(id string) bool {
-	return id == AppGoogleSheetsID || id == AppGoogleDriveID
+	return id == AppGoogleSheetsID || id == AppGoogleDriveID || id == AppGoogleTasksID
 }
 
 func GoogleWorkspaceSkillID(id string) string {
@@ -32,6 +34,8 @@ func GoogleWorkspaceSkillID(id string) string {
 		return SkillGoogleSheetsSyncID
 	case AppGoogleDriveID:
 		return SkillGoogleDriveSyncID
+	case AppGoogleTasksID:
+		return SkillGoogleTasksSyncID
 	default:
 		return "skill_" + id
 	}
@@ -58,6 +62,20 @@ func NewGoogleDriveApp() *App {
 		Name:                "Google Drive",
 		Description:         "Hubungkan akun Google untuk memberi Cuan akses ke file Google Drive yang tersedia.",
 		Icon:                "drive",
+		Category:            "productivity",
+		Status:              "disconnected",
+		Capabilities:        []string{},
+		ConnectionSupported: true,
+	}
+}
+
+// NewGoogleTasksApp creates the default App representation for Google Tasks.
+func NewGoogleTasksApp() *App {
+	return &App{
+		ID:                  AppGoogleTasksID,
+		Name:                "Google Tasks",
+		Description:         "Hubungkan akun Google untuk membantu mengelola daftar tugas dan tindak lanjut.",
+		Icon:                "tasks",
 		Category:            "productivity",
 		Status:              "disconnected",
 		Capabilities:        []string{},

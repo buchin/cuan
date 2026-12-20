@@ -133,6 +133,7 @@ const AREA_CAPTURES = {
     'settings-1440.png',
     'apps-skills-390.png',
     'apps-skills-1440.png',
+    'apps-skills-tasks-390.png',
     'settings-bottom-390.png',
     'settings-instabox-running-390.png',
     'settings-instabox-running-1440.png',

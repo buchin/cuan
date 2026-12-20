@@ -630,6 +630,11 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		companionSkill.Description = fmt.Sprintf("Tool Google Drive resmi yang sudah terhubung (%d tools).", len(tools))
 		companionSkill.Icon = "drive"
 		companionSkill.Category = "productivity"
+	} else if cfg.ID == AppGoogleTasksID {
+		companionSkill.Name = "Google Tasks"
+		companionSkill.Description = fmt.Sprintf("Tool Google Tasks resmi yang sudah terhubung (%d tools).", len(tools))
+		companionSkill.Icon = "tasks"
+		companionSkill.Category = "productivity"
 	}
 	if existingSkill != nil {
 		if existingSkill.Content != "" {
