@@ -14,6 +14,8 @@ import (
 
 // executeScheduledTask is the callback invoked whenever a ScheduledTask routine is triggered.
 // It creates a real Cuan task bound to the specified project, and initiates execution via an agent.
+const devNullShipLogDelivery = "Simpan naskah lengkap dan blok cuan-approval dalam summary laporan task. Lampirkan gambar yang dipakai melalui task report. Cuan membuat dan mengirim kartu persetujuan ke Inbox dari laporan yang diterima. Jangan mencoba mengirim pesan atau kartu langsung dari sesi task. Selesaikan laporan setelah naskah dan data persetujuan siap. Publikasi ke dev-null.sh memerlukan persetujuan Owner atas kartu tersebut."
+
 func (s *Server) executeScheduledTask(ctx context.Context, schedTask *scheduler.ScheduledTask) error {
 	if schedTask == nil {
 		return fmt.Errorf("scheduled task cannot be nil")
@@ -66,7 +68,7 @@ func (s *Server) executeScheduledTask(ctx context.Context, schedTask *scheduler.
 		// a separate Owner-approved operation; this routine does not change code
 		// or need the project-source verifier/release lane.
 		executionCategory = task.ExecutionCategoryOps
-		instructions = strings.TrimSpace(instructions) + "\n\nFormat Pengajuan Approval di Inbox:\n- Tulis ringkasan cerita siap posting dengan bahasa produk yang natural dan mudah dipahami (hindari jargon teknis internal seperti nama variabel, nama file skrip, atau istilah internal runner).\n- Akhiri teks postingan dengan CTA Sponsorware yang jelas sesuai bahasa postingan (misalnya: \"Ikuti progres build-nya atau dukung Cuan menuju open-source v1.0: https://cuan.work | https://github.com/buchin/cuan\" atau versi Inggris \"Follow the build or back Cuan toward open-source v1.0: https://cuan.work | https://github.com/buchin/cuan\").\n- Lampirkan hanya tangkapan layar UI yang benar-benar ada dan valid di folder screenshots/ via --artifact (atau pilih text-only jika perubahan murni backend).\n- Jangan sertakan header boilerplate atau instruksi balas teks manual; akhiri ringkasan dengan blok ```cuan-approval (sertakan \"execution_category\":\"ops\", \"approve_label\":\"Setuju & Posting\", dan \"action_note\":\"Menyetujui akan langsung memposting draft di atas ke dev-null.sh.\") agar pengguna dapat melihat preview postingan + gambar dan menyetujuinya dengan 1 klik."
+		instructions = strings.TrimSpace(instructions) + "\n\nFormat Pengajuan Approval di Inbox:\n- Tulis ringkasan cerita siap posting dengan bahasa produk yang natural dan mudah dipahami (hindari jargon teknis internal seperti nama variabel, nama file skrip, atau istilah internal runner).\n- Akhiri teks postingan dengan CTA Sponsorware yang jelas sesuai bahasa postingan (misalnya: \"Ikuti progres build-nya atau dukung Cuan menuju open-source v1.0: https://cuan.work | https://github.com/buchin/cuan\" atau versi Inggris \"Follow the build or back Cuan toward open-source v1.0: https://cuan.work | https://github.com/buchin/cuan\").\n- Lampirkan hanya tangkapan layar UI yang benar-benar ada dan valid di folder screenshots/ via --artifact (atau pilih text-only jika perubahan murni backend).\n- Jangan sertakan header boilerplate atau instruksi balas teks manual; akhiri ringkasan dengan blok ```cuan-approval (sertakan \"execution_category\":\"ops\", \"approve_label\":\"Setuju & Posting\", dan \"action_note\":\"Menyetujui akan langsung memposting draft di atas ke dev-null.sh.\") agar pengguna dapat melihat preview postingan + gambar dan menyetujuinya dengan 1 klik." + "\n\n" + devNullShipLogDelivery
 	}
 	req := task.CreateTaskRequest{
 		ProjectID:         projectID,
@@ -176,7 +178,7 @@ func (s *Server) recoverLegacyDevNullShipLog(ctx context.Context, schedTask *sch
 		RequestID: db.GenerateUUID(),
 		AgentID:   detail.AssignedAgent,
 		RunnerID:  "cuan-runner",
-		Revision:  "Continue this saved Daily Ship Log task in the ops lane. Verify its claims against current release and task evidence, then submit the Inbox approval proposal with the existing preview requirements. Do not post to dev-null.sh unless the Owner approves the exact proposal.",
+		Revision:  "Verify the saved Daily Ship Log claims against current release and task evidence. " + devNullShipLogDelivery,
 	}, ownerID)
 	if response.code != http.StatusOK && response.code != http.StatusAccepted && response.code != http.StatusConflict {
 		return fmt.Errorf("resume legacy Daily Ship Log task: status %d: %s", response.code, response.body.String())

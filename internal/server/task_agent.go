@@ -180,7 +180,10 @@ get_project, inspect_current_project_repository, list_project_deployments,
 get_project_deployment): a bound session sees only its own project's
 tasks/projects/deployments and bound GitHub repository state in compact form —
 never other projects, Owner credentials, or the host database.
-task get also carries live_release_commit_sha, the running server release.
+In task get, live_release_commit_sha identifies the running Cuan platform server.
+For any other project, that field does not identify the project's live release.
+Use the bound project's deployment record and authorized runtime observations
+to verify that project. A deployment record alone does not prove what is live.
 Use these for inventory/duplicate checks and previous-phase status instead of
 reporting blocked on reads that are in fact scoped-available. For writable tasks
 (allow_push=true, read_only_repository=false) on a blank project with no repo_url

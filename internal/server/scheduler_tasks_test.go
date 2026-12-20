@@ -81,7 +81,7 @@ func TestServer_ExecuteScheduledDevNullShipLogUsesOpsLane(t *testing.T) {
 		if item.ExecutionCategory != task.ExecutionCategoryOps {
 			t.Fatalf("Daily Ship Log approval work entered %q lane, want ops", item.ExecutionCategory)
 		}
-		if !strings.Contains(item.Instructions, "Setuju & Posting") || !strings.Contains(item.Instructions, "Wait for Owner approval before posting") {
+		if !strings.Contains(item.Instructions, "Setuju & Posting") || !strings.Contains(item.Instructions, "Wait for Owner approval before posting") || !strings.Contains(item.Instructions, devNullShipLogDelivery) {
 			t.Fatal("ops classification must retain the Inbox approval and human-confirmation requirements")
 		}
 		return

@@ -1385,3 +1385,20 @@ func TestApplyInboxReviewEvaluation_PersistsDeliverablesAndIncludesInChat(t *tes
 		t.Fatalf("expected done-path formatter to surface persisted deliverables, got:\n%s", doneFallback)
 	}
 }
+
+func TestDevNullProposalOmitsPartialApprovalMetadataFromPost(t *testing.T) {
+	const draft = "Cuan menambah pemeriksaan fixture Inbox."
+	detail := &task.TaskDetailResponse{Task: task.Task{
+		ProjectID: "default",
+		Title:     "DevNull Daily Ship Log",
+		Summary:   draft + "\n\n```cuan-approval\n" + `{"execution_category":"ops","approve_label":"Setuju & Posting"}` + "\n```",
+	}}
+	proposal := parseInboxApprovalPlan(formatDevNullProposalForInbox(detail, true))
+	if proposal == nil {
+		t.Fatal("completion did not produce a valid approval")
+	}
+	if !strings.HasPrefix(proposal.Description, draft) || strings.Contains(proposal.Description, "cuan-approval") ||
+		strings.Contains(proposal.Description, "execution_category") || proposal.ApproveLabel != devNullApproveLabel {
+		t.Fatalf("expected the draft prose and a separate approval action, got %+v", proposal)
+	}
+}

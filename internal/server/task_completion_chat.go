@@ -244,7 +244,10 @@ func formatDevNullProposalForInbox(d *task.TaskDetailResponse, hasImages bool) s
 		return strings.TrimSpace(out)
 	}
 
-	draft := ensureDevNullSponsorwareCTA(extractDevNullPostDraft(summary))
+	// A report may include partial approval metadata alongside its prose.
+	// Build a single valid proposal from the prose instead of pasting raw
+	// action fences into the description of the new approval.
+	draft := ensureDevNullSponsorwareCTA(extractDevNullPostDraft(stripInboxActionFences(summary)))
 	if len([]rune(draft)) > 5800 {
 		runes := []rune(draft)
 		draft = string(runes[:5800]) + "..."
