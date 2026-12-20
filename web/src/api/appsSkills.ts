@@ -90,13 +90,13 @@ export const appsSkillsApi = {
     })
   },
 
-  async getGoogleWorkspaceOAuth(appId: 'google_sheets' | 'google_drive' | 'google_tasks'): Promise<{ configured: boolean; connected: boolean }> {
-    const slug = { google_sheets: 'google-sheets', google_drive: 'google-drive', google_tasks: 'google-tasks' }[appId]
+  async getGoogleWorkspaceOAuth(appId: 'google_sheets' | 'google_drive' | 'google_tasks' | 'google_gmail'): Promise<{ configured: boolean; connected: boolean }> {
+    const slug = { google_sheets: 'google-sheets', google_drive: 'google-drive', google_tasks: 'google-tasks', google_gmail: 'google-gmail' }[appId]
     return apiFetch<{ configured: boolean; connected: boolean }>(`/api/v1/apps/${slug}/oauth`)
   },
 
-  async beginGoogleWorkspaceOAuth(appId: 'google_sheets' | 'google_drive' | 'google_tasks'): Promise<{ authorize_url: string }> {
-    const slug = { google_sheets: 'google-sheets', google_drive: 'google-drive', google_tasks: 'google-tasks' }[appId]
+  async beginGoogleWorkspaceOAuth(appId: 'google_sheets' | 'google_drive' | 'google_tasks' | 'google_gmail'): Promise<{ authorize_url: string }> {
+    const slug = { google_sheets: 'google-sheets', google_drive: 'google-drive', google_tasks: 'google-tasks', google_gmail: 'google-gmail' }[appId]
     return apiFetch<{ authorize_url: string }>(`/api/v1/apps/${slug}/oauth`, {
       method: 'POST',
       body: JSON.stringify({}),

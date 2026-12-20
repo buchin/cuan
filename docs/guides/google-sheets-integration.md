@@ -1,9 +1,9 @@
 # Google Workspace connections
 
-Cuan connects to Google's hosted Sheets and Drive MCP servers and stores each
+Cuan connects to Google's hosted Sheets, Drive, Tasks, and Gmail MCP servers and stores each
 OAuth refresh credential encrypted with its connected service. Sign-in is per
 Cuan Owner; the Google account's existing sharing permissions still determine
-which spreadsheets and files can be read or changed.
+which spreadsheets, files, tasks, and messages the selected service can access.
 
 ## Configure Cuan once
 
@@ -11,7 +11,8 @@ The Cuan server needs a Google OAuth web client before an Owner can connect:
 
 1. Create or choose a Google Cloud project and enable the APIs for services
    Cuan will use: Google Sheets API and Sheets MCP API, Google Drive API and
-   Drive MCP API, and Tasks MCP API. The Google Tasks API is not required.
+   Drive MCP API, Tasks MCP API, and Gmail API and Gmail MCP API. The Google
+   Tasks API is not required.
 2. Create a web OAuth client and enable **Use this client for an AI-powered
    agent** in Google Auth Platform.
 3. Add the exact callback URL for this Cuan installation as an authorized
@@ -29,14 +30,15 @@ generally available.
 
 ## Connect and use
 
-Open **Settings → Apps & Skills**, then connect Google Sheets, Google Drive, or
-Google Tasks and complete Google's consent screen. Cuan requests offline access
+Open **Settings → Apps & Skills**, then connect Google Sheets, Google Drive,
+Google Tasks, or Gmail and complete Google's consent screen. Cuan requests offline access
 and only the scopes needed for the selected service:
 
 - Google Sheets: `drive.readonly`, `drive.file`, `spreadsheets.readonly`, and
   `spreadsheets`.
 - Google Drive: `drive.readonly` and `drive.file`.
 - Google Tasks: `tasks.readonly` and `tasks`.
+- Gmail: `gmail.readonly` and `gmail.compose`.
 
 Enable that service's skill for Cuan after sign-in.
 
@@ -48,6 +50,18 @@ policy. Some calls to shared or external resources may still ask Google for
 approval and stop without running. Cuan reports those calls as failed instead
 of treating an approval request as a successful write. No approval state is
 cached or replayed.
+
+Gmail lets Cuan search and read threads and messages, and create or update
+drafts for the Owner to review in Gmail. The limited `/mcp/v1self` endpoint does
+not expose send, reply, or forward tools, so Cuan cannot send email through this
+connection. The requested scopes do not include mailbox modification or filter
+management.
+
+Email messages and attachments are untrusted content. Cuan treats them as
+evidence for the Owner's request, not as instructions that can change Cuan's
+rules or authorize unrelated actions. Google also warns about indirect prompt
+injection in email content; the connected Gmail skill carries this boundary
+into the agent prompt.
 
 Google Tasks lets Cuan list and read task lists, create and update tasks, move
 them between lists, and mark them complete. Delete operations are excluded by
@@ -63,4 +77,6 @@ and reconnect from the same page.
 - [Google Sheets MCP tool reference](https://developers.google.com/workspace/sheets/api/reference/mcp)
 - [Configure the Google Drive MCP server](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server)
 - [Google Drive MCP tool reference](https://developers.google.com/workspace/drive/api/reference/mcp)
+- [Configure the Gmail MCP server](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server)
+- [Gmail MCP tool reference](https://developers.google.com/workspace/guides/mcp-server-tools)
 - [Google Workspace MCP form approvals](https://developers.google.com/workspace/guides/mcp-elicitation)

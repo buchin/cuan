@@ -26,6 +26,7 @@ const (
 	googleSheetsScope           = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/spreadsheets"
 	googleDriveScope            = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
 	googleTasksScope            = "https://www.googleapis.com/auth/tasks.readonly https://www.googleapis.com/auth/tasks"
+	googleGmailScope            = "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose"
 )
 
 type googleWorkspaceService struct {
@@ -36,6 +37,7 @@ var googleWorkspaceServices = map[string]googleWorkspaceService{
 	mcp.AppGoogleSheetsID: {ID: mcp.AppGoogleSheetsID, Name: "Google Sheets", URL: "https://sheetsmcp.googleapis.com/mcp/v1self", Scope: googleSheetsScope},
 	mcp.AppGoogleDriveID:  {ID: mcp.AppGoogleDriveID, Name: "Google Drive", URL: "https://drivemcp.googleapis.com/mcp/v1self", Scope: googleDriveScope},
 	mcp.AppGoogleTasksID:  {ID: mcp.AppGoogleTasksID, Name: "Google Tasks", URL: "https://tasksmcp.googleapis.com/mcp/v1self", Scope: googleTasksScope},
+	mcp.AppGoogleGmailID:  {ID: mcp.AppGoogleGmailID, Name: "Gmail", URL: "https://gmailmcp.googleapis.com/mcp/v1self", Scope: googleGmailScope},
 }
 
 type googleWorkspaceOAuthFlow struct {
@@ -89,6 +91,10 @@ func (s *Server) handleGoogleDriveOAuth(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleGoogleTasksOAuth(w http.ResponseWriter, r *http.Request) {
 	s.handleGoogleWorkspaceOAuth(w, r, mcp.AppGoogleTasksID)
+}
+
+func (s *Server) handleGoogleGmailOAuth(w http.ResponseWriter, r *http.Request) {
+	s.handleGoogleWorkspaceOAuth(w, r, mcp.AppGoogleGmailID)
 }
 
 func (s *Server) handleGoogleWorkspaceOAuth(w http.ResponseWriter, r *http.Request, serviceID string) {

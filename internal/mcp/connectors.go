@@ -22,10 +22,12 @@ const (
 	SkillGoogleDriveSyncID  = "google_drive_sync"
 	AppGoogleTasksID        = "google_tasks"
 	SkillGoogleTasksSyncID  = "google_tasks_sync"
+	AppGoogleGmailID        = "google_gmail"
+	SkillGoogleGmailSyncID  = "google_gmail_sync"
 )
 
 func IsGoogleWorkspaceAppID(id string) bool {
-	return id == AppGoogleSheetsID || id == AppGoogleDriveID || id == AppGoogleTasksID
+	return id == AppGoogleSheetsID || id == AppGoogleDriveID || id == AppGoogleTasksID || id == AppGoogleGmailID
 }
 
 func GoogleWorkspaceSkillID(id string) string {
@@ -36,6 +38,8 @@ func GoogleWorkspaceSkillID(id string) string {
 		return SkillGoogleDriveSyncID
 	case AppGoogleTasksID:
 		return SkillGoogleTasksSyncID
+	case AppGoogleGmailID:
+		return SkillGoogleGmailSyncID
 	default:
 		return "skill_" + id
 	}
@@ -76,6 +80,20 @@ func NewGoogleTasksApp() *App {
 		Name:                "Google Tasks",
 		Description:         "Hubungkan akun Google untuk membantu mengelola daftar tugas dan tindak lanjut.",
 		Icon:                "tasks",
+		Category:            "productivity",
+		Status:              "disconnected",
+		Capabilities:        []string{},
+		ConnectionSupported: true,
+	}
+}
+
+// NewGoogleGmailApp creates the default App representation for Gmail.
+func NewGoogleGmailApp() *App {
+	return &App{
+		ID:                  AppGoogleGmailID,
+		Name:                "Gmail",
+		Description:         "Hubungkan Gmail untuk mencari email dan menyiapkan draft balasan untuk ditinjau.",
+		Icon:                "mail",
 		Category:            "productivity",
 		Status:              "disconnected",
 		Capabilities:        []string{},

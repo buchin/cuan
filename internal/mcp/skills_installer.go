@@ -635,6 +635,11 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		companionSkill.Description = fmt.Sprintf("Tool Google Tasks resmi yang sudah terhubung (%d tools).", len(tools))
 		companionSkill.Icon = "tasks"
 		companionSkill.Category = "productivity"
+	} else if cfg.ID == AppGoogleGmailID {
+		companionSkill.Name = "Gmail"
+		companionSkill.Description = fmt.Sprintf("Tool Gmail resmi yang sudah terhubung untuk mencari email dan menyiapkan draft (%d tools).", len(tools))
+		companionSkill.Icon = "mail"
+		companionSkill.Category = "productivity"
 	}
 	if existingSkill != nil {
 		if existingSkill.Content != "" {

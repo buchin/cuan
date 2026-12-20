@@ -651,10 +651,11 @@ try{
    if(!pathname.startsWith('/api/'))return route.continue()
    let data={}
    if(pathname==='/api/v1/apps'){
-     data={status:'success',total:3,apps:[
+     data={status:'success',total:4,apps:[
        {id:'google_sheets',name:'Google Sheets',description:'Hubungkan akun Google untuk memakai spreadsheet.',icon:'sheet',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
        {id:'google_drive',name:'Google Drive',description:'Hubungkan Google Drive untuk mencari dan mengelola file.',icon:'drive',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
        {id:'google_tasks',name:'Google Tasks',description:'Hubungkan Google Tasks untuk mengelola daftar tugas dan tindak lanjut.',icon:'tasks',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
+       {id:'google_gmail',name:'Gmail',description:'Hubungkan Gmail untuk mencari email dan menyiapkan draft balasan untuk ditinjau.',icon:'mail',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
      ]}
    }
    else if(pathname==='/api/v1/apps/google-sheets/oauth'){
@@ -666,11 +667,15 @@ try{
    else if(pathname==='/api/v1/apps/google-tasks/oauth'){
      data={configured:false,connected:false}
    }
+   else if(pathname==='/api/v1/apps/google-gmail/oauth'){
+     data={configured:false,connected:false}
+   }
    else if(pathname==='/api/v1/skills'){
-     data={status:'success',total:3,skills:[
+     data={status:'success',total:4,skills:[
        {id:'google_sheets_sync',app_id:'google_sheets',name:'Google Sheets Sync',description:'Tool Sheets resmi untuk Cuan.',icon:'table',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
        {id:'google_drive_sync',app_id:'google_drive',name:'Google Drive Sync',description:'Tool Drive resmi untuk mencari dan mengelola file.',icon:'hard-drive',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
        {id:'google_tasks_sync',app_id:'google_tasks',name:'Google Tasks',description:'Kelola daftar tugas Google yang terhubung.',icon:'tasks',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
+       {id:'google_gmail_sync',app_id:'google_gmail',name:'Gmail',description:'Cari dan baca email, lalu siapkan draft untuk ditinjau melalui konektor resmi.',icon:'mail',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
      ]}
    }
    else if(pathname==='/api/system/scheduler/tasks'){
@@ -2782,6 +2787,8 @@ try{
     await page.getByText('Login Google Drive belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
     await page.getByTestId('connect-btn-google_tasks').click()
     await page.getByText('Login Google Tasks belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
+    await page.getByTestId('connect-btn-google_gmail').click()
+    await page.getByText('Login Gmail belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
     await page.getByTestId('connect-btn-google_tasks').evaluate((el) => {
       let scroller = el.parentElement
       while (scroller && scroller !== document.documentElement) {
@@ -2797,6 +2804,7 @@ try{
     checks.push({width,apps_skills_google_sheets_oauth_setup_state:true})
     checks.push({width,apps_skills_google_drive_oauth_setup_state:true})
     checks.push({width,apps_skills_google_tasks_oauth_setup_state:true})
+    checks.push({width,apps_skills_google_gmail_oauth_setup_state:true})
     if(width===390){
       await page.getByTestId('connect-btn-google_tasks').scrollIntoViewIfNeeded()
       await page.screenshot({path:path.join(output,'apps-skills-tasks-390.png'),fullPage:true})

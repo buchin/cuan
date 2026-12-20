@@ -133,6 +133,39 @@ func TestGoogleTasksOAuthUsesOwnerBoundTaskScopes(t *testing.T) {
 	}
 }
 
+func TestGoogleGmailOAuthUsesOwnerBoundReadAndDraftScopes(t *testing.T) {
+	s, token := setupTestChatServer(t)
+	t.Setenv("CUAN_GOOGLE_WORKSPACE_CLIENT_ID", "workspace-client")
+	t.Setenv("CUAN_GOOGLE_WORKSPACE_CLIENT_SECRET", "workspace-secret")
+	t.Setenv("CUAN_GOOGLE_WORKSPACE_REDIRECT_URL", "https://cuan.example"+googleWorkspaceCallbackPath)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/apps/google-gmail/oauth", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.Router().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("start Gmail sign-in: %d %s", w.Code, w.Body.String())
+	}
+	var response map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	authorize, err := url.Parse(response["authorize_url"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := authorize.Query()
+	if authorize.Host != "accounts.google.com" || q.Get("client_id") != "workspace-client" || q.Get("redirect_uri") != "https://cuan.example"+googleWorkspaceCallbackPath || !hasAllOAuthScopes(q.Get("scope"), googleGmailScope) || strings.Contains(response["authorize_url"], "workspace-secret") {
+		t.Fatalf("unexpected Gmail OAuth request: %s", response["authorize_url"])
+	}
+	if got := googleWorkspaceServices["google_gmail"].URL; got != "https://gmailmcp.googleapis.com/mcp/v1self" {
+		t.Fatalf("Cuan without interactive MCP approvals must use the Gmail fallback endpoint, got %s", got)
+	}
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "cuan_google_gmail_oauth" || cookies[0].Path != googleWorkspaceCallbackPath || !cookies[0].HttpOnly || !cookies[0].Secure {
+		t.Fatalf("Gmail browser binding cookie is not private: %+v", cookies)
+	}
+}
+
 func TestGoogleSheetsOAuthReportsMissingApplicationSetup(t *testing.T) {
 	s, token := setupTestChatServer(t)
 	t.Setenv("CUAN_GOOGLE_SHEETS_CLIENT_ID", "")

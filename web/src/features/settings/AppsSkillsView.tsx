@@ -15,6 +15,7 @@ import {
   Table,
   HardDrive,
   ListChecks,
+  Mail,
   Unplug,
   ArrowRight,
   Plus,
@@ -42,6 +43,7 @@ const googleWorkspaceServices = {
   google_sheets: 'Google Sheets',
   google_drive: 'Google Drive',
   google_tasks: 'Google Tasks',
+  google_gmail: 'Gmail',
 } as const
 
 export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: AppsSkillsViewProps) {
@@ -482,6 +484,8 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                           <HardDrive className="h-4 w-4" />
                         ) : app.icon === 'tasks' || app.id.includes('tasks') ? (
                           <ListChecks className="h-4 w-4" />
+                        ) : app.icon === 'mail' || app.id.includes('gmail') ? (
+                          <Mail className="h-4 w-4" />
                         ) : (
                           <Plug className="h-4 w-4" />
                         )}

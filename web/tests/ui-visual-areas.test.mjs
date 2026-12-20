@@ -51,6 +51,7 @@ test('Apps & Skills keeps its localized OAuth screen captures in the settings ar
   assert.ok(fixtureSource.includes('apps_skills_google_sheets_oauth_setup_state'))
   assert.ok(fixtureSource.includes('apps_skills_google_drive_oauth_setup_state'))
   assert.ok(fixtureSource.includes('apps_skills_google_tasks_oauth_setup_state'))
+  assert.ok(fixtureSource.includes('apps_skills_google_gmail_oauth_setup_state'))
 })
 
 // The shared markdown/diagram surfaces own diagrams+inbox+session, whose

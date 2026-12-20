@@ -34,6 +34,17 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	if _, err := reg.ConnectApp(AppGoogleTasksID, "user@example.com"); !errors.Is(err, ErrAppRequiresOAuth) {
 		t.Fatalf("Google Tasks generic connect must require OAuth, got %v", err)
 	}
+	gmailApp, err := reg.GetApp(AppGoogleGmailID)
+	if err != nil || gmailApp.Name != "Gmail" || !gmailApp.ConnectionSupported {
+		t.Fatalf("unexpected Gmail app registration: app=%+v err=%v", gmailApp, err)
+	}
+	if _, err := reg.ConnectApp(AppGoogleGmailID, "user@example.com"); !errors.Is(err, ErrAppRequiresOAuth) {
+		t.Fatalf("Gmail generic connect must require OAuth, got %v", err)
+	}
+	gmailSkill, err := reg.GetSkill(SkillGoogleGmailSyncID)
+	if err != nil || gmailSkill.Enabled || len(gmailSkill.BoundAgents) != 0 || reg.agentSkills["agent_cuan"][SkillGoogleGmailSyncID] || !strings.Contains(gmailSkill.Content, "untrusted data") {
+		t.Fatalf("unexpected Gmail skill security and disabled-by-default state: skill=%+v err=%v", gmailSkill, err)
+	}
 	if app.Status != "disconnected" {
 		t.Errorf("expected initial status disconnected, got %s", app.Status)
 	}
@@ -55,6 +66,10 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	tasksDisconnected, err := reg.DisconnectApp(AppGoogleTasksID)
 	if err != nil || tasksDisconnected.Status != "disconnected" {
 		t.Fatalf("Google Tasks disconnect failed: app=%+v err=%v", tasksDisconnected, err)
+	}
+	gmailDisconnected, err := reg.DisconnectApp(AppGoogleGmailID)
+	if err != nil || gmailDisconnected.Status != "disconnected" {
+		t.Fatalf("Gmail disconnect failed: app=%+v err=%v", gmailDisconnected, err)
 	}
 	if disconnected.Status != "disconnected" {
 		t.Errorf("expected status disconnected, got %s", disconnected.Status)
