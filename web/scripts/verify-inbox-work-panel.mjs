@@ -651,13 +651,14 @@ try{
    if(!pathname.startsWith('/api/'))return route.continue()
    let data={}
    if(pathname==='/api/v1/apps'){
-     data={status:'success',total:6,apps:[
+     data={status:'success',total:7,apps:[
        {id:'google_sheets',name:'Google Sheets',description:'Hubungkan akun Google untuk memakai spreadsheet.',icon:'sheet',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
        {id:'google_drive',name:'Google Drive',description:'Hubungkan Google Drive untuk mencari dan mengelola file.',icon:'drive',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
        {id:'google_tasks',name:'Google Tasks',description:'Hubungkan Google Tasks untuk mengelola daftar tugas dan tindak lanjut.',icon:'tasks',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
        {id:'google_gmail',name:'Gmail',description:'Hubungkan Gmail untuk mencari email dan menyiapkan draft balasan untuk ditinjau.',icon:'mail',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
        {id:'google_calendar',name:'Google Calendar',description:'Hubungkan Google Calendar untuk melihat jadwal dan mengelola acara.',icon:'calendar',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
        {id:'google_docs',name:'Google Docs',description:'Hubungkan Google Docs untuk membaca dan memperbarui dokumen.',icon:'file-text',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
+       {id:'google_chat',name:'Google Chat',description:'Hubungkan Google Chat untuk mencari percakapan dan membaca pesan.',icon:'message-square',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
      ]}
    }
    else if(pathname==='/api/v1/apps/google-sheets/oauth'){
@@ -678,14 +679,18 @@ try{
    else if(pathname==='/api/v1/apps/google-docs/oauth'){
      data={configured:false,connected:false}
    }
+   else if(pathname==='/api/v1/apps/google-chat/oauth'){
+     data={configured:false,connected:false}
+   }
    else if(pathname==='/api/v1/skills'){
-     data={status:'success',total:6,skills:[
+     data={status:'success',total:7,skills:[
        {id:'google_sheets_sync',app_id:'google_sheets',name:'Google Sheets Sync',description:'Tool Sheets resmi untuk Cuan.',icon:'table',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
        {id:'google_drive_sync',app_id:'google_drive',name:'Google Drive Sync',description:'Tool Drive resmi untuk mencari dan mengelola file.',icon:'hard-drive',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
        {id:'google_tasks_sync',app_id:'google_tasks',name:'Google Tasks',description:'Kelola daftar tugas Google yang terhubung.',icon:'tasks',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
        {id:'google_gmail_sync',app_id:'google_gmail',name:'Gmail',description:'Cari dan baca email, lalu siapkan draft untuk ditinjau melalui konektor resmi.',icon:'mail',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
        {id:'google_calendar_sync',app_id:'google_calendar',name:'Google Calendar',description:'Lihat jadwal, cari waktu kosong, dan kelola acara Google Calendar.',icon:'calendar',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
        {id:'google_docs_sync',app_id:'google_docs',name:'Google Docs',description:'Baca dan perbarui dokumen Google yang dipilih.',icon:'file-text',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
+       {id:'google_chat_sync',app_id:'google_chat',name:'Google Chat',description:'Cari percakapan dan baca pesan Google Chat.',icon:'message-square',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
      ]}
    }
    else if(pathname==='/api/system/scheduler/tasks'){
@@ -2803,6 +2808,8 @@ try{
     await page.getByText('Login Google Calendar belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
     await page.getByTestId('connect-btn-google_docs').click()
     await page.getByText('Login Google Docs belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
+    await page.getByTestId('connect-btn-google_chat').click()
+    await page.getByText('Login Google Chat belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
     await page.getByTestId('connect-btn-google_tasks').evaluate((el) => {
       let scroller = el.parentElement
       while (scroller && scroller !== document.documentElement) {
@@ -2821,6 +2828,11 @@ try{
     checks.push({width,apps_skills_google_gmail_oauth_setup_state:true})
     checks.push({width,apps_skills_google_calendar_oauth_setup_state:true})
     checks.push({width,apps_skills_google_docs_oauth_setup_state:true})
+    checks.push({width,apps_skills_google_chat_oauth_setup_state:true})
+    const chatConnect=page.getByTestId('connect-btn-google_chat')
+    await chatConnect.scrollIntoViewIfNeeded()
+    await chatConnect.waitFor({state:'visible'})
+    await page.getByTestId('app-card-google_chat').getByText('Google Chat',{exact:true}).waitFor({state:'visible'})
     const docsConnect=page.getByTestId('connect-btn-google_docs')
     await docsConnect.scrollIntoViewIfNeeded()
     await docsConnect.waitFor({state:'visible'})

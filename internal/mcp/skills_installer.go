@@ -650,6 +650,11 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		companionSkill.Description = fmt.Sprintf("Tool Google Docs resmi untuk membaca dan memperbarui dokumen (%d tools).", len(tools))
 		companionSkill.Icon = "file-text"
 		companionSkill.Category = "productivity"
+	} else if cfg.ID == AppGoogleChatID {
+		companionSkill.Name = "Google Chat"
+		companionSkill.Description = fmt.Sprintf("Tool Google Chat resmi untuk mencari percakapan dan membaca pesan (%d tools).", len(tools))
+		companionSkill.Icon = "message-square"
+		companionSkill.Category = "productivity"
 	}
 	if existingSkill != nil {
 		if existingSkill.Content != "" {

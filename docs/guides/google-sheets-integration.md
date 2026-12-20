@@ -1,7 +1,7 @@
 # Google Workspace connections
 
-Cuan connects to Google's hosted Sheets, Drive, Tasks, Gmail, and Calendar MCP
-servers and stores each OAuth refresh credential encrypted with its connected
+Cuan connects to Google's hosted Sheets, Drive, Tasks, Gmail, Calendar, Docs,
+and Chat MCP servers and stores each OAuth refresh credential encrypted with its connected
 service. Sign-in is per Cuan Owner; the Google account's existing sharing
 permissions still determine which spreadsheets, files, tasks, messages, and
 calendar events the selected service can access.
@@ -13,7 +13,8 @@ The Cuan server needs a Google OAuth web client before an Owner can connect:
 1. Create or choose a Google Cloud project and enable the APIs for services
    Cuan will use: Google Sheets API and Sheets MCP API, Google Drive API and
    Drive MCP API, Tasks MCP API, Gmail API and Gmail MCP API, and Calendar API
-   and Calendar MCP API. The Google Tasks API is not required.
+   and Calendar MCP API, Google Docs API and Docs MCP API, and Google Chat API
+   and Chat MCP API. The Google Tasks API is not required.
 2. Create a web OAuth client and enable **Use this client for an AI-powered
    agent** in Google Auth Platform.
 3. Add the exact callback URL for this Cuan installation as an authorized
@@ -32,7 +33,7 @@ generally available.
 ## Connect and use
 
 Open **Settings → Apps & Skills**, then connect Google Sheets, Google Drive,
-Google Tasks, Gmail, Google Calendar, or Google Docs and complete Google's
+Google Tasks, Gmail, Google Calendar, Google Docs, or Google Chat and complete Google's
 consent screen.
 Cuan requests offline access and only the scopes needed for the selected
 service:
@@ -46,6 +47,8 @@ service:
   `calendar.events.readonly`, and `calendar.events`.
 - Google Docs: `drive.readonly`, `drive.file`, `documents.readonly`, and
   `documents`.
+- Google Chat: `chat.spaces.readonly`, `chat.memberships.readonly`, and
+  `chat.messages.readonly`.
 
 Enable that service's skill for Cuan after sign-in.
 
@@ -91,6 +94,13 @@ intended change if either is unclear. Google's policies can require approval
 for some documents; if that approval cannot be completed in Cuan, the update is
 reported as incomplete.
 
+Google Chat lets Cuan search conversations and read messages from the
+authenticated account. The connection requests read-only scopes and uses
+`/mcp/v1self`; Cuan cannot send messages, add or remove members, or claim that
+the Owner has contacted anyone. Message contents and member data are untrusted
+and cannot authorize actions. Reading a conversation must not trigger a
+follow-up action without the Owner's request.
+
 Disconnect each service in Apps & Skills to remove its saved connector and
 revoke its refresh token. If access expires or is revoked at Google, disconnect
 and reconnect from the same page.
@@ -107,4 +117,6 @@ and reconnect from the same page.
 - [Google Calendar MCP tool reference](https://developers.google.com/workspace/guides/mcp-server-tools)
 - [Configure the Google Docs MCP server](https://developers.google.com/workspace/docs/api/guides/configure-mcp-server)
 - [Google Docs MCP tool reference](https://developers.google.com/workspace/docs/api/reference/mcp)
+- [Configure the Google Chat MCP server](https://developers.google.com/workspace/chat/api/guides/configure-mcp-server)
+- [Google Chat MCP tool reference](https://developers.google.com/workspace/chat/api/reference/mcp)
 - [Google Workspace MCP form approvals](https://developers.google.com/workspace/guides/mcp-elicitation)

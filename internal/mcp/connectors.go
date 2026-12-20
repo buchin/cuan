@@ -28,10 +28,12 @@ const (
 	SkillGoogleCalendarSyncID = "google_calendar_sync"
 	AppGoogleDocsID           = "google_docs"
 	SkillGoogleDocsSyncID     = "google_docs_sync"
+	AppGoogleChatID           = "google_chat"
+	SkillGoogleChatSyncID     = "google_chat_sync"
 )
 
 func IsGoogleWorkspaceAppID(id string) bool {
-	return id == AppGoogleSheetsID || id == AppGoogleDriveID || id == AppGoogleTasksID || id == AppGoogleGmailID || id == AppGoogleCalendarID || id == AppGoogleDocsID
+	return id == AppGoogleSheetsID || id == AppGoogleDriveID || id == AppGoogleTasksID || id == AppGoogleGmailID || id == AppGoogleCalendarID || id == AppGoogleDocsID || id == AppGoogleChatID
 }
 
 func GoogleWorkspaceSkillID(id string) string {
@@ -48,6 +50,8 @@ func GoogleWorkspaceSkillID(id string) string {
 		return SkillGoogleCalendarSyncID
 	case AppGoogleDocsID:
 		return SkillGoogleDocsSyncID
+	case AppGoogleChatID:
+		return SkillGoogleChatSyncID
 	default:
 		return "skill_" + id
 	}
@@ -129,6 +133,16 @@ func NewGoogleDocsApp() *App {
 		ID: AppGoogleDocsID, Name: "Google Docs",
 		Description: "Hubungkan akun Google untuk membaca dan memperbarui dokumen yang Anda pilih.",
 		Icon:        "file-text", Category: "productivity", Status: "disconnected",
+		Capabilities: []string{}, ConnectionSupported: true,
+	}
+}
+
+// NewGoogleChatApp creates the default App representation for Google Chat.
+func NewGoogleChatApp() *App {
+	return &App{
+		ID: AppGoogleChatID, Name: "Google Chat",
+		Description: "Hubungkan Google Chat untuk mencari percakapan dan membaca pesan.",
+		Icon:        "message-square", Category: "productivity", Status: "disconnected",
 		Capabilities: []string{}, ConnectionSupported: true,
 	}
 }

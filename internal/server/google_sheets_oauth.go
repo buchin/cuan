@@ -29,6 +29,7 @@ const (
 	googleGmailScope            = "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose"
 	googleCalendarScope         = "https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events.freebusy https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.events"
 	googleDocsScope             = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/documents"
+	googleChatScope             = "https://www.googleapis.com/auth/chat.spaces.readonly https://www.googleapis.com/auth/chat.memberships.readonly https://www.googleapis.com/auth/chat.messages.readonly"
 )
 
 type googleWorkspaceService struct {
@@ -42,6 +43,7 @@ var googleWorkspaceServices = map[string]googleWorkspaceService{
 	mcp.AppGoogleGmailID:    {ID: mcp.AppGoogleGmailID, Name: "Gmail", URL: "https://gmailmcp.googleapis.com/mcp/v1self", Scope: googleGmailScope},
 	mcp.AppGoogleCalendarID: {ID: mcp.AppGoogleCalendarID, Name: "Google Calendar", URL: "https://calendarmcp.googleapis.com/mcp/v1self", Scope: googleCalendarScope},
 	mcp.AppGoogleDocsID:     {ID: mcp.AppGoogleDocsID, Name: "Google Docs", URL: "https://docsmcp.googleapis.com/mcp/v1self", Scope: googleDocsScope},
+	mcp.AppGoogleChatID:     {ID: mcp.AppGoogleChatID, Name: "Google Chat", URL: "https://chatmcp.googleapis.com/mcp/v1self", Scope: googleChatScope},
 }
 
 type googleWorkspaceOAuthFlow struct {
@@ -107,6 +109,10 @@ func (s *Server) handleGoogleCalendarOAuth(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleGoogleDocsOAuth(w http.ResponseWriter, r *http.Request) {
 	s.handleGoogleWorkspaceOAuth(w, r, mcp.AppGoogleDocsID)
+}
+
+func (s *Server) handleGoogleChatOAuth(w http.ResponseWriter, r *http.Request) {
+	s.handleGoogleWorkspaceOAuth(w, r, mcp.AppGoogleChatID)
 }
 
 func (s *Server) handleGoogleWorkspaceOAuth(w http.ResponseWriter, r *http.Request, serviceID string) {

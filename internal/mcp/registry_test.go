@@ -67,6 +67,17 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	if err != nil || docsSkill.Enabled || len(docsSkill.BoundAgents) != 0 || reg.agentSkills["agent_cuan"][SkillGoogleDocsSyncID] || !strings.Contains(docsSkill.Content, "untrusted data") {
 		t.Fatalf("unexpected Google Docs safety and disabled-by-default state: skill=%+v err=%v", docsSkill, err)
 	}
+	chatApp, err := reg.GetApp(AppGoogleChatID)
+	if err != nil || chatApp.Name != "Google Chat" || !chatApp.ConnectionSupported {
+		t.Fatalf("unexpected Google Chat app registration: app=%+v err=%v", chatApp, err)
+	}
+	if _, err := reg.ConnectApp(AppGoogleChatID, "user@example.com"); !errors.Is(err, ErrAppRequiresOAuth) {
+		t.Fatalf("Google Chat generic connect must require OAuth, got %v", err)
+	}
+	chatSkill, err := reg.GetSkill(SkillGoogleChatSyncID)
+	if err != nil || chatSkill.Enabled || len(chatSkill.BoundAgents) != 0 || reg.agentSkills["agent_cuan"][SkillGoogleChatSyncID] || !strings.Contains(chatSkill.Content, "read-only") || !strings.Contains(chatSkill.Content, "untrusted data") {
+		t.Fatalf("unexpected Google Chat safety and disabled-by-default state: skill=%+v err=%v", chatSkill, err)
+	}
 	if app.Status != "disconnected" {
 		t.Errorf("expected initial status disconnected, got %s", app.Status)
 	}
@@ -100,6 +111,10 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	docsDisconnected, err := reg.DisconnectApp(AppGoogleDocsID)
 	if err != nil || docsDisconnected.Status != "disconnected" {
 		t.Fatalf("Google Docs disconnect failed: app=%+v err=%v", docsDisconnected, err)
+	}
+	chatDisconnected, err := reg.DisconnectApp(AppGoogleChatID)
+	if err != nil || chatDisconnected.Status != "disconnected" {
+		t.Fatalf("Google Chat disconnect failed: app=%+v err=%v", chatDisconnected, err)
 	}
 	if disconnected.Status != "disconnected" {
 		t.Errorf("expected status disconnected, got %s", disconnected.Status)
