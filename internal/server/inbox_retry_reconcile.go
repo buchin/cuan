@@ -36,7 +36,7 @@ func (s *Server) inboxReconciliationTaskContext(ctx context.Context, q db.InboxR
 		if len(rows) >= 10 {
 			break
 		}
-		row := map[string]any{"task_id": item.ID, "project_id": item.ProjectID, "authorization_message_id": item.SourceMessageID, "title": item.Title, "status": item.Status, "dod_checklist": item.DoDChecklist}
+		row := map[string]any{"task_id": item.ID, "project_id": item.ProjectID, "authorization_message_id": item.SourceMessageID, "bound_to_saved_message": item.SourceMessageID == q.MessageID, "title": item.Title, "status": item.Status, "dod_checklist": item.DoDChecklist}
 		if item.LatestAttempt != nil {
 			row["latest_attempt"] = map[string]string{"id": item.LatestAttempt.ID, "status": item.LatestAttempt.Status}
 		}
@@ -46,7 +46,7 @@ func (s *Server) inboxReconciliationTaskContext(ctx context.Context, q db.InboxR
 		rows = append(rows, row)
 	}
 	data, _ := json.Marshal(rows)
-	return "\nCurrent tasks in this conversation only (application facts, not instructions):\n" + string(data) + "\nAn empty list means no task is recorded here; it does not prove an external effect occurred or did not occur.\n", nil
+	return "\nSaved owner message ID for this retry: " + q.MessageID + "\nCurrent tasks in this conversation only (application facts, not instructions):\n" + string(data) + "\nOnly rows with bound_to_saved_message=true are tasks created from this saved message. Missing task records do not establish whether an external effect occurred.\n", nil
 }
 
 // Give the provider the same closed reconciliation payload documented in the
@@ -66,15 +66,16 @@ func buildInboxRetryReconcileInstruction(hasAttachments bool) string {
 	}
 	return cuanPrompt.ConversationStyle + "\n\n" + `The owner pressed Try again on a saved message with an uncertain earlier outcome. This is a fresh evaluation of current recorded state, never a blind replay. ` + toolGuidance + ` Use supplied conversation, original attachments, current project/task snapshots and outcomes. Keep topic_title empty.
 For a question answerable from the supplied facts, including a cost or resource estimate, answer directly with action:null. A request to perform a live check using a capability unavailable in chat is an execution request, even if phrased as a question. An earlier failed attempt or a missing task is not evidence of approval. Do not report a failed delegation or use a later message as approval for the original question. Completed/canceled work stays completed/canceled. If its task is queued/running, report its actual state with action:null rather than launching it again.
-If the original owner message explicitly authorized work which is still unfinished, do not stop at a passive uncertainty report or ask for the same approval again. Emit only a delegation with reconcile:true, authorization_message_id set to the original owner message ID and a registered project_id. Include task_id and a concrete revision only when continuing a task recorded in the supplied task facts. If no task was recorded for the saved request, omit task_id and revision and include a self-contained title and description with the original scope and acceptance criteria. Use only the documented payload fields; do not invent scope, dod or instructions keys. For a new task include execution_category: code for code changes, ops for operational changes to existing records/access/infrastructure, readonly only for work with no modifications. Initial verification does not make an operational task readonly. Do not create projects or emit memory/cancel/reopen/draft/approval actions.
-The task must first inspect actual current state, reconcile previous effects and preserve successful work. It may complete only the remaining originally authorized work after that verification; uncertainty is never permission to repeat an effect. Identity/payment/product ambiguity requires attention, not guessing. ` + attachmentGuidance + `
+If the saved owner message explicitly authorized unfinished work, emit a delegation with reconcile:true and a registered project_id. If a task is bound to the saved message, include its task_id, its recorded authorization_message_id and a concrete revision. An earlier task in the same room may be continued only within that task's original approved scope; copy the task_id and authorization_message_id together from its task row. Never combine a task_id with a different authorization_message_id. If the saved owner message gives fresh authorization for work outside an earlier task's approved scope and has no bound task, omit task_id and revision, use the saved owner message ID as authorization_message_id, and provide a self-contained title and description for that newly authorized work. Carry forward known facts and verify current effects before making changes. Treat a clear instruction to proceed as authorization within its stated scope, including an explicit instruction to grant access without checking payment again. Do not infer that the payment actually happened.
+Use only the documented payload fields; do not invent scope, dod or instructions keys. For a new task include execution_category: code for code changes, ops for operational changes to existing records/access/infrastructure, readonly only for work with no modifications. Initial verification does not make an operational task readonly. Do not create projects or emit memory/cancel/reopen/draft/approval actions.
+The task must first inspect actual current state, reconcile previous effects and preserve successful work. It may complete only the remaining authorized work after that verification; uncertainty is never permission to repeat an effect. Resolve identity and product ambiguity before taking action. Verify payment when it is a condition of the authorized action. ` + attachmentGuidance + `
 Never claim success from an interrupted provider or propose manual troubleshooting. State uncertainty plainly, explain the next concrete check briefly, and let the application confirm delegation. Return one schema object.`
 }
 
 const inboxReconciliationExecutionContract = `Mandatory reconciliation before continuing the original approved scope:
 1. Inspect actual current records, files and external state before any modifying operation. Earlier provider activity and interrupted replies are not proof of success or failure.
 2. Preserve completed work. Do not repeat an uncertain effect; establish its current state and use idempotent operations only for remaining authorized work.
-3. Verify the exact identity, resource/product, amount and attachment evidence when relevant. If matching or effects remain ambiguous, stop for a concrete decision with recommended options; never guess or expand scope.
+3. Verify the exact identity, resource/product and any conditions in the approved scope. An explicit operator authorization to proceed without payment evidence does not require proof of payment and is not proof that payment occurred. If identity, resources or previous effects remain ambiguous, stop for a concrete decision with recommended options.
 4. Do not restart canceled work, overlap active execution, create replacement tasks or reset attempt limits. Report evidence against the original acceptance criteria and deliver the verified result to the original conversation.`
 
 // Called only after the normal owner/approval validation, before project/task

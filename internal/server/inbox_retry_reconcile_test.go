@@ -142,7 +142,7 @@ func TestInboxReconciliationContextExcludesUnrelatedProjectBacklog(t *testing.T)
 		t.Fatal(err)
 	}
 	packet, err := s.inboxContext(ctx, q, true)
-	if err != nil || strings.Contains(packet, "UNRELATED_PROJECT_TASK") || strings.Contains(packet, "Contact memory") || !strings.Contains(packet, "ORIGINAL_APPROVED_REQUEST") || !strings.Contains(packet, "An empty list means no task is recorded here") {
+	if err != nil || strings.Contains(packet, "UNRELATED_PROJECT_TASK") || strings.Contains(packet, "Contact memory") || !strings.Contains(packet, "ORIGINAL_APPROVED_REQUEST") || !strings.Contains(packet, "Only rows with bound_to_saved_message=true") {
 		t.Fatal("reconciliation mixed unrelated work", err, packet)
 	}
 }
@@ -436,6 +436,26 @@ func TestInboxReconciliationAllowsFollowUpQuestionInSameRoom(t *testing.T) {
 	}
 	if d.TaskID != originalTask.ID || d.ProjectID != "default" {
 		t.Fatalf("unexpected delegation mutation: %+v", d)
+	}
+	facts, err := s.inboxReconciliationTaskContext(ctx, retry)
+	if err != nil || !strings.Contains(facts, "Saved owner message ID for this retry: "+followUpMsgID) ||
+		!strings.Contains(facts, `"bound_to_saved_message":false`) {
+		t.Fatalf("retry context did not distinguish the older task from a task bound to the saved message: %q, %v", facts, err)
+	}
+	mixed := d
+	mixed.AuthorizationID = followUpMsgID
+	if _, err := s.prepareReconciliationDelegation(ctx, retry, &mixed); err == nil {
+		t.Fatal("retry accepted an older task ID paired with the new authorization")
+	}
+	fresh := inboxDelegation{
+		Reconcile:       true,
+		ProjectID:       "default",
+		AuthorizationID: followUpMsgID,
+		Title:           "Grant access",
+		Description:     "Use the saved owner authorization and verify the final access.",
+	}
+	if status, err := s.prepareReconciliationDelegation(ctx, retry, &fresh); err != nil || status != "" || fresh.TaskID != "" {
+		t.Fatalf("retry of fresh approval was incorrectly bound to the older task: %+v, %q, %v", fresh, status, err)
 	}
 	_ = home
 }
