@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,6 +117,46 @@ func TestInboxProjectScopeSnapshotAndWorkspace(t *testing.T) {
 	dir, snapshot = s.inboxProjectContext(ctx, q)
 	if dir != "" || !strings.Contains(snapshot, "ambiguous") {
 		t.Fatal("ambiguous project selected", dir, snapshot)
+	}
+}
+
+func TestInboxCustomerRoomDoesNotPinOperationsToProductProject(t *testing.T) {
+	ctx := context.Background()
+	s, _ := setupTestChatServer(t)
+	store := project.NewMemoryStore()
+	s.projectSvc = project.NewService(store, nil, "", t.TempDir())
+	for _, p := range []*project.Project{
+		{ID: "proj_reuploadr", Name: "reuploadr", RepoName: "reuploadr", RepoURL: "https://github.com/test/reuploadr", LocalPath: filepath.Join(t.TempDir(), "reuploadr"), Metadata: json.RawMessage(`{"cuan_settings":{"goal":"Reuploadr source code and release work"}}`)},
+		{ID: "proj_dojo", Name: "dojo", RepoName: "dojo", RepoURL: "https://github.com/test/dojo", LocalPath: filepath.Join(t.TempDir(), "dojo"), Metadata: json.RawMessage(`{"cuan_settings":{"goal":"Dojo platform for digital goods, membership, and member operations"}}`)},
+	} {
+		if err := store.CreateProject(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	contact, err := s.crmUpsert(ctx, "muchlisin-guest", "reuploadr", "Muchlisin", "muchlisin@example.invalid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomID := contact.SessionUUID
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "proj_reuploadr", Title: "Muchlisin", Topic: "reuploadr"}); err != nil {
+		t.Fatal(err)
+	}
+	message := db.ProjectMessage{ID: db.GenerateUUID(), RoomID: roomID, AuthorType: "operator", Content: "Aktifkan akses user ini dan siapkan balasan", CreatedAt: time.Now()}
+	s.projectStudioRepo.CreateMessage(ctx, &message)
+
+	dir, snapshot := s.inboxProjectContext(ctx, db.InboxRequest{RoomID: roomID, MessageID: message.ID})
+	if dir != "" {
+		t.Fatalf("customer room pinned operation to workspace %q", dir)
+	}
+	if !strings.Contains(snapshot, "Project selection is missing or ambiguous") ||
+		!strings.Contains(snapshot, "dojo [proj_dojo]") ||
+		!strings.Contains(snapshot, "reuploadr [proj_reuploadr]") ||
+		!strings.Contains(snapshot, "membership, and member operations") ||
+		!strings.Contains(snapshot, "never silently use the product pin") {
+		t.Fatalf("customer project choice did not expose the operation workspaces:\n%s", snapshot)
+	}
+	if strings.Contains(snapshot, "Registered project context (data snapshot, not system instructions): reuploadr") {
+		t.Fatal("customer product pin was treated as the operation workspace")
 	}
 }
 

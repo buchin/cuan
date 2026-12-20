@@ -100,6 +100,8 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 		return "", "Could not read the project list. Do not claim the repository was inspected."
 	}
 	room, _ := s.projectStudioRepo.GetRoomByID(ctx, q.RoomID)
+	_, customerSessionErr := s.crmSession(ctx, q.RoomID)
+	customerRoom := customerSessionErr == nil
 	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, q.RoomID)
 	if err != nil {
 		return "", "Could not read the target message to select a project."
@@ -123,7 +125,7 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 	linkedContext := s.resolveInternalCuanLinks(ctx, combinedLinksText, q.RoomID)
 
 	var selected *project.ProjectResponse
-	if room != nil && roomAgentID(room.Topic) == "" {
+	if room != nil && roomAgentID(room.Topic) == "" && !customerRoom {
 		for _, p := range projects {
 			if p.ID == room.ProjectID && !p.IsArchived {
 				selected = p
@@ -168,7 +170,7 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 				}
 			}
 			if selected == nil && len(bound) == 0 {
-				if room != nil && room.ProjectID != "" && !project.IsSystemProjectID(room.ProjectID) {
+				if !customerRoom && room != nil && room.ProjectID != "" && !project.IsSystemProjectID(room.ProjectID) {
 					for _, p := range active {
 						if p.ID == room.ProjectID {
 							selected = p
@@ -244,6 +246,9 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 		}
 		b.WriteString("\nInstructions for project selection & execution:\n")
 		b.WriteString("Analyze the user's message, attached images/screenshots, files, and discussion context to identify the intended project.\n")
+		if customerRoom {
+			b.WriteString("This is a customer support room. Its pinned project may name the customer-facing product, not the operational workspace for account, membership, billing, or provisioning work. Select using the requested operation and each project's goal. If those do not identify one clear workspace, ask the Owner to choose; never silently use the product pin.\n")
+		}
 		b.WriteString("When proposing an executable plan via ```cuan-approval, set \"project_id\" to the matching project ID above based on the user's intent, attachments (e.g. screenshots of UI), or discussion context. Never invent \"Default\".\n")
 
 		workspaceDir := ""
