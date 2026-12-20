@@ -29,23 +29,32 @@ type TaskCreationListener func(ctx context.Context, t *Task)
 type TaskCompletionListener func(ctx context.Context, t *Task)
 
 type Service struct {
-	extensions              *sdk.Registry
-	taskMu                  sync.Mutex
-	attemptMu               sync.Mutex
-	store                   Store
-	projectFinder           ProjectFinder
-	isLocalAttemptActive    func(taskID string) bool
-	listenerMu              sync.RWMutex
-	taskCreationListeners   []TaskCreationListener
-	completionMu            sync.RWMutex
-	taskCompletionListeners []TaskCompletionListener
+	extensions                 *sdk.Registry
+	taskMu                     sync.Mutex
+	attemptMu                  sync.Mutex
+	store                      Store
+	projectFinder              ProjectFinder
+	projectGuidanceSnapshotter ProjectGuidanceSnapshotter
+	isLocalAttemptActive       func(taskID string) bool
+	listenerMu                 sync.RWMutex
+	taskCreationListeners      []TaskCreationListener
+	completionMu               sync.RWMutex
+	taskCompletionListeners    []TaskCompletionListener
 }
 
 func NewService(store Store, projectFinder ProjectFinder) *Service {
-	return &Service{
+	svc := &Service{
 		store:         store,
 		projectFinder: projectFinder,
 	}
+	if snapshotter, ok := projectFinder.(ProjectGuidanceSnapshotter); ok {
+		svc.projectGuidanceSnapshotter = snapshotter
+	}
+	return svc
+}
+
+func (s *Service) SetProjectGuidanceSnapshotter(snapshotter ProjectGuidanceSnapshotter) {
+	s.projectGuidanceSnapshotter = snapshotter
 }
 
 func (s *Service) SetLocalAttemptActiveChecker(fn func(taskID string) bool) {
@@ -683,8 +692,8 @@ func (s *Service) updateTask(ctx context.Context, id string, author string, req 
 					return nil, fmt.Errorf("%w: destination project is unavailable or archived", ErrInvalidTaskInput)
 				}
 				scope := project.TaskScopeInstructions(t.Instructions)
-				if snapshotter, ok := s.projectFinder.(ProjectGuidanceSnapshotter); ok {
-					scope, projectErr = snapshotter.SnapshotTaskGuidance(scope, newProject)
+				if s.projectGuidanceSnapshotter != nil {
+					scope, projectErr = s.projectGuidanceSnapshotter.SnapshotTaskGuidance(scope, newProject)
 					if projectErr != nil {
 						return nil, fmt.Errorf("%w: destination project guidance could not be protected", ErrInvalidTaskInput)
 					}

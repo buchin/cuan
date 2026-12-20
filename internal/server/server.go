@@ -213,6 +213,7 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		tStore = task.NewMemoryStore()
 	}
 	tSvc := task.NewService(tStore, pSvc)
+	tSvc.SetProjectGuidanceSnapshotter(pSvc)
 
 	var rStore runner.Store
 	if db != nil {
