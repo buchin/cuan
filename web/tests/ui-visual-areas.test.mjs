@@ -217,10 +217,10 @@ test('every curated capture exists in the real fixtures', () => {
 test('selected areas stay within the native receipt budget', () => {
   // Explicitly requesting every area (diagrams included) is a genuine
   // diagram request: the bounded full package plus the diagrams captures.
-  assert.equal(workflowCaptureNamesForAreas(VISUAL_AREAS).length, 22)
-  // 22 workflow + 10 diagram captures (chat + file preview).
-  assert.equal(captureNamesForAreas(VISUAL_AREAS).length, 32)
-  assert.equal(captureNamesForAreas(NON_DIAGRAM_AREAS).length, 22)
+  assert.equal(workflowCaptureNamesForAreas(VISUAL_AREAS).length, 21)
+  // 21 workflow + 10 diagram captures (chat + file preview).
+  assert.equal(captureNamesForAreas(VISUAL_AREAS).length, 31)
+  assert.equal(captureNamesForAreas(NON_DIAGRAM_AREAS).length, 21)
   assert.equal(mermaidCaptureNamesForAreas(NON_DIAGRAM_AREAS).length, 0)
   for (const area of VISUAL_AREAS) {
     const names = captureNamesForAreas([area])
