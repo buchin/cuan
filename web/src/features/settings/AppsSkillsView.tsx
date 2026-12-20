@@ -152,7 +152,9 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
     const status = params.get(statusKey)
     if (!status) return
     const messages: Record<string, { type: 'success' | 'error'; message: string }> = {
-      connected: { type: 'success', message: t('{service} connected. Enable its skill for Cuan to use the tools.').replace('{service}', appName) },
+      connected: { type: 'success', message: t('{service} connected and is ready for Cuan.').replace('{service}', appName) },
+      connected_skill_disabled: { type: 'success', message: t('{service} connected. Its skill remains off as you set it.').replace('{service}', appName) },
+      connected_setup_failed: { type: 'error', message: t('{service} connected, but its Cuan skill could not be enabled. Review Skills.').replace('{service}', appName) },
       cancelled: { type: 'error', message: t('{service} sign-in was cancelled. Your other work is unchanged.').replace('{service}', appName) },
       expired: { type: 'error', message: t('{service} sign-in expired. Try connecting again.').replace('{service}', appName) },
       failed: { type: 'error', message: t('{service} could not connect. Check access and try again.').replace('{service}', appName) },

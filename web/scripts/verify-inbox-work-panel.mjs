@@ -2829,7 +2829,12 @@ try{
     if(width===390){
       await page.screenshot({path:path.join(output,'apps-skills-workspace-390.png'),fullPage:true})
     }
-    await page.goBack({waitUntil:'domcontentloaded'})
+    await page.goto(new URL('/settings/apps-skills?google_chat_status=connected', origin).href, { waitUntil: 'domcontentloaded' })
+    await page.getByText('Google Chat berhasil terhubung dan siap dipakai Cuan.',{exact:true}).waitFor({state:'visible'})
+    await page.goto(new URL('/settings/apps-skills?google_docs_status=connected_skill_disabled', origin).href, { waitUntil: 'domcontentloaded' })
+    await page.getByText('Google Docs berhasil terhubung. Skill-nya tetap nonaktif sesuai pengaturan Anda.',{exact:true}).waitFor({state:'visible'})
+    checks.push({width,apps_skills_google_oauth_skill_handoff:true})
+    await page.goto(new URL('/settings', origin).href, { waitUntil: 'domcontentloaded' })
   }
 
   if(wantsArea('account')){

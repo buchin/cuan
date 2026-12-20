@@ -281,7 +281,50 @@ func (s *Server) handleGoogleWorkspaceOAuthCallback(w http.ResponseWriter, r *ht
 		redirect("failed")
 		return
 	}
+	enabled, err := s.enableGoogleWorkspaceSkillForAgent(r.Context(), service.ID, "agent_cuan")
+	if err != nil {
+		redirect("connected_setup_failed")
+		return
+	}
+	if !enabled {
+		redirect("connected_skill_disabled")
+		return
+	}
 	redirect("connected")
+}
+
+// enableGoogleWorkspaceSkillForAgent enables a newly connected Google service
+// only when the agent has no saved preference for that skill. An explicit
+// disabled preference survives reconnects.
+func (s *Server) enableGoogleWorkspaceSkillForAgent(ctx context.Context, appID, agentID string) (bool, error) {
+	skillID := mcp.GoogleWorkspaceSkillID(appID)
+	if !mcp.IsGoogleWorkspaceAppID(appID) || skillID == "" {
+		return false, errors.New("unsupported Google Workspace skill")
+	}
+	normAgentID := mcp.NormalizeSkillAgentID(agentID)
+	if s.agentSkillPermRepo != nil {
+		permissions, err := s.agentSkillPermRepo.ListAgentSkillPermissions(ctx)
+		if err != nil {
+			return false, err
+		}
+		for _, permission := range permissions {
+			if permission != nil && mcp.NormalizeSkillAgentID(permission.AgentID) == normAgentID && permission.SkillID == skillID {
+				return permission.Enabled, nil
+			}
+		}
+	}
+
+	reg := s.MCPRegistry()
+	if _, err := reg.UpdateAgentSkills(normAgentID, []mcp.AgentSkillInput{{SkillID: skillID, Enabled: true}}); err != nil {
+		return false, err
+	}
+	if s.agentSkillPermRepo != nil {
+		if err := s.agentSkillPermRepo.SetAgentSkillPermission(ctx, normAgentID, skillID, true); err != nil {
+			_, _ = reg.UpdateAgentSkills(normAgentID, []mcp.AgentSkillInput{{SkillID: skillID, Enabled: false}})
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func hasAllOAuthScopes(granted, required string) bool {

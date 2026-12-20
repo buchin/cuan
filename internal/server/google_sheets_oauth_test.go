@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,75 @@ import (
 
 	"github.com/buchin/cuan/internal/mcp"
 )
+
+func TestEnableGoogleWorkspaceSkillAfterConnectHonorsSavedPreference(t *testing.T) {
+	t.Run("auto enables a newly connected service and persists it", func(t *testing.T) {
+		s, _ := setupTestChatServer(t)
+		s.mcpRegistry = mcp.NewRegistry()
+		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var request struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Errorf("decode MCP request: %v", err)
+				return
+			}
+			if request.Method == "notifications/initialized" {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			result := map[string]any{"capabilities": map[string]any{}, "serverInfo": map[string]any{"name": "fixture", "version": "1"}}
+			if request.Method == "initialize" {
+				result["protocolVersion"] = "2025-03-26"
+			} else if request.Method == "tools/list" {
+				result["tools"] = []any{}
+			} else {
+				t.Errorf("unexpected MCP request %q", request.Method)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result})
+		}))
+		defer provider.Close()
+
+		appID := mcp.AppGoogleChatID
+		if _, _, err := s.MCPRegistry().RestoreRemoteMCP(context.Background(), mcp.ServerConfig{
+			ID: appID, Name: "Google Chat", BaseURL: provider.URL + "/mcp", Transport: mcp.TransportHTTP, Enabled: true, AllowPrivateNetwork: true,
+		}); err != nil {
+			t.Fatalf("connect fixture Google service: %v", err)
+		}
+		enabled, err := s.enableGoogleWorkspaceSkillForAgent(context.Background(), appID, "agent_cuan")
+		if err != nil || !enabled {
+			t.Fatalf("new Google connection should enable its skill: enabled=%v err=%v", enabled, err)
+		}
+		permissions, err := s.agentSkillPermRepo.ListAgentSkillPermissions(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, permission := range permissions {
+			if permission.AgentID == "agent_cuan" && permission.SkillID == mcp.SkillGoogleChatSyncID && permission.Enabled {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("Google Chat skill enablement was not persisted")
+		}
+	})
+
+	t.Run("preserves an explicitly disabled skill", func(t *testing.T) {
+		s, _ := setupTestChatServer(t)
+		s.mcpRegistry = mcp.NewRegistry()
+		if err := s.agentSkillPermRepo.SetAgentSkillPermission(context.Background(), "agent_cuan", mcp.SkillGoogleChatSyncID, false); err != nil {
+			t.Fatal(err)
+		}
+		enabled, err := s.enableGoogleWorkspaceSkillForAgent(context.Background(), mcp.AppGoogleChatID, "agent_cuan")
+		if err != nil || enabled {
+			t.Fatalf("explicitly disabled Google Chat skill should stay off: enabled=%v err=%v", enabled, err)
+		}
+	})
+}
 
 func TestGoogleSheetsOAuthStartIsOwnerBoundAndRequestsMCPScopes(t *testing.T) {
 	s, token := setupTestChatServer(t)
