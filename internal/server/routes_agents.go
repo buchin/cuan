@@ -151,6 +151,8 @@ func (s *Server) registerAgentV1Routes(r chi.Router) {
 		apr.Post("/google-gmail/oauth", s.handleGoogleGmailOAuth)
 		apr.Get("/google-calendar/oauth", s.handleGoogleCalendarOAuth)
 		apr.Post("/google-calendar/oauth", s.handleGoogleCalendarOAuth)
+		apr.Get("/google-docs/oauth", s.handleGoogleDocsOAuth)
+		apr.Post("/google-docs/oauth", s.handleGoogleDocsOAuth)
 		apr.Post("/connect-remote", s.handleConnectRemoteApp)
 		apr.Post("/{id}/connect", s.handleConnectApp)
 		apr.Post("/{id}/disconnect", s.handleDisconnectApp)

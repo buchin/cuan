@@ -17,6 +17,7 @@ import {
   ListChecks,
   Mail,
   CalendarDays,
+  FileText,
   Unplug,
   ArrowRight,
   Plus,
@@ -46,6 +47,7 @@ const googleWorkspaceServices = {
   google_tasks: 'Google Tasks',
   google_gmail: 'Gmail',
   google_calendar: 'Google Calendar',
+  google_docs: 'Google Docs',
 } as const
 
 export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: AppsSkillsViewProps) {
@@ -490,6 +492,8 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                           <Mail className="h-4 w-4" />
                         ) : app.icon === 'calendar' || app.id.includes('calendar') ? (
                           <CalendarDays className="h-4 w-4" />
+                        ) : app.icon === 'file-text' || app.id.includes('docs') ? (
+                          <FileText className="h-4 w-4" />
                         ) : (
                           <Plug className="h-4 w-4" />
                         )}

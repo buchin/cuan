@@ -26,10 +26,12 @@ const (
 	SkillGoogleGmailSyncID    = "google_gmail_sync"
 	AppGoogleCalendarID       = "google_calendar"
 	SkillGoogleCalendarSyncID = "google_calendar_sync"
+	AppGoogleDocsID           = "google_docs"
+	SkillGoogleDocsSyncID     = "google_docs_sync"
 )
 
 func IsGoogleWorkspaceAppID(id string) bool {
-	return id == AppGoogleSheetsID || id == AppGoogleDriveID || id == AppGoogleTasksID || id == AppGoogleGmailID || id == AppGoogleCalendarID
+	return id == AppGoogleSheetsID || id == AppGoogleDriveID || id == AppGoogleTasksID || id == AppGoogleGmailID || id == AppGoogleCalendarID || id == AppGoogleDocsID
 }
 
 func GoogleWorkspaceSkillID(id string) string {
@@ -44,6 +46,8 @@ func GoogleWorkspaceSkillID(id string) string {
 		return SkillGoogleGmailSyncID
 	case AppGoogleCalendarID:
 		return SkillGoogleCalendarSyncID
+	case AppGoogleDocsID:
+		return SkillGoogleDocsSyncID
 	default:
 		return "skill_" + id
 	}
@@ -116,6 +120,16 @@ func NewGoogleCalendarApp() *App {
 		Status:              "disconnected",
 		Capabilities:        []string{},
 		ConnectionSupported: true,
+	}
+}
+
+// NewGoogleDocsApp creates the default App representation for Google Docs.
+func NewGoogleDocsApp() *App {
+	return &App{
+		ID: AppGoogleDocsID, Name: "Google Docs",
+		Description: "Hubungkan akun Google untuk membaca dan memperbarui dokumen yang Anda pilih.",
+		Icon:        "file-text", Category: "productivity", Status: "disconnected",
+		Capabilities: []string{}, ConnectionSupported: true,
 	}
 }
 

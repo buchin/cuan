@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/buchin/cuan/internal/mcp"
 )
 
 func TestGoogleSheetsOAuthStartIsOwnerBoundAndRequestsMCPScopes(t *testing.T) {
@@ -196,6 +198,39 @@ func TestGoogleCalendarOAuthUsesOwnerBoundScheduleScopes(t *testing.T) {
 	cookies := w.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Name != "cuan_google_calendar_oauth" || cookies[0].Path != googleWorkspaceCallbackPath || !cookies[0].HttpOnly || !cookies[0].Secure {
 		t.Fatalf("Google Calendar browser binding cookie is not private: %+v", cookies)
+	}
+}
+
+func TestGoogleDocsOAuthUsesOwnerBoundDocumentScopes(t *testing.T) {
+	s, token := setupTestChatServer(t)
+	t.Setenv("CUAN_GOOGLE_WORKSPACE_CLIENT_ID", "workspace-client")
+	t.Setenv("CUAN_GOOGLE_WORKSPACE_CLIENT_SECRET", "workspace-secret")
+	t.Setenv("CUAN_GOOGLE_WORKSPACE_REDIRECT_URL", "https://cuan.example"+googleWorkspaceCallbackPath)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/apps/google-docs/oauth", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.Router().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("start Google Docs sign-in: %d %s", w.Code, w.Body.String())
+	}
+	var response map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	authorize, err := url.Parse(response["authorize_url"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := authorize.Query()
+	if authorize.Host != "accounts.google.com" || q.Get("client_id") != "workspace-client" || q.Get("redirect_uri") != "https://cuan.example"+googleWorkspaceCallbackPath || !hasAllOAuthScopes(q.Get("scope"), googleDocsScope) || strings.Contains(response["authorize_url"], "workspace-secret") {
+		t.Fatalf("unexpected Google Docs OAuth request: %s", response["authorize_url"])
+	}
+	if got := googleWorkspaceServices[mcp.AppGoogleDocsID].URL; got != "https://docsmcp.googleapis.com/mcp/v1self" {
+		t.Fatalf("Cuan without interactive MCP approvals must use the Docs fallback endpoint, got %s", got)
+	}
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "cuan_google_docs_oauth" || cookies[0].Path != googleWorkspaceCallbackPath || !cookies[0].HttpOnly || !cookies[0].Secure {
+		t.Fatalf("Google Docs browser binding cookie is not private: %+v", cookies)
 	}
 }
 

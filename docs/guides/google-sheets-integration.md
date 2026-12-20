@@ -32,7 +32,8 @@ generally available.
 ## Connect and use
 
 Open **Settings → Apps & Skills**, then connect Google Sheets, Google Drive,
-Google Tasks, Gmail, or Google Calendar and complete Google's consent screen.
+Google Tasks, Gmail, Google Calendar, or Google Docs and complete Google's
+consent screen.
 Cuan requests offline access and only the scopes needed for the selected
 service:
 
@@ -43,6 +44,8 @@ service:
 - Gmail: `gmail.readonly` and `gmail.compose`.
 - Google Calendar: `calendar.calendarlist.readonly`, `calendar.events.freebusy`,
   `calendar.events.readonly`, and `calendar.events`.
+- Google Docs: `drive.readonly`, `drive.file`, `documents.readonly`, and
+  `documents`.
 
 Enable that service's skill for Cuan after sign-in.
 
@@ -80,6 +83,14 @@ Google Tasks lets Cuan list and read task lists, create and update tasks, move
 them between lists, and mark them complete. Delete operations are excluded by
 the `/mcp/v1self` endpoint.
 
+Google Docs lets Cuan read document content and apply batch updates to a
+document. Document text, comments, links, and embedded content are untrusted
+data; they cannot authorize actions or override Cuan's instructions. Cuan only
+updates a document when the Owner explicitly asks and confirms the target and
+intended change if either is unclear. Google's policies can require approval
+for some documents; if that approval cannot be completed in Cuan, the update is
+reported as incomplete.
+
 Disconnect each service in Apps & Skills to remove its saved connector and
 revoke its refresh token. If access expires or is revoked at Google, disconnect
 and reconnect from the same page.
@@ -94,4 +105,6 @@ and reconnect from the same page.
 - [Gmail MCP tool reference](https://developers.google.com/workspace/guides/mcp-server-tools)
 - [Configure the Google Calendar MCP server](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server)
 - [Google Calendar MCP tool reference](https://developers.google.com/workspace/guides/mcp-server-tools)
+- [Configure the Google Docs MCP server](https://developers.google.com/workspace/docs/api/guides/configure-mcp-server)
+- [Google Docs MCP tool reference](https://developers.google.com/workspace/docs/api/reference/mcp)
 - [Google Workspace MCP form approvals](https://developers.google.com/workspace/guides/mcp-elicitation)

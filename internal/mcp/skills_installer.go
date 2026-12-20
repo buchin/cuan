@@ -645,6 +645,11 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		companionSkill.Description = fmt.Sprintf("Tool Google Calendar resmi untuk melihat jadwal dan mengelola acara (%d tools).", len(tools))
 		companionSkill.Icon = "calendar"
 		companionSkill.Category = "productivity"
+	} else if cfg.ID == AppGoogleDocsID {
+		companionSkill.Name = "Google Docs"
+		companionSkill.Description = fmt.Sprintf("Tool Google Docs resmi untuk membaca dan memperbarui dokumen (%d tools).", len(tools))
+		companionSkill.Icon = "file-text"
+		companionSkill.Category = "productivity"
 	}
 	if existingSkill != nil {
 		if existingSkill.Content != "" {

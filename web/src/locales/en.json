@@ -1002,6 +1002,7 @@
   "Connect Google Tasks": "Connect Google Tasks",
   "Connect Gmail": "Connect Gmail",
   "Connect Google Calendar": "Connect Google Calendar",
+  "Connect Google Docs": "Connect Google Docs",
   "{service} connected. Enable its skill for Cuan to use the tools.": "{service} connected. Enable its skill for Cuan to use the tools.",
   "{service} sign-in was cancelled. Your other work is unchanged.": "{service} sign-in was cancelled. Your other work is unchanged.",
   "{service} sign-in expired. Try connecting again.": "{service} sign-in expired. Try connecting again.",

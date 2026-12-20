@@ -2434,6 +2434,7 @@
   "Connect Google Tasks": "Hubungkan Google Tasks",
   "Connect Gmail": "Hubungkan Gmail",
   "Connect Google Calendar": "Hubungkan Google Calendar",
+  "Connect Google Docs": "Hubungkan Google Docs",
   "{service} connected. Enable its skill for Cuan to use the tools.": "{service} berhasil terhubung. Aktifkan skill-nya agar Cuan dapat memakai tool.",
   "{service} sign-in was cancelled. Your other work is unchanged.": "Login {service} dibatalkan. Pekerjaan lain tetap utuh.",
   "{service} sign-in expired. Try connecting again.": "Login {service} kedaluwarsa. Coba hubungkan lagi.",
