@@ -851,7 +851,7 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "update_provider_account",
-		Description: "Update AI provider account settings including label, model ID, fallback model, or allow fallback policy.",
+		Description: "Update an AI provider account label/model, or explicitly allow the account as a failover backup and/or enable model fallback. Failover permits this account to serve as a backup brain; model fallback switches models within this account.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -860,6 +860,7 @@ var nativeMCPTools = []mcpToolDefinition{
 				"model_id":             map[string]any{"type": "string", "description": "Primary model ID"},
 				"fallback_model_id":    map[string]any{"type": "string", "description": "Backup fallback model ID"},
 				"allow_model_fallback": map[string]any{"type": "boolean", "description": "Enable automatic model fallback"},
+				"allow_failover":       map[string]any{"type": "boolean", "description": "Allow this account to be leased as a backup brain when another account is unavailable"},
 			},
 			"required": []string{"account_id"},
 		},
@@ -1702,7 +1703,11 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			if af, ok := callParams.Arguments["allow_model_fallback"].(bool); ok {
 				allowFallback = &af
 			}
-			toolResult, toolErr = UpdateProviderAccount(ctx, accountID, label, modelID, fallbackModelID, allowFallback)
+			var allowFailover *bool
+			if enabled, ok := callParams.Arguments["allow_failover"].(bool); ok {
+				allowFailover = &enabled
+			}
+			toolResult, toolErr = UpdateProviderAccount(ctx, accountID, label, modelID, fallbackModelID, allowFallback, allowFailover)
 		case "get_brand_memory":
 			toolResult, toolErr = GetBrandMemory(ctx)
 		case "update_brand_memory":

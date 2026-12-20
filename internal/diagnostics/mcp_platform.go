@@ -2092,8 +2092,8 @@ func VerifyProviderAccount(ctx context.Context, accountID string) (any, error) {
 	return client.VerifyProviderAccount(ctx, accountID)
 }
 
-// UpdateProviderAccount updates an AI provider account's label, models, or fallback policy.
-func UpdateProviderAccount(ctx context.Context, accountID, label, modelID, fallbackModelID string, allowFallback *bool) (any, error) {
+// UpdateProviderAccount updates an AI provider account's label, models, or fallback policies.
+func UpdateProviderAccount(ctx context.Context, accountID, label, modelID, fallbackModelID string, allowFallback, allowFailover *bool) (any, error) {
 	if err := taskSessionOwnerWriteError(); err != nil {
 		return nil, err
 	}
@@ -2105,7 +2105,7 @@ func UpdateProviderAccount(ctx context.Context, accountID, label, modelID, fallb
 	if client == nil || !client.IsConfigured() {
 		return nil, fmt.Errorf("Connect Cuan to update AI provider accounts")
 	}
-	return client.UpdateProviderAccount(ctx, accountID, label, modelID, fallbackModelID, allowFallback)
+	return client.UpdateProviderAccount(ctx, accountID, label, modelID, fallbackModelID, allowFallback, allowFailover)
 }
 
 // GetBrandMemory retrieves brand guidelines and taste memory in Cuan.

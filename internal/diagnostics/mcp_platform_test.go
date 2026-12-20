@@ -124,6 +124,20 @@ func TestRunTaskToolAdvertisesReviewedRevision(t *testing.T) {
 	t.Fatal("run_task MCP tool is missing")
 }
 
+func TestUpdateProviderAccountAdvertisesSeparateFailoverPolicy(t *testing.T) {
+	for _, tool := range nativeMCPTools {
+		if tool.Name != "update_provider_account" {
+			continue
+		}
+		properties, ok := tool.InputSchema["properties"].(map[string]any)
+		if !ok || properties["allow_failover"] == nil || properties["allow_model_fallback"] == nil {
+			t.Fatal("update_provider_account must expose failover and model-fallback as separate policies")
+		}
+		return
+	}
+	t.Fatal("update_provider_account MCP tool is missing")
+}
+
 func TestRecoveryMCPDiscoveryAndDispatch(t *testing.T) {
 	t.Setenv("CUAN_RECOVERY_MCP", "1")
 	t.Setenv("CUAN_PROJECT_TERMINAL_ID", "project")

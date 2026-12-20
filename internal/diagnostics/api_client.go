@@ -1966,7 +1966,7 @@ func (c *CuanClient) ListTeamMembers(ctx context.Context) ([]map[string]any, err
 }
 
 // UpdateProviderAccount updates AI provider account settings.
-func (c *CuanClient) UpdateProviderAccount(ctx context.Context, accountID, label, modelID, fallbackModelID string, allowFallback *bool) (map[string]any, error) {
+func (c *CuanClient) UpdateProviderAccount(ctx context.Context, accountID, label, modelID, fallbackModelID string, allowFallback, allowFailover *bool) (map[string]any, error) {
 	endpoint := fmt.Sprintf("/api/v1/provider-accounts/%s", url.PathEscape(accountID))
 	payload := map[string]any{}
 	if label != "" || modelID != "" {
@@ -2024,6 +2024,19 @@ func (c *CuanClient) UpdateProviderAccount(ctx context.Context, accountID, label
 		bodyBytes, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return nil, fmt.Errorf("update provider account fallback failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+		}
+		_ = json.Unmarshal(bodyBytes, &res)
+	}
+	if allowFailover != nil {
+		failoverEndpoint := fmt.Sprintf("/api/v1/provider-accounts/%s/failover", url.PathEscape(accountID))
+		resp, err := c.doRequest(ctx, http.MethodPatch, failoverEndpoint, map[string]any{"enabled": *allowFailover})
+		if err != nil {
+			return nil, fmt.Errorf("update provider account failover: %w", err)
+		}
+		defer resp.Body.Close()
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("update provider account failover failed (status %d): %s", resp.StatusCode, string(bodyBytes))
 		}
 		_ = json.Unmarshal(bodyBytes, &res)
 	}
