@@ -20,11 +20,11 @@ import (
 
 const (
 	googleSheetsAppID        = mcp.AppGoogleSheetsID
-	googleSheetsMCPURL       = "https://sheetsmcp.googleapis.com/mcp/v1"
+	googleSheetsMCPURL       = "https://sheetsmcp.googleapis.com/mcp/v1self"
 	googleSheetsAuthorize    = "https://accounts.google.com/o/oauth2/v2/auth"
 	googleSheetsTokenURL     = "https://oauth2.googleapis.com/token"
 	googleSheetsCallbackPath = "/api/v1/integrations/google-sheets/oauth/callback"
-	googleSheetsScope        = "https://www.googleapis.com/auth/spreadsheets"
+	googleSheetsScope        = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/spreadsheets"
 )
 
 type googleSheetsOAuthFlow struct {
@@ -187,7 +187,13 @@ func (s *Server) handleGoogleSheetsOAuthCallback(w http.ResponseWriter, r *http.
 		TokenType    string `json:"token_type"`
 		Error        string `json:"error"`
 	}
-	if response.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&token) != nil || token.AccessToken == "" || token.RefreshToken == "" || !strings.EqualFold(token.TokenType, "Bearer") || token.Error != "" || !strings.Contains(token.Scope, googleSheetsScope) {
+	decodeErr := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&token)
+	grantedScopes := token.Scope
+	if strings.TrimSpace(grantedScopes) == "" {
+		// OAuth 2.0 omits scope when the granted set equals the requested set.
+		grantedScopes = googleSheetsScope
+	}
+	if response.StatusCode != http.StatusOK || decodeErr != nil || token.AccessToken == "" || token.RefreshToken == "" || !strings.EqualFold(token.TokenType, "Bearer") || token.Error != "" || !hasAllOAuthScopes(grantedScopes, googleSheetsScope) {
 		redirect("failed")
 		return
 	}
@@ -204,6 +210,19 @@ func (s *Server) handleGoogleSheetsOAuthCallback(w http.ResponseWriter, r *http.
 		return
 	}
 	redirect("connected")
+}
+
+func hasAllOAuthScopes(granted, required string) bool {
+	grantedScopes := make(map[string]struct{})
+	for _, scope := range strings.Fields(granted) {
+		grantedScopes[scope] = struct{}{}
+	}
+	for _, scope := range strings.Fields(required) {
+		if _, ok := grantedScopes[scope]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func revokeGoogleSheetsToken(ctx context.Context, token string) error {

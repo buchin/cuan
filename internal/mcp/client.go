@@ -339,10 +339,14 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 		}
 	}
 	if err != nil {
+		if isMCPApprovalRequired(err) {
+			return nil, errors.New("this MCP action needs user confirmation, but Cuan cannot yet complete this server's approval form; the action was not run")
+		}
 		return nil, fmt.Errorf("mcp tool execution request failed: %w", err)
 	}
 
 	var rawResult struct {
+		ResultType   string        `json:"resultType"`
 		Content      []ToolContent `json:"content"`
 		IsErrorCamel bool          `json:"isError"`
 		IsErrorSnake bool          `json:"is_error"`
@@ -350,11 +354,25 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 	if err := json.Unmarshal(rpcResp.Result, &rawResult); err != nil {
 		return nil, fmt.Errorf("failed to decode tool execution response: %w", err)
 	}
+	if strings.EqualFold(strings.TrimSpace(rawResult.ResultType), "input_required") {
+		return &ToolCallResponse{
+			Content: []ToolContent{{Type: "text", Text: "This MCP action needs user confirmation. Cuan cannot yet complete this server's approval form, so the action was not run."}},
+			IsError: true,
+		}, nil
+	}
 
 	return &ToolCallResponse{
 		Content: rawResult.Content,
 		IsError: rawResult.IsErrorCamel || rawResult.IsErrorSnake,
 	}, nil
+}
+
+func isMCPApprovalRequired(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "missingrequiredclientcapability") || strings.Contains(message, "input_required")
 }
 
 func (c *Client) ensureInitialized(ctx context.Context) error {

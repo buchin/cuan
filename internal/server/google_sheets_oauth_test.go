@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestGoogleSheetsOAuthStartIsOwnerBoundAndUsesNarrowConsent(t *testing.T) {
+func TestGoogleSheetsOAuthStartIsOwnerBoundAndRequestsMCPScopes(t *testing.T) {
 	s, token := setupTestChatServer(t)
 	t.Setenv("CUAN_GOOGLE_SHEETS_CLIENT_ID", "fixture-client")
 	t.Setenv("CUAN_GOOGLE_SHEETS_CLIENT_SECRET", "fixture-secret")
@@ -31,7 +31,7 @@ func TestGoogleSheetsOAuthStartIsOwnerBoundAndUsesNarrowConsent(t *testing.T) {
 		t.Fatalf("unexpected authorization URL: %q", response["authorize_url"])
 	}
 	q := authorize.Query()
-	if q.Get("client_id") != "fixture-client" || q.Get("redirect_uri") != "https://cuan.example/api/v1/integrations/google-sheets/oauth/callback" || q.Get("response_type") != "code" || q.Get("access_type") != "offline" || q.Get("code_challenge_method") != "S256" || !strings.Contains(q.Get("scope"), googleSheetsScope) || strings.Contains(response["authorize_url"], "fixture-secret") {
+	if q.Get("client_id") != "fixture-client" || q.Get("redirect_uri") != "https://cuan.example/api/v1/integrations/google-sheets/oauth/callback" || q.Get("response_type") != "code" || q.Get("access_type") != "offline" || q.Get("code_challenge_method") != "S256" || !hasAllOAuthScopes(q.Get("scope"), googleSheetsScope) || strings.Contains(response["authorize_url"], "fixture-secret") {
 		t.Fatal("authorization request omitted OAuth safeguards or exposed a secret")
 	}
 	cookies := w.Result().Cookies()
@@ -51,6 +51,22 @@ func TestGoogleSheetsOAuthStartIsOwnerBoundAndUsesNarrowConsent(t *testing.T) {
 	s.Router().ServeHTTP(done, request)
 	if done.Code != http.StatusSeeOther || !strings.Contains(done.Header().Get("Location"), "google_sheets_status=cancelled") {
 		t.Fatalf("OAuth denial should return a clear cancelled status: %d %s", done.Code, done.Header().Get("Location"))
+	}
+}
+
+func TestGoogleSheetsOAuthRequiresAllMCPScopes(t *testing.T) {
+	if googleSheetsMCPURL != "https://sheetsmcp.googleapis.com/mcp/v1self" {
+		t.Fatalf("Cuan without interactive MCP approvals must use Google's limited fallback endpoint, got %s", googleSheetsMCPURL)
+	}
+	all := strings.Fields(googleSheetsScope)
+	if !hasAllOAuthScopes(strings.Join(all, " "), googleSheetsScope) {
+		t.Fatal("all Google Sheets MCP scopes should be accepted")
+	}
+	if hasAllOAuthScopes(strings.Join(all[:len(all)-1], " "), googleSheetsScope) {
+		t.Fatal("partial scopes must not be accepted as a complete Google Sheets connection")
+	}
+	if !hasAllOAuthScopes(strings.Join(append(all, "https://example.test/unrelated"), " "), googleSheetsScope) {
+		t.Fatal("additional provider scopes should not invalidate a complete Google Sheets connection")
 	}
 }
 

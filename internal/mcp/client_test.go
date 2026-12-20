@@ -408,6 +408,83 @@ func TestMCPClient_StreamableHTTP_SSEResponseAndPagination(t *testing.T) {
 	}
 }
 
+func TestMCPClientDoesNotTreatMCPApprovalAsSuccessfulExecution(t *testing.T) {
+	t.Run("input required result", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode request: %v", err)
+				return
+			}
+			if req.Method == "notifications/initialized" {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			result := map[string]any{}
+			if req.Method == "tools/call" {
+				result = map[string]any{
+					"resultType":   "input_required",
+					"requestState": "opaque-fixture",
+					"inputRequests": map[string]any{
+						"approval_choice": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "form"}},
+					},
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+		}))
+		defer server.Close()
+
+		client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
+		resp, err := client.ExecuteTool(context.Background(), "send_email", map[string]any{"to": "outside@example.com"})
+		if err != nil {
+			t.Fatalf("ExecuteTool returned transport error: %v", err)
+		}
+		if resp == nil || !resp.IsError || len(resp.Content) != 1 || !strings.Contains(resp.Content[0].Text, "action was not run") {
+			t.Fatalf("approval request must be surfaced as an unrun action, got %+v", resp)
+		}
+	})
+
+	t.Run("missing capability error", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode request: %v", err)
+				return
+			}
+			if req.Method == "notifications/initialized" {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if req.Method == "initialize" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{"protocolVersion": mcpProtocolVersion, "capabilities": map[string]any{}, "serverInfo": map[string]any{"name": "fixture", "version": "1"}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"error": map[string]any{"code": -32600, "message": "MissingRequiredClientCapability: elicitation/form"},
+			})
+		}))
+		defer server.Close()
+
+		client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
+		_, err := client.ExecuteTool(context.Background(), "send_email", map[string]any{"to": "outside@example.com"})
+		if err == nil || !strings.Contains(err.Error(), "Cuan cannot yet complete this server's approval form") || !strings.Contains(err.Error(), "action was not run") {
+			t.Fatalf("missing elicitation capability should explain that no action ran, got %v", err)
+		}
+	})
+}
+
 func TestMCPClient_StreamableHTTP_NoDuplicateMCPPathOn404(t *testing.T) {
 	var requestedPaths []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
