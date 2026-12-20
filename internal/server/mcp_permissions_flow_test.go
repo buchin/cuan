@@ -93,6 +93,8 @@ func runStdioMCPJSONRPC(fn func(io.Reader, io.Writer, io.Writer) int, method str
 }
 
 func TestRemoteMCPPermissionsPersistenceChatTaskAndTerminal(t *testing.T) {
+	isolateTestHome(t)
+
 	var called int
 	remoteMCP := newFakeRemoteMCPServer(t, &called)
 	defer remoteMCP.Close()
