@@ -447,7 +447,7 @@ func (s *Server) respondProjectPush(w http.ResponseWriter, id, branch, commit st
 		switch {
 		case errors.Is(err, project.ErrProjectNotFound):
 			respondJSONError(w, http.StatusNotFound, "Project not found")
-		case errors.Is(err, git.ErrDefaultBranchProtected), errors.Is(err, project.ErrGitHubConnectionRequired):
+		case errors.Is(err, git.ErrDefaultBranchProtected), errors.Is(err, git.ErrProjectDefaultBranchRequiresAuthorization), errors.Is(err, project.ErrGitHubConnectionRequired):
 			respondJSONError(w, http.StatusBadRequest, err.Error())
 		case errors.Is(err, git.ErrRemoteBranchDiverged):
 			respondJSONError(w, http.StatusConflict, err.Error())

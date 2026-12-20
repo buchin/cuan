@@ -113,8 +113,8 @@ func TestPushProjectBranchAllowDefault(t *testing.T) {
 	client := NewClient()
 	client.gitBinary = wrapper
 
-	if _, err := client.PushProjectBranch(ctx, local, "owner/repo", "dev", "dev", "fixture-access-token", false); err != ErrDefaultBranchProtected {
-		t.Fatalf("expected ErrDefaultBranchProtected when allowDefault=false, got %v", err)
+	if _, err := client.PushProjectBranch(ctx, local, "owner/repo", "dev", "dev", "fixture-access-token", false); err != ErrProjectDefaultBranchRequiresAuthorization {
+		t.Fatalf("expected ErrProjectDefaultBranchRequiresAuthorization when allowDefault=false, got %v", err)
 	}
 
 	gotCommit, err := client.PushProjectBranch(ctx, local, "owner/repo", "dev", "dev", "fixture-access-token", true)

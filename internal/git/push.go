@@ -100,8 +100,11 @@ func (c *Client) PushProjectTerminalHead(ctx context.Context, path, repoURL, bra
 }
 
 func (c *Client) checkPushTarget(ctx context.Context, path, repoURL, branch, defaultBranch string, allowDefault bool) error {
-	if branch == "" || (!allowDefault && (branch == defaultBranch || branch == "main" || branch == "master")) {
-		return ErrDefaultBranchProtected
+	if branch == "" {
+		return errors.New("The destination branch is required")
+	}
+	if !allowDefault && (branch == defaultBranch || branch == "main" || branch == "master") {
+		return ErrProjectDefaultBranchRequiresAuthorization
 	}
 	if err := exec.CommandContext(ctx, c.gitBinary, "check-ref-format", "--branch", branch).Run(); err != nil {
 		return errors.New("The destination branch is invalid")

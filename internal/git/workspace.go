@@ -17,9 +17,10 @@ import (
 )
 
 var (
-	ErrDefaultBranchProtected = errors.New("cannot push directly to protected default branch (main/master). Changes must be pushed via task branch and reviewed through Pull Request")
-	ErrWorkspaceEmpty         = errors.New("workspace directory is empty or invalid")
-	ErrNoCommitsToPush        = errors.New("no commits to push on task branch")
+	ErrDefaultBranchProtected                    = errors.New("Direct push to the project's default branch is blocked for this operation")
+	ErrProjectDefaultBranchRequiresAuthorization = errors.New("Pushing to the project's default branch requires explicit authorization (allow_default=true)")
+	ErrWorkspaceEmpty                            = errors.New("workspace directory is empty or invalid")
+	ErrNoCommitsToPush                           = errors.New("no commits to push on task branch")
 )
 
 // TaskWorkspace represents an isolated git checkout dedicated to a specific task.
@@ -422,7 +423,7 @@ do
     if [ "$remote_ref" = "refs/heads/$protected_branch" ] || [ "$remote_ref" = "refs/heads/main" ] || [ "$remote_ref" = "refs/heads/master" ]; then
         echo "============================================================" >&2
         echo "ERROR: Direct push to protected default branch '$remote_ref' is PROHIBITED." >&2
-        echo "All changes must be committed to a task branch and merged via Pull Request." >&2
+        echo "Task workspaces must publish through an Owner-authorized project release path." >&2
         echo "============================================================" >&2
         exit 1
     fi
