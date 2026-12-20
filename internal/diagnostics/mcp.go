@@ -423,6 +423,19 @@ var nativeMCPTools = []mcpToolDefinition{
 		},
 	},
 	{
+		Name:        "reassign_task_project",
+		Description: "Move an inactive backlog or blocked task to an active project. The Owner API validates the task state and refreshes project guidance while preserving the approved task scope.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"task_id":    map[string]any{"type": "string", "description": "Existing task ID"},
+				"project_id": map[string]any{"type": "string", "description": "Destination project ID"},
+			},
+			"required":             []string{"task_id", "project_id"},
+			"additionalProperties": false,
+		},
+	},
+	{
 		Name:        "link_task_to_room",
 		Description: "Link an existing task to an inbox room (sets source_room_id) so task cards and completion updates appear in that conversation.",
 		InputSchema: map[string]any{
@@ -1272,7 +1285,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			filtered := make([]mcpToolDefinition, 0, len(nativeMCPTools))
 			for _, tool := range nativeMCPTools {
 				switch tool.Name {
-				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task", "create_github_issue", "close_github_issue", "create_github_repository", "close_github_pull_request", "read_inbox_attachment":
+				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "reassign_task_project", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task", "create_github_issue", "close_github_issue", "create_github_repository", "close_github_pull_request", "read_inbox_attachment":
 					continue
 				}
 				filtered = append(filtered, tool)
@@ -1469,6 +1482,10 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			summary, _ := callParams.Arguments["summary"].(string)
 			completeNote, _ := callParams.Arguments["complete_note"].(string)
 			toolResult, toolErr = UpdateTaskStatus(ctx, taskID, status, summary, completeNote)
+		case "reassign_task_project":
+			taskID, _ := callParams.Arguments["task_id"].(string)
+			projectID, _ := callParams.Arguments["project_id"].(string)
+			toolResult, toolErr = ReassignTaskProject(ctx, taskID, projectID)
 		case "create_task_draft":
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			title, _ := callParams.Arguments["title"].(string)

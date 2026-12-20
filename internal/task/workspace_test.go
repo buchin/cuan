@@ -7,6 +7,66 @@ import (
 	"testing"
 )
 
+func TestBlockedTaskCanBeMovedToAnActiveProject(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	finder := &mockProjectFinder{names: map[string]string{"reuploadr": "Reuploadr", "dojo": "Dojo"}}
+	svc := NewService(store, finder)
+	created, err := svc.CreateTask(ctx, "owner", CreateTaskRequest{
+		ProjectID: "reuploadr", Title: "Restore customer access", Instructions: "Preserve the approved customer request.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := TaskStatusBlocked
+	if _, err = svc.UpdateTask(ctx, created.ID, "owner", UpdateTaskRequest{Status: &blocked}); err != nil {
+		t.Fatal(err)
+	}
+	destination := []string{"dojo"}
+	moved, err := svc.UpdateTask(ctx, created.ID, "owner", UpdateTaskRequest{ProjectIDs: &destination})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved.ProjectID != "dojo" || len(moved.ProjectIDs) != 1 || moved.ProjectIDs[0] != "dojo" {
+		t.Fatalf("task project not updated: %+v", moved)
+	}
+	if !strings.Contains(moved.Instructions, "Preserve the approved customer request.") || !strings.Contains(moved.Instructions, `"project_id":"dojo"`) {
+		t.Fatalf("approved scope or destination project guidance missing: %q", moved.Instructions)
+	}
+}
+
+func TestTaskProjectMoveRejectsActiveOrUnavailableDestinations(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name      string
+		status    string
+		projectID string
+		wantErr   error
+	}{
+		{name: "active task status", status: TaskStatusDoing, projectID: "dojo", wantErr: ErrInvalidTaskInput},
+		{name: "unknown project", status: TaskStatusBlocked, projectID: "missing", wantErr: ErrInvalidTaskInput},
+		{name: "cleared project", status: TaskStatusBlocked, projectID: "", wantErr: ErrInvalidTaskInput},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewMemoryStore()
+			finder := &mockProjectFinder{names: map[string]string{"reuploadr": "Reuploadr", "dojo": "Dojo"}}
+			svc := NewService(store, finder)
+			created, err := svc.CreateTask(ctx, "owner", CreateTaskRequest{ProjectID: "reuploadr", Title: "Customer access", Instructions: "Approved scope"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = svc.UpdateTask(ctx, created.ID, "owner", UpdateTaskRequest{Status: &tc.status}); err != nil {
+				t.Fatal(err)
+			}
+			destination := []string{tc.projectID}
+			_, err = svc.UpdateTask(ctx, created.ID, "owner", UpdateTaskRequest{ProjectIDs: &destination})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("expected %v, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
 func TestTaskWorkspacePersistsReviewFieldsAndRequiresEvidence(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryStore()

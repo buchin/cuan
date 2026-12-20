@@ -1837,6 +1837,24 @@ func UpdateTaskStatus(ctx context.Context, taskID, status, summary, completeNote
 	}, nil
 }
 
+// ReassignTaskProject exposes the guarded Owner API project move to trusted Cuan
+// coordinators. Task-bound agents cannot move task execution between workspaces.
+func ReassignTaskProject(ctx context.Context, taskID, projectID string) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	taskID = strings.TrimSpace(taskID)
+	projectID = strings.TrimSpace(projectID)
+	if taskID == "" || projectID == "" {
+		return nil, fmt.Errorf("task_id and project_id are required")
+	}
+	client := GetCuanClient()
+	if client == nil || !client.IsConfigured() {
+		return nil, fmt.Errorf("reassigning a task project requires an authenticated Cuan API client")
+	}
+	return client.ReassignTaskProject(ctx, taskID, projectID)
+}
+
 // CreateProject creates a new project in Cuan.
 func CreateProject(ctx context.Context, name, description, repoURL, branch string) (any, error) {
 	if err := taskSessionOwnerWriteError(); err != nil {

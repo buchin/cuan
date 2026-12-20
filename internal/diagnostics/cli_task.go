@@ -44,6 +44,8 @@ func RunTaskCLI(args []string, out, errOut io.Writer) int {
 		return runTaskGet(ctx, extraArgs, out, errOut)
 	case "update", "set":
 		return runTaskUpdate(ctx, extraArgs, out, errOut)
+	case "move-project":
+		return runTaskMoveProject(ctx, extraArgs, out, errOut)
 	case "create", "draft", "new":
 		return runTaskCreate(ctx, extraArgs, out, errOut)
 	default:
@@ -126,6 +128,7 @@ Usage:
   cuan task cancel <task-id>
   cuan task steer <task-id> "guidance"
   cuan task update <task-id> --status doing [--summary "Plan"] [--complete-note "Evidence"] [--json]
+  cuan task move-project <task-id> --project <project-id> [--json]
   cuan task create --title "Title" --instructions "Scope" [--priority normal] [--project default] [--json]
 
 Subcommands:
@@ -370,6 +373,46 @@ func runTaskUpdate(ctx context.Context, args []string, out, errOut io.Writer) in
 	if *noteFlag != "" {
 		fmt.Fprintf(out, "  Complete Note: %s\n", *noteFlag)
 	}
+	return 0
+}
+
+func runTaskMoveProject(ctx context.Context, args []string, out, errOut io.Writer) int {
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" || strings.HasPrefix(args[0], "-") {
+		fmt.Fprintln(errOut, "Usage: cuan task move-project <task-id> --project <project-id> [--json]")
+		return 2
+	}
+	taskID := args[0]
+	fs := flag.NewFlagSet("task move-project", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	projectID := fs.String("project", "", "Destination project ID")
+	jsonFlag := fs.Bool("json", false, "Output in JSON format")
+	if err := fs.Parse(args[1:]); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 0 || strings.TrimSpace(*projectID) == "" {
+		fmt.Fprintln(errOut, "A destination --project is required")
+		return 2
+	}
+	client := GetCuanClient()
+	if client == nil || !client.IsConfigured() {
+		fmt.Fprintln(errOut, "Configure the Cuan connection first.")
+		return 1
+	}
+	result, err := client.ReassignTaskProject(ctx, taskID, *projectID)
+	if err != nil {
+		fmt.Fprintf(errOut, "Task project was not changed: %v\n", err)
+		return 1
+	}
+	if *jsonFlag {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(result)
+		return 0
+	}
+	fmt.Fprintf(out, "Task %s moved to project %s.\n", taskID, strings.TrimSpace(*projectID))
 	return 0
 }
 

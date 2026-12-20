@@ -651,7 +651,53 @@ func (s *Service) updateTask(ctx context.Context, id string, author string, req 
 		t.SourceRoomID = strings.TrimSpace(*req.SourceRoomID)
 	}
 	if req.ProjectIDs != nil {
-		t.ProjectIDs = *req.ProjectIDs
+		projectIDs := append([]string(nil), (*req.ProjectIDs)...)
+		newProjectID := ""
+		if len(projectIDs) > 0 {
+			newProjectID = strings.TrimSpace(projectIDs[0])
+			projectIDs[0] = newProjectID
+		}
+		if newProjectID != strings.TrimSpace(t.ProjectID) {
+			if newProjectID == "" {
+				return nil, fmt.Errorf("%w: choose an active destination project", ErrInvalidTaskInput)
+			}
+			if oldStatus != TaskStatusBacklog && oldStatus != TaskStatusBlocked {
+				return nil, fmt.Errorf("%w: only backlog or blocked tasks can change projects", ErrInvalidTaskInput)
+			}
+			if s.isLocalAttemptActive != nil && s.isLocalAttemptActive(id) {
+				return nil, ErrTaskActive
+			}
+			latest, latestErr := s.store.GetLatestAttempt(ctx, id)
+			if latestErr != nil && !errors.Is(latestErr, ErrAttemptNotFound) {
+				return nil, latestErr
+			}
+			if latest != nil && (latest.Status == AttemptStatusRunning || latest.Status == AttemptStatusQueued) {
+				return nil, ErrTaskActive
+			}
+			if newProjectID != "" {
+				if s.projectFinder == nil {
+					return nil, fmt.Errorf("%w: project guidance is unavailable", ErrInvalidTaskInput)
+				}
+				newProject, projectErr := s.projectFinder.Get(ctx, newProjectID)
+				if projectErr != nil || newProject == nil || newProject.IsArchived {
+					return nil, fmt.Errorf("%w: destination project is unavailable or archived", ErrInvalidTaskInput)
+				}
+				scope := project.TaskScopeInstructions(t.Instructions)
+				if snapshotter, ok := s.projectFinder.(ProjectGuidanceSnapshotter); ok {
+					scope, projectErr = snapshotter.SnapshotTaskGuidance(scope, newProject)
+					if projectErr != nil {
+						return nil, fmt.Errorf("%w: destination project guidance could not be protected", ErrInvalidTaskInput)
+					}
+				} else {
+					if project.SettingsFromMetadata(newProject.Metadata).Environment != "" {
+						return nil, fmt.Errorf("%w: destination project environment cannot be protected", ErrInvalidTaskInput)
+					}
+					scope = project.SnapshotProjectGuidance(scope, newProject)
+				}
+				t.Instructions = scope
+			}
+		}
+		t.ProjectIDs = projectIDs
 		t.ProjectID = ""
 		if len(t.ProjectIDs) > 0 {
 			t.ProjectID = t.ProjectIDs[0]

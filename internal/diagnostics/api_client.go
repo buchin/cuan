@@ -1169,6 +1169,31 @@ func (c *CuanClient) UpdateTask(ctx context.Context, taskID, status, summary, co
 	return res, nil
 }
 
+// ReassignTaskProject moves an inactive task to a project through the Owner API.
+// The server validates task state and refreshes the task's project guidance snapshot.
+func (c *CuanClient) ReassignTaskProject(ctx context.Context, taskID, projectID string) (map[string]any, error) {
+	taskID = strings.TrimSpace(taskID)
+	projectID = strings.TrimSpace(projectID)
+	if taskID == "" || projectID == "" {
+		return nil, fmt.Errorf("task_id and project_id are required")
+	}
+	endpoint := fmt.Sprintf("/api/v1/tasks/%s", url.PathEscape(taskID))
+	resp, err := c.doRequest(ctx, http.MethodPut, endpoint, map[string]any{"project_ids": []string{projectID}})
+	if err != nil {
+		return nil, fmt.Errorf("reassign task project: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("reassign task project failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var result map[string]any
+	if err := json.Unmarshal(bodyBytes, &result); err != nil {
+		return nil, fmt.Errorf("reassign task project returned an unreadable response: %w", err)
+	}
+	return result, nil
+}
+
 // LinkTaskToRoom binds an existing task to an inbox room (source_room_id).
 func (c *CuanClient) LinkTaskToRoom(ctx context.Context, taskID, roomID string) (map[string]any, error) {
 	endpoint := fmt.Sprintf("/api/v1/tasks/%s", url.PathEscape(taskID))
