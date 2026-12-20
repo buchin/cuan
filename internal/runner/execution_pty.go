@@ -556,6 +556,8 @@ func codexTaskApprovedMCPTools(limits executionpolicy.PublicationPolicy) []strin
 		"get_project",
 		"list_projects",
 		"get_project_environment",
+		"list_contacts",
+		"get_contact",
 		"inspect_system_health",
 		"inspect_app_logs",
 		"get_inbox_messages",
