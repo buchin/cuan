@@ -136,7 +136,7 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
  }),
  message('reply-out','Sudut bubble chat diperbarui dengan lengkungan yang halus.',{sender_type:'operator',author_type:'operator',author_id:'operator_user',author_name:'You',is_internal:false}),
  message('old','Hasil perlu diperiksa lagi. [View work](/tasks/work)',{work_update:{task_id:'work',kind:'progress'}}),
- message('room-ref','Berikut ruang chat agen terkait: [Penyederhanaan Timeline Task Chat](/inbox/c-agent)'),
+ message('room-ref','Berikut ruang chat agen terkait: [Penyederhanaan Timeline Task Chat](/inbox/c-agent) untuk konteks tambahan.'),
   message('reply-draft','Instalasi tahap 3 belum terverifikasi. [View work](/tasks/work)',{reply_draft:'Halo, boleh kirim versi paket yang dipakai dan pesan error yang muncul di tahap 3? Mohon hapus kata sandi atau token dari pesan error sebelum mengirimnya.',is_internal:true}),
  message('files','Files from this work session',{work_update:{task_id:'work',attempt_id:'attempt',kind:'files'},attachments:[{id:'file',name:'report.txt',type:'text/plain',size:10,url:'/api/v1/chat/attachments/file'}]}),
  message('gallery-4-images','Tangkapan layar hasil pengujian UI:',{
@@ -434,7 +434,10 @@ try{
    }
    window.__cuanFlushToastTimers=()=>{const pending=window.__cuanToastTimers.splice(0);for(const handler of pending)handler()}
   })
-  const page=await context.newPage(),errors=[]
+  const page=await context.newPage(),errors=[],domNestingWarnings=[]
+  page.on('console',message=>{
+    if(['warning','error'].includes(message.type())&&message.text().includes('validateDOMNesting'))domNestingWarnings.push(message.text())
+  })
   const rawPageScreenshot=page.screenshot.bind(page)
   page.screenshot=(options={})=>(shouldCapture(options.path)?rawPageScreenshot(options):Promise.resolve(Buffer.alloc(0)))
   let terminalSurfaces={},inboxSurfaces={}
@@ -1641,9 +1644,20 @@ try{
   }
   assert.equal(await tasks.getAttribute('aria-expanded'),'false')
   const composer=page.locator('[data-primary-composer]')
-  // Verify elimination of composer mode tabs (DoD 1)
-  assert.equal(await page.locator('#compose-public-tab').count(), 0)
-  assert.equal(await page.locator('#compose-internal-tab').count(), 0)
+  // Customer rooms expose the two clear reply modes. Selecting internal keeps
+  // the existing @cuan whisper contract; direct agent rooms below have no tabs.
+  const publicTab=page.locator('#compose-public-tab')
+  const internalTab=page.locator('#compose-internal-tab')
+  await publicTab.waitFor({state:'visible'})
+  assert.equal(await internalTab.count(),1)
+  assert.equal(await publicTab.getAttribute('aria-selected'),'true')
+  await internalTab.click()
+  assert.equal(await internalTab.getAttribute('aria-selected'),'true')
+  assert.ok((await composer.inputValue()).startsWith('@cuan '),'Internal mode must route the note to Cuan')
+  await page.screenshot({path:path.join(output,`customer-reply-mode-internal-${width}.png`)})
+  await publicTab.click()
+  assert.equal(await publicTab.getAttribute('aria-selected'),'true')
+  assert.equal((await composer.inputValue()).trim(),'','Public mode must remove the internal @cuan prefix')
 
   // Verify auto-whisper on @agent mention and instant visual feedback (DoD 2, 3, 4)
   await composer.fill('@cuan tolong periksa laporan ini')
@@ -1792,22 +1806,17 @@ try{
     await page.screenshot({path:path.join(output,`approval-card-stale-notice-${width}.png`)})
   }
 
-  // Verify RoomCard / Chat reference card calm styling & low visual noise (DoD)
-  const roomCard = page.locator('.inbox-message-list [data-card="room-card"]').first()
-  await roomCard.waitFor({state:'visible',timeout:setupTimeoutMs})
-  assert.ok(await roomCard.count() >= 1, 'RoomCard must be visible in chat stream')
-  const roomCardText = await roomCard.innerText()
-  assert.ok(!roomCardText.includes('#'), 'RoomCard surface must be free of hash IDs')
-  assert.ok(roomCardText.includes('Penyederhanaan Timeline Task Chat'), 'Room title must be displayed as primary anchor')
-  assert.ok(!roomCardText.includes('Peserta:'), 'RoomCard must eliminate redundant Peserta: label')
-  assert.ok(await roomCard.getByRole('button', {name: /Buka ruang|Open room/i}).count() >= 1, 'Open room button must be present')
-  assert.ok(await roomCard.getByRole('button', {name: /Salin tautan|Copy link/i}).count() >= 1, 'Copy link button must be present')
-  const openRoomBtn = roomCard.getByRole('button', {name: /Buka ruang|Open room/i})
-  assert.ok((await openRoomBtn.boundingBox()).height >= 44, 'Open room button must meet 44px touch target')
-  const copyLinkBtn = roomCard.getByRole('button', {name: /Salin tautan|Copy link/i})
-  assert.ok((await copyLinkBtn.boundingBox()).height >= 44, 'Copy link button must meet 44px touch target')
-  await roomCard.scrollIntoViewIfNeeded()
-  await roomCard.screenshot({path:path.join(output,`room-card-${width}.png`)})
+  // Markdown references remain semantic inline links, so paragraph rendering
+  // never nests RoomCard/TaskCard block markup and trigger DOM nesting warnings.
+  const roomReference=page.locator('.inbox-message-list a[data-chat-reference="room"]').first()
+  await roomReference.waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal((await roomReference.innerText()).trim(),'Penyederhanaan Timeline Task Chat')
+  assert.equal(await roomReference.getAttribute('href'),'/inbox/c-agent')
+  assert.equal(await roomReference.locator('xpath=ancestor::p').count(),1,'Room reference must stay inline inside its paragraph')
+  assert.equal(await page.locator('.inbox-message-list [data-card="room-card"]').count(),0,'Markdown paragraphs must not contain block RoomCards')
+  assert.deepEqual(domNestingWarnings,[],'Markdown reference rendering must not produce invalid nested HTML warnings')
+  await roomReference.scrollIntoViewIfNeeded()
+  await page.screenshot({path:path.join(output,`room-reference-inline-${width}.png`)})
 
   // Multi-image gallery verification (DoD 1, 2, 3, 4)
   const gallery = page.locator('[data-testid="attachment-gallery"]')
@@ -3276,6 +3285,9 @@ try{
 
     // Chat Room header: project name sits under the assistant name only when bound.
     await page.goto(new URL('/inbox/c-agent',origin).href,{waitUntil:'domcontentloaded'})
+    await page.locator('[data-primary-composer]').waitFor({state:'visible'})
+    assert.equal(await page.locator('#compose-public-tab').count(),0,'Direct agent conversations must not show customer reply modes')
+    assert.equal(await page.locator('#compose-internal-tab').count(),0,'Direct agent conversations must not show customer reply modes')
     const boundHeader=page.locator('[data-testid="chat-room-project-name"]')
     await boundHeader.waitFor({state:'visible'})
     assert.equal((await boundHeader.innerText()).trim(),'cuan','Bound Chat Room header must show the project name')
