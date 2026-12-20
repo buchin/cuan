@@ -33,7 +33,11 @@ func TestEnableGoogleWorkspaceSkillAfterConnectHonorsSavedPreference(t *testing.
 			if request.Method == "initialize" {
 				result["protocolVersion"] = "2025-03-26"
 			} else if request.Method == "tools/list" {
-				result["tools"] = []any{}
+				result["tools"] = []any{map[string]any{
+					"name":        "list_spaces",
+					"description": "List Google Chat spaces",
+					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+				}}
 			} else {
 				t.Errorf("unexpected MCP request %q", request.Method)
 				return
