@@ -90,3 +90,22 @@ func TestInboxReviewShowsPreparedShipLogApprovalBeforeDelivery(t *testing.T) {
 		t.Fatal("the review omitted the delivery dependency")
 	}
 }
+
+func TestInboxReviewDistinguishesPassingRunnerChecksFromWorkerReport(t *testing.T) {
+	s, d, _ := stalledReviewFixture(t, "completed")
+	d.CompleteNote = "The worker's TypeScript invocation was interrupted."
+	attemptID := d.LatestAttempt.ID
+	receipt := &task.TaskActivity{
+		ID: "verification:" + attemptID, TaskID: d.ID, AttemptID: &attemptID,
+		ActivityType: task.ActivityTypeRunnerVerification, Author: d.LatestAttempt.RunnerID,
+		Message: `{"summary":"Project verification: test.sh --fast (exit 0)"}`,
+	}
+	d.Activities = append(d.Activities, receipt)
+	if raw := s.inboxReviewData(context.Background(), d); !strings.Contains(raw, `"native_project_checks_passed":true`) {
+		t.Fatal("missing current passing native check")
+	}
+	receipt.Author = d.AssignedAgent
+	if raw := s.inboxReviewData(context.Background(), d); strings.Contains(raw, `"native_project_checks_passed"`) {
+		t.Fatal("an agent-authored event cannot establish passing native checks")
+	}
+}

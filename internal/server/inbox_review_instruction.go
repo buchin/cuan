@@ -14,6 +14,7 @@ func inboxReviewInstruction(snapshot string) string {
 		return inboxReviewEvaluationInstruction
 	}
 	optional := map[string]string{
+		"native_project_checks_passed, when present,":     "native_project_checks_passed",
 		"prepared_inbox_approval, when present,":          "prepared_inbox_approval",
 		"native_release_failure contains":                 "native_release_failure",
 		"native_visual_verification, when present,":       "native_visual_verification",

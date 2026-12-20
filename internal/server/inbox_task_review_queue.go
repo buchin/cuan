@@ -62,6 +62,10 @@ func launchBlocksReview(detail *task.TaskDetailResponse) bool {
 
 const preparedShipLogApprovalReviewMarker = "Review prepared Ship Log approval: v1"
 
+func preparedShipLogReviewKey(attemptID, digest string) string {
+	return "task-review:" + attemptID + ":prepared-approval-v2:" + digest
+}
+
 func preparedShipLogApproval(d *task.TaskDetailResponse, reported inboxReportedEvidence, hasImages bool) *inboxApprovalPlan {
 	if d.SourceRoomID == "" || reported.Provenance != "current_attempt_report" || strings.TrimSpace(reported.Summary) == "" || !isDevNullShipLogTask(d.Title, reported.Summary) {
 		return nil
@@ -325,7 +329,7 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 
 	key := baseKey
 	if refreshShipLog {
-		key += ":prepared-approval:" + inboxReviewEvidenceDigest(detail)
+		key = preparedShipLogReviewKey(detail.LatestAttempt.ID, inboxReviewEvidenceDigest(detail))
 	}
 	requestID := delegationMessageID(key)
 	// Reconcile terminal legacy reviews using current snapshots, with deterministic

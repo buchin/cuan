@@ -32,6 +32,7 @@ func TestReviewInstructionRetainsPresentNativeObservationsVerbatim(t *testing.T)
 	for _, key := range keys {
 		data[key] = map[string]any{"state": "unavailable"}
 	}
+	data["native_project_checks_passed"] = true
 	raw, _ := json.Marshal(data)
 	if got := inboxReviewInstruction(string(raw)); got != inboxReviewEvaluationInstruction {
 		t.Fatal("present native observations lost or changed their interpretation rules")

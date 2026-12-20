@@ -160,6 +160,14 @@ func TestScheduledShipLogReviewsSavedDraftOnce(t *testing.T) {
 		if err != nil || msg == nil || !strings.Contains(msg.Content, preparedShipLogApprovalReviewMarker) {
 			t.Fatalf("corrected review did not identify its approval context: %v", err)
 		}
+		snapshot, ok := s.inboxTaskReviewPrompt(ctx, q)
+		if !ok || !strings.Contains(snapshot, "prepared_inbox_approval") || !strings.Contains(snapshot, d.Summary) {
+			t.Fatalf("queued review did not bind to its saved draft: %s", snapshot)
+		}
+		q.MessageID = old.MessageID
+		if s.inboxReviewedTask(ctx, q) != nil {
+			t.Fatal("a different review message must not use the corrected request identity")
+		}
 	}
 	fresh, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
 	if err != nil || fresh.Status != task.TaskStatusBlocked || fresh.LatestAttempt.ID != *attemptID {
