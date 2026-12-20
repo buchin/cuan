@@ -711,6 +711,10 @@ func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*Ap
 		client.Close()
 		return nil, nil, fmt.Errorf("failed to discover tools from MCP server %s: %w", cfg.BaseURL, err)
 	}
+	if len(tools) == 0 {
+		client.Close()
+		return nil, nil, errors.New("MCP server exposed no executable tools; Cuan only marks tool-providing servers as connected")
+	}
 
 	r.mu.Lock()
 	if cfg.ID == "" {
@@ -753,6 +757,14 @@ func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App
 	tools, err := client.DiscoverTools(ctx)
 	if err != nil {
 		client.Close()
+		r.mu.Lock()
+		app := r.storeRemoteMCPAppLocked(cfg, nil, nil, "error", err.Error())
+		r.mu.Unlock()
+		return app, nil, err
+	}
+	if len(tools) == 0 {
+		client.Close()
+		err := errors.New("MCP server exposed no executable tools; Cuan only marks tool-providing servers as connected")
 		r.mu.Lock()
 		app := r.storeRemoteMCPAppLocked(cfg, nil, nil, "error", err.Error())
 		r.mu.Unlock()

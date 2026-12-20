@@ -194,6 +194,37 @@ func TestRegisterRemoteMCP(t *testing.T) {
 	}
 }
 
+func TestRemoteMCPWithoutToolsIsNotMarkedConnected(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp/tools" && r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"tools": []ToolDefinition{}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	ctx := context.Background()
+	cfg := ServerConfig{ID: "empty_mcp", Name: "Empty MCP", BaseURL: server.URL, Transport: TransportHTTP, Enabled: true}
+
+	registerRegistry := NewRegistry()
+	registerRegistry.SetAllowPrivateRemoteMCP(true)
+	if app, tools, err := registerRegistry.RegisterRemoteMCP(ctx, cfg); err == nil || app != nil || len(tools) != 0 || !strings.Contains(err.Error(), "no executable tools") {
+		t.Fatalf("registration must reject a connector without callable tools: app=%+v tools=%v err=%v", app, tools, err)
+	}
+	if _, err := registerRegistry.GetApp(cfg.ID); err == nil {
+		t.Fatal("a rejected connector must not remain registered as connected")
+	}
+
+	restoreRegistry := NewRegistry()
+	restoreRegistry.SetAllowPrivateRemoteMCP(true)
+	app, tools, err := restoreRegistry.RestoreRemoteMCP(ctx, cfg)
+	if err == nil || app == nil || app.Status != "error" || !strings.Contains(app.Error, "no executable tools") || len(tools) != 0 {
+		t.Fatalf("restored connector without callable tools must be reported as error: app=%+v tools=%v err=%v", app, tools, err)
+	}
+}
+
 func TestRestoreRemoteMCP(t *testing.T) {
 	ctx := context.Background()
 
