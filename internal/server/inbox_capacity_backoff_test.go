@@ -25,6 +25,19 @@ func TestInboxCapacityBackoffKeepsSameRequestAndStopsAtBound(t *testing.T) {
 	}
 }
 
+func TestInboxCapacityRetryStopsAfterFiveCycles(t *testing.T) {
+	steps := []db.InboxStep{}
+	for cycle := 0; cycle < 5; cycle++ {
+		if !inboxCapacityRetryAllowed(steps) {
+			t.Fatalf("cycle %d was stopped too early", cycle+1)
+		}
+		steps = append(steps, db.InboxStep{Kind: "finished"})
+	}
+	if inboxCapacityRetryAllowed(steps) {
+		t.Fatal("capacity-wait request kept auto-retrying after five completed cycles")
+	}
+}
+
 func TestInboxCapacityBackoffSurvivesSnapshotCompaction(t *testing.T) {
 	ctx := context.Background()
 	repo := db.NewMemoryProjectStudioRepository()

@@ -704,7 +704,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	}
 	if q.SafeError != "" {
 		q.State = "failed"
-		if !postDoneHook && (q.SafeError == inboxQuotaNoBackup || q.SafeError == inboxHandoffPersistenceWaiting || q.SafeError == inboxReviewProviderWaiting || q.SafeError == inboxReviewRefreshWaiting) && time.Since(q.CreatedAt) < 24*time.Hour {
+		if !postDoneHook && (q.SafeError == inboxQuotaNoBackup || q.SafeError == inboxHandoffPersistenceWaiting || q.SafeError == inboxReviewProviderWaiting || q.SafeError == inboxReviewRefreshWaiting) && inboxCapacityRetryAllowed(q.Steps) {
 			q.State = "queued"
 			q.Deadline = time.Now().Add(24 * time.Hour)
 		} else if q.SafeError == inboxQuotaNoBackup {
@@ -764,6 +764,19 @@ func inboxCapacityWaiting(q db.InboxRequest, now time.Time) bool {
 		}
 	}
 	return false
+}
+
+// Keep transient provider waits recoverable, but stop after five complete
+// capacity-wait cycles. The durable request can then be retried by the owner
+// once a provider is available instead of waking every five minutes for a day.
+func inboxCapacityRetryAllowed(steps []db.InboxStep) bool {
+	finished := 0
+	for _, step := range steps {
+		if step.Kind == "finished" {
+			finished++
+		}
+	}
+	return finished < 5
 }
 
 // Bounded exponential backoff avoids repeatedly probing an exhausted pool.
