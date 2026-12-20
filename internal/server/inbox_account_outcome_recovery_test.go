@@ -13,11 +13,15 @@ import (
 )
 
 func TestAccountOperationRecoversExistingOutcomeWithoutRepeatingEffect(t *testing.T) {
-	for _, mode := range []string{"legacy source-check failure", "completed operation", "legacy publication failure", "manager verification", "operational login diagnosis", "readonly login source-check failure", "legacy login publication failure", "legacy login source verifier"} {
+	for _, mode := range []string{"legacy source-check failure", "completed operation", "legacy publication failure", "manager verification", "linked owner verification", "operational login diagnosis", "readonly login source-check failure", "legacy login publication failure", "legacy login source verifier"} {
 		t.Run(mode, func(t *testing.T) { accountOutcomeRecoveryContract(t, mode) })
 	}
 }
 func accountOutcomeRecoveryContract(t *testing.T, mode string) {
+	linkedOwner := mode == "linked owner verification"
+	if linkedOwner {
+		mode = "manager verification"
+	}
 	sourceVerified := mode == "legacy login source verifier"
 	readonlyLogin := mode == "readonly login source-check failure"
 	legacyLogin := mode == "legacy login publication failure" || sourceVerified
@@ -263,6 +267,14 @@ func accountOutcomeRecoveryContract(t *testing.T, mode string) {
 		t.Fatal("saved reports prevented bounded observer admission")
 	}
 	if mode == "manager verification" {
+		if linkedOwner {
+			d.SourceMessageID = ""
+			d.Instructions = strings.TrimPrefix(d.Instructions, "Cuan managed delegation v1.\n")
+			if err := store.UpdateTask(ctx, &d.Task); err != nil {
+				t.Fatal(err)
+			}
+			launch.InstructionsHash = task.LaunchInstructionsHash(d.Instructions)
+		}
 		assessment := inboxReviewEvaluation{Decision: "revise", RemainingWork: "verification", ManagerAction: "continue", ManagerReason: "Independently observe account access", Revision: "Observe existing account access without external effects"}
 		launch.ID = ""
 		launch.RequestID = delegationMessageID("manager-account-verification")
@@ -301,6 +313,7 @@ func accountOutcomeRecoveryContract(t *testing.T, mode string) {
 	if _, err := service.Complete(ctx, attempt.ID, runner.CompleteAttemptRequest{RunnerID: "observer", Status: task.AttemptStatusSucceeded, ExitCode: 0, AgentReportRequired: true, AgentReportConfirmed: true, RepositoryVerification: &runner.RepositoryVerification{Baseline: baseline, Final: baseline}, TestSummary: "Read-only repository scope verified; original outcome still requires independent acceptance"}); err != nil {
 		t.Fatal(err)
 	}
+
 	current, _ := s.taskSvc.GetTaskDetail(ctx, d.ID)
 	old, _ := store.GetAttempt(ctx, parent)
 	expected := task.AttemptStatusFailed
@@ -312,6 +325,13 @@ func accountOutcomeRecoveryContract(t *testing.T, mode string) {
 	}
 	if !s.accountOutcomeIndependentlyVerified(ctx, current) {
 		t.Fatal("native independent observation not recognized")
+	}
+	if linkedOwner {
+		foreign := *launch
+		foreign.OwnerID = "unrelated-owner"
+		if _, accepted, err := s.linkedAccountObservationOrigin(ctx, foreign); err != nil || accepted {
+			t.Fatalf("foreign owner accepted for a linked observation: %v", err)
+		}
 	}
 	decision := s.requireIndependentCodeReview(ctx, current, inboxReviewEvaluation{Decision: "pass", RequestedOutcome: "completed"})
 	if decision.Decision != "pass" {

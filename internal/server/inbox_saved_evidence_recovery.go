@@ -218,11 +218,54 @@ func (s *Server) accountOutcomeIndependentlyVerified(ctx context.Context, d *tas
 		return false
 	}
 	origin, authorized, authErr := s.authorizeSavedTaskLaunch(ctx, *launch, d)
+	if authErr == nil && !authorized && !dedicated && d.SourceMessageID == "" && !inboxDelegationLineage(d) {
+		// A task created directly by the owner can be linked to an Inbox room
+		// without a source message. Its exact coordinator observation grant was
+		// checked above. Revalidate the saved owner request for this read-only
+		// evidence path without giving the task a new execution authorization.
+		origin, authorized, authErr = s.linkedAccountObservationOrigin(ctx, *launch)
+	}
 	if authErr != nil || !authorized || !s.taskContinuationAfterCancel(ctx, origin, d) {
 		return false
 	}
 	_, unchanged, err := s.inboxReviewRepositoryScope(ctx, d)
 	return err == nil && unchanged
+}
+
+func (s *Server) linkedAccountObservationOrigin(ctx context.Context, launch task.TaskLaunch) (db.InboxRequest, bool, error) {
+	reader, ok := s.projectStudioRepo.(db.InboxRequestRepository)
+	if !ok || launch.OwnerID == "" || launch.SourceRequestID == "" || launch.State == "cancelled" {
+		return db.InboxRequest{}, false, nil
+	}
+	requests, err := reader.ListInboxRequests(ctx, launch.RoomID)
+	if err != nil {
+		return db.InboxRequest{}, false, err
+	}
+	for _, request := range requests {
+		if request.RequestID == launch.RequestID &&
+			(request.State == "cancelled" || request.State == "canceled" || request.State == "cancelling") {
+			return db.InboxRequest{}, false, nil
+		}
+	}
+	for _, request := range requests {
+		if request.RequestID != launch.SourceRequestID || request.RoomID != launch.RoomID || request.OwnerID != launch.OwnerID || request.CreatedAt.After(launch.CreatedAt) {
+			continue
+		}
+		switch request.State {
+		case "completed", "failed", "interrupted":
+		default:
+			return db.InboxRequest{}, false, nil
+		}
+		message, err := s.projectStudioRepo.GetMessageByID(ctx, request.MessageID)
+		if err != nil {
+			return db.InboxRequest{}, false, err
+		}
+		if message != nil && message.RoomID == launch.RoomID && message.AuthorType == "user" && !message.CreatedAt.After(launch.CreatedAt) {
+			return request, true, nil
+		}
+		break
+	}
+	return db.InboxRequest{}, false, nil
 }
 
 // Old code-default execution may have repaired incidental project tests and
