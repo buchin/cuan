@@ -1028,6 +1028,7 @@
   "Status": "Status",
   "No capabilities listed yet.": "No capabilities listed yet.",
   "1-click integrations with your business services.": "1-click integrations with your business services.",
+  "Google sign-in is not set up on this Cuan yet. Contact the Cuan administrator.": "Google sign-in is not set up on this Cuan yet. Contact the Cuan administrator.",
   "When enabled (recommended), changes verified by the assistant are automatically deployed live. You can override this per task.": "When enabled (recommended), changes verified by the assistant are automatically deployed live. You can override this per task.",
   "e.g. Work Coordinator, Senior Engineer, Support Specialist": "e.g. Work Coordinator, Senior Engineer, Support Specialist",
   "Size": "Size",

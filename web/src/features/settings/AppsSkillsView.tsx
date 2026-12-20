@@ -57,6 +57,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
 
   const [activeTab, setActiveTab] = useState<'apps' | 'skills'>(initialTab)
   const [apps, setApps] = useState<App[]>([])
+  const [googleWorkspaceConfigured, setGoogleWorkspaceConfigured] = useState<Record<string, boolean | undefined>>({})
   const [skills, setSkills] = useState<Skill[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -115,8 +116,19 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
         appsSkillsApi.listApps(),
         appsSkillsApi.listSkills(),
       ])
+      const googleSetup = await Promise.all(
+        (Object.keys(googleWorkspaceServices) as Array<keyof typeof googleWorkspaceServices>).map(async (appId) => {
+          try {
+            const availability = await appsSkillsApi.getGoogleWorkspaceOAuth(appId)
+            return [appId, availability.configured] as const
+          } catch {
+            return [appId, undefined] as const
+          }
+        }),
+      )
       setApps(appsRes.apps || [])
       setSkills(skillsRes.skills || [])
+      setGoogleWorkspaceConfigured(Object.fromEntries(googleSetup))
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : t('Failed to load apps and skills catalog')
       setError(msg)
@@ -468,10 +480,19 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
             <GroupedSection
               title={t('Connected Apps')}
             >
+              {apps.some((app) => app.id in googleWorkspaceServices && googleWorkspaceConfigured[app.id] === false) && (
+                <p
+                  className="px-3.5 pt-3 text-xs leading-relaxed text-muted-foreground sm:px-4"
+                  data-testid="google-oauth-setup-required"
+                >
+                  {t('Google sign-in is not set up on this Cuan yet. Contact the Cuan administrator.')}
+                </p>
+              )}
               {apps.map((app) => {
                 const isConnected = app.status === 'connected'
                 const isError = app.status === 'error'
                 const canConnect = app.connection_supported || app.is_custom
+                const googleSetupRequired = app.id in googleWorkspaceServices && googleWorkspaceConfigured[app.id] === false
                 const capabilitiesCount = app.capabilities?.length ?? 0
                 const hasDetails = capabilitiesCount > 0 || Boolean(app.is_custom || app.base_url)
 
@@ -639,7 +660,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                             <RefreshCw className="h-3.5 w-3.5" />
                             <span>{t('Reconnect')}</span>
                           </button>
-                        ) : canConnect ? (
+                        ) : canConnect && !googleSetupRequired ? (
                           <button
                             type="button"
                             onClick={() => app.id in googleWorkspaceServices ? void handleConnectGoogleWorkspace(app.id as keyof typeof googleWorkspaceServices) : handleOpenConnect(app)}

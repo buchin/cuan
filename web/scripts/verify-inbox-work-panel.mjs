@@ -2793,24 +2793,13 @@ try{
 
   if(shouldCapture(path.join(output,`apps-skills-${width}.png`))){
     await page.goto(new URL('/settings/apps-skills', origin).href, { waitUntil: 'domcontentloaded' })
-    const connectSheets=page.getByTestId('connect-btn-google_sheets')
-    await connectSheets.waitFor({state:'visible'})
+    const setupNotice=page.getByTestId('google-oauth-setup-required')
+    await setupNotice.waitFor({state:'visible'})
     await page.getByText('Google Sheets',{exact:true}).first().waitFor({state:'visible'})
-    await connectSheets.click()
-    await page.getByText('Login Google Sheets belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
-    await page.getByTestId('connect-btn-google_drive').click()
-    await page.getByText('Login Google Drive belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
-    await page.getByTestId('connect-btn-google_tasks').click()
-    await page.getByText('Login Google Tasks belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
-    await page.getByTestId('connect-btn-google_gmail').click()
-    await page.getByText('Login Gmail belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
-    await page.getByTestId('connect-btn-google_calendar').click()
-    await page.getByText('Login Google Calendar belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
-    await page.getByTestId('connect-btn-google_docs').click()
-    await page.getByText('Login Google Docs belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
-    await page.getByTestId('connect-btn-google_chat').click()
-    await page.getByText('Login Google Chat belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
-    await page.getByTestId('connect-btn-google_tasks').evaluate((el) => {
+    for (const appId of ['google_sheets','google_drive','google_tasks','google_gmail','google_calendar','google_docs','google_chat']) {
+      assert.equal(await page.getByTestId(`connect-btn-${appId}`).count(),0,`${appId} must not offer a dead-end connect action while platform OAuth is unavailable`)
+    }
+    await page.getByTestId('app-card-google_sheets').evaluate((el) => {
       let scroller = el.parentElement
       while (scroller && scroller !== document.documentElement) {
         const oy = getComputedStyle(scroller).overflowY
@@ -2829,13 +2818,13 @@ try{
     checks.push({width,apps_skills_google_calendar_oauth_setup_state:true})
     checks.push({width,apps_skills_google_docs_oauth_setup_state:true})
     checks.push({width,apps_skills_google_chat_oauth_setup_state:true})
-    const chatConnect=page.getByTestId('connect-btn-google_chat')
-    await chatConnect.scrollIntoViewIfNeeded()
-    await chatConnect.waitFor({state:'visible'})
+    const chatCard=page.getByTestId('app-card-google_chat')
+    await chatCard.scrollIntoViewIfNeeded()
+    await chatCard.waitFor({state:'visible'})
     await page.getByTestId('app-card-google_chat').getByText('Google Chat',{exact:true}).waitFor({state:'visible'})
-    const docsConnect=page.getByTestId('connect-btn-google_docs')
-    await docsConnect.scrollIntoViewIfNeeded()
-    await docsConnect.waitFor({state:'visible'})
+    const docsCard=page.getByTestId('app-card-google_docs')
+    await docsCard.scrollIntoViewIfNeeded()
+    await docsCard.waitFor({state:'visible'})
     await page.getByTestId('app-card-google_docs').getByText('Google Docs',{exact:true}).waitFor({state:'visible'})
     if(width===390){
       await page.screenshot({path:path.join(output,'apps-skills-workspace-390.png'),fullPage:true})
