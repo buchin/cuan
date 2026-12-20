@@ -640,6 +640,11 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		companionSkill.Description = fmt.Sprintf("Tool Gmail resmi yang sudah terhubung untuk mencari email dan menyiapkan draft (%d tools).", len(tools))
 		companionSkill.Icon = "mail"
 		companionSkill.Category = "productivity"
+	} else if cfg.ID == AppGoogleCalendarID {
+		companionSkill.Name = "Google Calendar"
+		companionSkill.Description = fmt.Sprintf("Tool Google Calendar resmi untuk melihat jadwal dan mengelola acara (%d tools).", len(tools))
+		companionSkill.Icon = "calendar"
+		companionSkill.Category = "productivity"
 	}
 	if existingSkill != nil {
 		if existingSkill.Content != "" {

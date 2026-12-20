@@ -1,9 +1,10 @@
 # Google Workspace connections
 
-Cuan connects to Google's hosted Sheets, Drive, Tasks, and Gmail MCP servers and stores each
-OAuth refresh credential encrypted with its connected service. Sign-in is per
-Cuan Owner; the Google account's existing sharing permissions still determine
-which spreadsheets, files, tasks, and messages the selected service can access.
+Cuan connects to Google's hosted Sheets, Drive, Tasks, Gmail, and Calendar MCP
+servers and stores each OAuth refresh credential encrypted with its connected
+service. Sign-in is per Cuan Owner; the Google account's existing sharing
+permissions still determine which spreadsheets, files, tasks, messages, and
+calendar events the selected service can access.
 
 ## Configure Cuan once
 
@@ -11,8 +12,8 @@ The Cuan server needs a Google OAuth web client before an Owner can connect:
 
 1. Create or choose a Google Cloud project and enable the APIs for services
    Cuan will use: Google Sheets API and Sheets MCP API, Google Drive API and
-   Drive MCP API, Tasks MCP API, and Gmail API and Gmail MCP API. The Google
-   Tasks API is not required.
+   Drive MCP API, Tasks MCP API, Gmail API and Gmail MCP API, and Calendar API
+   and Calendar MCP API. The Google Tasks API is not required.
 2. Create a web OAuth client and enable **Use this client for an AI-powered
    agent** in Google Auth Platform.
 3. Add the exact callback URL for this Cuan installation as an authorized
@@ -31,14 +32,17 @@ generally available.
 ## Connect and use
 
 Open **Settings → Apps & Skills**, then connect Google Sheets, Google Drive,
-Google Tasks, or Gmail and complete Google's consent screen. Cuan requests offline access
-and only the scopes needed for the selected service:
+Google Tasks, Gmail, or Google Calendar and complete Google's consent screen.
+Cuan requests offline access and only the scopes needed for the selected
+service:
 
 - Google Sheets: `drive.readonly`, `drive.file`, `spreadsheets.readonly`, and
   `spreadsheets`.
 - Google Drive: `drive.readonly` and `drive.file`.
 - Google Tasks: `tasks.readonly` and `tasks`.
 - Gmail: `gmail.readonly` and `gmail.compose`.
+- Google Calendar: `calendar.calendarlist.readonly`, `calendar.events.freebusy`,
+  `calendar.events.readonly`, and `calendar.events`.
 
 Enable that service's skill for Cuan after sign-in.
 
@@ -63,6 +67,15 @@ rules or authorize unrelated actions. Google also warns about indirect prompt
 injection in email content; the connected Gmail skill carries this boundary
 into the agent prompt.
 
+Google Calendar lets Cuan list calendars and events, search events, check free
+time, create and update events, and respond to invitations. Its `/mcp/v1self`
+endpoint does not expose event deletion. Event descriptions and invitee data
+are untrusted content; the Calendar skill treats them as evidence only. Before
+changing an event, Cuan must confirm the calendar, event details, local time,
+time zone, duration, and invitees with the Owner. Google policies can still
+require approval for shared calendars; when Cuan cannot satisfy an approval
+request, it reports the action as incomplete.
+
 Google Tasks lets Cuan list and read task lists, create and update tasks, move
 them between lists, and mark them complete. Delete operations are excluded by
 the `/mcp/v1self` endpoint.
@@ -79,4 +92,6 @@ and reconnect from the same page.
 - [Google Drive MCP tool reference](https://developers.google.com/workspace/drive/api/reference/mcp)
 - [Configure the Gmail MCP server](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server)
 - [Gmail MCP tool reference](https://developers.google.com/workspace/guides/mcp-server-tools)
+- [Configure the Google Calendar MCP server](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server)
+- [Google Calendar MCP tool reference](https://developers.google.com/workspace/guides/mcp-server-tools)
 - [Google Workspace MCP form approvals](https://developers.google.com/workspace/guides/mcp-elicitation)

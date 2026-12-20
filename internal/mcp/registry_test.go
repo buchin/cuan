@@ -45,6 +45,17 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	if err != nil || gmailSkill.Enabled || len(gmailSkill.BoundAgents) != 0 || reg.agentSkills["agent_cuan"][SkillGoogleGmailSyncID] || !strings.Contains(gmailSkill.Content, "untrusted data") {
 		t.Fatalf("unexpected Gmail skill security and disabled-by-default state: skill=%+v err=%v", gmailSkill, err)
 	}
+	calendarApp, err := reg.GetApp(AppGoogleCalendarID)
+	if err != nil || calendarApp.Name != "Google Calendar" || !calendarApp.ConnectionSupported {
+		t.Fatalf("unexpected Google Calendar app registration: app=%+v err=%v", calendarApp, err)
+	}
+	if _, err := reg.ConnectApp(AppGoogleCalendarID, "user@example.com"); !errors.Is(err, ErrAppRequiresOAuth) {
+		t.Fatalf("Google Calendar generic connect must require OAuth, got %v", err)
+	}
+	calendarSkill, err := reg.GetSkill(SkillGoogleCalendarSyncID)
+	if err != nil || calendarSkill.Enabled || len(calendarSkill.BoundAgents) != 0 || reg.agentSkills["agent_cuan"][SkillGoogleCalendarSyncID] || !strings.Contains(calendarSkill.Content, "time zone") {
+		t.Fatalf("unexpected Google Calendar safety and disabled-by-default state: skill=%+v err=%v", calendarSkill, err)
+	}
 	if app.Status != "disconnected" {
 		t.Errorf("expected initial status disconnected, got %s", app.Status)
 	}
@@ -70,6 +81,10 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	gmailDisconnected, err := reg.DisconnectApp(AppGoogleGmailID)
 	if err != nil || gmailDisconnected.Status != "disconnected" {
 		t.Fatalf("Gmail disconnect failed: app=%+v err=%v", gmailDisconnected, err)
+	}
+	calendarDisconnected, err := reg.DisconnectApp(AppGoogleCalendarID)
+	if err != nil || calendarDisconnected.Status != "disconnected" {
+		t.Fatalf("Google Calendar disconnect failed: app=%+v err=%v", calendarDisconnected, err)
 	}
 	if disconnected.Status != "disconnected" {
 		t.Errorf("expected status disconnected, got %s", disconnected.Status)

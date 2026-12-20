@@ -16,18 +16,20 @@ import (
 // ============================================================================
 
 const (
-	AppGoogleSheetsID       = "google_sheets"
-	SkillGoogleSheetsSyncID = "google_sheets_sync"
-	AppGoogleDriveID        = "google_drive"
-	SkillGoogleDriveSyncID  = "google_drive_sync"
-	AppGoogleTasksID        = "google_tasks"
-	SkillGoogleTasksSyncID  = "google_tasks_sync"
-	AppGoogleGmailID        = "google_gmail"
-	SkillGoogleGmailSyncID  = "google_gmail_sync"
+	AppGoogleSheetsID         = "google_sheets"
+	SkillGoogleSheetsSyncID   = "google_sheets_sync"
+	AppGoogleDriveID          = "google_drive"
+	SkillGoogleDriveSyncID    = "google_drive_sync"
+	AppGoogleTasksID          = "google_tasks"
+	SkillGoogleTasksSyncID    = "google_tasks_sync"
+	AppGoogleGmailID          = "google_gmail"
+	SkillGoogleGmailSyncID    = "google_gmail_sync"
+	AppGoogleCalendarID       = "google_calendar"
+	SkillGoogleCalendarSyncID = "google_calendar_sync"
 )
 
 func IsGoogleWorkspaceAppID(id string) bool {
-	return id == AppGoogleSheetsID || id == AppGoogleDriveID || id == AppGoogleTasksID || id == AppGoogleGmailID
+	return id == AppGoogleSheetsID || id == AppGoogleDriveID || id == AppGoogleTasksID || id == AppGoogleGmailID || id == AppGoogleCalendarID
 }
 
 func GoogleWorkspaceSkillID(id string) string {
@@ -40,6 +42,8 @@ func GoogleWorkspaceSkillID(id string) string {
 		return SkillGoogleTasksSyncID
 	case AppGoogleGmailID:
 		return SkillGoogleGmailSyncID
+	case AppGoogleCalendarID:
+		return SkillGoogleCalendarSyncID
 	default:
 		return "skill_" + id
 	}
@@ -94,6 +98,20 @@ func NewGoogleGmailApp() *App {
 		Name:                "Gmail",
 		Description:         "Hubungkan Gmail untuk mencari email dan menyiapkan draft balasan untuk ditinjau.",
 		Icon:                "mail",
+		Category:            "productivity",
+		Status:              "disconnected",
+		Capabilities:        []string{},
+		ConnectionSupported: true,
+	}
+}
+
+// NewGoogleCalendarApp creates the default App representation for Google Calendar.
+func NewGoogleCalendarApp() *App {
+	return &App{
+		ID:                  AppGoogleCalendarID,
+		Name:                "Google Calendar",
+		Description:         "Hubungkan Google Calendar untuk melihat jadwal dan mengelola acara.",
+		Icon:                "calendar",
 		Category:            "productivity",
 		Status:              "disconnected",
 		Capabilities:        []string{},

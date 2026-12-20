@@ -49,7 +49,7 @@ func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
 	}
 
 	// Verify Google Sheets is listed
-	var foundSheets, foundDrive, foundTasks, foundGmail bool
+	var foundSheets, foundDrive, foundTasks, foundGmail, foundCalendar bool
 	for _, app := range appsResp.Apps {
 		if app.ID == "google_sheets" {
 			foundSheets = true
@@ -63,6 +63,9 @@ func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
 		if app.ID == "google_gmail" {
 			foundGmail = true
 		}
+		if app.ID == "google_calendar" {
+			foundCalendar = true
+		}
 	}
 	if !foundSheets {
 		t.Errorf("expected google_sheets in apps catalog")
@@ -75,6 +78,9 @@ func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
 	}
 	if !foundGmail {
 		t.Errorf("expected google_gmail in apps catalog")
+	}
+	if !foundCalendar {
+		t.Errorf("expected google_calendar in apps catalog")
 	}
 
 	// 2. POST /api/v1/apps/google_sheets/connect
@@ -100,6 +106,13 @@ func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
 	s.router.ServeHTTP(w, connectGmail)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected generic Gmail connect to reject the OAuth-only flow, got %d: %s", w.Code, w.Body.String())
+	}
+	connectCalendar := httptest.NewRequest(http.MethodPost, "/api/v1/apps/google_calendar/connect", bytes.NewReader(connectPayload))
+	connectCalendar.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	s.router.ServeHTTP(w, connectCalendar)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected generic Google Calendar connect to reject the OAuth-only flow, got %d: %s", w.Code, w.Body.String())
 	}
 
 	// 3. POST /api/v1/apps/google_sheets/disconnect

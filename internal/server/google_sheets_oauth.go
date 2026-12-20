@@ -27,6 +27,7 @@ const (
 	googleDriveScope            = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
 	googleTasksScope            = "https://www.googleapis.com/auth/tasks.readonly https://www.googleapis.com/auth/tasks"
 	googleGmailScope            = "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose"
+	googleCalendarScope         = "https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events.freebusy https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.events"
 )
 
 type googleWorkspaceService struct {
@@ -34,10 +35,11 @@ type googleWorkspaceService struct {
 }
 
 var googleWorkspaceServices = map[string]googleWorkspaceService{
-	mcp.AppGoogleSheetsID: {ID: mcp.AppGoogleSheetsID, Name: "Google Sheets", URL: "https://sheetsmcp.googleapis.com/mcp/v1self", Scope: googleSheetsScope},
-	mcp.AppGoogleDriveID:  {ID: mcp.AppGoogleDriveID, Name: "Google Drive", URL: "https://drivemcp.googleapis.com/mcp/v1self", Scope: googleDriveScope},
-	mcp.AppGoogleTasksID:  {ID: mcp.AppGoogleTasksID, Name: "Google Tasks", URL: "https://tasksmcp.googleapis.com/mcp/v1self", Scope: googleTasksScope},
-	mcp.AppGoogleGmailID:  {ID: mcp.AppGoogleGmailID, Name: "Gmail", URL: "https://gmailmcp.googleapis.com/mcp/v1self", Scope: googleGmailScope},
+	mcp.AppGoogleSheetsID:   {ID: mcp.AppGoogleSheetsID, Name: "Google Sheets", URL: "https://sheetsmcp.googleapis.com/mcp/v1self", Scope: googleSheetsScope},
+	mcp.AppGoogleDriveID:    {ID: mcp.AppGoogleDriveID, Name: "Google Drive", URL: "https://drivemcp.googleapis.com/mcp/v1self", Scope: googleDriveScope},
+	mcp.AppGoogleTasksID:    {ID: mcp.AppGoogleTasksID, Name: "Google Tasks", URL: "https://tasksmcp.googleapis.com/mcp/v1self", Scope: googleTasksScope},
+	mcp.AppGoogleGmailID:    {ID: mcp.AppGoogleGmailID, Name: "Gmail", URL: "https://gmailmcp.googleapis.com/mcp/v1self", Scope: googleGmailScope},
+	mcp.AppGoogleCalendarID: {ID: mcp.AppGoogleCalendarID, Name: "Google Calendar", URL: "https://calendarmcp.googleapis.com/mcp/v1self", Scope: googleCalendarScope},
 }
 
 type googleWorkspaceOAuthFlow struct {
@@ -95,6 +97,10 @@ func (s *Server) handleGoogleTasksOAuth(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleGoogleGmailOAuth(w http.ResponseWriter, r *http.Request) {
 	s.handleGoogleWorkspaceOAuth(w, r, mcp.AppGoogleGmailID)
+}
+
+func (s *Server) handleGoogleCalendarOAuth(w http.ResponseWriter, r *http.Request) {
+	s.handleGoogleWorkspaceOAuth(w, r, mcp.AppGoogleCalendarID)
 }
 
 func (s *Server) handleGoogleWorkspaceOAuth(w http.ResponseWriter, r *http.Request, serviceID string) {
