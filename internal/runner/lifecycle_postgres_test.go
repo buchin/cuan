@@ -44,8 +44,12 @@ func TestExecutionLifecyclePostgres(t *testing.T) {
 	if err = ts.CreateTask(ctx, item); err != nil {
 		t.Fatal(err)
 	}
-	a := &task.TaskAttempt{ID: "sql-execution-attempt", TaskID: item.ID, AgentName: "agy", Status: task.AttemptStatusQueued, AttemptNumber: 1, CreatedAt: now}
-	if err = ts.CreateAttempt(ctx, a); err != nil {
+	const revision = "Verify the corrected result against the saved acceptance criteria."
+	a, err := task.NewService(ts, nil).CreateAttempt(ctx, item.ID, "owner", task.CreateAttemptRequest{
+		RunnerID: "cuan-runner", AgentName: "agy", InitializeQueuedTask: true,
+		PreserveQueuedReport: true, QueuedRevision: revision,
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err = rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "sql-runner", Status: StatusIdle}); err != nil {
@@ -54,6 +58,9 @@ func TestExecutionLifecyclePostgres(t *testing.T) {
 	claim, err := svc.Claim(ctx, ClaimTaskRequest{RunnerID: "sql-runner"}, time.Minute)
 	if err != nil || claim.Attempt == nil {
 		t.Fatalf("claim: %+v %v", claim, err)
+	}
+	if claim.Attempt.QueuedRevision != revision {
+		t.Fatal("claimed attempt lost its saved revision")
 	}
 	if claim.Attempt.ExecutionDeadline == nil || claim.Attempt.StartedAt == nil || claim.Attempt.ExecutionDeadline.Sub(*claim.Attempt.StartedAt) != 60*time.Minute {
 		t.Fatalf("missing shared deadline: %+v", claim.Attempt)

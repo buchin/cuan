@@ -96,6 +96,10 @@ func (s *Service) CreateAttempt(ctx context.Context, taskID string, author strin
 		CreatedAt:    time.Now().UTC(),
 	}
 
+	if req.InitializeQueuedTask {
+		att.QueuedRevision = req.QueuedRevision
+	}
+
 	if runnerID == "local_terminal" {
 		lease := time.Now().UTC().Add(11 * time.Minute)
 		att.LeaseExpiresAt = &lease

@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,7 +40,7 @@ func TestCuanRunnerDispatcherCutover_AttemptQueuedAndClaimed(t *testing.T) {
 
 	// 1. Dispatch task launch via POST /api/v1/tasks/{id}/run-agent (default without specifying local_terminal)
 	runURL := ts.URL + "/api/v1/tasks/" + taskID + "/run-agent"
-	reqPayload := `{"agent_id":"worker-runner","prompt":"Execute via cuan-runner"}`
+	reqPayload := `{"agent_id":"worker-runner","revision":"Check the corrected result in the worker"}`
 	req, err := http.NewRequestWithContext(ctx, "POST", runURL, bytes.NewReader([]byte(reqPayload)))
 	if err != nil {
 		t.Fatalf("failed to create run-agent request: %v", err)
@@ -92,12 +95,24 @@ func TestCuanRunnerDispatcherCutover_AttemptQueuedAndClaimed(t *testing.T) {
 		t.Errorf("expected attempt status '%s', got '%s'", task.AttemptStatusQueued, detail.LatestAttempt.Status)
 	}
 
-	// 2. cuan-runner daemon claims the queued attempt from the database queue
-	claimResp, err := srv.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{
-		RunnerID: "cuan-runner",
-	}, 30*time.Second)
-	if err != nil {
-		t.Fatalf("runnerSvc.Claim failed: %v", err)
+	// Verify the same feedback reaches the runner via the normal claim handler.
+	srv.cfg.RunnerLeaseDuration = 30 * time.Second
+	claimRequest := httptest.NewRequest("POST", "/api/v1/runner/claim", strings.NewReader(`{"runner_id":"cuan-runner"}`))
+	claimResponse := httptest.NewRecorder()
+	srv.handleRunnerClaim(claimResponse, claimRequest)
+	if claimResponse.Code != http.StatusOK {
+		t.Fatalf("runner claim failed: %d %s", claimResponse.Code, claimResponse.Body)
+	}
+	var claimResp runner.ClaimTaskResponse
+	if err := json.Unmarshal(claimResponse.Body.Bytes(), &claimResp); err != nil {
+		t.Fatal(err)
+	}
+	if claimResp.TaskAgent == nil {
+		t.Fatal("runner did not receive the task capability")
+	}
+	guidance, err := os.ReadFile(filepath.Join(filepath.Dir(claimResp.TaskAgent.ArtifactsDir), "session.md"))
+	if err != nil || !strings.Contains(string(guidance), "Check the corrected result in the worker") {
+		t.Fatalf("owner revision was dropped before worker execution: %v", err)
 	}
 	if !claimResp.Claimed {
 		t.Fatalf("expected cuan-runner to claim the queued attempt, but claim was false")

@@ -480,9 +480,9 @@ func (s *DBStore) createAttempt(ctx context.Context, a *TaskAttempt, predecessor
 		INSERT INTO task_attempts (
 			id, task_id, runner_id, agent_name, status, exit_code, peak_rss_bytes,
 			lease_expires_at, cancel_requested, canceled_at, interrupted_at, attempt_number,
-			started_at, finished_at, error_message, created_at,request_hash,execution_deadline
+			started_at, finished_at, error_message, created_at,request_hash,execution_deadline,queued_revision
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,$17,$18
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,$17,$18,$19
 		)
 	`
 	_, err := execer.ExecContext(ctx, query,
@@ -501,7 +501,7 @@ func (s *DBStore) createAttempt(ctx context.Context, a *TaskAttempt, predecessor
 		a.StartedAt,
 		a.FinishedAt,
 		a.ErrorMessage,
-		a.CreatedAt, a.RequestHash, a.ExecutionDeadline,
+		a.CreatedAt, a.RequestHash, a.ExecutionDeadline, a.QueuedRevision,
 	)
 	if err != nil {
 		return fmt.Errorf("create attempt: %w", err)

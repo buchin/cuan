@@ -125,6 +125,7 @@ type TaskAttempt struct {
 	ExecutionDeadline *time.Time `json:"execution_deadline,omitempty"`
 	ID                string     `json:"id"`
 	RequestHash       string     `json:"-"`
+	QueuedRevision    string     `json:"-"`
 	TaskID            string     `json:"task_id"`
 	RunnerID          string     `json:"runner_id"`
 	AgentName         string     `json:"agent_name"`
@@ -254,6 +255,7 @@ type CreateCommentRequest struct {
 type CreateAttemptRequest struct {
 	InitializeQueuedTask  bool   `json:"-"`
 	PreserveQueuedReport  bool   `json:"-"`
+	QueuedRevision        string `json:"-"`
 	ExpectedPredecessorID string `json:"-"`
 	// OwnerAuthorized marks a continuation carrying fresh consent from a later
 	// user turn. It is set by orchestration that verified the source message,

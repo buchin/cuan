@@ -164,7 +164,9 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 				resp.AssignedAccountID = assignedAccountForClaim(resp.OwnerID, a)
 			}
 		}
-		claimRevision := ""
+		// Owner feedback is stored with the queued attempt. A bound launch
+		// still supplies the full context for coordinator-managed attempts.
+		claimRevision := resp.Attempt.QueuedRevision
 		detail, detailErr := s.taskSvc.GetTaskDetail(r.Context(), resp.Task.ID)
 		if detailErr != nil && resp.LiveInspection != nil {
 			_, _ = s.runnerSvc.Complete(r.Context(), resp.Attempt.ID, runner.CompleteAttemptRequest{RunnerID: req.RunnerID, Status: task.AttemptStatusFailed, ExitCode: 1, ErrorMessage: "Inspection task context could not be verified; no model execution was started"})
@@ -172,7 +174,6 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if detailErr == nil {
-			revision := ""
 			if launches, ok := s.taskSvc.Store().(task.AttemptLaunchStore); ok {
 				launch, launchErr := launches.LaunchForAttempt(r.Context(), resp.Attempt.ID)
 				if launchErr != nil {
@@ -180,11 +181,10 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if launch != nil {
-					revision = launch.Revision
 					claimRevision = launch.Revision
 				}
 			}
-			resp.RequiresVision = s.runnerClaimRequiresVision(r.Context(), resp, detail, revision)
+			resp.RequiresVision = s.runnerClaimRequiresVision(r.Context(), resp, detail, claimRevision)
 			if resp.LiveInspection != nil {
 				if !s.liveInspectionMatchesRelease(r.Context(), detail, resp.LiveInspection) {
 					_, _ = s.runnerSvc.Complete(r.Context(), resp.Attempt.ID, runner.CompleteAttemptRequest{RunnerID: req.RunnerID, Status: task.AttemptStatusFailed, ExitCode: 1, ErrorMessage: task.StaleInspectionReleaseMessage})
