@@ -651,13 +651,22 @@ try{
    if(!pathname.startsWith('/api/'))return route.continue()
    let data={}
    if(pathname==='/api/v1/apps'){
-     data={status:'success',total:1,apps:[{id:'google_sheets',name:'Google Sheets',description:'Hubungkan akun Google untuk memakai spreadsheet.',icon:'sheet',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]}]}
+     data={status:'success',total:2,apps:[
+       {id:'google_sheets',name:'Google Sheets',description:'Hubungkan akun Google untuk memakai spreadsheet.',icon:'sheet',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
+       {id:'google_drive',name:'Google Drive',description:'Hubungkan Google Drive untuk mencari dan mengelola file.',icon:'drive',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
+     ]}
    }
    else if(pathname==='/api/v1/apps/google-sheets/oauth'){
      data={configured:false,connected:false}
    }
+   else if(pathname==='/api/v1/apps/google-drive/oauth'){
+     data={configured:false,connected:false}
+   }
    else if(pathname==='/api/v1/skills'){
-     data={status:'success',total:1,skills:[{id:'google_sheets_sync',app_id:'google_sheets',name:'Google Sheets Sync',description:'Tool Sheets resmi untuk Cuan.',icon:'table',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false}]}
+     data={status:'success',total:2,skills:[
+       {id:'google_sheets_sync',app_id:'google_sheets',name:'Google Sheets Sync',description:'Tool Sheets resmi untuk Cuan.',icon:'table',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
+       {id:'google_drive_sync',app_id:'google_drive',name:'Google Drive Sync',description:'Tool Drive resmi untuk mencari dan mengelola file.',icon:'hard-drive',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
+     ]}
    }
    else if(pathname==='/api/system/scheduler/tasks'){
      const nextRun=new Date(Date.now()+19*60_000).toISOString()
@@ -2764,8 +2773,11 @@ try{
     await page.getByText('Google Sheets',{exact:true}).first().waitFor({state:'visible'})
     await connectSheets.click()
     await page.getByText('Login Google Sheets belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
+    await page.getByTestId('connect-btn-google_drive').click()
+    await page.getByText('Login Google Drive belum dikonfigurasi.',{exact:true}).waitFor({state:'visible'})
     await page.screenshot({path:path.join(output,`apps-skills-${width}.png`),fullPage:true})
     checks.push({width,apps_skills_google_sheets_oauth_setup_state:true})
+    checks.push({width,apps_skills_google_drive_oauth_setup_state:true})
     await page.goBack({waitUntil:'domcontentloaded'})
   }
 

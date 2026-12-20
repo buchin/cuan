@@ -19,97 +19,139 @@ import (
 )
 
 const (
-	googleSheetsAppID        = mcp.AppGoogleSheetsID
-	googleSheetsMCPURL       = "https://sheetsmcp.googleapis.com/mcp/v1self"
-	googleSheetsAuthorize    = "https://accounts.google.com/o/oauth2/v2/auth"
-	googleSheetsTokenURL     = "https://oauth2.googleapis.com/token"
-	googleSheetsCallbackPath = "/api/v1/integrations/google-sheets/oauth/callback"
-	googleSheetsScope        = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/spreadsheets"
+	googleWorkspaceAuthorize    = "https://accounts.google.com/o/oauth2/v2/auth"
+	googleWorkspaceTokenURL     = "https://oauth2.googleapis.com/token"
+	googleWorkspaceCallbackPath = "/api/v1/integrations/google-workspace/oauth/callback"
+	googleSheetsLegacyCallback  = "/api/v1/integrations/google-sheets/oauth/callback"
+	googleSheetsScope           = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/spreadsheets"
+	googleDriveScope            = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
 )
 
-type googleSheetsOAuthFlow struct {
-	Owner, CookieHash, CodeVerifier string
-	Expires                         time.Time
+type googleWorkspaceService struct {
+	ID, Name, URL, Scope string
 }
 
-var googleSheetsOAuthFlows = struct {
+var googleWorkspaceServices = map[string]googleWorkspaceService{
+	mcp.AppGoogleSheetsID: {ID: mcp.AppGoogleSheetsID, Name: "Google Sheets", URL: "https://sheetsmcp.googleapis.com/mcp/v1self", Scope: googleSheetsScope},
+	mcp.AppGoogleDriveID:  {ID: mcp.AppGoogleDriveID, Name: "Google Drive", URL: "https://drivemcp.googleapis.com/mcp/v1self", Scope: googleDriveScope},
+}
+
+type googleWorkspaceOAuthFlow struct {
+	Owner, AppID, CookieHash, CodeVerifier string
+	Expires                                time.Time
+}
+
+var googleWorkspaceOAuthFlows = struct {
 	sync.Mutex
-	flows map[string]googleSheetsOAuthFlow
-}{flows: map[string]googleSheetsOAuthFlow{}}
+	flows map[string]googleWorkspaceOAuthFlow
+}{flows: map[string]googleWorkspaceOAuthFlow{}}
 
-var googleSheetsOAuthHTTP = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-var googleSheetsOAuthTokenURL = googleSheetsTokenURL
-var googleSheetsRemoteURL = googleSheetsMCPURL
+var googleWorkspaceOAuthHTTP = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var googleWorkspaceOAuthTokenURL = googleWorkspaceTokenURL
 
-func googleSheetsOAuthConfig() (clientID, clientSecret, callback string, ok bool) {
-	clientID = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_SHEETS_CLIENT_ID"))
-	clientSecret = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_SHEETS_CLIENT_SECRET"))
-	callback = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_SHEETS_REDIRECT_URL"))
+func googleWorkspaceOAuthConfig(serviceID string) (clientID, clientSecret, callback string, ok bool) {
+	if _, exists := googleWorkspaceServices[serviceID]; !exists {
+		return "", "", "", false
+	}
+	clientID = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_WORKSPACE_CLIENT_ID"))
+	clientSecret = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_WORKSPACE_CLIENT_SECRET"))
+	callback = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_WORKSPACE_REDIRECT_URL"))
+	// Keep the already documented Sheets variables working during migration.
+	if serviceID == mcp.AppGoogleSheetsID {
+		if clientID == "" {
+			clientID = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_SHEETS_CLIENT_ID"))
+		}
+		if clientSecret == "" {
+			clientSecret = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_SHEETS_CLIENT_SECRET"))
+		}
+		if callback == "" {
+			callback = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_SHEETS_REDIRECT_URL"))
+		}
+	}
 	u, err := url.Parse(callback)
-	valid := err == nil && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && u.Path == googleSheetsCallbackPath && (u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))
+	expectedPath := googleWorkspaceCallbackPath
+	if serviceID == mcp.AppGoogleSheetsID && strings.TrimSpace(os.Getenv("CUAN_GOOGLE_WORKSPACE_REDIRECT_URL")) == "" {
+		expectedPath = googleSheetsLegacyCallback
+	}
+	valid := err == nil && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && u.Path == expectedPath && (u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))
 	return clientID, clientSecret, callback, valid && clientID != "" && clientSecret != ""
 }
 
 func (s *Server) handleGoogleSheetsOAuth(w http.ResponseWriter, r *http.Request) {
+	s.handleGoogleWorkspaceOAuth(w, r, mcp.AppGoogleSheetsID)
+}
+
+func (s *Server) handleGoogleDriveOAuth(w http.ResponseWriter, r *http.Request) {
+	s.handleGoogleWorkspaceOAuth(w, r, mcp.AppGoogleDriveID)
+}
+
+func (s *Server) handleGoogleWorkspaceOAuth(w http.ResponseWriter, r *http.Request, serviceID string) {
 	owner := s.accountOwner(w, r)
 	if owner == "" {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	clientID, _, callback, configured := googleSheetsOAuthConfig()
+	service, supported := googleWorkspaceServices[serviceID]
+	if !supported {
+		respondJSONError(w, http.StatusNotFound, "Google Workspace service is not supported.")
+		return
+	}
+	clientID, _, callback, configured := googleWorkspaceOAuthConfig(serviceID)
 	if r.Method == http.MethodGet {
 		s.syncMCPRegistryState(r.Context())
 		connected := false
-		if app, err := s.MCPRegistry().GetApp(googleSheetsAppID); err == nil {
+		if app, err := s.MCPRegistry().GetApp(serviceID); err == nil {
 			connected = app.Status == "connected" && app.ConnectionSupported
 		}
 		respondJSON(w, http.StatusOK, map[string]any{"configured": configured, "connected": connected})
 		return
 	}
 	if !configured {
-		respondJSONError(w, http.StatusServiceUnavailable, "Google Sheets sign-in is not configured yet.")
+		respondJSONError(w, http.StatusServiceUnavailable, service.Name+" sign-in is not configured yet.")
 		return
 	}
 	var body struct{}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body) != nil {
-		respondJSONError(w, http.StatusBadRequest, "Invalid Google Sheets connection request.")
+		respondJSONError(w, http.StatusBadRequest, "Invalid Google Workspace connection request.")
 		return
 	}
 	state, err := oauthRandom()
 	if err != nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "Could not start Google Sheets sign-in.")
+		respondJSONError(w, http.StatusServiceUnavailable, "Could not start Google sign-in.")
 		return
 	}
 	cookie, err := oauthRandom()
 	if err != nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "Could not start Google Sheets sign-in.")
+		respondJSONError(w, http.StatusServiceUnavailable, "Could not start Google sign-in.")
 		return
 	}
 	verifier, err := oauthRandom()
 	if err != nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "Could not start Google Sheets sign-in.")
+		respondJSONError(w, http.StatusServiceUnavailable, "Could not start Google sign-in.")
 		return
 	}
-	googleSheetsOAuthFlows.Lock()
-	for key, flow := range googleSheetsOAuthFlows.flows {
+	googleWorkspaceOAuthFlows.Lock()
+	for key, flow := range googleWorkspaceOAuthFlows.flows {
 		if time.Now().After(flow.Expires) {
-			delete(googleSheetsOAuthFlows.flows, key)
+			delete(googleWorkspaceOAuthFlows.flows, key)
 		}
 	}
-	if len(googleSheetsOAuthFlows.flows) >= 100 {
-		googleSheetsOAuthFlows.Unlock()
-		respondJSONError(w, http.StatusTooManyRequests, "Too many pending Google Sheets connections. Try again later.")
+	if len(googleWorkspaceOAuthFlows.flows) >= 100 {
+		googleWorkspaceOAuthFlows.Unlock()
+		respondJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many pending Google connections. Try again later."})
 		return
 	}
-	googleSheetsOAuthFlows.flows[oauthHash(state)] = googleSheetsOAuthFlow{Owner: owner, CookieHash: oauthHash(cookie), CodeVerifier: verifier, Expires: time.Now().Add(10 * time.Minute)}
-	googleSheetsOAuthFlows.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: "cuan_google_sheets_oauth", Value: cookie, Path: googleSheetsCallbackPath, HttpOnly: true, Secure: strings.HasPrefix(callback, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: 600})
+	googleWorkspaceOAuthFlows.flows[oauthHash(state)] = googleWorkspaceOAuthFlow{Owner: owner, AppID: serviceID, CookieHash: oauthHash(cookie), CodeVerifier: verifier, Expires: time.Now().Add(10 * time.Minute)}
+	googleWorkspaceOAuthFlows.Unlock()
+	cookieName := googleWorkspaceCookieName(serviceID)
+	callbackURL, _ := url.Parse(callback)
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: cookie, Path: callbackURL.Path, HttpOnly: true, Secure: strings.HasPrefix(callback, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: 600})
 	challenge := sha256.Sum256([]byte(verifier))
 	values := url.Values{
 		"client_id":              {clientID},
 		"redirect_uri":           {callback},
 		"response_type":          {"code"},
-		"scope":                  {"openid email " + googleSheetsScope},
+		"scope":                  {"openid email " + service.Scope},
 		"state":                  {state},
 		"access_type":            {"offline"},
 		"prompt":                 {"consent"},
@@ -117,37 +159,51 @@ func (s *Server) handleGoogleSheetsOAuth(w http.ResponseWriter, r *http.Request)
 		"code_challenge":         {base64.RawURLEncoding.EncodeToString(challenge[:])},
 		"code_challenge_method":  {"S256"},
 	}
-	respondJSON(w, http.StatusOK, map[string]string{"authorize_url": googleSheetsAuthorize + "?" + values.Encode()})
+	respondJSON(w, http.StatusOK, map[string]string{"authorize_url": googleWorkspaceAuthorize + "?" + values.Encode()})
+}
+
+func googleWorkspaceCookieName(serviceID string) string {
+	return "cuan_" + serviceID + "_oauth"
 }
 
 func (s *Server) handleGoogleSheetsOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	s.handleGoogleWorkspaceOAuthCallback(w, r)
+}
+
+func (s *Server) handleGoogleWorkspaceOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	state := r.URL.Query().Get("state")
-	cookie, cookieErr := r.Cookie("cuan_google_sheets_oauth")
-	googleSheetsOAuthFlows.Lock()
-	flow, exists := googleSheetsOAuthFlows.flows[oauthHash(state)]
-	valid := exists && len(state) == 64 && cookieErr == nil && time.Now().Before(flow.Expires)
+	googleWorkspaceOAuthFlows.Lock()
+	flow, exists := googleWorkspaceOAuthFlows.flows[oauthHash(state)]
+	service, supported := googleWorkspaceServices[flow.AppID]
+	cookie, cookieErr := r.Cookie(googleWorkspaceCookieName(flow.AppID))
+	valid := exists && supported && len(state) == 64 && cookieErr == nil && time.Now().Before(flow.Expires)
 	if valid {
 		valid = subtle.ConstantTimeCompare([]byte(flow.CookieHash), []byte(oauthHash(cookie.Value))) == 1
 	}
 	if valid {
-		delete(googleSheetsOAuthFlows.flows, oauthHash(state))
+		delete(googleWorkspaceOAuthFlows.flows, oauthHash(state))
 	}
-	googleSheetsOAuthFlows.Unlock()
+	googleWorkspaceOAuthFlows.Unlock()
+	statusKey := flow.AppID + "_status"
 	redirect := func(status string) {
-		http.Redirect(w, r, "/settings/apps-skills?google_sheets_status="+url.QueryEscape(status), http.StatusSeeOther)
+		if !supported {
+			statusKey = "google_sheets_status"
+		}
+		http.Redirect(w, r, "/settings/apps-skills?"+url.QueryEscape(statusKey)+"="+url.QueryEscape(status), http.StatusSeeOther)
 	}
 	if !valid {
 		redirect("expired")
 		return
 	}
-	_, clientSecret, callback, configured := googleSheetsOAuthConfig()
+	_, clientSecret, callback, configured := googleWorkspaceOAuthConfig(flow.AppID)
 	if !configured {
 		redirect("unavailable")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "cuan_google_sheets_oauth", Value: "", Path: googleSheetsCallbackPath, HttpOnly: true, Secure: strings.HasPrefix(callback, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	callbackURL, _ := url.Parse(callback)
+	http.SetCookie(w, &http.Cookie{Name: googleWorkspaceCookieName(flow.AppID), Value: "", Path: callbackURL.Path, HttpOnly: true, Secure: strings.HasPrefix(callback, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	if r.URL.Query().Get("error") != "" || code == "" {
 		redirect("cancelled")
@@ -158,23 +214,16 @@ func (s *Server) handleGoogleSheetsOAuthCallback(w http.ResponseWriter, r *http.
 		redirect("expired")
 		return
 	}
-	clientID, _, _, _ := googleSheetsOAuthConfig()
-	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"code":          {code},
-		"client_id":     {clientID},
-		"client_secret": {clientSecret},
-		"redirect_uri":  {callback},
-		"code_verifier": {flow.CodeVerifier},
-	}
-	request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, googleSheetsOAuthTokenURL, strings.NewReader(form.Encode()))
+	clientID, _, _, _ := googleWorkspaceOAuthConfig(flow.AppID)
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {clientID}, "client_secret": {clientSecret}, "redirect_uri": {callback}, "code_verifier": {flow.CodeVerifier}}
+	request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, googleWorkspaceOAuthTokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		redirect("failed")
 		return
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Accept", "application/json")
-	response, err := googleSheetsOAuthHTTP.Do(request)
+	response, err := googleWorkspaceOAuthHTTP.Do(request)
 	if err != nil {
 		redirect("failed")
 		return
@@ -190,21 +239,14 @@ func (s *Server) handleGoogleSheetsOAuthCallback(w http.ResponseWriter, r *http.
 	decodeErr := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&token)
 	grantedScopes := token.Scope
 	if strings.TrimSpace(grantedScopes) == "" {
-		// OAuth 2.0 omits scope when the granted set equals the requested set.
-		grantedScopes = googleSheetsScope
+		grantedScopes = service.Scope
 	}
-	if response.StatusCode != http.StatusOK || decodeErr != nil || token.AccessToken == "" || token.RefreshToken == "" || !strings.EqualFold(token.TokenType, "Bearer") || token.Error != "" || !hasAllOAuthScopes(grantedScopes, googleSheetsScope) {
+	if response.StatusCode != http.StatusOK || decodeErr != nil || token.AccessToken == "" || token.RefreshToken == "" || !strings.EqualFold(token.TokenType, "Bearer") || token.Error != "" || !hasAllOAuthScopes(grantedScopes, service.Scope) {
 		redirect("failed")
 		return
 	}
-
-	env := map[string]string{
-		"MCP_OAUTH_CLIENT_ID":     clientID,
-		"MCP_OAUTH_CLIENT_SECRET": clientSecret,
-		"MCP_OAUTH_REFRESH_TOKEN": token.RefreshToken,
-		"MCP_OAUTH_TOKEN_URL":     googleSheetsOAuthTokenURL,
-	}
-	cfg := mcp.ServerConfig{ID: googleSheetsAppID, Name: "Google Sheets", Description: "Google Workspace Sheets MCP, connected with your Google account.", BaseURL: googleSheetsRemoteURL, Transport: mcp.TransportHTTP, Env: env, Enabled: true}
+	env := map[string]string{"MCP_OAUTH_CLIENT_ID": clientID, "MCP_OAUTH_CLIENT_SECRET": clientSecret, "MCP_OAUTH_REFRESH_TOKEN": token.RefreshToken, "MCP_OAUTH_TOKEN_URL": googleWorkspaceOAuthTokenURL}
+	cfg := mcp.ServerConfig{ID: service.ID, Name: service.Name, Description: service.Name + " MCP, connected with your Google account.", BaseURL: service.URL, Transport: mcp.TransportHTTP, Env: env, Enabled: true}
 	if _, _, _, err := s.upsertAndPersistRemoteMCP(r.Context(), cfg, true); err != nil {
 		redirect("failed")
 		return
@@ -225,14 +267,14 @@ func hasAllOAuthScopes(granted, required string) bool {
 	return true
 }
 
-func revokeGoogleSheetsToken(ctx context.Context, token string) error {
+func revokeGoogleWorkspaceToken(ctx context.Context, token string) error {
 	form := url.Values{"token": {token}}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/revoke", strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	response, err := googleSheetsOAuthHTTP.Do(request)
+	response, err := googleWorkspaceOAuthHTTP.Do(request)
 	if err != nil {
 		return err
 	}

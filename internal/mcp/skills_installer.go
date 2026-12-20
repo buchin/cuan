@@ -572,7 +572,7 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		Status:              status,
 		BaseURL:             cfg.BaseURL,
 		Transport:           string(cfg.Transport),
-		IsCustom:            cfg.ID != AppGoogleSheetsID,
+		IsCustom:            !IsGoogleWorkspaceAppID(cfg.ID),
 		ConnectionSupported: true,
 		ConnectedAt:         connectedAt,
 		Capabilities:        toolNames,
@@ -592,13 +592,11 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 
 	// Companion Skill for agent prompt awareness (preserve SKILL.md content if already installed)
 	companionSkillID := "skill_" + cfg.ID
-	if cfg.ID == AppGoogleSheetsID {
-		companionSkillID = SkillGoogleSheetsSyncID
-	}
+	companionSkillID = GoogleWorkspaceSkillID(cfg.ID)
 	bound := r.seedCustomSkillBindingsLocked(companionSkillID)
-	if cfg.ID == AppGoogleSheetsID {
-		// The owner's Sheets account is available only to Cuan's public assistant.
-		// Do not implicitly expose the user's spreadsheet data to other agents.
+	if IsGoogleWorkspaceAppID(cfg.ID) {
+		// Google Workspace data is available only to Cuan's public assistant.
+		// Do not implicitly expose the owner's files to other agents.
 		bound = []string{"agent_cuan"}
 		for agentID := range r.agentSkills {
 			if r.agentSkills[agentID] == nil {
@@ -616,7 +614,7 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		Icon:        "plug",
 		Category:    "automation",
 		Enabled:     status == "connected",
-		IsCustom:    cfg.ID != AppGoogleSheetsID,
+		IsCustom:    !IsGoogleWorkspaceAppID(cfg.ID),
 		Tools:       toolNames,
 		BoundAgents: bound,
 		CreatedAt:   now,
@@ -626,6 +624,11 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		companionSkill.Name = "Google Sheets Sync"
 		companionSkill.Description = fmt.Sprintf("Tool Sheets resmi yang sudah terhubung (%d tools).", len(tools))
 		companionSkill.Icon = "table"
+		companionSkill.Category = "productivity"
+	} else if cfg.ID == AppGoogleDriveID {
+		companionSkill.Name = "Google Drive"
+		companionSkill.Description = fmt.Sprintf("Tool Google Drive resmi yang sudah terhubung (%d tools).", len(tools))
+		companionSkill.Icon = "drive"
 		companionSkill.Category = "productivity"
 	}
 	if existingSkill != nil {
@@ -798,7 +801,7 @@ func formatRemoteToolDescription(app *App, rawName, exposedName, rawDesc string)
 func (r *Registry) sortedConnectedCustomAppsLocked() []*App {
 	var apps []*App
 	for _, app := range r.apps {
-		if app == nil || (!app.IsCustom && app.ID != AppGoogleSheetsID) || app.Status != "connected" {
+		if app == nil || (!app.IsCustom && !IsGoogleWorkspaceAppID(app.ID)) || app.Status != "connected" {
 			continue
 		}
 		apps = append(apps, app)
@@ -876,9 +879,7 @@ func (r *Registry) ListRemoteMCPToolsForAgent(agentID string) []ToolDefinition {
 
 func (r *Registry) isAppAllowedLocked(normAgent, appID string) bool {
 	skillID := "skill_" + appID
-	if appID == AppGoogleSheetsID {
-		skillID = SkillGoogleSheetsSyncID
-	}
+	skillID = GoogleWorkspaceSkillID(appID)
 	if sk, ok := r.skills[skillID]; ok && sk != nil && !sk.Enabled {
 		return false
 	}

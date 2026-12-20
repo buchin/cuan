@@ -20,6 +20,13 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error getting google_sheets app: %v", err)
 	}
+	driveApp, err := reg.GetApp(AppGoogleDriveID)
+	if err != nil || driveApp.Name != "Google Drive" || !driveApp.ConnectionSupported {
+		t.Fatalf("unexpected Google Drive app registration: app=%+v err=%v", driveApp, err)
+	}
+	if _, err := reg.ConnectApp(AppGoogleDriveID, "user@example.com"); !errors.Is(err, ErrAppRequiresOAuth) {
+		t.Fatalf("Google Drive generic connect must require OAuth, got %v", err)
+	}
 	if app.Status != "disconnected" {
 		t.Errorf("expected initial status disconnected, got %s", app.Status)
 	}
@@ -33,6 +40,10 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	disconnected, err := reg.DisconnectApp("google_sheets")
 	if err != nil {
 		t.Fatalf("failed to disconnect app: %v", err)
+	}
+	driveDisconnected, err := reg.DisconnectApp(AppGoogleDriveID)
+	if err != nil || driveDisconnected.Status != "disconnected" {
+		t.Fatalf("Google Drive disconnect failed: app=%+v err=%v", driveDisconnected, err)
 	}
 	if disconnected.Status != "disconnected" {
 		t.Errorf("expected status disconnected, got %s", disconnected.Status)

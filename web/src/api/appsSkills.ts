@@ -90,12 +90,14 @@ export const appsSkillsApi = {
     })
   },
 
-  async getGoogleSheetsOAuth(): Promise<{ configured: boolean; connected: boolean }> {
-    return apiFetch<{ configured: boolean; connected: boolean }>('/api/v1/apps/google-sheets/oauth')
+  async getGoogleWorkspaceOAuth(appId: 'google_sheets' | 'google_drive'): Promise<{ configured: boolean; connected: boolean }> {
+    const slug = appId === 'google_sheets' ? 'google-sheets' : 'google-drive'
+    return apiFetch<{ configured: boolean; connected: boolean }>(`/api/v1/apps/${slug}/oauth`)
   },
 
-  async beginGoogleSheetsOAuth(): Promise<{ authorize_url: string }> {
-    return apiFetch<{ authorize_url: string }>('/api/v1/apps/google-sheets/oauth', {
+  async beginGoogleWorkspaceOAuth(appId: 'google_sheets' | 'google_drive'): Promise<{ authorize_url: string }> {
+    const slug = appId === 'google_sheets' ? 'google-sheets' : 'google-drive'
+    return apiFetch<{ authorize_url: string }>(`/api/v1/apps/${slug}/oauth`, {
       method: 'POST',
       body: JSON.stringify({}),
     })

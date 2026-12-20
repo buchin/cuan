@@ -939,6 +939,7 @@ func (s *Server) routes() {
 		// Public endpoints
 		r.Get("/integrations/github/oauth/callback", s.handleGitHubOAuthCallback)
 		r.Get("/integrations/google-sheets/oauth/callback", s.handleGoogleSheetsOAuthCallback)
+		r.Get("/integrations/google-workspace/oauth/callback", s.handleGoogleWorkspaceOAuthCallback)
 		r.Get("/auth-status", s.handleGetHarnessAuthStatus)
 		r.Post("/auth-init", s.handleInitHarnessAuth)
 		r.Post("/auth-code", s.handleSubmitHarnessAuthCode)

@@ -13,6 +13,7 @@ import {
   Bot,
   Receipt,
   Table,
+  HardDrive,
   Unplug,
   ArrowRight,
   Plus,
@@ -115,38 +116,42 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   }, [])
 
   useEffect(() => {
-    const status = new URLSearchParams(window.location.search).get('google_sheets_status')
+    const params = new URLSearchParams(window.location.search)
+    const statusKey = params.has('google_drive_status') ? 'google_drive_status' : 'google_sheets_status'
+    const appName = statusKey === 'google_drive_status' ? 'Google Drive' : 'Google Sheets'
+    const status = params.get(statusKey)
     if (!status) return
     const messages: Record<string, { type: 'success' | 'error'; message: string }> = {
-      connected: { type: 'success', message: t('Google Sheets connected. Enable its skill for Cuan to use the tools.') },
-      cancelled: { type: 'error', message: t('Google Sheets sign-in was cancelled. Your other work is unchanged.') },
-      expired: { type: 'error', message: t('Google Sheets sign-in expired. Try connecting again.') },
-      failed: { type: 'error', message: t('Google Sheets could not connect. Check access and try again.') },
-      unavailable: { type: 'error', message: t('Google Sheets sign-in is not configured yet.') },
+      connected: { type: 'success', message: t('{service} connected. Enable its skill for Cuan to use the tools.').replace('{service}', appName) },
+      cancelled: { type: 'error', message: t('{service} sign-in was cancelled. Your other work is unchanged.').replace('{service}', appName) },
+      expired: { type: 'error', message: t('{service} sign-in expired. Try connecting again.').replace('{service}', appName) },
+      failed: { type: 'error', message: t('{service} could not connect. Check access and try again.').replace('{service}', appName) },
+      unavailable: { type: 'error', message: t('{service} sign-in is not configured yet.').replace('{service}', appName) },
     }
     setActionFeedback(messages[status] || messages.failed)
     const next = new URL(window.location.href)
-    next.searchParams.delete('google_sheets_status')
+    next.searchParams.delete(statusKey)
     window.history.replaceState({}, '', `${next.pathname}${next.search}${next.hash}`)
     if (status === 'connected') void loadData(true)
   }, [])
 
-  const handleConnectGoogleSheets = async () => {
+  const handleConnectGoogleWorkspace = async (appId: 'google_sheets' | 'google_drive') => {
+    const appName = appId === 'google_drive' ? 'Google Drive' : 'Google Sheets'
     setActionFeedback(null)
     try {
-      const availability = await appsSkillsApi.getGoogleSheetsOAuth()
+      const availability = await appsSkillsApi.getGoogleWorkspaceOAuth(appId)
       if (!availability.configured) {
-        setActionFeedback({ type: 'error', message: t('Google Sheets sign-in is not configured yet.') })
+        setActionFeedback({ type: 'error', message: t('{service} sign-in is not configured yet.').replace('{service}', appName) })
         return
       }
-      const result = await appsSkillsApi.beginGoogleSheetsOAuth()
+      const result = await appsSkillsApi.beginGoogleWorkspaceOAuth(appId)
       const url = new URL(result.authorize_url)
       if (url.origin !== 'https://accounts.google.com' || url.pathname !== '/o/oauth2/v2/auth') {
         throw new Error('Unexpected Google authorization address')
       }
       window.location.assign(url.href)
     } catch {
-      setActionFeedback({ type: 'error', message: t('Google Sheets could not connect. Check access and try again.') })
+      setActionFeedback({ type: 'error', message: t('{service} could not connect. Check access and try again.').replace('{service}', appName) })
     }
   }
 
@@ -463,6 +468,8 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                       <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary mt-0.5">
                         {app.icon === 'sheet' || app.id.includes('sheet') ? (
                           <Table className="h-4 w-4" />
+                        ) : app.icon === 'drive' || app.id.includes('drive') ? (
+                          <HardDrive className="h-4 w-4" />
                         ) : (
                           <Plug className="h-4 w-4" />
                         )}
@@ -607,12 +614,12 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                         ) : canConnect ? (
                           <button
                             type="button"
-                            onClick={() => app.id === 'google_sheets' ? void handleConnectGoogleSheets() : handleOpenConnect(app)}
+                            onClick={() => app.id === 'google_sheets' || app.id === 'google_drive' ? void handleConnectGoogleWorkspace(app.id) : handleOpenConnect(app)}
                             className="min-h-11 sm:min-h-8 inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.99] shadow-2xs cursor-pointer"
                             data-testid={`connect-btn-${app.id}`}
                           >
                             <Plug className="h-3.5 w-3.5" />
-                            <span>{app.id === 'google_sheets' ? t('Connect Google Sheets') : t('1-Click Connect')}</span>
+                            <span>{app.id === 'google_sheets' ? t('Connect Google Sheets') : app.id === 'google_drive' ? t('Connect Google Drive') : t('1-Click Connect')}</span>
                           </button>
                         ) : null}
                       </div>

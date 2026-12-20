@@ -143,6 +143,8 @@ func (s *Server) registerAgentV1Routes(r chi.Router) {
 		apr.Get("/", s.handleListApps)
 		apr.Get("/google-sheets/oauth", s.handleGoogleSheetsOAuth)
 		apr.Post("/google-sheets/oauth", s.handleGoogleSheetsOAuth)
+		apr.Get("/google-drive/oauth", s.handleGoogleDriveOAuth)
+		apr.Post("/google-drive/oauth", s.handleGoogleDriveOAuth)
 		apr.Post("/connect-remote", s.handleConnectRemoteApp)
 		apr.Post("/{id}/connect", s.handleConnectApp)
 		apr.Post("/{id}/disconnect", s.handleDisconnectApp)

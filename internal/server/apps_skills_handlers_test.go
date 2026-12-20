@@ -49,15 +49,20 @@ func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
 	}
 
 	// Verify Google Sheets is listed
-	var foundSheets bool
+	var foundSheets, foundDrive bool
 	for _, app := range appsResp.Apps {
 		if app.ID == "google_sheets" {
 			foundSheets = true
-			break
+		}
+		if app.ID == "google_drive" {
+			foundDrive = true
 		}
 	}
 	if !foundSheets {
 		t.Errorf("expected google_sheets in apps catalog")
+	}
+	if !foundDrive {
+		t.Errorf("expected google_drive in apps catalog")
 	}
 
 	// 2. POST /api/v1/apps/google_sheets/connect
@@ -69,6 +74,13 @@ func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected generic connect to reject the OAuth-only flow, got %d: %s", w.Code, w.Body.String())
+	}
+	connectDrive := httptest.NewRequest(http.MethodPost, "/api/v1/apps/google_drive/connect", bytes.NewReader(connectPayload))
+	connectDrive.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	s.router.ServeHTTP(w, connectDrive)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected generic Google Drive connect to reject the OAuth-only flow, got %d: %s", w.Code, w.Body.String())
 	}
 
 	// 3. POST /api/v1/apps/google_sheets/disconnect

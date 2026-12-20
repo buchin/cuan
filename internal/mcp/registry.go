@@ -109,6 +109,8 @@ func NewRegistry() *Registry {
 	// 1. Register Built-in Apps
 	sheetsApp := NewGoogleSheetsApp()
 	r.apps[sheetsApp.ID] = sheetsApp
+	driveApp := NewGoogleDriveApp()
+	r.apps[driveApp.ID] = driveApp
 
 	// 2. Register Built-in Skills
 	visionSkill := NewVisionReceiptExtractorSkill()
@@ -129,6 +131,20 @@ func NewRegistry() *Registry {
 		UpdatedAt:   now,
 	}
 	r.skills[sheetsSkill.ID] = sheetsSkill
+	driveSkill := &Skill{
+		ID:          SkillGoogleDriveSyncID,
+		AppID:       AppGoogleDriveID,
+		Name:        "Google Drive",
+		Description: "Cari, baca, dan kelola file Google Drive melalui konektor resmi yang terhubung.",
+		Icon:        "drive",
+		Category:    "productivity",
+		Enabled:     false,
+		Tools:       []string{},
+		BoundAgents: []string{"agent_cuan"},
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	r.skills[driveSkill.ID] = driveSkill
 
 	// 3. Register default bindings for known agents
 	knownAgents := []string{"agent_cuan"}
@@ -136,6 +152,7 @@ func NewRegistry() *Registry {
 		r.agentSkills[a] = map[string]bool{
 			SkillVisionReceiptExtractorID: true,
 			SkillGoogleSheetsSyncID:       false,
+			SkillGoogleDriveSyncID:        false,
 		}
 	}
 
@@ -314,7 +331,7 @@ func (r *Registry) ConnectApp(id string, account string) (*App, error) {
 	if !app.ConnectionSupported {
 		return nil, ErrAppConnectionUnavailable
 	}
-	if id == AppGoogleSheetsID {
+	if id == AppGoogleSheetsID || id == AppGoogleDriveID {
 		return nil, ErrAppRequiresOAuth
 	}
 
@@ -346,7 +363,7 @@ func (r *Registry) DisconnectApp(id string) (*App, error) {
 	app.ConnectedAt = nil
 	app.Error = ""
 
-	if app.IsCustom || id == AppGoogleSheetsID {
+	if app.IsCustom || id == AppGoogleSheetsID || id == AppGoogleDriveID {
 		if client, ok := r.remoteClients[id]; ok && client != nil {
 			client.Close()
 			delete(r.remoteClients, id)
@@ -354,6 +371,8 @@ func (r *Registry) DisconnectApp(id string) (*App, error) {
 		skillID := "skill_" + id
 		if id == AppGoogleSheetsID {
 			skillID = SkillGoogleSheetsSyncID
+		} else if id == AppGoogleDriveID {
+			skillID = SkillGoogleDriveSyncID
 		}
 		if sk, ok := r.skills[skillID]; ok && sk != nil {
 			sk.Enabled = false

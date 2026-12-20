@@ -18,7 +18,24 @@ import (
 const (
 	AppGoogleSheetsID       = "google_sheets"
 	SkillGoogleSheetsSyncID = "google_sheets_sync"
+	AppGoogleDriveID        = "google_drive"
+	SkillGoogleDriveSyncID  = "google_drive_sync"
 )
+
+func IsGoogleWorkspaceAppID(id string) bool {
+	return id == AppGoogleSheetsID || id == AppGoogleDriveID
+}
+
+func GoogleWorkspaceSkillID(id string) string {
+	switch id {
+	case AppGoogleSheetsID:
+		return SkillGoogleSheetsSyncID
+	case AppGoogleDriveID:
+		return SkillGoogleDriveSyncID
+	default:
+		return "skill_" + id
+	}
+}
 
 // NewGoogleSheetsApp creates the default App representation for Google Sheets.
 func NewGoogleSheetsApp() *App {
@@ -27,6 +44,20 @@ func NewGoogleSheetsApp() *App {
 		Name:                "Google Sheets",
 		Description:         "Hubungkan akun Google untuk memberi Cuan akses ke tool Google Sheets yang tersedia.",
 		Icon:                "sheet",
+		Category:            "productivity",
+		Status:              "disconnected",
+		Capabilities:        []string{},
+		ConnectionSupported: true,
+	}
+}
+
+// NewGoogleDriveApp creates the default App representation for Google Drive.
+func NewGoogleDriveApp() *App {
+	return &App{
+		ID:                  AppGoogleDriveID,
+		Name:                "Google Drive",
+		Description:         "Hubungkan akun Google untuk memberi Cuan akses ke file Google Drive yang tersedia.",
+		Icon:                "drive",
 		Category:            "productivity",
 		Status:              "disconnected",
 		Capabilities:        []string{},
