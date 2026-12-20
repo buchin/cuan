@@ -114,7 +114,7 @@ test('3. Card Diet & Low-Noise: elimination of 3-level nested cards and noisy mi
   )
 })
 
-test('4. Flow propagation: InboxView, InboxTaskAction, MessageContent, ChatMarkdown propagate isCustomerRoom', () => {
+test('4. Customer visibility stays scoped to task cards; Markdown task links remain inline', () => {
   const inboxViewSrc = fs.readFileSync(inboxViewPath, 'utf8')
   const inboxTaskActionSrc = fs.readFileSync(inboxTaskActionPath, 'utf8')
   const messageContentSrc = fs.readFileSync(messageContentPath, 'utf8')
@@ -133,7 +133,7 @@ test('4. Flow propagation: InboxView, InboxTaskAction, MessageContent, ChatMarkd
     'MessageContent must forward isCustomerRoom to TaskCard'
   )
   assert.ok(
-    chatMarkdownSrc.includes('isCustomerRoom={isCustomerRoom}'),
-    'ChatMarkdown must forward isCustomerRoom to TaskCard'
+    chatMarkdownSrc.includes('data-chat-reference="task"') && !chatMarkdownSrc.includes('<TaskCard taskId='),
+    'ChatMarkdown must render task links inline without exposing task cards in customer messages'
   )
 })

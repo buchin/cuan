@@ -68,8 +68,8 @@ test('2. ChatMarkdown: stable memoized components to prevent unmounting and jump
     'ReactMarkdown must receive memoized components prop'
   )
   assert.ok(
-    chatMarkdownSrc.includes('<TaskCard taskId='),
-    'ChatMarkdown must render TaskCard for task links'
+    chatMarkdownSrc.includes('data-chat-reference="task"') && !chatMarkdownSrc.includes('<TaskCard taskId='),
+    'ChatMarkdown must render task references inline to prevent paragraph nesting and layout shifts'
   )
 })
 

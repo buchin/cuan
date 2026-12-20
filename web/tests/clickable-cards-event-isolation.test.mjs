@@ -178,12 +178,9 @@ test('5. Deep Link Detection (/projects/:pid/tasks/:tid, historic /tasks/:id and
 
   // ChatMarkdown deep link integration
   assert.ok(
-    chatMarkdownSrc.includes("import { TaskCard } from './TaskCard'"),
-    'ChatMarkdown must import TaskCard'
-  )
-  assert.ok(
-    chatMarkdownSrc.includes("import { RoomCard } from './RoomCard'"),
-    'ChatMarkdown must import RoomCard'
+    !chatMarkdownSrc.includes("import { TaskCard } from './TaskCard'") &&
+      !chatMarkdownSrc.includes("import { RoomCard } from './RoomCard'"),
+    'Markdown links must stay inline instead of rendering block cards inside paragraphs'
   )
   assert.ok(
     chatMarkdownSrc.includes('/projects/') ||
@@ -197,12 +194,8 @@ test('5. Deep Link Detection (/projects/:pid/tasks/:tid, historic /tasks/:id and
     'ChatMarkdown must detect /inbox/ links'
   )
   assert.ok(
-    chatMarkdownSrc.includes('<TaskCard taskId='),
-    'ChatMarkdown must render TaskCard for task deep links'
-  )
-  assert.ok(
-    chatMarkdownSrc.includes('<RoomCard roomId='),
-    'ChatMarkdown must render RoomCard for inbox deep links'
+    chatMarkdownSrc.includes('data-chat-reference="task"') && chatMarkdownSrc.includes('data-chat-reference="room"'),
+    'ChatMarkdown must keep task and room deep links semantic and inline'
   )
 
   // MessageContent deep link integration
