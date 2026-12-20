@@ -578,11 +578,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                             <Plug className="h-3.5 w-3.5" />
                             <span>{t('1-Click Connect')}</span>
                           </button>
-                        ) : (
-                          <p className="text-sm text-muted-foreground">
-                            {app.description || t('This connection is not available yet.')}
-                          </p>
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   </div>
