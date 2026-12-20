@@ -1595,9 +1595,14 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 	checkoutSuccess := true
 	checkoutLog.WriteString(fmt.Sprintf("Branch: %s\nTarget commit: %s\n", branch, commitSHA))
 
+	// Deployment git commands reuse the terminal askpass machinery so a
+	// private repository fetch authenticates with the project's stored
+	// token. Without a token the fetch stays anonymous.
+	gitEnv := s.projectDeployGitEnv(ctx, projectID)
+
 	if sourceDir != "" && pathExists(filepath.Join(sourceDir, ".git")) {
 		var actualSHA string
-		repoDir, actualSHA, err = prepareIsolatedDeploymentCheckout(ctx, sourceDir, projectID, branch, commitSHA, &checkoutLog)
+		repoDir, actualSHA, err = prepareIsolatedDeploymentCheckout(ctx, sourceDir, projectID, branch, commitSHA, &checkoutLog, gitEnv)
 		if err != nil {
 			checkoutSuccess = false
 			fmt.Fprintf(&checkoutLog, "Source checkout failed: %v\n", err)
@@ -1655,6 +1660,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 	var ranDeployScript bool
 
 	deployEnv := os.Environ()
+	deployEnv = append(deployEnv, gitEnv...)
 	deployEnv = append(deployEnv,
 		fmt.Sprintf("CUAN_PROJECT_ID=%s", projectID),
 		fmt.Sprintf("CUAN_DEPLOYMENT_ID=%s", depID),

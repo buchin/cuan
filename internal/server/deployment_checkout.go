@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -13,7 +14,7 @@ import (
 	"github.com/buchin/cuan/internal/git"
 )
 
-func prepareIsolatedDeploymentCheckout(ctx context.Context, source, projectID, branch, commit string, log io.Writer) (string, string, error) {
+func prepareIsolatedDeploymentCheckout(ctx context.Context, source, projectID, branch, commit string, log io.Writer, gitEnv []string) (string, string, error) {
 	source, err := filepath.EvalSymlinks(source)
 	if err != nil {
 		return "", "", err
@@ -21,16 +22,30 @@ func prepareIsolatedDeploymentCheckout(ctx context.Context, source, projectID, b
 	command := func(dir string, args ...string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), gitEnv...)
 		return cmd
 	}
 	if err := command(source, "check-ref-format", "--branch", branch).Run(); err != nil {
 		return "", "", fmt.Errorf("invalid release branch")
 	}
-	if err := command(source, "fetch", "--", "origin", branch).Run(); err == nil {
+	fetchCmd := command(source, "fetch", "--", "origin", branch)
+	var fetchStderr bytes.Buffer
+	fetchCmd.Stderr = &fetchStderr
+	if err := fetchCmd.Run(); err == nil {
 		fmt.Fprintln(log, "Fetched the release branch from origin.")
 	} else {
 		fmt.Fprintln(log, "Origin fetch did not complete. Checking the requested commit in the local object database.")
+		detail := redactGitCredentials(strings.TrimSpace(fetchStderr.String()))
+		if detail != "" {
+			fmt.Fprintf(log, "Origin fetch error: %s\n", detail)
+		}
+		if isGitFetchAuthenticationFailure(detail) {
+			if hasGitAskpassEnvironment(gitEnv) {
+				fmt.Fprintln(log, "Project repository token was rejected or does not have access to this repository.")
+			} else {
+				fmt.Fprintln(log, "private repo and no project token: configure a project repository token to authenticate this fetch")
+			}
+		}
 	}
 	ref := "refs/remotes/origin/" + branch
 	if commit != "" {
@@ -88,4 +103,30 @@ func prepareIsolatedDeploymentCheckout(ctx context.Context, source, projectID, b
 	}
 	fmt.Fprintf(log, "Prepared %s in isolated release checkout.\n", head)
 	return destination, head, nil
+}
+
+func hasGitAskpassEnvironment(env []string) bool {
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "GIT_ASKPASS=") && strings.TrimPrefix(entry, "GIT_ASKPASS=") != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func isGitFetchAuthenticationFailure(output string) bool {
+	output = strings.ToLower(output)
+	for _, indicator := range []string{
+		"could not read username",
+		"authentication failed",
+		"requested url returned error: 401",
+		"requested url returned error: 403",
+		"http 401",
+		"http 403",
+	} {
+		if strings.Contains(output, indicator) {
+			return true
+		}
+	}
+	return false
 }
