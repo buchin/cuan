@@ -103,14 +103,15 @@ func TestInboxChatMCP_ReadsOnlyAttachmentReferencedByExactRoomMessage(t *testing
 	requests := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_inbox_attachment","arguments":{"room_id":"` + roomID + `","message_id":"` + messageID + `","attachment_id":"` + attachmentID + `"}}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_inbox_attachment","arguments":{"room_id":"` + roomID + `","message_id":"wrong-message","attachment_id":"` + attachmentID + `"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_inbox_attachment","arguments":{"room_id":"` + roomID + `","message_id":"2","attachment_id":"` + attachmentID + `"}}}`,
 	}, "\n") + "\n"
 	var out, errOut bytes.Buffer
 	if code := RunInboxChatMCP(sessionPath, strings.NewReader(requests), &out, &errOut); code != 0 {
 		t.Fatalf("RunInboxChatMCP failed (%d): %s", code, errOut.String())
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("expected 2 tool responses, got %d: %s", len(lines), out.String())
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 tool responses, got %d: %s", len(lines), out.String())
 	}
 	var good struct {
 		Result struct {
@@ -127,8 +128,14 @@ func TestInboxChatMCP_ReadsOnlyAttachmentReferencedByExactRoomMessage(t *testing
 	if good.Result.IsError || len(good.Result.Content) != 2 || good.Result.Content[1].Type != "image" || good.Result.Content[1].Data != base64.StdEncoding.EncodeToString(imageBytes) {
 		t.Fatalf("attachment image not returned as native MCP image content: %s", lines[0])
 	}
-	if !strings.Contains(lines[1], `"isError":true`) || !strings.Contains(lines[1], "not referenced by that message") || downloads != 1 {
+	if !strings.Contains(lines[1], `"isError":true`) || !strings.Contains(lines[1], "not referenced by that message") || downloads != 2 {
 		t.Fatalf("unreferenced attachment was not rejected before download: downloads=%d response=%s", downloads, lines[1])
+	}
+	if err := json.Unmarshal([]byte(lines[2]), &good); err != nil {
+		t.Fatal(err)
+	}
+	if good.Result.IsError || len(good.Result.Content) != 2 || good.Result.Content[1].Type != "image" || good.Result.Content[1].Data != base64.StdEncoding.EncodeToString(imageBytes) || downloads != 2 {
+		t.Fatalf("numeric message id alias did not return referenced attachment: downloads=%d response=%s", downloads, lines[2])
 	}
 }
 
