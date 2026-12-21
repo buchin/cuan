@@ -3,10 +3,10 @@
 ## Cuan stays provider-neutral
 
 Cuan is open source and self-hostable. Its core should provide a reusable MCP
-client and a clear way to connect tools. Provider-specific services such as
-Dojo remain optional: each Cuan operator can connect the instance they control,
-without making Cuan depend on that provider or shipping its endpoint and secret
-in the core repository.
+client and a clear way to connect tools. Provider-specific services remain
+optional: each Cuan operator can connect the instance they control, without
+making Cuan depend on that provider or shipping its endpoint and secret in the
+core repository.
 
 This keeps the useful integration work shareable across Cuan installations:
 the protocol support, connection flow, credential handling, discovery, agent
@@ -55,10 +55,11 @@ MCP tool discovery is a security review.
 ## Provider-owned MCP servers
 
 A provider that already offers an MCP server does not need a provider-specific
-implementation in Cuan. For example, an operator can connect their own Dojo
-deployment using that deployment's documented MCP endpoint and token. The
-endpoint, token, and enabled Dojo tools belong to that operator's Cuan
-configuration, not to Cuan's default installation.
+implementation in Cuan. An operator can connect a server they control using
+its documented MCP endpoint and authentication. The endpoint, credentials, and
+enabled tools belong to that operator's Cuan configuration. Providers can
+publish optional setup recipes alongside their own server documentation; Cuan
+core stays independent of those providers.
 
 Before assigning a provider connector, review the tools it exposes, the account
 behind its credential, and whether the tools can change customer data, payments,
