@@ -74,8 +74,60 @@ func TestInboxMCPInputResponsesValidateSchemaAndActions(t *testing.T) {
 
 func TestInboxMCPInputRejectsUnsupportedElicitationMode(t *testing.T) {
 	requests := inboxMCPInputFixture()
-	requests["confirm"].(map[string]any)["params"].(map[string]any)["mode"] = "url"
+	requests["confirm"].(map[string]any)["params"].(map[string]any)["mode"] = "sampling"
 	if err := validateInboxMCPInputRequests(requests); err == nil {
-		t.Fatal("URL mode must be rejected until the Inbox supports its external authorization flow")
+		t.Fatal("unsupported MCP elicitation mode must be rejected")
+	}
+}
+
+func TestInboxMCPInputURLModeKeepsProviderURLEncrypted(t *testing.T) {
+	secretURL := "https://login.provider.example/connect?state=private-flow-token"
+	requests := map[string]any{"authorize": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "url", "message": "Sign in with your provider.", "url": secretURL, "elicitationId": "flow-1"}}}
+	if err := validateInboxMCPInputRequests(requests); err != nil {
+		t.Fatalf("valid HTTPS URL elicitation rejected: %v", err)
+	}
+	raw, err := json.Marshal(inboxMCPInputAction{ToolName: "connect", Arguments: map[string]any{}, RequestState: "state", InputRequests: requests})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := sealInboxMCPInputAction(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(sealed, secretURL) || strings.Contains(sealed, "private-flow-token") {
+		t.Fatal("provider URL or flow secret must not be stored in the visible card projection")
+	}
+	card, cipher, err := parseInboxMCPInputStored(json.RawMessage(sealed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := card.InputRequests["authorize"].(map[string]any)["params"].(map[string]any)
+	if params["mode"] != "url" || params["target_host"] != "login.provider.example" {
+		t.Fatalf("unexpected safe URL projection: %#v", params)
+	}
+	continuation, err := decryptInboxMCPInput(cipher)
+	if err != nil || continuation.InputRequests["authorize"].(map[string]any)["params"].(map[string]any)["url"] != secretURL {
+		t.Fatalf("encrypted URL continuation was not preserved: action=%#v err=%v", continuation, err)
+	}
+	valid := map[string]any{"authorize": map[string]any{"action": "accept"}}
+	if err := validateInboxMCPInputResponses(requests, valid); err != nil {
+		t.Fatalf("valid URL completion rejected: %v", err)
+	}
+	withContent := map[string]any{"authorize": map[string]any{"action": "accept", "content": map[string]any{"secret": "x"}}}
+	if err := validateInboxMCPInputResponses(requests, withContent); err == nil {
+		t.Fatal("URL elicitation must not accept secret form content")
+	}
+}
+
+func TestInboxMCPInputURLRequiresHTTPSExceptLoopback(t *testing.T) {
+	for _, target := range []string{"https://provider.example/oauth", "http://localhost:8080/oauth", "http://127.0.0.1/oauth", "http://[::1]/oauth"} {
+		if err := validateInboxMCPInputURL(target); err != nil {
+			t.Errorf("expected URL to be allowed: %s: %v", target, err)
+		}
+	}
+	for _, target := range []string{"http://provider.example/oauth", "javascript:alert(1)", "https://user:pass@provider.example/oauth", "//provider.example/oauth"} {
+		if err := validateInboxMCPInputURL(target); err == nil {
+			t.Errorf("expected unsafe URL to be rejected: %s", target)
+		}
 	}
 }

@@ -2386,6 +2386,11 @@ export function InboxView({
                         <MCPInputCard
                           input={msg.mcp_input}
                           disabled={sending || uploads.busy}
+                          onOpenURL={async (requestId) => {
+                            const convId = activeContact.conversation_id || activeContact.id
+                            const result = await chatApi.openMCPInputURL(convId, msg.uuid!, requestId)
+                            return result.url
+                          }}
                           onSubmit={async (responses) => {
                             const convId = activeContact.conversation_id || activeContact.id
                             await chatApi.submitMCPInput(convId, msg.uuid!, responses)

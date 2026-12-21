@@ -139,6 +139,11 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
      confirm:{method:'elicitation/create',params:{mode:'form',message:'Lengkapi informasi publikasi.',requestedSchema:{type:'object',properties:{format:{type:'string',title:'Format',enum:['Markdown','HTML']},destination:{type:'string',title:'Alamat tujuan',description:'Contoh: halaman utama'}},required:['format','destination']}}},
    }},
  }),
+ message('mcp-url-input-prompt','Provider memerlukan otorisasi browser.',{
+   mcp_input:{tool_name:'example__connect',submitted:false,input_requests:{
+     authorize:{method:'elicitation/create',params:{mode:'url',message:'Sambungkan akun provider untuk melanjutkan.',target_host:'login.provider.example'}},
+   }},
+ }),
  message('reply-out','Sudut bubble chat diperbarui dengan lengkungan yang halus.',{sender_type:'operator',author_type:'operator',author_id:'operator_user',author_name:'You',is_internal:false}),
  message('old','Hasil perlu diperiksa lagi. [View work](/tasks/work)',{work_update:{task_id:'work',kind:'progress'}}),
  message('room-ref','Berikut ruang chat agen terkait: [Penyederhanaan Timeline Task Chat](/inbox/c-agent) untuk konteks tambahan.'),
@@ -433,6 +438,7 @@ try{
     ? await chromium.connectOverCDP(process.env.CUAN_REMOTE_BROWSER_URL)
     : await chromium.launch({headless:true,executablePath:process.env.CUAN_CHROMIUM_EXECUTABLE,args:process.env.CUAN_BROWSER_NO_SANDBOX==='1'?['--no-sandbox']:[]})
   const context=await browser.newContext({viewport:{width,height:width===390?844:1000},hasTouch:width===390})
+  await context.route('https://login.provider.example/**',route=>route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><title>Provider authorization fixture</title><p>Authorization complete.</p>'}))
   await context.addInitScript(()=>{
    localStorage.setItem('cuan-language','id');localStorage.setItem('cuan_token','isolated-fixture')
    // The system-update toast auto-hides after 5500ms. On a loaded runner the
@@ -833,6 +839,11 @@ try{
      fixtureMessages.push(message('secret-confirmed','✓ **Konektor MCP Terhubung:** **Tebar MCP** dengan 4 tools aktif siap digunakan.',{author_type:'system',author_id:'cuan_secret',author_name:'Cuan',is_internal:true}))
      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({status:'ok',submitted:true})})
    }
+   else if(/\/conversations\/[^/]+\/messages\/[^/]+\/mcp-input\/open-url$/.test(pathname)&&route.request().method()==='POST'){
+     const body=route.request().postDataJSON()||{}
+     if(body.request_id!=='authorize')return route.fulfill({status:404,contentType:'application/json',body:JSON.stringify({error:'MCP URL request not found'})})
+     data={url:'https://login.provider.example/connect?state=fixture-only'}
+   }
    else if(/\/conversations\/[^/]+\/messages\/[^/]+\/mcp-input$/.test(pathname)&&route.request().method()==='POST'){
      const msgId=pathname.split('/').at(-2)
      const target=fixtureMessages.find(m=>m.uuid===msgId||String(m.id)===msgId)
@@ -1160,8 +1171,20 @@ try{
     await card.locator('[data-testid="mcp-input-submit"]').click()
     await card.locator('[data-testid="mcp-input-submitted"]').waitFor({state:'visible',timeout:setupTimeoutMs})
     await page.screenshot({path:path.join(output,`mcp-input-submitted-${width}.png`)})
+    const urlRow=page.locator('[data-message-id="mcp-url-input-prompt"]')
+    await urlRow.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await urlRow.evaluate(el=>el.scrollIntoView({block:'start',behavior:'instant'}))
+    const urlCard=urlRow.locator('[data-testid="mcp-input-card"]')
+    await page.screenshot({path:path.join(output,`mcp-input-url-pending-${width}.png`)})
+    const [providerPage]=await Promise.all([page.waitForEvent('popup'),urlCard.getByRole('button',{name:'Buka situs provider'}).click()])
+    await providerPage.getByText('Authorization complete.').waitFor({state:'visible',timeout:setupTimeoutMs})
+    await providerPage.close()
+    await urlCard.getByRole('button',{name:'Saya sudah selesai'}).click()
+    await urlCard.locator('[data-testid="mcp-input-submit"]').click()
+    await urlCard.locator('[data-testid="mcp-input-submitted"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+    await page.screenshot({path:path.join(output,`mcp-input-url-submitted-${width}.png`)})
     assert.deepEqual(errors,[],`MCP input card must render without browser exceptions at ${width}px`)
-    checks.push({width,mcp_input_pending:true,mcp_input_submission:true})
+    checks.push({width,mcp_input_pending:true,mcp_input_url_flow:true,mcp_input_submission:true})
     await context.close()
     await browser.close()
     browser=null
@@ -3396,6 +3419,20 @@ try{
   await mcpInputCard.locator('[data-testid="mcp-input-submit"]').click()
   await mcpInputCard.locator('[data-testid="mcp-input-submitted"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`mcp-input-submitted-${width}.png`)})
+
+  const mcpURLRow=page.locator('[data-message-id="mcp-url-input-prompt"]')
+  await mcpURLRow.waitFor({state:'visible',timeout:setupTimeoutMs})
+  await mcpURLRow.evaluate(el=>el.scrollIntoView({block:'start',behavior:'instant'}))
+  const mcpURLCard=mcpURLRow.locator('[data-testid="mcp-input-card"]')
+  await mcpURLCard.waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.screenshot({path:path.join(output,`mcp-input-url-pending-${width}.png`)})
+  const [providerPage]=await Promise.all([page.waitForEvent('popup'),mcpURLCard.getByRole('button',{name:'Buka situs provider'}).click()])
+  await providerPage.getByText('Authorization complete.').waitFor({state:'visible',timeout:setupTimeoutMs})
+  await providerPage.close()
+  await mcpURLCard.getByRole('button',{name:'Saya sudah selesai'}).click()
+  await mcpURLCard.locator('[data-testid="mcp-input-submit"]').click()
+  await mcpURLCard.locator('[data-testid="mcp-input-submitted"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.screenshot({path:path.join(output,`mcp-input-url-submitted-${width}.png`)})
 
   // Verify DevNull Daily Ship Log proposal renders inline image preview + 1-click ApprovalCard
   const devnullRow = page.locator('[data-message-id="devnull-proposal"]')

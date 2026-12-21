@@ -112,3 +112,51 @@ func TestHandleSubmitInboxMCPInputResumesOnce(t *testing.T) {
 		t.Fatal("next provider input request was not saved as a form card")
 	}
 }
+
+func TestHandleOpenInboxMCPInputURLRevealsOnlyRequestedPendingFlow(t *testing.T) {
+	srv, token := setupTestChatServer(t)
+	repo := srv.projectStudioRepo
+	roomID, messageID := db.GenerateUUID(), db.GenerateUUID()
+	if err := repo.CreateRoom(context.Background(), &db.ProjectRoom{ID: roomID, ProjectID: "default", Topic: "agent-topic:" + db.AgentIDCuan, Title: "MCP URL fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	secretURL := "https://login.provider.example/connect?state=private-flow-token"
+	inputRequests := map[string]any{"authorize": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "url", "message": "Authorize the provider in your browser.", "url": secretURL, "elicitationId": "flow-1"}}}
+	action, err := json.Marshal(inboxMCPInputAction{ToolName: "connect", Arguments: map[string]any{}, RequestState: "state-1", InputRequests: inputRequests})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := sealInboxMCPInputAction(action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := &db.ProjectMessage{ID: messageID, RoomID: roomID, AuthorType: "agent", AuthorID: db.AgentIDCuan, AuthorName: "Cuan", Content: "Authorize the provider.\n" + mcpInputMarker + stored + "\n```"}
+	if err := repo.CreateMessage(context.Background(), message); err != nil {
+		t.Fatal(err)
+	}
+	call := func(requestID string) *httptest.ResponseRecorder {
+		body := `{"request_id":"` + requestID + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/conversations/"+roomID+"/messages/"+messageID+"/mcp-input/open-url", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		return w
+	}
+	opened := call("authorize")
+	if opened.Code != http.StatusOK {
+		t.Fatalf("open URL request failed: %d %s", opened.Code, opened.Body.String())
+	}
+	var response struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(opened.Body.Bytes(), &response); err != nil || response.URL != secretURL {
+		t.Fatalf("requested provider URL was not returned: response=%+v err=%v", response, err)
+	}
+	if invalid := call("unknown"); invalid.Code != http.StatusNotFound {
+		t.Fatalf("unknown elicitation URL should be rejected, got %d", invalid.Code)
+	}
+	if strings.Contains(message.Content, secretURL) || strings.Contains(message.Content, "private-flow-token") {
+		t.Fatal("URL flow credential must not be persisted in the visible conversation message")
+	}
+}

@@ -46,6 +46,19 @@ callback and public client metadata are tied to `CUAN_PUBLIC_APP_URL`; each
 self-hosted installation therefore registers itself with the provider rather
 than sharing a central Cuan client identity.
 
+## Provider-requested input
+
+When a connected MCP tool needs more information, Cuan can continue the same
+tool call from its Inbox card. Form requests are validated against the
+provider's supported schema. For URL-mode requests, Cuan shows the reason and
+destination host, then opens the provider flow only after the owner clicks.
+The full URL, including any one-time flow state, stays encrypted with the MCP
+continuation and is revealed to the browser only for that explicit action.
+After the owner returns and confirms completion, Cuan resumes the same tool
+call without sending passwords or other browser-entered secrets through the
+form response. Provider URLs must use HTTPS; HTTP is allowed only for local
+loopback development.
+
 ## Limitations
 
 - OAuth is currently available for Streamable HTTP, not the legacy SSE transport.

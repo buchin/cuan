@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -103,6 +105,11 @@ func safeInboxMCPInputRequests(requests map[string]any) map[string]any {
 	for id, raw := range requests {
 		request := raw.(map[string]any)
 		params := request["params"].(map[string]any)
+		if params["mode"] == "url" {
+			parsed, _ := url.Parse(params["url"].(string))
+			out[id] = map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "url", "message": params["message"], "target_host": parsed.Hostname()}}
+			continue
+		}
 		schema := params["requestedSchema"].(map[string]any)
 		props := schema["properties"].(map[string]any)
 		safeProps := make(map[string]any, len(props))
@@ -191,12 +198,31 @@ func validateInboxMCPInputRequests(requests map[string]any) error {
 			return errors.New("unsupported MCP input request")
 		}
 		params, ok := request["params"].(map[string]any)
-		if !ok || params["mode"] != "form" {
-			return errors.New("only MCP form elicitation is supported in Inbox")
+		if !ok || (params["mode"] != "form" && params["mode"] != "url") {
+			return errors.New("unsupported MCP elicitation mode")
 		}
 		message, ok := params["message"].(string)
 		if !ok || strings.TrimSpace(message) == "" || len([]rune(message)) > 2000 {
 			return errors.New("MCP form message is missing or too long")
+		}
+		if params["mode"] == "url" {
+			if target, exists := params["url"]; exists {
+				value, ok := target.(string)
+				if !ok || validateInboxMCPInputURL(value) != nil {
+					return errors.New("MCP URL elicitation must provide a safe browser URL")
+				}
+			} else {
+				host, ok := params["target_host"].(string)
+				if !ok || strings.TrimSpace(host) != host || host == "" || len(host) > 253 || strings.ContainsAny(host, "/\\@?#\r\n\t") {
+					return errors.New("MCP URL elicitation projection has an invalid destination")
+				}
+			}
+			if _, exists := params["elicitationId"]; exists {
+				if id, ok := params["elicitationId"].(string); !ok || strings.TrimSpace(id) == "" || len(id) > 256 {
+					return errors.New("invalid MCP URL elicitation id")
+				}
+			}
+			continue
 		}
 		schema, ok := params["requestedSchema"].(map[string]any)
 		if !ok || schema["type"] != "object" {
@@ -257,6 +283,27 @@ func validateInboxMCPInputRequests(requests map[string]any) error {
 	return nil
 }
 
+func validateInboxMCPInputURL(raw string) error {
+	if len(raw) > 8192 || strings.TrimSpace(raw) != raw || strings.ContainsAny(raw, "\x0d\x0a\x09") {
+		return errors.New("invalid MCP elicitation URL")
+	}
+	target, err := url.Parse(raw)
+	if err != nil || !target.IsAbs() || target.Hostname() == "" || target.User != nil {
+		return errors.New("invalid MCP elicitation URL")
+	}
+	if strings.EqualFold(target.Scheme, "https") {
+		return nil
+	}
+	if strings.EqualFold(target.Scheme, "http") {
+		host := strings.Trim(target.Hostname(), "[]")
+		ip := net.ParseIP(host)
+		if strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback()) {
+			return nil
+		}
+	}
+	return errors.New("MCP elicitation URL must use HTTPS")
+}
+
 func validateInboxMCPInputResponses(requests, responses map[string]any) error {
 	if len(responses) != len(requests) {
 		return errors.New("responses must cover each pending MCP request exactly once")
@@ -274,10 +321,6 @@ func validateInboxMCPInputResponses(requests, responses map[string]any) error {
 		if !ok {
 			return errors.New("invalid stored MCP input params")
 		}
-		schema, ok := params["requestedSchema"].(map[string]any)
-		if !ok {
-			return errors.New("invalid stored MCP input schema")
-		}
 		response, ok := rawResponse.(map[string]any)
 		if !ok {
 			return errors.New("invalid MCP input response")
@@ -291,6 +334,16 @@ func validateInboxMCPInputResponses(requests, responses map[string]any) error {
 				return errors.New("declined MCP input cannot include form values")
 			}
 			continue
+		}
+		if params["mode"] == "url" {
+			if len(response) != 1 {
+				return errors.New("URL elicitation response cannot include form values")
+			}
+			continue
+		}
+		schema, ok := params["requestedSchema"].(map[string]any)
+		if !ok {
+			return errors.New("invalid stored MCP input schema")
 		}
 		content, ok := response["content"].(map[string]any)
 		if !ok || len(response) != 2 {
@@ -392,6 +445,88 @@ func equalMCPInputValue(a, b any) bool {
 
 type submitInboxMCPInputRequest struct {
 	InputResponses map[string]any `json:"input_responses"`
+}
+
+type openInboxMCPInputURLRequest struct {
+	RequestID string `json:"request_id"`
+}
+
+// handleOpenInboxMCPInputURL reveals an encrypted provider URL only after an
+// authenticated owner explicitly asks to open that exact pending elicitation.
+func (s *Server) handleOpenInboxMCPInputURL(w http.ResponseWriter, r *http.Request) {
+	if s.accountOwner(w, r) == "" {
+		return
+	}
+	messageID := strings.TrimSpace(chi.URLParam(r, "messageID"))
+	if !db.IsValidUUID(messageID) {
+		respondJSONError(w, 400, "ID pesan tidak valid")
+		return
+	}
+	var input openInboxMCPInputURLRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil || decoder.Decode(new(any)) != io.EOF || strings.TrimSpace(input.RequestID) == "" || len(input.RequestID) > 128 {
+		respondJSONError(w, 400, "Permintaan URL MCP tidak valid")
+		return
+	}
+	if s.projectStudioRepo == nil {
+		respondJSONError(w, 503, "Penyimpanan percakapan tidak tersedia")
+		return
+	}
+	resolved := s.resolveConversationContext(r.Context(), chi.URLParam(r, "id"), "")
+	room, err := s.projectStudioRepo.GetRoomByID(r.Context(), resolved.RoomID)
+	if err != nil || room == nil {
+		respondJSONError(w, 404, "Percakapan tidak ditemukan")
+		return
+	}
+	messages, err := s.projectStudioRepo.ListMessagesByRoomID(r.Context(), room.ID)
+	if err != nil {
+		respondJSONError(w, 503, "Gagal memuat pesan percakapan")
+		return
+	}
+	var source *db.ProjectMessage
+	for i := range messages {
+		if messages[i].ID == messageID {
+			source = &messages[i]
+			break
+		}
+	}
+	if source == nil {
+		respondJSONError(w, 404, "Pesan tidak ditemukan")
+		return
+	}
+	_, card, sealed := splitInboxMCPInput(source.AuthorType, source.Content)
+	if card == nil || sealed == "" {
+		respondJSONError(w, 400, "Pesan ini tidak memiliki formulir MCP aktif")
+		return
+	}
+	for _, message := range messages {
+		if _, receiptID := splitInboxMCPInputReceipt(message.Content); receiptID == source.ID {
+			respondJSONError(w, 409, "Alur MCP ini sudah dikirim")
+			return
+		}
+	}
+	continuation, err := decryptInboxMCPInput(sealed)
+	if err != nil {
+		respondJSONError(w, 503, "Data lanjutan MCP tidak dapat dibuka")
+		return
+	}
+	request, ok := continuation.InputRequests[input.RequestID].(map[string]any)
+	if !ok || request["method"] != "elicitation/create" {
+		respondJSONError(w, 404, "Permintaan URL MCP tidak ditemukan")
+		return
+	}
+	params, ok := request["params"].(map[string]any)
+	if !ok || params["mode"] != "url" {
+		respondJSONError(w, 400, "Permintaan ini bukan alur URL MCP")
+		return
+	}
+	target, ok := params["url"].(string)
+	if !ok || validateInboxMCPInputURL(target) != nil {
+		respondJSONError(w, 400, "URL MCP tidak aman untuk dibuka")
+		return
+	}
+	respondJSON(w, 200, map[string]string{"url": target})
 }
 
 // handleSubmitInboxMCPInput reserves a durable per-card request before calling

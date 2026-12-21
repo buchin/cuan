@@ -99,11 +99,8 @@ export interface MCPInput {
   tool_name: string
   input_requests: Record<string, {
     method: 'elicitation/create'
-    params: {
-      mode: 'form'
-      message: string
-      requestedSchema: { properties: Record<string, { type: 'string' | 'boolean' | 'number' | 'integer'; title?: string; description?: string; enum?: unknown[]; minLength?: number; maxLength?: number; minimum?: number; maximum?: number }>; required?: string[] }
-    }
+    params: ({ mode: 'form'; message: string; requestedSchema: { properties: Record<string, { type: 'string' | 'boolean' | 'number' | 'integer'; title?: string; description?: string; enum?: unknown[]; minLength?: number; maxLength?: number; minimum?: number; maximum?: number }>; required?: string[] } }
+      | { mode: 'url'; message: string; target_host?: string })
   }>
   submitted?: boolean
 }
@@ -421,6 +418,13 @@ export const chatApi = {
     return apiFetch<{ status: string; submitted: boolean }>(
       `/api/v1/chat/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/mcp-input`,
       { method: 'POST', body: JSON.stringify({ input_responses: inputResponses }) },
+    )
+  },
+
+  openMCPInputURL: async (conversationId: string, messageId: string, requestId: string): Promise<{ url: string }> => {
+    return apiFetch<{ url: string }>(
+      `/api/v1/chat/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/mcp-input/open-url`,
+      { method: 'POST', body: JSON.stringify({ request_id: requestId }) },
     )
   },
 
