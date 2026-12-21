@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
@@ -402,6 +403,11 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Task instructions can contain a frozen project-guidance snapshot used by
+	// workers. That snapshot may include legacy plaintext environment values;
+	// Owner-facing task reads only need the approved scope. Worker claim/context
+	// endpoints keep their separate execution path and are not changed here.
+	detail.Instructions = agent.MaskSecrets(project.TaskScopeInstructions(detail.Instructions), nil)
 	respondJSON(w, http.StatusOK, detail)
 }
 
