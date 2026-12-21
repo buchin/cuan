@@ -44,6 +44,12 @@ type Store interface {
 	IsProjectLaneActive(ctx context.Context, projectID string, lane string, excludeTaskID string) (bool, error)
 }
 
+// TaskCounter returns the number of tasks matching a filter without loading
+// their full records. It lets paginated task lists report totals cheaply.
+type TaskCounter interface {
+	CountTasks(ctx context.Context, filter TaskFilter) (int, error)
+}
+
 // WorkerTaskCounter returns queue and running task counts without loading full
 // task records. Stores that do not implement it can keep using ListTasks.
 type WorkerTaskCounter interface {

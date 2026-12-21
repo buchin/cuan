@@ -197,6 +197,28 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		Status:     r.URL.Query().Get("status"),
 		Search:     r.URL.Query().Get("search"),
 	}
+	limit, offset := 20, 0
+	if limitStr := strings.TrimSpace(r.URL.Query().Get("limit")); limitStr != "" {
+		if parsed, err := strconv.Atoi(limitStr); err == nil && parsed > 0 {
+			limit = min(parsed, 100)
+		}
+	}
+	if offsetStr := strings.TrimSpace(r.URL.Query().Get("offset")); offsetStr != "" {
+		if parsed, err := strconv.Atoi(offsetStr); err == nil && parsed > 0 {
+			offset = parsed
+		}
+	}
+	filter.Limit, filter.Offset = limit, offset
+
+	totalCount := 0
+	if limit > 0 {
+		count, err := s.taskSvc.CountTasks(r.Context(), filter)
+		if err != nil {
+			respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to count tasks: %v", err))
+			return
+		}
+		totalCount = count
+	}
 
 	tasks, err := s.taskSvc.ListTasks(r.Context(), filter)
 	if err != nil {
@@ -207,36 +229,16 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		tasks = []*task.TaskItemResponse{}
 	}
 
-	totalCount := len(tasks)
-	offset := 0
-	if offsetStr := r.URL.Query().Get("offset"); offsetStr != "" {
-		if parsedOffset, err := strconv.Atoi(offsetStr); err == nil && parsedOffset > 0 {
-			offset = parsedOffset
-		}
-	}
-	if offset > 0 {
-		if offset >= len(tasks) {
-			tasks = []*task.TaskItemResponse{}
-		} else {
-			tasks = tasks[offset:]
-		}
-	}
-
-	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
-		if limit, err := strconv.Atoi(limitStr); err == nil && limit > 0 && len(tasks) > limit {
-			tasks = tasks[:limit]
-		}
-	}
-
 	if err := s.projectTaskReviewFindings(r.Context(), tasks); err != nil {
 		respondJSONError(w, 503, "Could not read task review findings")
 		return
 	}
-	hasMore := offset+len(tasks) < totalCount
+	hasMore := limit > 0 && offset+len(tasks) < totalCount
 	resp := map[string]interface{}{
 		"tasks":       tasks,
 		"total":       len(tasks),
 		"total_count": totalCount,
+		"limit":       limit,
 		"offset":      offset,
 		"has_more":    hasMore,
 	}

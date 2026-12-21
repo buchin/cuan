@@ -586,6 +586,23 @@ func (s *Service) ListTasks(ctx context.Context, filter TaskFilter) ([]*TaskItem
 	return items, nil
 }
 
+func (s *Service) CountTasks(ctx context.Context, filter TaskFilter) (int, error) {
+	filter.Limit = 0
+	filter.Offset = 0
+	if counter, ok := s.store.(TaskCounter); ok {
+		count, err := counter.CountTasks(ctx, filter)
+		if err != nil {
+			return 0, fmt.Errorf("count tasks: %w", err)
+		}
+		return count, nil
+	}
+	tasks, err := s.store.ListTasks(ctx, filter)
+	if err != nil {
+		return 0, fmt.Errorf("count tasks: %w", err)
+	}
+	return len(tasks), nil
+}
+
 func (s *Service) UpdateTask(ctx context.Context, id string, author string, req UpdateTaskRequest) (*Task, error) {
 	return s.updateTask(ctx, id, author, req, false)
 }

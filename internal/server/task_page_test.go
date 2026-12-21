@@ -81,3 +81,32 @@ func TestTaskBoardAPIIsBoundedAndKeepsLegacyList(t *testing.T) {
 		t.Fatalf("unexpected last page: len=%d has_more=%v", len(rows), hasMore)
 	}
 }
+
+func TestLegacyTaskListUsesBoundedDefaultPage(t *testing.T) {
+	svc := task.NewService(task.NewMemoryStore(), nil)
+	ctx := context.Background()
+	for i := 0; i < 25; i++ {
+		if _, err := svc.CreateTask(ctx, "owner", task.CreateTaskRequest{Title: fmt.Sprintf("Task %02d", i), Instructions: "Approved scope"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{taskSvc: svc}
+	rec := httptest.NewRecorder()
+	s.handleListTasks(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tasks", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var response struct {
+		Tasks      []task.TaskItemResponse `json:"tasks"`
+		TotalCount int                     `json:"total_count"`
+		Limit      int                     `json:"limit"`
+		HasMore    bool                    `json:"has_more"`
+		NextOffset int                     `json:"next_offset"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Tasks) != 20 || response.TotalCount != 25 || response.Limit != 20 || !response.HasMore || response.NextOffset != 20 {
+		t.Fatalf("unexpected default page: rows=%d total=%d limit=%d has_more=%v next_offset=%d", len(response.Tasks), response.TotalCount, response.Limit, response.HasMore, response.NextOffset)
+	}
+}

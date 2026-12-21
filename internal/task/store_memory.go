@@ -281,10 +281,30 @@ func (m *MemoryStore) ListTasks(ctx context.Context, filter TaskFilter) ([]*Task
 	}
 
 	sort.Slice(result, func(i, j int) bool {
+		if result[i].CreatedAt.Equal(result[j].CreatedAt) {
+			return result[i].ID > result[j].ID
+		}
 		return result[i].CreatedAt.After(result[j].CreatedAt)
 	})
+	if filter.Offset > 0 {
+		if filter.Offset >= len(result) {
+			result = []*Task{}
+		} else {
+			result = result[filter.Offset:]
+		}
+	}
+	if filter.Limit > 0 && len(result) > filter.Limit {
+		result = result[:filter.Limit]
+	}
 
 	return result, nil
+}
+
+func (m *MemoryStore) CountTasks(ctx context.Context, filter TaskFilter) (int, error) {
+	filter.Limit = 0
+	filter.Offset = 0
+	tasks, err := m.ListTasks(ctx, filter)
+	return len(tasks), err
 }
 
 func (m *MemoryStore) UpdateTask(ctx context.Context, t *Task) error {

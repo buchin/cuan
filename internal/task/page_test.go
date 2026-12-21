@@ -183,5 +183,17 @@ func taskPageScalePostgres(t *testing.T, database *sql.DB, store Store) {
 	if len(raw) > 100000 {
 		t.Fatalf("25-row board payload too large: %d", len(raw))
 	}
+	listPage, err := NewService(store, nil).ListTasks(ctx, TaskFilter{ProjectID: "page-scale", Limit: 25, Offset: 6975})
+	if err != nil || len(listPage) != 25 {
+		t.Fatalf("task list page was not bounded: rows=%d err=%v", len(listPage), err)
+	}
+	counter, ok := store.(TaskCounter)
+	if !ok {
+		t.Fatal("SQL task store does not implement bounded task counting")
+	}
+	count, err := counter.CountTasks(ctx, TaskFilter{ProjectID: "page-scale"})
+	if err != nil || count != 7000 {
+		t.Fatalf("task count mismatch: count=%d err=%v", count, err)
+	}
 	t.Logf("7000-task PostgreSQL page: rows=%d total=%d JSON=%d bytes elapsed=%s", len(page.Tasks), page.Total, len(raw), time.Since(started))
 }

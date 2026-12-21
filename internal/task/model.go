@@ -110,14 +110,14 @@ type Task struct {
 	// implied. See stage.go for the stage contract.
 	RequiredStages []string  `json:"required_stages,omitempty"`
 	AssignedAgent  string    `json:"assigned_agent"` // e.g. agy
-	BranchName        string    `json:"branch_name,omitempty"`
-	PRURL             string    `json:"pr_url,omitempty"`
-	PRNumber          int       `json:"pr_number,omitempty"`
-	CommitSHA         string    `json:"commit_sha,omitempty"`
-	DiffSummary       string    `json:"diff_summary,omitempty"`
-	TestSummary       string    `json:"test_summary,omitempty"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	BranchName     string    `json:"branch_name,omitempty"`
+	PRURL          string    `json:"pr_url,omitempty"`
+	PRNumber       int       `json:"pr_number,omitempty"`
+	CommitSHA      string    `json:"commit_sha,omitempty"`
+	DiffSummary    string    `json:"diff_summary,omitempty"`
+	TestSummary    string    `json:"test_summary,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // TaskAttempt represents an execution run by a runner and agent.
@@ -281,4 +281,6 @@ type TaskFilter struct {
 	ProjectIDs   []string
 	Status       string
 	Search       string
+	Limit        int
+	Offset       int
 }

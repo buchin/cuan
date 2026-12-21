@@ -279,9 +279,18 @@ func (s *DBStore) ListTasks(ctx context.Context, filter TaskFilter) ([]*Task, er
 		  AND ($3 = '' OR LOWER(title) LIKE '%' || LOWER($3) || '%' OR LOWER(instructions) LIKE '%' || LOWER($3) || '%')
 		AND ($4='' OR source_room_id::text=$4)
  AND ($5::text[] IS NULL OR id=ANY($5::text[]))
- ORDER BY created_at DESC
+		AND ($6::text[] IS NULL OR project_id = ANY($6::text[]) OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = tasks.id AND tp.project_id = ANY($6::text[])))
+ ORDER BY created_at DESC, id DESC
 	`
-	rows, err := s.db.QueryContext(ctx, query, filter.ProjectID, filter.Status, filter.Search, filter.SourceRoomID, filter.IDs)
+	args := []any{filter.ProjectID, filter.Status, filter.Search, filter.SourceRoomID, filter.IDs, filter.ProjectIDs}
+	if filter.Limit > 0 {
+		query += ` LIMIT $7 OFFSET $8`
+		args = append(args, filter.Limit, max(filter.Offset, 0))
+	} else if filter.Offset > 0 {
+		query += ` OFFSET $7`
+		args = append(args, filter.Offset)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list tasks: %w", err)
 	}
@@ -375,6 +384,23 @@ func (s *DBStore) ListTasks(ctx context.Context, filter TaskFilter) ([]*Task, er
 	}
 
 	return result, nil
+}
+
+func (s *DBStore) CountTasks(ctx context.Context, filter TaskFilter) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM tasks
+		WHERE ($1 = '' OR project_id = $1 OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = tasks.id AND tp.project_id = $1))
+		  AND ($2 = '' OR status = $2)
+		  AND ($3 = '' OR LOWER(title) LIKE '%' || LOWER($3) || '%' OR LOWER(instructions) LIKE '%' || LOWER($3) || '%')
+		  AND ($4 = '' OR source_room_id::text = $4)
+		  AND ($5::text[] IS NULL OR id = ANY($5::text[]))
+		  AND ($6::text[] IS NULL OR project_id = ANY($6::text[]) OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = tasks.id AND tp.project_id = ANY($6::text[])))
+	`, filter.ProjectID, filter.Status, filter.Search, filter.SourceRoomID, filter.IDs, filter.ProjectIDs).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count tasks: %w", err)
+	}
+	return count, nil
 }
 
 func (s *DBStore) UpdateTask(ctx context.Context, t *Task) error {
