@@ -1691,6 +1691,14 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 		if err != nil || detail == nil || detail.Status == task.TaskStatusDone || detail.Status == "cancelled" || detail.Status == "canceled" {
 			continue
 		}
+		// A current coordinator verdict is authoritative for every task type,
+		// including code whose commit is already live. Recovery above may have
+		// just reopened a prematurely closed task; allowing publication evidence
+		// to close it again in this same pass creates an endless done/review loop
+		// and queues the same review on every watchdog cycle.
+		if _, unfinished := currentUnfinishedInboxReview(detail); unfinished {
+			continue
+		}
 		// A reconciler must only complete work the service can approve. Golden
 		// evidence on a task whose attempts all failed cannot be approved, and
 		// promoting it to review anyway stranded it there every cycle.
@@ -1886,13 +1894,6 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			strings.Contains(strings.ToLower(detail.Title), "audit"))) ||
 			detail.ExecutionCategory == task.ExecutionCategoryOps ||
 			detail.ExecutionCategory == task.ExecutionCategoryReadOnly
-		// A retained report is not accepted work when the current coordinator
-		// verdict still says it is incomplete. This is especially important for
-		// report-only ops tasks with an empty checklist: the vacuous all-DoD
-		// condition must not let the watchdog overwrite a revise/blocked verdict.
-		if _, unfinished := currentUnfinishedInboxReview(detail); unfinished {
-			continue
-		}
 		// A task with no DoD checklist at all cannot be judged by "every item
 		// complete"; 42 tasks already reached done that way. Treat an empty
 		// checklist as satisfied and let the report requirement below decide.

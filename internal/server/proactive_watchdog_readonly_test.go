@@ -272,8 +272,8 @@ func TestProactiveWatchdogDoesNotTreatInvestigateAndFixCodeTaskAsReportOnly(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Status == task.TaskStatusDone {
-		t.Fatal("a scrum_master completion that supersedes an unfinished current review must be reopened")
+	if updated.Status != task.TaskStatusReview {
+		t.Fatalf("a scrum_master completion that supersedes an unfinished current review must reopen to review and stay there for coordinator acceptance, got %q", updated.Status)
 	}
 }
 
