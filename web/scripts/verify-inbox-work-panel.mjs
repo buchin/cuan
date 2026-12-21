@@ -134,6 +134,11 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
      submitted:false,
    },
  }),
+ message('mcp-input-prompt','Provider memerlukan pilihan format dan alamat tujuan.',{
+   mcp_input:{tool_name:'example__publish',submitted:false,input_requests:{
+     confirm:{method:'elicitation/create',params:{mode:'form',message:'Lengkapi informasi publikasi.',requestedSchema:{type:'object',properties:{format:{type:'string',title:'Format',enum:['Markdown','HTML']},destination:{type:'string',title:'Alamat tujuan',description:'Contoh: halaman utama'}},required:['format','destination']}}},
+   }},
+ }),
  message('reply-out','Sudut bubble chat diperbarui dengan lengkungan yang halus.',{sender_type:'operator',author_type:'operator',author_id:'operator_user',author_name:'You',is_internal:false}),
  message('old','Hasil perlu diperiksa lagi. [View work](/tasks/work)',{work_update:{task_id:'work',kind:'progress'}}),
  message('room-ref','Berikut ruang chat agen terkait: [Penyederhanaan Timeline Task Chat](/inbox/c-agent) untuk konteks tambahan.'),
@@ -828,6 +833,13 @@ try{
      fixtureMessages.push(message('secret-confirmed','✓ **Konektor MCP Terhubung:** **Tebar MCP** dengan 4 tools aktif siap digunakan.',{author_type:'system',author_id:'cuan_secret',author_name:'Cuan',is_internal:true}))
      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({status:'ok',submitted:true})})
    }
+   else if(/\/conversations\/[^/]+\/messages\/[^/]+\/mcp-input$/.test(pathname)&&route.request().method()==='POST'){
+     const msgId=pathname.split('/').at(-2)
+     const target=fixtureMessages.find(m=>m.uuid===msgId||String(m.id)===msgId)
+     if(!target||!target.mcp_input)return route.fulfill({status:404,contentType:'application/json',body:JSON.stringify({error:'MCP input prompt not found'})})
+     target.mcp_input={...target.mcp_input,submitted:true}
+     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({status:'completed',submitted:true})})
+   }
    else if(/\/conversations\/[^/]+\/messages\/[^/]+$/.test(pathname)&&route.request().method()==='PATCH'){
      const msgId=pathname.split('/').pop()
      let body={}
@@ -1136,6 +1148,25 @@ try{
   if(wantsArea('inbox')){
   await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
   await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)
+  if(process.env.CUAN_MCP_INPUT_ONLY==='1'){
+    const promptRow=page.locator('[data-message-id="mcp-input-prompt"]')
+    await promptRow.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await promptRow.scrollIntoViewIfNeeded()
+    const card=promptRow.locator('[data-testid="mcp-input-card"]')
+    await card.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await page.screenshot({path:path.join(output,`mcp-input-pending-${width}.png`)})
+    await card.locator('[data-testid="mcp-input-format"]').selectOption('Markdown')
+    await card.locator('[data-testid="mcp-input-destination"]').fill('halaman utama')
+    await card.locator('[data-testid="mcp-input-submit"]').click()
+    await card.locator('[data-testid="mcp-input-submitted"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+    await page.screenshot({path:path.join(output,`mcp-input-submitted-${width}.png`)})
+    assert.deepEqual(errors,[],`MCP input card must render without browser exceptions at ${width}px`)
+    checks.push({width,mcp_input_pending:true,mcp_input_submission:true})
+    await context.close()
+    await browser.close()
+    browser=null
+    continue
+  }
   // Concrete user-requested deliverables (5 published URLs) must be immediately
   // visible in the completion bubble without clipping behind "Baca selengkapnya".
   {
@@ -3352,6 +3383,19 @@ try{
   const bodyTextAfterSecret = await page.evaluate(() => document.body.innerText)
   assert.ok(!bodyTextAfterSecret.includes('sk-tebar-fixture-secret-999'), 'Raw secret must NEVER appear in chat DOM after submit')
   await page.screenshot({ path: path.join(output, `secret-input-submitted-${width}.png`) })
+
+  // Verify generic MCP elicitation form renders and submits through the authenticated continuation route.
+  const mcpPromptRow=page.locator('[data-message-id="mcp-input-prompt"]')
+  await mcpPromptRow.waitFor({state:'visible',timeout:setupTimeoutMs})
+  await mcpPromptRow.scrollIntoViewIfNeeded()
+  const mcpInputCard=mcpPromptRow.locator('[data-testid="mcp-input-card"]')
+  await mcpInputCard.waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.screenshot({path:path.join(output,`mcp-input-pending-${width}.png`)})
+  await mcpInputCard.locator('[data-testid="mcp-input-format"]').selectOption('Markdown')
+  await mcpInputCard.locator('[data-testid="mcp-input-destination"]').fill('halaman utama')
+  await mcpInputCard.locator('[data-testid="mcp-input-submit"]').click()
+  await mcpInputCard.locator('[data-testid="mcp-input-submitted"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.screenshot({path:path.join(output,`mcp-input-submitted-${width}.png`)})
 
   // Verify DevNull Daily Ship Log proposal renders inline image preview + 1-click ApprovalCard
   const devnullRow = page.locator('[data-message-id="devnull-proposal"]')

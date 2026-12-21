@@ -224,6 +224,7 @@ func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, pr
 	approved := map[string]bool{}
 	deferred := map[string]bool{}
 	secretSubmitted := map[string]bool{}
+	mcpInputSubmitted := map[string]bool{}
 	for _, m := range rawMsgs {
 		if m.AuthorType == "user" {
 			if p := decodeInboxPlanDecision(m.Content); p != nil {
@@ -236,6 +237,9 @@ func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, pr
 		}
 		if _, receiptMsgID := splitInboxSecretReceipt(m.Content); receiptMsgID != "" {
 			secretSubmitted[receiptMsgID] = true
+		}
+		if _, receiptMsgID := splitInboxMCPInputReceipt(m.Content); receiptMsgID != "" {
+			mcpInputSubmitted[receiptMsgID] = true
 		}
 	}
 	dtos := make([]ChatMessageDTO, 0, len(target))
@@ -300,8 +304,12 @@ func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, pr
 		content, approvalTitle := splitInboxApproval(m.AuthorType, content)
 		content, promptChoices := splitInboxPromptChoices(m.AuthorType, content)
 		content, secretInput := splitInboxSecretInput(m.AuthorType, content)
+		content, mcpInput, _ := splitInboxMCPInput(m.AuthorType, content)
 		if secretInput != nil && secretSubmitted[m.ID] {
 			secretInput.Submitted = true
+		}
+		if mcpInput != nil && mcpInputSubmitted[m.ID] {
+			mcpInput.Submitted = true
 		}
 		content, _ = splitInboxSecretReceipt(content)
 		var approvalPlan *inboxApprovalPlan
@@ -423,6 +431,7 @@ func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, pr
 			ApprovalPlan:    approvalPlan,
 			PromptChoices:   promptChoices,
 			SecretInput:     secretInput,
+			MCPInput:        mcpInput,
 			Attachments:     attached,
 			CreatedAt:       m.CreatedAt,
 			UpdatedAt:       m.UpdatedAt,

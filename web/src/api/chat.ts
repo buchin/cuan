@@ -95,6 +95,19 @@ export interface SecretInput {
   submitted?: boolean
 }
 
+export interface MCPInput {
+  tool_name: string
+  input_requests: Record<string, {
+    method: 'elicitation/create'
+    params: {
+      mode: 'form'
+      message: string
+      requestedSchema: { properties: Record<string, { type: 'string' | 'boolean' | 'number' | 'integer'; title?: string; description?: string; enum?: unknown[]; minLength?: number; maxLength?: number; minimum?: number; maximum?: number }>; required?: string[] }
+    }
+  }>
+  submitted?: boolean
+}
+
 export interface ChatMessage {
   work_update?: { task_id: string; attempt_id?: string; kind: 'progress' | 'files' | 'result' }
   regenerate_reply_id?: string
@@ -109,6 +122,7 @@ export interface ChatMessage {
   approval_plan?: ApprovalPlan
   prompt_choices?: PromptChoices
   secret_input?: SecretInput
+  mcp_input?: MCPInput
   attachments?: import('../features/inbox/Attachments').Attachment[]
   task_draft?: InboxTaskDraft
   id: number
@@ -400,6 +414,13 @@ export const chatApi = {
         method: 'POST',
         body: JSON.stringify({ value }),
       },
+    )
+  },
+
+  submitMCPInput: async (conversationId: string, messageId: string, inputResponses: Record<string, unknown>): Promise<{ status: string; submitted: boolean }> => {
+    return apiFetch<{ status: string; submitted: boolean }>(
+      `/api/v1/chat/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/mcp-input`,
+      { method: 'POST', body: JSON.stringify({ input_responses: inputResponses }) },
     )
   },
 

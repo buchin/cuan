@@ -44,6 +44,7 @@ type ChatMessageDTO struct {
 	ApprovalTitle      string                   `json:"approval_title,omitempty"`
 	PromptChoices      *InboxPromptChoices      `json:"prompt_choices,omitempty"`
 	SecretInput        *InboxSecretInput        `json:"secret_input,omitempty"`
+	MCPInput           *InboxMCPInput           `json:"mcp_input,omitempty"`
 	Attachments        []conversationAttachment `json:"attachments,omitempty"`
 	ID                 int64                    `json:"id"`
 	UUID               string                   `json:"uuid,omitempty"`
