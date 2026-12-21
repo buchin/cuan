@@ -314,6 +314,7 @@ func main() {
 		}
 	}
 	srv := server.NewServer(cfg, dbConn)
+	srv.StartBackgroundServices()
 	if *chatWorker {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()

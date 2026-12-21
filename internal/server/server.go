@@ -574,10 +574,6 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 			return err
 		},
 	})
-	if cfg.InboxExecutionRole != "worker" {
-		sched.Start(context.Background())
-	}
-
 	var s *Server
 	taskMgr := scheduler.NewTaskManager(filepath.Join("data", "scheduled_tasks.json"), func(ctx context.Context, task *scheduler.ScheduledTask) error {
 		if s != nil {
@@ -585,10 +581,6 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		}
 		return nil
 	})
-	if cfg.InboxExecutionRole != "worker" {
-		taskMgr.Start(context.Background())
-	}
-
 	s = &Server{
 		instanceID:             cuanDB.GenerateUUID(),
 		extensions:             extensionSDK.New(),
@@ -795,6 +787,21 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 	return s
 }
 
+// StartBackgroundServices starts process-level scheduler workers after the
+// server has been constructed. Keeping startup separate from NewServer lets
+// handler fixtures build isolated servers without leaking idle worker loops.
+func (s *Server) StartBackgroundServices() {
+	if s == nil || s.cfg == nil || s.cfg.InboxExecutionRole == "worker" {
+		return
+	}
+	if s.scheduler != nil {
+		s.scheduler.Start(context.Background())
+	}
+	if s.taskManager != nil {
+		s.taskManager.Start(context.Background())
+	}
+}
+
 func (s *Server) reconcileStartupState(ctx context.Context) {
 	now := time.Now().UTC()
 	if s.taskSvc != nil {
@@ -861,12 +868,11 @@ func (s *Server) PrepareGracefulShutdown(_ time.Duration) {
 		return
 	}
 	sessions := s.terminalManager.ActiveSessions()
-	if len(sessions) == 0 {
-		return
+	if len(sessions) > 0 {
+		notice := []byte("\r\n\x1b[1;33m[⚡ Pembaruan sistem sedang diterapkan... Sesi akan otomatis tersambung kembali setelah restart]\x1b[0m\r\n")
+		s.terminalManager.BroadcastNotice(notice)
+		time.Sleep(200 * time.Millisecond)
 	}
-	notice := []byte("\r\n\x1b[1;33m[⚡ Pembaruan sistem sedang diterapkan... Sesi akan otomatis tersambung kembali setelah restart]\x1b[0m\r\n")
-	s.terminalManager.BroadcastNotice(notice)
-	time.Sleep(200 * time.Millisecond)
 	_ = s.terminalManager.CloseAll()
 }
 

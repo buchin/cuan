@@ -55,6 +55,10 @@ func setupTestChatServer(t *testing.T) (*Server, string) {
 	studioRepo := cuanDB.NewMemoryProjectStudioRepository()
 
 	srv := NewServer(cfg, nil, authSvc)
+	t.Cleanup(func() {
+		srv.PrepareGracefulShutdown(0)
+	})
+	srv.StartBackgroundServices()
 	srv.SetProjectStudioRepository(studioRepo)
 
 	// Authenticate admin to get token
