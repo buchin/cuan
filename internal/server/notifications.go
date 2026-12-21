@@ -914,6 +914,7 @@ func (s *Server) StartNotificationDispatcher(ctx context.Context) {
 
 func (s *Server) notificationChatCandidatesSQL(ctx context.Context, owner string, retainedIDs []string) ([]ownerNotification, error) {
 	started := time.Now()
+	poolBefore := s.db.Stats()
 	rows, err := s.db.QueryContext(ctx, `
  SELECT c.kind,c.id,c.room_id,c.created_at,c.content,c.state,c.safe_error,c.next_state,COALESCE(NULLIF(c.context,''),NULLIF(r.title,''),p.name,'')
  FROM (
@@ -1009,12 +1010,16 @@ func (s *Server) notificationChatCandidatesSQL(ctx context.Context, owner string
 			}
 		}
 		if elapsed := time.Since(started); elapsed >= 250*time.Millisecond {
-			log.Printf("[Notifications] slow chat SQL total_ms=%d candidate_query_ms=%d candidate_scan_ms=%d approval_decisions_ms=%d candidate_rows=%d approval_rooms=%d",
-				elapsed.Milliseconds(), queryDuration.Milliseconds(), scanDuration.Milliseconds(), time.Since(decisionStarted).Milliseconds(), len(items), len(approvalRooms))
+			poolAfter := s.db.Stats()
+			log.Printf("[Notifications] slow chat SQL total_ms=%d candidate_query_ms=%d candidate_scan_ms=%d approval_decisions_ms=%d candidate_rows=%d approval_rooms=%d db_open=%d db_in_use=%d db_wait_count=%d db_wait_ms=%d",
+				elapsed.Milliseconds(), queryDuration.Milliseconds(), scanDuration.Milliseconds(), time.Since(decisionStarted).Milliseconds(), len(items), len(approvalRooms),
+				poolAfter.OpenConnections, poolAfter.InUse, poolAfter.WaitCount-poolBefore.WaitCount, (poolAfter.WaitDuration - poolBefore.WaitDuration).Milliseconds())
 		}
 	} else if elapsed := time.Since(started); elapsed >= 250*time.Millisecond {
-		log.Printf("[Notifications] slow chat SQL total_ms=%d candidate_query_ms=%d candidate_scan_ms=%d candidate_rows=%d approval_rooms=0",
-			elapsed.Milliseconds(), queryDuration.Milliseconds(), scanDuration.Milliseconds(), len(items))
+		poolAfter := s.db.Stats()
+		log.Printf("[Notifications] slow chat SQL total_ms=%d candidate_query_ms=%d candidate_scan_ms=%d candidate_rows=%d approval_rooms=0 db_open=%d db_in_use=%d db_wait_count=%d db_wait_ms=%d",
+			elapsed.Milliseconds(), queryDuration.Milliseconds(), scanDuration.Milliseconds(), len(items), poolAfter.OpenConnections, poolAfter.InUse,
+			poolAfter.WaitCount-poolBefore.WaitCount, (poolAfter.WaitDuration - poolBefore.WaitDuration).Milliseconds())
 	}
 	return items, nil
 }
