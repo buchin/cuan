@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -121,6 +122,9 @@ func (s *Server) notificationCandidates(ctx context.Context, owner string) ([]ow
 	return items, err
 }
 func (s *Server) notificationSnapshot(ctx context.Context, owner string) ([]ownerNotification, map[string]notificationTaskState, error) {
+	snapshotStarted := time.Now()
+	taskReferenceDuration := time.Duration(0)
+	chatCandidateDuration := time.Duration(0)
 	retained, err := readOwnerPreferences(owner)
 	if err != nil {
 		return nil, nil, err
@@ -134,7 +138,9 @@ func (s *Server) notificationSnapshot(ctx context.Context, owner string) ([]owne
 	items := []ownerNotification{}
 	states := map[string]notificationTaskState{}
 	if s.taskSvc != nil {
+		started := time.Now()
 		tasks, err := s.taskSvc.ListNotificationReferences(ctx)
+		taskReferenceDuration = time.Since(started)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -170,13 +176,17 @@ func (s *Server) notificationSnapshot(ctx context.Context, owner string) ([]owne
 		}
 	}
 	if s.db != nil {
+		started := time.Now()
 		chat, err := s.notificationChatCandidatesSQL(ctx, owner, retainedIDs)
+		chatCandidateDuration = time.Since(started)
 		if err != nil {
 			return nil, nil, err
 		}
 		items = append(items, chat...)
 	} else if s.projectStudioRepo != nil {
+		started := time.Now()
 		chat, err := s.notificationChatCandidatesMemory(ctx, owner)
+		chatCandidateDuration = time.Since(started)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -191,6 +201,10 @@ func (s *Server) notificationSnapshot(ctx context.Context, owner string) ([]owne
 			}
 		}
 		items = append(items[:100:100], extra...)
+	}
+	if elapsed := time.Since(snapshotStarted); elapsed >= 250*time.Millisecond {
+		log.Printf("[Notifications] slow snapshot total_ms=%d task_references_ms=%d chat_candidates_ms=%d task_count=%d notification_count=%d",
+			elapsed.Milliseconds(), taskReferenceDuration.Milliseconds(), chatCandidateDuration.Milliseconds(), len(states), len(items))
 	}
 	return items, states, nil
 }
