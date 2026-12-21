@@ -143,6 +143,8 @@ const AREA_CAPTURES = {
     'settings-notify-dark-390.png',
     'settings-notify-light-1440.png',
     'settings-notify-dark-1440.png',
+    'agent-tool-permissions-mobile-390.png',
+    'agent-tool-permissions-desktop-1440.png',
   ],
   account: [
     'account-390.png',
@@ -279,6 +281,7 @@ function changedFileAreas(value) {
   // adding a broad navigation area that can crowd out focused settings shots.
   if (lower.startsWith('web/src/locales/')) return []
   if (lower === 'web/src/api/appsskills.ts') return ['settings']
+  if (lower === 'web/src/features/team/editagentmodal.tsx') return ['settings']
   if (lower === 'web/src/features/settings/appsskillsview.tsx') return ['settings']
   if (MERMAID_LOADER_FILES.has(lower)) return ['diagrams']
   if (lower === 'internal/server/inbox_resolution_approval.go') return ['inbox']
@@ -367,10 +370,17 @@ export function captureNamesForAreas(areas) {
   return bounded
 }
 
+const AGENT_TOOL_PERMISSION_CAPTURES = new Set([
+  'agent-tool-permissions-mobile-390.png',
+  'agent-tool-permissions-desktop-1440.png',
+])
+
 // Workflow captures are produced by the real-component fixture; mermaid
-// captures come from the diagram browser check.
+// captures come from the diagram browser check. Agent connector permissions
+// have a dedicated real-component fixture because they live in the team modal.
 export function workflowCaptureNamesForAreas(areas) {
-  return captureNamesForAreas(areas).filter((name) => !name.startsWith('mermaid-'))
+  return captureNamesForAreas(areas).filter((name) =>
+    !name.startsWith('mermaid-') && !AGENT_TOOL_PERMISSION_CAPTURES.has(name))
 }
 
 export function mermaidCaptureNamesForAreas(areas) {

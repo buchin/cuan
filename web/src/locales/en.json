@@ -1067,5 +1067,10 @@
   "Open": "Open",
   "Clear search": "Clear search",
   "days ago": "days ago",
-  "Semua file dari chat & task": "Semua file dari chat & task"
+  "Semua file dari chat & task": "Semua file dari chat & task",
+  "Per-tool access": "Per-tool access",
+  "Choose which MCP actions this agent can use.": "Choose which MCP actions this agent can use.",
+  "Allow": "Allow",
+  "MCP tool access updated": "MCP tool access updated",
+  "Failed to update MCP tool access": "Failed to update MCP tool access"
 }

@@ -48,21 +48,30 @@ type AgentSkillBinding struct {
 
 // AgentSkillView is returned when querying an agent's skills configuration.
 type AgentSkillView struct {
-	SkillID     string    `json:"skill_id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Icon        string    `json:"icon"`
-	Category    string    `json:"category"`
-	AppID       string    `json:"app_id,omitempty"`
-	Enabled     bool      `json:"enabled"`
-	Tools       []string  `json:"tools,omitempty"`
-	UpdatedAt   time.Time `json:"updated_at,omitempty"`
+	SkillID         string                    `json:"skill_id"`
+	Name            string                    `json:"name"`
+	Description     string                    `json:"description"`
+	Icon            string                    `json:"icon"`
+	Category        string                    `json:"category"`
+	AppID           string                    `json:"app_id,omitempty"`
+	RemoteMCP       bool                      `json:"remote_mcp,omitempty"`
+	Enabled         bool                      `json:"enabled"`
+	Tools           []string                  `json:"tools,omitempty"`
+	ToolPermissions []AgentToolPermissionView `json:"tool_permissions,omitempty"`
+	UpdatedAt       time.Time                 `json:"updated_at,omitempty"`
+}
+
+type AgentToolPermissionView struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Enabled     bool   `json:"enabled"`
 }
 
 // AgentSkillInput is used for updating an agent's skill configuration.
 type AgentSkillInput struct {
-	SkillID string `json:"skill_id"`
-	Enabled bool   `json:"enabled"`
+	SkillID      string    `json:"skill_id"`
+	Enabled      bool      `json:"enabled"`
+	AllowedTools *[]string `json:"allowed_tools,omitempty"`
 }
 
 // ReceiptItem represents a single item line extracted from a receipt.

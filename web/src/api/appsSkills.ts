@@ -41,14 +41,23 @@ export interface AgentSkillView {
   icon: string
   category: string
   app_id?: string
+  remote_mcp?: boolean
   enabled: boolean
   tools?: string[]
+  tool_permissions?: AgentToolPermissionView[]
   updated_at?: string
+}
+
+export interface AgentToolPermissionView {
+  name: string
+  description?: string
+  enabled: boolean
 }
 
 export interface AgentSkillInput {
   skill_id: string
   enabled: boolean
+  allowed_tools?: string[]
 }
 
 export interface ReceiptItem {

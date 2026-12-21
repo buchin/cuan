@@ -303,7 +303,7 @@ func (s *Server) loadPersistedAgentSkillPermissions(ctx context.Context) {
 	reg := s.MCPRegistry()
 	for _, p := range perms {
 		if p != nil {
-			reg.LoadAgentSkillPermissions(p.AgentID, p.SkillID, p.Enabled)
+			reg.LoadAgentSkillPermissions(p.AgentID, p.SkillID, p.Enabled, p.AllowedTools)
 		}
 	}
 }
@@ -819,9 +819,10 @@ func (s *Server) handleUpdateAgentSkills(w http.ResponseWriter, r *http.Request)
 		for _, in := range inputs {
 			if strings.TrimSpace(in.SkillID) != "" {
 				perms = append(perms, cuanDB.AgentSkillPermission{
-					AgentID: normAgent,
-					SkillID: strings.TrimSpace(in.SkillID),
-					Enabled: in.Enabled,
+					AgentID:      normAgent,
+					SkillID:      strings.TrimSpace(in.SkillID),
+					Enabled:      in.Enabled,
+					AllowedTools: in.AllowedTools,
 				})
 			}
 		}

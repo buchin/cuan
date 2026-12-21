@@ -38,13 +38,16 @@ Discovering a tool does not by itself grant it to every agent. Cuan exposes
 connected MCP tools to agents through per-agent connector/skill bindings. Tool
 names are namespaced by connector when needed to avoid collisions.
 
-The current permission boundary is the whole connector for an agent; Cuan does
-not yet support an allowlist of individual tools within one connector. Treat a
-connector that contains write actions as granting those actions to every agent
-bound to it. Where a provider supports it, use a read-only credential or a
-separate server configuration for read-only work. Do not describe the current
-binding as per-tool permission or claim that MCP tool discovery is a security
-review.
+An agent can be granted a connector and each remote tool can be allowed or
+blocked separately in the agent's skill settings. Disabling the connector
+blocks all of its tools. Older connector bindings without a saved tool list
+retain their previous behavior and allow all discovered tools until an
+operator narrows that list. New tools discovered after an explicit list is
+saved remain blocked until an operator allows them.
+
+Where a provider supports it, use a read-only credential or a separate server
+configuration for read-only work as an additional boundary. Do not claim that
+MCP tool discovery is a security review.
 
 ## Provider-owned MCP servers
 
@@ -54,11 +57,11 @@ deployment using that deployment's documented MCP endpoint and token. The
 endpoint, token, and enabled Dojo tools belong to that operator's Cuan
 configuration, not to Cuan's default installation.
 
-Before enabling a provider connector, review the tools it exposes, the account
+Before assigning a provider connector, review the tools it exposes, the account
 behind its credential, and whether the tools can change customer data, payments,
-or access. If the connector combines read and write actions and the provider
-cannot issue a suitably limited credential, keep it unassigned until Cuan
-supports per-tool permissions or the provider offers a narrower MCP server.
+or access. Use per-tool permissions to leave write actions disabled when an
+agent only needs read access. A provider credential or separate server with
+narrower access remains an additional boundary where available.
 
 ## Skills
 
@@ -70,7 +73,8 @@ agents receive each connector.
 
 ## Current limitations
 
-- Remote MCP permissions are assigned per connector to an agent, not per tool.
+- Existing remote MCP bindings without an explicit allowlist continue to allow
+  every discovered tool until an operator narrows them in the agent settings.
 - A provider's server must be reachable from the Cuan host and accept the
   configured MCP transport and authentication.
 - Private or local network endpoints are rejected by default for remote

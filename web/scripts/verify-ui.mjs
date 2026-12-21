@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { preview } from 'vite'
 import { runMermaidChecks } from './mermaid-browser-checks.mjs'
 import {
+  captureNamesForAreas,
   mermaidCaptureNamesForAreas,
   selectVisualAreas,
   workflowCaptureNamesForAreas,
@@ -34,7 +35,11 @@ const COMPONENTS_BY_AREA = {
     'web/src/components/ui/StatusDot.tsx',
   ],
   studio: ['web/src/features/inbox/StudioView.tsx', 'web/src/features/inbox/StudioProjectSelector.tsx'],
-  settings: ['web/src/features/settings/SettingsView.tsx', 'web/src/features/agents/AgentSettingsView.tsx'],
+  settings: [
+    'web/src/features/settings/SettingsView.tsx',
+    'web/src/features/agents/AgentSettingsView.tsx',
+    'web/src/features/team/EditAgentModal.tsx',
+  ],
   account: ['web/src/features/settings/SettingsView.tsx'],
   navigation: ['web/src/components/layout/AppShell.tsx'],
   media: ['web/src/features/media/MediaView.tsx'],
@@ -56,6 +61,8 @@ const selection = selectVisualAreas({
 const areas = selection.areas
 const mermaidCaptures = mermaidCaptureNamesForAreas(areas)
 const workflowCaptures = workflowCaptureNamesForAreas(areas)
+const agentPermissionCaptures = captureNamesForAreas(areas).filter((name) =>
+  name.startsWith('agent-tool-permissions-'))
 if (mermaidCaptures.length + workflowCaptures.length > VISUAL_RECEIPT_BUDGET) {
   throw new Error(`Selected visual evidence exceeds the native receipt budget: ${areas.join(', ')}`)
 }
@@ -101,25 +108,42 @@ try {
   // changed area stay visible; only the selected screenshots enter the task
   // manifest below.
   const workflowDirectory = path.join(output, 'workflow')
-  const workflow = spawnSync(process.execPath, [
-    fileURLToPath(new URL('./verify-inbox-work-panel.mjs', import.meta.url)),
-    workflowDirectory,
-  ], { cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: 'inherit',
-       env: {
-         ...process.env,
-         CUAN_WORKFLOW_NATIVE: '1',
-         NODE_OPTIONS: '--max-old-space-size=384',
-         // Bound screenshot writes to selected captures and pass narrow areas
-         // so unrelated Playwright route blocks are skipped when safe.
-         CUAN_UI_WANTED_CAPTURES: workflowCaptures.join(','),
-         CUAN_UI_SELECTED_AREAS: selection.full ? '' : areas.join(','),
-       } })
-  if (workflow.error || workflow.status !== 0)
-    throw new Error('Application workflow verification failed; diagrams alone do not establish UI coverage', {cause: workflow.error})
+  if (workflowCaptures.length > 0) {
+    const workflow = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./verify-inbox-work-panel.mjs', import.meta.url)),
+      workflowDirectory,
+    ], { cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: 'inherit',
+         env: {
+           ...process.env,
+           CUAN_WORKFLOW_NATIVE: '1',
+           NODE_OPTIONS: '--max-old-space-size=384',
+           // Bound screenshot writes to selected captures and pass narrow areas
+           // so unrelated Playwright route blocks are skipped when safe.
+           CUAN_UI_WANTED_CAPTURES: workflowCaptures.join(','),
+           CUAN_UI_SELECTED_AREAS: selection.full ? '' : areas.join(','),
+         } })
+    if (workflow.error || workflow.status !== 0)
+      throw new Error('Application workflow verification failed; diagrams alone do not establish UI coverage', {cause: workflow.error})
+  }
   for (const name of workflowCaptures) {
     const stat = await fs.stat(path.join(workflowDirectory, name))
     if (!stat.isFile() || stat.size === 0) throw new Error(`Missing visual evidence: ${name}`)
     captures.push('workflow/' + name)
+  }
+
+  if (agentPermissionCaptures.length > 0) {
+    const permissionFixture = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./verify-agent-tool-permissions-ui.mjs', import.meta.url)),
+      workflowDirectory,
+    ], { cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: 'inherit',
+         env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=512' } })
+    if (permissionFixture.error || permissionFixture.status !== 0)
+      throw new Error('Agent connector permission verification failed', { cause: permissionFixture.error })
+    for (const name of agentPermissionCaptures) {
+      const stat = await fs.stat(path.join(workflowDirectory, name))
+      if (!stat.isFile() || stat.size === 0) throw new Error(`Missing visual evidence: ${name}`)
+      captures.push('workflow/' + name)
+    }
   }
 
   if (captures.length === 0) throw new Error('No visual evidence was selected for this change')

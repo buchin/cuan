@@ -56,7 +56,8 @@ type Registry struct {
 	mu                    sync.RWMutex
 	apps                  map[string]*App
 	skills                map[string]*Skill
-	agentSkills           map[string]map[string]bool // agentID -> skillID -> enabled
+	agentSkills           map[string]map[string]bool            // agentID -> skillID -> enabled
+	agentSkillToolPerms   map[string]map[string]map[string]bool // agentID -> skillID -> remote tool name -> enabled
 	knownAgents           map[string]bool
 	tools                 map[string]ToolDefinition
 	builtInTools          map[string]bool
@@ -94,16 +95,17 @@ func NewRegistry() *Registry {
 		known[a] = true
 	}
 	r := &Registry{
-		apps:          make(map[string]*App),
-		skills:        make(map[string]*Skill),
-		agentSkills:   make(map[string]map[string]bool),
-		knownAgents:   known,
-		tools:         make(map[string]ToolDefinition),
-		builtInTools:  make(map[string]bool),
-		handlers:      make(map[string]ToolHandler),
-		skillsDir:     ".agents/skills",
-		remoteClients: make(map[string]*Client),
-		remoteTools:   make(map[string]map[string]ToolDefinition),
+		apps:                make(map[string]*App),
+		skills:              make(map[string]*Skill),
+		agentSkills:         make(map[string]map[string]bool),
+		agentSkillToolPerms: make(map[string]map[string]map[string]bool),
+		knownAgents:         known,
+		tools:               make(map[string]ToolDefinition),
+		builtInTools:        make(map[string]bool),
+		handlers:            make(map[string]ToolHandler),
+		skillsDir:           ".agents/skills",
+		remoteClients:       make(map[string]*Client),
+		remoteTools:         make(map[string]map[string]ToolDefinition),
 	}
 
 	// 1. Register Built-in Apps
@@ -582,7 +584,7 @@ func (r *Registry) SetKnownAgents(agentIDs []string) {
 }
 
 // LoadAgentSkillPermissions applies persisted per-agent skill enabled states, overriding defaults.
-func (r *Registry) LoadAgentSkillPermissions(agentID, skillID string, enabled bool) {
+func (r *Registry) LoadAgentSkillPermissions(agentID, skillID string, enabled bool, allowedTools ...*[]string) {
 	normAgent := NormalizeSkillAgentID(agentID)
 	trimmedSkill := strings.TrimSpace(skillID)
 	if normAgent == "" || trimmedSkill == "" {
@@ -598,6 +600,41 @@ func (r *Registry) LoadAgentSkillPermissions(agentID, skillID string, enabled bo
 		r.agentSkills[normAgent] = make(map[string]bool)
 	}
 	r.agentSkills[normAgent][trimmedSkill] = enabled
+	if len(allowedTools) > 0 && allowedTools[0] != nil {
+		r.setAgentSkillToolPermissionsLocked(normAgent, trimmedSkill, *allowedTools[0])
+	}
+}
+
+func (r *Registry) setAgentSkillToolPermissionsLocked(agentID, skillID string, allowedTools []string) {
+	if r.agentSkillToolPerms == nil {
+		r.agentSkillToolPerms = make(map[string]map[string]map[string]bool)
+	}
+	if r.agentSkillToolPerms[agentID] == nil {
+		r.agentSkillToolPerms[agentID] = make(map[string]map[string]bool)
+	}
+	perTool := make(map[string]bool, len(allowedTools))
+	for _, tool := range allowedTools {
+		tool = strings.TrimSpace(tool)
+		if tool != "" {
+			perTool[tool] = true
+		}
+	}
+	r.agentSkillToolPerms[agentID][skillID] = perTool
+}
+
+func (r *Registry) agentToolAllowedLocked(agentID, appID, remoteName string) bool {
+	if !r.isAppAllowedLocked(agentID, appID) {
+		return false
+	}
+	if agentID == "" {
+		return true
+	}
+	perSkill, exists := r.agentSkillToolPerms[agentID][GoogleWorkspaceSkillID(appID)]
+	if !exists {
+		return true
+	}
+	allowed, exists := perSkill[remoteName]
+	return exists && allowed
 }
 
 // ExportAgentSkillPermissions returns a snapshot of all explicit per-agent skill permissions.
@@ -658,36 +695,52 @@ func (r *Registry) GetAgentSkills(agentID string) ([]AgentSkillView, error) {
 	normAgent := NormalizeSkillAgentID(agentID)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-
-	agentBindings := r.agentSkills[normAgent]
 	var views []AgentSkillView
 
 	for _, s := range r.skills {
-		enabled := false
-		if agentBindings != nil {
-			enabled = agentBindings[s.ID]
-		}
-		if enabled && s.AppID != "" {
-			app := r.apps[s.AppID]
-			enabled = app != nil && app.ConnectionSupported && app.Status == "connected"
-		}
-		views = append(views, AgentSkillView{
-			SkillID:     s.ID,
-			Name:        s.Name,
-			Description: s.Description,
-			Icon:        s.Icon,
-			Category:    s.Category,
-			AppID:       s.AppID,
-			Enabled:     enabled,
-			Tools:       s.Tools,
-			UpdatedAt:   s.UpdatedAt,
-		})
+		views = append(views, r.agentSkillViewLocked(normAgent, s))
 	}
 
 	sort.Slice(views, func(i, j int) bool {
 		return views[i].Name < views[j].Name
 	})
 	return views, nil
+}
+
+func (r *Registry) agentSkillViewLocked(agentID string, skill *Skill) AgentSkillView {
+	enabled := r.agentSkills[agentID][skill.ID]
+	app := r.apps[skill.AppID]
+	if enabled && skill.AppID != "" {
+		enabled = app != nil && app.ConnectionSupported && app.Status == "connected"
+	}
+	view := AgentSkillView{
+		SkillID:     skill.ID,
+		Name:        skill.Name,
+		Description: skill.Description,
+		Icon:        skill.Icon,
+		Category:    skill.Category,
+		AppID:       skill.AppID,
+		Enabled:     enabled,
+		Tools:       skill.Tools,
+		UpdatedAt:   skill.UpdatedAt,
+	}
+	if app == nil || !app.IsCustom {
+		return view
+	}
+	view.RemoteMCP = true
+	perSkill, hasToolPermissions := r.agentSkillToolPerms[agentID][skill.ID]
+	view.ToolPermissions = make([]AgentToolPermissionView, 0, len(app.Capabilities))
+	for _, remoteName := range app.Capabilities {
+		toolView := AgentToolPermissionView{Name: remoteName, Enabled: true}
+		if hasToolPermissions {
+			toolView.Enabled = perSkill[remoteName]
+		}
+		if def, ok := r.remoteTools[app.ID][remoteName]; ok {
+			toolView.Description = def.Description
+		}
+		view.ToolPermissions = append(view.ToolPermissions, toolView)
+	}
+	return view
 }
 
 // UpdateAgentSkills replaces the skill enablement state for an agent.
@@ -714,28 +767,37 @@ func (r *Registry) UpdateAgentSkills(agentID string, inputs []AgentSkillInput) (
 					return nil, ErrAppConnectionUnavailable
 				}
 			}
+			if input.AllowedTools != nil {
+				app := r.apps[skill.AppID]
+				if app == nil || !app.IsCustom {
+					return nil, fmt.Errorf("per-tool permissions are only supported for remote MCP connectors")
+				}
+				knownTools := make(map[string]bool, len(app.Capabilities))
+				for _, toolName := range app.Capabilities {
+					knownTools[toolName] = true
+				}
+				for _, toolName := range *input.AllowedTools {
+					if !knownTools[strings.TrimSpace(toolName)] {
+						return nil, fmt.Errorf("remote MCP tool %q is no longer available on connector %s", toolName, app.Name)
+					}
+				}
+			}
 		}
 	}
 	for _, input := range inputs {
-		if _, ok := r.skills[input.SkillID]; ok {
+		if skill, ok := r.skills[input.SkillID]; ok {
 			r.agentSkills[normAgent][input.SkillID] = input.Enabled
+			if input.AllowedTools != nil && skill.AppID != "" {
+				r.setAgentSkillToolPermissionsLocked(normAgent, skill.ID, *input.AllowedTools)
+			}
 		}
 	}
 
 	var views []AgentSkillView
 	for _, s := range r.skills {
-		enabled := r.agentSkills[normAgent][s.ID]
-		views = append(views, AgentSkillView{
-			SkillID:     s.ID,
-			Name:        s.Name,
-			Description: s.Description,
-			Icon:        s.Icon,
-			Category:    s.Category,
-			AppID:       s.AppID,
-			Enabled:     enabled,
-			Tools:       s.Tools,
-			UpdatedAt:   time.Now(),
-		})
+		view := r.agentSkillViewLocked(normAgent, s)
+		view.UpdatedAt = time.Now()
+		views = append(views, view)
 	}
 
 	sort.Slice(views, func(i, j int) bool {

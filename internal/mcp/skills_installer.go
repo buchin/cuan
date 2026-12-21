@@ -882,6 +882,9 @@ func (r *Registry) ListRemoteMCPToolsForAgent(agentID string) []ToolDefinition {
 			continue
 		}
 		for _, capName := range app.Capabilities {
+			if !r.agentToolAllowedLocked(normAgent, app.ID, capName) {
+				continue
+			}
 			def, ok := r.lookupRemoteToolDefLocked(app.ID, capName)
 			if !ok {
 				continue
@@ -945,10 +948,10 @@ func (r *Registry) resolveRemoteMCPToolLocked(normAgent, toolName string) (resol
 	var exactRaw []resolvedRemoteMCPTool
 
 	for _, app := range apps {
-		allowed := r.isAppAllowedLocked(normAgent, app.ID)
 		client := r.remoteClients[app.ID]
 		idSlug := toSlug(app.ID)
 		for _, capName := range app.Capabilities {
+			allowed := r.agentToolAllowedLocked(normAgent, app.ID, capName)
 			exposed := exposedRemoteToolName(app, capName)
 			match := resolvedRemoteMCPTool{
 				app:     app,

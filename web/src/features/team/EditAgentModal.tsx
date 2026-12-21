@@ -318,6 +318,43 @@ export function EditAgentModal({
     }
   }
 
+  const handleToggleRemoteTool = async (skillId: string, toolName: string, currentEnabled: boolean) => {
+    if (togglingSkillId) return
+    const skill = skills.find((item) => item.skill_id === skillId)
+    if (!skill) return
+    const allowedTools = (skill.tool_permissions || [])
+      .filter((tool) => tool.enabled)
+      .map((tool) => tool.name)
+    const nextAllowedTools = currentEnabled
+      ? allowedTools.filter((name) => name !== toolName)
+      : [...new Set([...allowedTools, toolName])]
+    setTogglingSkillId(skillId)
+    setSkills((prev) => prev.map((item) => item.skill_id === skillId
+      ? {
+          ...item,
+          tool_permissions: item.tool_permissions?.map((tool) =>
+            tool.name === toolName ? { ...tool, enabled: !currentEnabled } : tool
+          ),
+        }
+      : item))
+
+    try {
+      const res = await appsSkillsApi.updateAgentSkills(agent.id, [{
+        skill_id: skillId,
+        enabled: skill.enabled,
+        allowed_tools: nextAllowedTools,
+      }])
+      if (res.skills) setSkills(res.skills)
+      setFeedback({ type: 'success', message: t('MCP tool access updated') })
+    } catch (err: unknown) {
+      setSkills((prev) => prev.map((item) => item.skill_id === skillId ? skill : item))
+      const msg = err instanceof Error ? err.message : t('Failed to update MCP tool access')
+      setFeedback({ type: 'error', message: msg })
+    } finally {
+      setTogglingSkillId(null)
+    }
+  }
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     setFeedback(null)
@@ -1021,6 +1058,43 @@ export function EditAgentModal({
                               <span className="font-semibold text-foreground/70">Tools:</span>
                               <span className="truncate">{skill.tools.join(', ')}</span>
                             </div>
+                          )}
+                          {skill.remote_mcp && skill.tool_permissions && skill.tool_permissions.length > 0 && (
+                            <details className="pt-1">
+                              <summary className="cursor-pointer text-[11px] font-medium text-muted-foreground hover:text-foreground">
+                                {t('Per-tool access')} ({skill.tool_permissions.filter((tool) => tool.enabled).length}/{skill.tool_permissions.length})
+                              </summary>
+                              <div className="mt-2 space-y-1.5 border-l border-border/60 pl-3">
+                                <p className="text-[10px] leading-normal text-muted-foreground">
+                                  {t('Choose which MCP actions this agent can use.')}
+                                </p>
+                                {skill.tool_permissions.map((tool) => (
+                                  <label key={tool.name} className="flex min-h-11 cursor-pointer items-center justify-between gap-3 py-1">
+                                    <span className="min-w-0 truncate font-mono text-[10px] text-foreground/80" title={tool.description || tool.name}>
+                                      {tool.name}
+                                    </span>
+                                    <span className="relative inline-flex h-6 w-11 shrink-0 items-center">
+                                      <input
+                                        type="checkbox"
+                                      role="switch"
+                                      aria-checked={tool.enabled}
+                                      aria-label={`${t('Allow')} ${tool.name}`}
+                                      disabled={saving || isToggling}
+                                        checked={tool.enabled}
+                                        onChange={() => handleToggleRemoteTool(skill.skill_id, tool.name, tool.enabled)}
+                                        className="peer sr-only"
+                                      />
+                                      <span aria-hidden="true" className={`pointer-events-none absolute inset-0 rounded-full border border-transparent transition-colors peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-ring peer-disabled:opacity-50 ${
+                                        tool.enabled ? 'bg-primary' : 'bg-muted-foreground/30'
+                                      }`} />
+                                      <span aria-hidden="true" className={`pointer-events-none absolute left-0.5 inline-block h-5 w-5 transform rounded-full bg-background shadow-sm transition duration-200 ease-in-out ${
+                                        tool.enabled ? 'translate-x-5' : 'translate-x-0'
+                                      }`} />
+                                    </span>
+                                  </label>
+                                ))}
+                              </div>
+                            </details>
                           )}
                         </div>
                       </div>

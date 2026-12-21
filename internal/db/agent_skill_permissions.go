@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -17,10 +18,11 @@ var (
 
 // AgentSkillPermission represents a persisted per-agent skill access binding.
 type AgentSkillPermission struct {
-	AgentID   string    `json:"agent_id"`
-	SkillID   string    `json:"skill_id"`
-	Enabled   bool      `json:"enabled"`
-	UpdatedAt time.Time `json:"updated_at"`
+	AgentID      string    `json:"agent_id"`
+	SkillID      string    `json:"skill_id"`
+	Enabled      bool      `json:"enabled"`
+	AllowedTools *[]string `json:"allowed_tools,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // AgentSkillPermissionRepository persists per-agent skill permissions across restarts.
@@ -43,7 +45,7 @@ func NewSQLAgentSkillPermissionRepository(db *sql.DB) *SQLAgentSkillPermissionRe
 
 func (r *SQLAgentSkillPermissionRepository) ListAgentSkillPermissions(ctx context.Context) ([]*AgentSkillPermission, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT agent_id, skill_id, enabled, updated_at
+		SELECT agent_id, skill_id, enabled, allowed_tools, updated_at
 		FROM agent_skill_permissions
 		ORDER BY agent_id ASC, skill_id ASC
 	`)
@@ -55,8 +57,16 @@ func (r *SQLAgentSkillPermissionRepository) ListAgentSkillPermissions(ctx contex
 	var list []*AgentSkillPermission
 	for rows.Next() {
 		var p AgentSkillPermission
-		if err := rows.Scan(&p.AgentID, &p.SkillID, &p.Enabled, &p.UpdatedAt); err != nil {
+		var rawAllowedTools []byte
+		if err := rows.Scan(&p.AgentID, &p.SkillID, &p.Enabled, &rawAllowedTools, &p.UpdatedAt); err != nil {
 			return nil, err
+		}
+		if rawAllowedTools != nil {
+			var allowedTools []string
+			if err := json.Unmarshal(rawAllowedTools, &allowedTools); err != nil {
+				return nil, err
+			}
+			p.AllowedTools = &allowedTools
 		}
 		list = append(list, &p)
 	}
@@ -95,13 +105,22 @@ func (r *SQLAgentSkillPermissionRepository) BulkSetAgentSkillPermissions(ctx con
 		if agentID == "" || skillID == "" {
 			return ErrAgentSkillPermissionInvalidInput
 		}
+		var allowedToolsJSON any
+		if p.AllowedTools != nil {
+			encoded, err := json.Marshal(*p.AllowedTools)
+			if err != nil {
+				return err
+			}
+			allowedToolsJSON = string(encoded)
+		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO agent_skill_permissions (agent_id, skill_id, enabled, updated_at)
-			VALUES ($1, $2, $3, NOW())
+			INSERT INTO agent_skill_permissions (agent_id, skill_id, enabled, allowed_tools, updated_at)
+			VALUES ($1, $2, $3, $4, NOW())
 			ON CONFLICT (agent_id, skill_id) DO UPDATE SET
 				enabled = EXCLUDED.enabled,
+				allowed_tools = COALESCE(EXCLUDED.allowed_tools, agent_skill_permissions.allowed_tools),
 				updated_at = NOW()
-		`, agentID, skillID, p.Enabled); err != nil {
+		`, agentID, skillID, p.Enabled, allowedToolsJSON); err != nil {
 			return err
 		}
 	}
@@ -141,6 +160,10 @@ func (r *MemoryAgentSkillPermissionRepository) ListAgentSkillPermissions(_ conte
 	list := make([]*AgentSkillPermission, 0, len(r.items))
 	for _, item := range r.items {
 		cp := *item
+		if item.AllowedTools != nil {
+			allowedTools := append([]string(nil), (*item.AllowedTools)...)
+			cp.AllowedTools = &allowedTools
+		}
 		list = append(list, &cp)
 	}
 	sort.Slice(list, func(i, j int) bool {
@@ -160,20 +183,38 @@ func (r *MemoryAgentSkillPermissionRepository) SetAgentSkillPermission(_ context
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.items[permCompositeKey(agentID, skillID)] = &AgentSkillPermission{
-		AgentID:   agentID,
-		SkillID:   skillID,
-		Enabled:   enabled,
-		UpdatedAt: time.Now().UTC(),
+	key := permCompositeKey(agentID, skillID)
+	item := r.items[key]
+	if item == nil {
+		item = &AgentSkillPermission{AgentID: agentID, SkillID: skillID}
+		r.items[key] = item
 	}
+	item.Enabled = enabled
+	item.UpdatedAt = time.Now().UTC()
 	return nil
 }
 
 func (r *MemoryAgentSkillPermissionRepository) BulkSetAgentSkillPermissions(ctx context.Context, perms []AgentSkillPermission) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, p := range perms {
-		if err := r.SetAgentSkillPermission(ctx, p.AgentID, p.SkillID, p.Enabled); err != nil {
-			return err
+		agentID := strings.TrimSpace(p.AgentID)
+		skillID := strings.TrimSpace(p.SkillID)
+		if agentID == "" || skillID == "" {
+			return ErrAgentSkillPermissionInvalidInput
 		}
+		key := permCompositeKey(agentID, skillID)
+		item := r.items[key]
+		if item == nil {
+			item = &AgentSkillPermission{AgentID: agentID, SkillID: skillID}
+			r.items[key] = item
+		}
+		item.Enabled = p.Enabled
+		if p.AllowedTools != nil {
+			allowedTools := append([]string(nil), (*p.AllowedTools)...)
+			item.AllowedTools = &allowedTools
+		}
+		item.UpdatedAt = time.Now().UTC()
 	}
 	return nil
 }
