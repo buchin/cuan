@@ -408,6 +408,65 @@ func TestPostDoneHook_ApprovalAndNullAndNonCustomerGuard(t *testing.T) {
 	})
 }
 
+func TestPostDoneHook_DeliversApprovalAlreadyPresentInAcceptedTaskReport(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	s.inboxStopping.Store(false)
+	s.wireTaskService(s.taskSvc)
+
+	payloadJSON, _ := json.Marshal(map[string]any{
+		"reply":       "Draft approval siap ditinjau.",
+		"topic_title": "",
+		"action":      nil,
+	})
+	cliOut, _ := json.Marshal(map[string]any{
+		"event":  "result",
+		"result": map[string]string{"status": "SUCCESS", "response": string(payloadJSON)},
+	})
+	installPostDoneMockCLI(t, "#!/bin/sh\nprintf '%s\\n' '"+strings.ReplaceAll(string(cliOut), "'", "'\\''")+"'\n")
+
+	roomID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "default", Title: "Owner Room", Topic: "agent:agent_lifecycle"}); err != nil {
+		t.Fatal(err)
+	}
+	draft := "Saat repo privat ikut dalam proses deployment, checkout memakai akses milik proyek."
+	plan := map[string]any{
+		"execution_category": "ops",
+		"title":              "Posting Daily Ship Log ke dev-null.sh",
+		"description":        draft,
+		"approve_label":      "Setuju & Posting",
+		"action_note":        "Menyetujui akan langsung memposting draft di atas ke dev-null.sh.",
+	}
+	planJSON, _ := json.Marshal(plan)
+	summary := "Berikut preview postingan.\n\n" + draft + "\n\n```cuan-approval\n" + string(planJSON) + "\n```"
+	created, err := s.taskSvc.CreateTask(ctx, "operator_user", task.CreateTaskRequest{
+		Title: "DevNull Daily Ship Log & Story Drafter", Instructions: "Siapkan approval preview; jangan posting.",
+		Status: task.TaskStatusBacklog, ProjectID: "default", SourceRoomID: roomID, AssignedAgent: "agent_lifecycle",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := task.TaskStatusReview
+	completeNote := "Draf dan payload approval siap. Tidak ada posting eksternal."
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{Status: &review, Summary: &summary, CompleteNote: &completeNote}); err != nil {
+		t.Fatal(err)
+	}
+	done := task.TaskStatusDone
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "coordinator", task.UpdateTaskRequest{Status: &done}); err != nil {
+		t.Fatal(err)
+	}
+	s.drainInboxRoom(roomID)
+
+	visible := visibleInboxMessages(mustListRoomMessages(t, s.projectStudioRepo, roomID))
+	if len(visible) != 1 {
+		t.Fatalf("expected one canonical completion delivery, got %d messages: %+v", len(visible), visible)
+	}
+	approval := parseInboxApprovalPlan(visible[0].Content)
+	if approval == nil || approval.Title != "Posting Daily Ship Log ke dev-null.sh" || approval.ApproveLabel != "Setuju & Posting" || !strings.Contains(approval.Description, draft) {
+		t.Fatalf("accepted report approval was not delivered when coordinator omitted its action: %q / %+v", visible[0].Content, approval)
+	}
+}
+
 func TestPostDoneHook_SkipsWhenWorkReviewCompletedTask(t *testing.T) {
 	s, _, _, _ := inboxFixture(t)
 	ctx := context.Background()
