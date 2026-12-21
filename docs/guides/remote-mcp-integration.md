@@ -84,10 +84,11 @@ blocks later reads.
 Connector access controls resources and prompts as a whole. The per-tool
 allowlist in **Settings → Apps & Skills** applies to tool calls; it does not
 filter individual resources or prompts. A server that does not implement one
-of these optional MCP capabilities is simply omitted from that list. Other
-discovery failures are reported in the standard MCP response `_meta.cuanWarnings`
-and the Cuan connector-context API's `warnings` field; the warning avoids
-including provider response bodies or credentials.
+of these optional MCP capabilities is simply omitted from that list. Failures
+loading tool, resource, or prompt definitions are reported in the standard MCP
+response `_meta.cuanWarnings`; the Cuan connector-context API also returns a
+`warnings` field. Warnings avoid including provider response bodies or
+credentials.
 
 ## Limitations
 

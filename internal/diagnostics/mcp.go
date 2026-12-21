@@ -1114,6 +1114,13 @@ func activeMCPAgentID() string {
 	return strings.TrimSpace(os.Getenv("CUAN_AGENT_ID"))
 }
 
+func remoteMCPToolDiscoveryWarning() map[string]any {
+	return map[string]any{
+		"capability": "tools",
+		"message":    "Cuan could not load tools from connected remote MCP servers. Check connector status and retry.",
+	}
+}
+
 func appendRemoteMCPTools(tools []mcpToolDefinition, remoteTools []mcp.ToolDefinition) []mcpToolDefinition {
 	existing := make(map[string]bool, len(tools))
 	for _, t := range tools {
@@ -1337,6 +1344,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 
 	case "tools/list":
 		tools := make([]mcpToolDefinition, len(nativeMCPTools))
+		var discoveryWarnings []map[string]any
 		copy(tools, nativeMCPTools)
 		if projectTerminalID() != "" {
 			tools = append(tools, projectTerminalPushDefinition)
@@ -1369,6 +1377,8 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			listCancel()
 			if err == nil && len(remoteTools) > 0 {
 				tools = appendRemoteMCPTools(tools, remoteTools)
+			} else if err != nil {
+				discoveryWarnings = append(discoveryWarnings, remoteMCPToolDiscoveryWarning())
 			}
 		} else if client := GetCuanClient(); client != nil && client.IsConfigured() {
 			listCtx, listCancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -1376,9 +1386,15 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			listCancel()
 			if err == nil && len(remoteTools) > 0 {
 				tools = appendRemoteMCPTools(tools, remoteTools)
+			} else if err != nil {
+				discoveryWarnings = append(discoveryWarnings, remoteMCPToolDiscoveryWarning())
 			}
 		}
-		resp.Result = map[string]any{"tools": tools}
+		result := map[string]any{"tools": tools}
+		if len(discoveryWarnings) > 0 {
+			result["_meta"] = map[string]any{"cuanWarnings": discoveryWarnings}
+		}
+		resp.Result = result
 
 	case "resources/list":
 		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {

@@ -12,9 +12,14 @@ import (
 )
 
 func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
+	remoteToolListFails := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mcp/remote-tools":
+			if remoteToolListFails {
+				http.Error(w, "private upstream diagnostic", http.StatusBadGateway)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"status": "success",
 				"tools": []mcp.ToolDefinition{
@@ -100,5 +105,14 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 	}
 	if !strings.Contains(lines[4], "cuan_remote_mcp.connector.summarize") || !strings.Contains(lines[4], "cuanWarnings") || !strings.Contains(lines[5], "launch") {
 		t.Fatalf("expected remote MCP prompt discovery and expansion, got %s / %s", lines[4], lines[5])
+	}
+
+	remoteToolListFails = true
+	var failureOut bytes.Buffer
+	if code := RunMCP(strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/list"}`+"\n"), &failureOut, &errOut); code != 0 {
+		t.Fatalf("RunMCP with failed remote tool discovery exited with code %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(failureOut.String(), "cuanWarnings") || !strings.Contains(failureOut.String(), "Check connector status and retry") || strings.Contains(failureOut.String(), "private upstream diagnostic") {
+		t.Fatalf("remote MCP discovery failure was hidden or leaked its response body: %s", failureOut.String())
 	}
 }
