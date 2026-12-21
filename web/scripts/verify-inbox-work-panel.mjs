@@ -295,6 +295,7 @@ import {createRoot} from 'react-dom/client';
 import {BrowserRouter,useLocation} from 'react-router-dom';
 import {LanguageProvider} from '/src/context/LanguageContext.tsx';
 import {AuthProvider} from '/src/context/AuthContext.tsx';
+import {useAuth} from '/src/context/AuthContext.tsx';
 import {AppShell} from '/src/components/layout/AppShell.tsx';
 import {InboxView} from '/src/features/inbox/InboxView.tsx';
 import {TaskSessionPage} from '/src/features/tasks/TaskSessionPage.tsx';
@@ -313,7 +314,7 @@ import {ThemeProvider} from '/src/context/ThemeContext.tsx';
 import '/src/index.css';
 const contact=${JSON.stringify(contact)},agents=${JSON.stringify(agents)},contactsList=${JSON.stringify(contactsList)};
 const noop=()=>{};
-function Scene({projects,projectFilter,onProjectFilterChange}){
+function Scene({projects,projectFilter,onProjectFilterChange,createBrainRequested=false,onCreateBrainHandled=noop}){
   const location=useLocation();
   const parts=location.pathname.split('/').filter(Boolean);
   if(location.pathname==='/fixture-schedules'){
@@ -321,7 +322,7 @@ function Scene({projects,projectFilter,onProjectFilterChange}){
   }
   if(location.pathname==='/settings'||location.pathname.startsWith('/settings/')){
     if(location.pathname==='/settings/apps-skills')return React.createElement('main',{className:'h-full w-full overflow-y-auto bg-background px-3 py-6 sm:px-6'},React.createElement(AppsSkillsView,{}))
-    return React.createElement('div',{className:'h-full flex-1 overflow-y-auto bg-background px-3 py-6 sm:px-6'},React.createElement(ThemeProvider,null,React.createElement(SettingsView,{})))
+    return React.createElement('div',{className:'h-full flex-1 overflow-y-auto bg-background px-3 py-6 sm:px-6'},React.createElement(ThemeProvider,null,React.createElement(SettingsView,{createAgentRequested:createBrainRequested,onCreateAgentHandled:onCreateBrainHandled})))
   }
   if(parts[0]==='tasks' && parts[1] && parts[2]==='sessions'){
     const tId=decodeURIComponent(parts[1]);
@@ -373,6 +374,8 @@ function Scene({projects,projectFilter,onProjectFilterChange}){
 }
 function AppFixture(){
   const location=useLocation();
+  const {isOwner}=useAuth();
+  const [createBrainRequested,setCreateBrainRequested]=React.useState(false);
   const parts=location.pathname.split('/').filter(Boolean);
   const isSession=(parts[0]==='tasks' && Boolean(parts[1]) && parts[2]==='sessions')||(parts[0]==='projects' && parts[2]==='tasks' && Boolean(parts[3]) && parts[4]==='sessions');
   const isPopout=new URLSearchParams(location.search).get('popout')==='true';
@@ -384,8 +387,9 @@ function AppFixture(){
   if(location.pathname==='/fixture-schedules')return React.createElement(Scene,{projects:inboxProjectsFixture});
   const currentTab=location.pathname.startsWith('/studio')?'studio':location.pathname.startsWith('/contacts')?'contacts':parts[0]==='settings'?'settings':isSession?'tasks':(parts[0]==='projects'&&(parts[2]==='tasks'||parts[2]==='deployments'))?'projects':'inbox';
   const settingsPageTitle=parts[0]==='settings'&&['agent','agents','ai-providers'].includes(parts[1])?'Asisten & Otak AI':undefined;
-  const headerActions=settingsPageTitle?React.createElement(IconButton,{label:'Tambah otak AI',onClick:noop},React.createElement(Plus,{className:'h-4 w-4'})):undefined;
-  return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,pageTitle:settingsPageTitle,pageTitleIsContent:Boolean(settingsPageTitle),headerActions,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop,projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter})},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
+  const isAiBrainsPage=settingsPageTitle&&new URLSearchParams(location.search).get('tab')!=='assistant';
+  const headerActions=isAiBrainsPage&&isOwner?React.createElement(IconButton,{label:'Tambah otak AI',onClick:()=>setCreateBrainRequested(true)},React.createElement(Plus,{className:'h-4 w-4'})):undefined;
+  return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,pageTitle:settingsPageTitle,pageTitleIsContent:Boolean(settingsPageTitle),headerActions,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop,projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter})},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter,createBrainRequested,onCreateBrainHandled:()=>setCreateBrainRequested(false)}));
 }
 createRoot(document.getElementById('root')).render(React.createElement(BrowserRouter,null,React.createElement(LanguageProvider,null,React.createElement(AuthProvider,null,React.createElement(AppFixture)))));`
 const webRoot=path.resolve('web')
@@ -3103,12 +3107,14 @@ try{
   await codexUsageDialog.getByText(/Terakhir diperiksa|Last checked/i).scrollIntoViewIfNeeded()
   await page.screenshot({ path: path.join(output, `codex-subscription-usage-${width}.png`) })
   await codexUsageDialog.getByRole('button', { name: 'Close drawer' }).click()
+  await codexUsageDialog.waitFor({ state: 'hidden' })
   await commandCodeBrain.click()
   const brainDialog = page.locator('dialog[open]')
   await brainDialog.getByText('cc-user-fixture', { exact: true }).waitFor({ state: 'visible' })
   await page.screenshot({ path: path.join(output, `brain-identity-drawer-${width}.png`) })
 
   await brainDialog.getByRole('button', { name: 'Close drawer' }).click()
+  await brainDialog.waitFor({ state: 'hidden' })
 
   await addBrain.click()
   const addDrawer = page.getByTestId('add-brain-drawer')
@@ -3116,6 +3122,7 @@ try{
     await addDrawer.getByRole('button', { name: provider, exact: true }).waitFor({ state: 'visible' })
   }
   await addDrawer.getByRole('button', { name: 'Close drawer' }).click()
+  await addDrawer.waitFor({ state: 'hidden' })
 
   await codexBrain.click()
   await codexUsageDialog.getByRole('button', { name: 'Uji balasan', exact: true }).waitFor({ state: 'visible' })
