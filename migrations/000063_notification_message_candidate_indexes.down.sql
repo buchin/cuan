@@ -1,0 +1,2 @@
+DROP INDEX IF EXISTS idx_project_messages_notification_customer_candidates;
+DROP INDEX IF EXISTS idx_project_messages_notification_approval_candidates;

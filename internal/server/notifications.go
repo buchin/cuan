@@ -923,7 +923,7 @@ func (s *Server) notificationChatCandidatesSQL(ctx context.Context, owner string
  UNION ALL
  SELECT 'approval',m.id::text,m.room_id,m.created_at,m.content,'','','','' FROM project_messages m JOIN inbox_requests q ON q.reply_id=m.id WHERE (q.owner_id=$1 OR q.owner_id IN (SELECT id FROM owners WHERE is_active=true)) AND m.author_type='agent' AND m.content LIKE '%cuan-approval%'
  UNION ALL
- SELECT 'customer',m.id::text,m.room_id,m.created_at,m.content,'','','',c.name FROM project_messages m JOIN crm_contacts c ON c.session_uuid=m.room_id WHERE m.author_type='user' AND COALESCE(m.author_id,'')<>'operator_user'
+ SELECT 'customer',m.id::text,m.room_id,m.created_at,m.content,'','','',c.name FROM project_messages m JOIN crm_contacts c ON c.session_uuid=m.room_id WHERE m.author_type='user' AND m.author_id<>'operator_user'
  ) c LEFT JOIN project_rooms r ON r.id=c.room_id LEFT JOIN projects p ON p.id=r.project_id ORDER BY COALESCE((c.kind||':'||c.room_id::text||':'||c.id)=ANY($2::text[]),false) DESC,c.created_at DESC LIMIT 200`, owner, retainedIDs)
 	if err != nil {
 		return nil, err
