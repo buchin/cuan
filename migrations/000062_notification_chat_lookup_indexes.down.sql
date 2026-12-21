@@ -1,0 +1,4 @@
+DROP INDEX IF EXISTS idx_inbox_requests_notification_failed_owner_latest;
+DROP INDEX IF EXISTS idx_inbox_requests_notification_room_message_latest;
+DROP INDEX IF EXISTS idx_inbox_requests_notification_message_owner;
+DROP INDEX IF EXISTS idx_inbox_requests_notification_reply_owner;
