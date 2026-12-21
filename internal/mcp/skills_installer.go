@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,79 @@ import (
 	"strings"
 	"time"
 )
+
+const skillIntegrationMetadataFile = "cuan-integration.json"
+
+type skillIntegrationMetadata struct {
+	AppID string   `json:"app_id"`
+	Tools []string `json:"tools,omitempty"`
+}
+
+func skillIntegrationMetadataPath(skillsDir, skillID string) (string, error) {
+	skillID = strings.TrimSpace(skillID)
+	if skillID == "" || skillID == "." || skillID == ".." || filepath.Base(skillID) != skillID {
+		return "", errors.New("invalid skill id for integration metadata")
+	}
+	return filepath.Join(skillsDir, skillID, skillIntegrationMetadataFile), nil
+}
+
+func writeSkillIntegrationMetadata(skillsDir, skillID string, metadata skillIntegrationMetadata) error {
+	if strings.TrimSpace(skillsDir) == "" {
+		return nil
+	}
+	path, err := skillIntegrationMetadataPath(skillsDir, skillID)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(metadata)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".cuan-integration-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		_ = os.Remove(tmpPath)
+	}()
+	if err := tmp.Chmod(0644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
+
+func readSkillIntegrationMetadata(skillsDir, skillID string) (skillIntegrationMetadata, error) {
+	path, err := skillIntegrationMetadataPath(skillsDir, skillID)
+	if err != nil {
+		return skillIntegrationMetadata{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return skillIntegrationMetadata{}, err
+	}
+	var metadata skillIntegrationMetadata
+	if err := json.Unmarshal(data, &metadata); err != nil {
+		return skillIntegrationMetadata{}, err
+	}
+	return metadata, nil
+}
 
 var slugPattern = regexp.MustCompile(`[^a-zA-Z0-9_\-]+`)
 
@@ -86,6 +160,13 @@ func (r *Registry) LoadDiskSkills() error {
 			icon = "sparkles"
 		}
 		tools, _ := meta["tools"].([]string)
+		integration, integrationErr := readSkillIntegrationMetadata(dir, entry.Name())
+		if integrationErr != nil && !os.IsNotExist(integrationErr) {
+			return fmt.Errorf("load integration metadata for skill %s: %w", entry.Name(), integrationErr)
+		}
+		if len(integration.Tools) == 0 {
+			integration.Tools = tools
+		}
 
 		skillID := entry.Name()
 		now := time.Now()
@@ -94,12 +175,13 @@ func (r *Registry) LoadDiskSkills() error {
 		bound := r.seedCustomSkillBindingsLocked(skillID)
 		r.skills[skillID] = &Skill{
 			ID:          skillID,
+			AppID:       integration.AppID,
 			Name:        name,
 			Description: desc,
 			Category:    cat,
 			Icon:        icon,
 			Enabled:     true,
-			Tools:       tools,
+			Tools:       integration.Tools,
 			Content:     content,
 			IsCustom:    true,
 			BoundAgents: bound,

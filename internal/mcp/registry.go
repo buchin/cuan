@@ -529,18 +529,24 @@ func (r *Registry) ActiveSkillsForAgent(agentID string) []*Skill {
 }
 
 // AttachSkillApp links an installed skill to an MCP app and updates its tool list if empty.
-func (r *Registry) AttachSkillApp(skillID, appID string, toolNames []string) {
+func (r *Registry) AttachSkillApp(skillID, appID string, toolNames []string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	sk, ok := r.skills[skillID]
 	if !ok || sk == nil {
-		return
+		return fmt.Errorf("skill %q not found", skillID)
+	}
+	tools := append([]string(nil), sk.Tools...)
+	if len(tools) == 0 && len(toolNames) > 0 {
+		tools = append([]string(nil), toolNames...)
+	}
+	if err := writeSkillIntegrationMetadata(r.skillsDir, skillID, skillIntegrationMetadata{AppID: appID, Tools: tools}); err != nil {
+		return fmt.Errorf("persist skill integration metadata: %w", err)
 	}
 	sk.AppID = appID
-	if len(sk.Tools) == 0 && len(toolNames) > 0 {
-		sk.Tools = append([]string(nil), toolNames...)
-	}
+	sk.Tools = tools
 	sk.UpdatedAt = time.Now()
+	return nil
 }
 
 // GetSkill retrieves a specific skill by ID.

@@ -227,6 +227,21 @@ func TestInstallIntegrationPack_Bundle_HTTPAndStdio(t *testing.T) {
 		t.Fatalf("unexpected app/tools in integration pack response: app=%+v tools=%+v", httpResp.App, httpResp.Tools)
 	}
 
+	// Integration-pack links must survive a process restart, when only the
+	// installed skill files and connector repository are available to rebuild.
+	reloadedRegistry := mcp.NewRegistry()
+	reloadedRegistry.SetSkillsDir(skillsDir)
+	if err := reloadedRegistry.LoadDiskSkills(); err != nil {
+		t.Fatalf("reload skills from disk: %v", err)
+	}
+	reloadedSkill, err := reloadedRegistry.GetSkill("pack_http_skill")
+	if err != nil {
+		t.Fatalf("load integration pack skill after restart: %v", err)
+	}
+	if reloadedSkill.AppID != "mcp_http_pack" || len(reloadedSkill.Tools) != 1 || reloadedSkill.Tools[0] != "pack_http_ping" {
+		t.Fatalf("integration pack link did not survive reload: %+v", reloadedSkill)
+	}
+
 	// 2. Stdio Integration Pack bundle (SKILL.md + sandboxed stdio MCP connector)
 	stdioBundle := map[string]any{
 		"id":       "pack_stdio_skill",

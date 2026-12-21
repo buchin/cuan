@@ -1122,7 +1122,11 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		for _, t := range tools {
 			toolNames = append(toolNames, t.Name)
 		}
-		reg.AttachSkillApp(skill.ID, app.ID, toolNames)
+		if attachErr := reg.AttachSkillApp(skill.ID, app.ID, toolNames); attachErr != nil {
+			_ = reg.UninstallSkill(r.Context(), skill.ID)
+			respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to save integration pack metadata: %v", attachErr))
+			return
+		}
 		if updated, getErr := reg.GetSkill(skill.ID); getErr == nil && updated != nil {
 			skill = updated
 			resp["skill"] = skill
