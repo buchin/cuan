@@ -87,6 +87,33 @@ func (s *DBStore) TaskStatusReferences(ctx context.Context, status, instructions
 	return refs, nil
 }
 
+func (s *DBStore) TaskNotificationReferences(ctx context.Context) ([]TaskNotificationReference, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.id, COALESCE(t.project_id,''), t.title, COALESCE(t.summary,''),
+		       t.status, COALESCE(t.source_room_id::text,''), t.updated_at,
+		       COALESCE((SELECT a.id FROM task_attempts a WHERE a.task_id=t.id
+	                 ORDER BY a.created_at DESC, a.id DESC LIMIT 1),'')
+		FROM tasks t
+		ORDER BY t.created_at DESC, t.id DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list task notification references: %w", err)
+	}
+	defer rows.Close()
+	refs := make([]TaskNotificationReference, 0)
+	for rows.Next() {
+		var ref TaskNotificationReference
+		if err := rows.Scan(&ref.ID, &ref.ProjectID, &ref.Title, &ref.Summary, &ref.Status, &ref.SourceRoomID, &ref.UpdatedAt, &ref.LatestAttemptID); err != nil {
+			return nil, fmt.Errorf("scan task notification reference: %w", err)
+		}
+		refs = append(refs, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read task notification references: %w", err)
+	}
+	return refs, nil
+}
+
 func (s *DBStore) CreateTask(ctx context.Context, t *Task) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

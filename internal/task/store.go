@@ -65,3 +65,22 @@ type TaskStatusReference struct {
 	ManagedDelegation bool
 	CreatedAt         time.Time
 }
+
+// TaskNotificationReference contains only fields needed to refresh task-backed
+// owner notifications. It deliberately excludes instructions and execution
+// history, which can be large and are not used by notification polling.
+type TaskNotificationReference struct {
+	ID              string
+	ProjectID       string
+	ProjectName     string
+	Title           string
+	Summary         string
+	Status          string
+	SourceRoomID    string
+	LatestAttemptID string
+	UpdatedAt       time.Time
+}
+
+type TaskNotificationReferenceReader interface {
+	TaskNotificationReferences(ctx context.Context) ([]TaskNotificationReference, error)
+}

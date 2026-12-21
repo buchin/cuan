@@ -134,7 +134,7 @@ func (s *Server) notificationSnapshot(ctx context.Context, owner string) ([]owne
 	items := []ownerNotification{}
 	states := map[string]notificationTaskState{}
 	if s.taskSvc != nil {
-		tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{})
+		tasks, err := s.taskSvc.ListNotificationReferences(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -142,10 +142,7 @@ func (s *Server) notificationSnapshot(ctx context.Context, owner string) ([]owne
 			if strings.HasPrefix(t.Title, "Terminal ·") {
 				continue
 			}
-			attempt := ""
-			if t.LatestAttempt != nil {
-				attempt = t.LatestAttempt.ID
-			}
+			attempt := t.LatestAttemptID
 			href, action := taskNotificationTarget(t.ID, t.ProjectID, t.SourceRoomID, t.Status)
 			state := notificationTaskState{Status: t.Status, Attempt: attempt, Title: notificationText(t.Title, 160), Context: notificationText(t.ProjectName, 120), Href: href}
 			states[t.ID] = state

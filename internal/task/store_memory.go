@@ -122,6 +122,41 @@ func (m *MemoryStore) TaskStatusReferences(ctx context.Context, status, instruct
 	return refs, nil
 }
 
+func (m *MemoryStore) TaskNotificationReferences(ctx context.Context) ([]TaskNotificationReference, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	refs := make([]TaskNotificationReference, 0, len(m.tasks))
+	latest := make(map[string]*TaskAttempt)
+	for _, attempt := range m.attempts {
+		old := latest[attempt.TaskID]
+		if old == nil || attempt.CreatedAt.After(old.CreatedAt) || (attempt.CreatedAt.Equal(old.CreatedAt) && attempt.ID > old.ID) {
+			latest[attempt.TaskID] = attempt
+		}
+	}
+	for _, t := range m.tasks {
+		ref := TaskNotificationReference{
+			ID:           t.ID,
+			ProjectID:    t.ProjectID,
+			Title:        t.Title,
+			Summary:      t.Summary,
+			Status:       t.Status,
+			SourceRoomID: t.SourceRoomID,
+			UpdatedAt:    t.UpdatedAt,
+		}
+		if attempt := latest[t.ID]; attempt != nil {
+			ref.LatestAttemptID = attempt.ID
+		}
+		refs = append(refs, ref)
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].UpdatedAt.Equal(refs[j].UpdatedAt) {
+			return refs[i].ID > refs[j].ID
+		}
+		return refs[i].UpdatedAt.After(refs[j].UpdatedAt)
+	})
+	return refs, nil
+}
+
 func (m *MemoryStore) CreateTask(ctx context.Context, t *Task) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
