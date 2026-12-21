@@ -3107,6 +3107,16 @@ try{
 
   // Verify standalone /account route continues to show Personal Account without regression
   if(wantsArea('settings')){
+    await page.goto(new URL('/settings/integrations', origin).href, { waitUntil: 'domcontentloaded' })
+    const customTools = page.getByRole('region', { name: 'Tool tambahan untuk proyek' })
+    await customTools.waitFor({ state: 'visible', timeout: setupTimeoutMs })
+    await customTools.getByText('Hubungkan server MCP saat proyek membutuhkan tool dari layanan lain. Setiap instalasi Cuan mengatur server dan aksesnya sendiri.', { exact: true }).waitFor({ state: 'visible', timeout: setupTimeoutMs })
+    const manageTools = customTools.getByRole('link', { name: 'Atur aplikasi & skill' })
+    assert.equal(new URL(await manageTools.getAttribute('href'), origin).pathname, '/settings/apps-skills', 'Generic MCP tools must lead to the shared Apps & Skills settings')
+    await page.screenshot({ path: path.join(output, `settings-integrations-mcp-${width}.png`), fullPage: true })
+    await manageTools.click()
+    await page.getByTestId('add-remote-mcp-btn').waitFor({ state: 'visible', timeout: setupTimeoutMs })
+
     const instaboxRoute=new URL('/settings/integrations/instabox',origin).href
     const statusEndpoint=(res)=>new URL(res.url()).pathname==='/api/v1/settings/instabox/runner'
     const unconfigured=page.waitForResponse(statusEndpoint)

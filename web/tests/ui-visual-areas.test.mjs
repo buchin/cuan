@@ -57,6 +57,19 @@ test('Apps & Skills keeps its localized OAuth screen captures in the settings ar
   assert.ok(fixtureSource.includes('apps_skills_google_chat_oauth_setup_state'))
 })
 
+test('integration overview keeps generic MCP discovery in settings screenshots', () => {
+  const { areas } = selectVisualAreas({ changedFiles: [
+    'web/src/features/settings/IntegrationOverview.tsx',
+    'web/src/locales/en.json',
+    'web/src/locales/id.json',
+  ] })
+  assert.deepEqual(areas, ['settings'])
+  const captures = workflowCaptureNamesForAreas(areas)
+  assert.ok(captures.includes('settings-integrations-mcp-390.png'))
+  assert.ok(captures.includes('settings-integrations-mcp-1440.png'))
+  assert.ok(fixtureSource.includes('settings-integrations-mcp-${width}.png'))
+})
+
 // The shared markdown/diagram surfaces own diagrams+inbox+session, whose
 // union (34 captures) exceeds the receipt budget now that the inbox area
 // carries the answered-by-footer pair. Over-budget selections must stay

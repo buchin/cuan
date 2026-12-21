@@ -127,6 +127,8 @@ const AREA_CAPTURES = {
   // settings-bottom is only captured below 1200px; the desktop capture covers
   // the same page at full height.
   settings: [
+    'settings-integrations-mcp-390.png',
+    'settings-integrations-mcp-1440.png',
     'schedules-390.png',
     'schedules-1440.png',
     'settings-390.png',
@@ -287,6 +289,7 @@ function changedFileAreas(value) {
   if (lower === 'web/src/api/appsskills.ts') return ['settings']
   if (lower === 'web/src/features/team/editagentmodal.tsx') return ['settings']
   if (lower === 'web/src/features/settings/appsskillsview.tsx') return ['settings']
+  if (lower === 'web/src/features/settings/integrationoverview.tsx') return ['settings']
   if (MERMAID_LOADER_FILES.has(lower)) return ['diagrams']
   if (lower === 'internal/server/inbox_resolution_approval.go') return ['inbox']
   if (isGlobalVisualInput(path)) return [...FULL_FALLBACK_AREAS]
