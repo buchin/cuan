@@ -83,8 +83,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   const [remoteMCPBaseURL, setRemoteMCPBaseURL] = useState('')
   const [remoteMCPTransport, setRemoteMCPTransport] = useState<'http' | 'sse'>('http')
   const [remoteMCPAPIKey, setRemoteMCPAPIKey] = useState('')
-  const [remoteMCPHeaderName, setRemoteMCPHeaderName] = useState('')
-  const [remoteMCPHeaderValue, setRemoteMCPHeaderValue] = useState('')
+  const [remoteMCPHeaders, setRemoteMCPHeaders] = useState<Array<{ name: string; value: string }>>([{ name: '', value: '' }])
   const [remoteMCPError, setRemoteMCPError] = useState<string | null>(null)
   const [connectingRemoteMCP, setConnectingRemoteMCP] = useState(false)
   const [unregisteringAppId, setUnregisteringAppId] = useState<string | null>(null)
@@ -248,24 +247,29 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setRemoteMCPBaseURL(existingApp.base_url || '')
       setRemoteMCPTransport(existingApp.transport === 'sse' ? 'sse' : 'http')
       setRemoteMCPAPIKey('')
-      setRemoteMCPHeaderName('')
-      setRemoteMCPHeaderValue('')
+      setRemoteMCPHeaders([{ name: '', value: '' }])
     } else {
       setEditingRemoteMCPId(null)
       setRemoteMCPName('')
       setRemoteMCPBaseURL('')
       setRemoteMCPTransport('http')
       setRemoteMCPAPIKey('')
-      setRemoteMCPHeaderName('')
-      setRemoteMCPHeaderValue('')
+      setRemoteMCPHeaders([{ name: '', value: '' }])
     }
     setIsRemoteMCPModalOpen(true)
   }
 
   const handleConnectRemoteMCP = async () => {
     if (!remoteMCPName.trim() || !remoteMCPBaseURL.trim()) return
-    if (Boolean(remoteMCPHeaderName.trim()) !== Boolean(remoteMCPHeaderValue.trim())) {
-      setRemoteMCPError(t('Enter both the custom header name and value.'))
+    const configuredHeaders = remoteMCPHeaders.map(({ name, value }) => ({ name: name.trim(), value: value.trim() }))
+    if (configuredHeaders.some(({ name, value }) => Boolean(name) !== Boolean(value))) {
+      setRemoteMCPError(t('Enter both the custom header name and value for each header.'))
+      return
+    }
+    const nonEmptyHeaders = configuredHeaders.filter(({ name, value }) => name && value)
+    const uniqueHeaderNames = new Set(nonEmptyHeaders.map(({ name }) => name.toLowerCase()))
+    if (uniqueHeaderNames.size !== nonEmptyHeaders.length) {
+      setRemoteMCPError(t('Each authentication header must have a unique name.'))
       return
     }
     setConnectingRemoteMCP(true)
@@ -279,10 +283,9 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
         base_url: remoteMCPBaseURL.trim(),
         transport: remoteMCPTransport,
         api_key: remoteMCPAPIKey.trim() || undefined,
-        headers:
-          remoteMCPHeaderName.trim() && remoteMCPHeaderValue.trim()
-            ? { [remoteMCPHeaderName.trim()]: remoteMCPHeaderValue.trim() }
-            : undefined,
+        headers: nonEmptyHeaders.length > 0
+          ? Object.fromEntries(nonEmptyHeaders.map(({ name, value }) => [name, value]))
+          : undefined,
       })
       setApps((prev) => [res.app, ...prev.filter((a) => a.id !== res.app.id)])
       setActionFeedback({
@@ -1164,48 +1167,73 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                 />
               </div>
 
-              <div className="space-y-1.5 border-t border-border/60 pt-3">
-                <label
-                  htmlFor="remote-mcp-header-name"
-                  className="block text-xs font-semibold text-foreground"
+              <div className="space-y-2 border-t border-border/60 pt-3" data-testid="remote-mcp-headers">
+                <p className="text-xs font-semibold text-foreground">
+                  {t('Additional authentication headers (Optional)')}
+                </p>
+                <div className="space-y-2">
+                  {remoteMCPHeaders.map((header, index) => (
+                    <div key={index} className="flex items-start gap-2" data-testid="remote-mcp-header-row">
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <input
+                          id={`remote-mcp-header-name-${index}`}
+                          type="text"
+                          value={header.name}
+                          onChange={(e) => {
+                            setRemoteMCPHeaders((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, name: e.target.value } : item))
+                            setRemoteMCPError(null)
+                          }}
+                          placeholder={t('Header name, for example X-API-Key')}
+                          disabled={connectingRemoteMCP}
+                          autoComplete="off"
+                          aria-label={t('Header name')}
+                          className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
+                        />
+                        <input
+                          id={`remote-mcp-header-value-${index}`}
+                          type="password"
+                          value={header.value}
+                          onChange={(e) => {
+                            setRemoteMCPHeaders((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, value: e.target.value } : item))
+                            setRemoteMCPError(null)
+                          }}
+                          placeholder={editingRemoteMCPId ? t('Leave blank to keep existing headers') : t('Header value')}
+                          disabled={connectingRemoteMCP}
+                          autoComplete="new-password"
+                          aria-label={t('Header value')}
+                          className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
+                        />
+                      </div>
+                      {remoteMCPHeaders.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRemoteMCPHeaders((current) => current.filter((_, itemIndex) => itemIndex !== index))
+                            setRemoteMCPError(null)
+                          }}
+                          disabled={connectingRemoteMCP}
+                          className="mt-1 inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                          aria-label={t('Remove header')}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRemoteMCPHeaders((current) => current.length < 64 ? [...current, { name: '', value: '' }] : current)}
+                  disabled={connectingRemoteMCP || remoteMCPHeaders.length >= 64}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground disabled:opacity-50"
                 >
-                  {t('Additional authentication header (Optional)')}
-                </label>
-                <input
-                  id="remote-mcp-header-name"
-                  type="text"
-                  value={remoteMCPHeaderName}
-                  onChange={(e) => {
-                    setRemoteMCPHeaderName(e.target.value)
-                    setRemoteMCPError(null)
-                  }}
-                  placeholder="e.g. X-API-Key"
-                  disabled={connectingRemoteMCP}
-                  autoComplete="off"
-                  className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
-                />
-                <input
-                  id="remote-mcp-header-value"
-                  type="password"
-                  value={remoteMCPHeaderValue}
-                  onChange={(e) => {
-                    setRemoteMCPHeaderValue(e.target.value)
-                    setRemoteMCPError(null)
-                  }}
-                  placeholder={
-                    editingRemoteMCPId
-                      ? t('Leave blank to keep existing header')
-                      : t('Header value')
-                  }
-                  disabled={connectingRemoteMCP}
-                  autoComplete="new-password"
-                  aria-label={t('Additional authentication header value')}
-                  className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
-                />
+                  <Plus className="h-3.5 w-3.5" />
+                  {t('Add another header')}
+                </button>
               </div>
             </div>
 
-            <div className="flex flex-col-reverse sm:flex-row items-center justify-end gap-2 pt-2 border-t border-border/60">
+            <div className="sticky bottom-0 z-10 -mx-5 -mb-5 flex flex-col-reverse items-center justify-end gap-2 border-t border-border/60 bg-card px-5 pb-5 pt-3 sm:flex-row">
               <button
                 type="button"
                 onClick={() => setIsRemoteMCPModalOpen(false)}

@@ -639,6 +639,7 @@ try{
   let instaboxActions=[]
   let assistantName=agents[0].name
   let lastStudioGoalPayload=null
+  let lastRemoteMCPPayload=null
     const connected={legacy:false,credentials_present:true,state:'verified'}
     let settingsAccounts=[
       {...connected,id:'acct_codex',label:'Codex Personal',provider:'codex',auth_mode:'subscription',email:'codex@example.test',account_identifier:'workspace-fixture',quota_remaining_percent:37},
@@ -650,7 +651,11 @@ try{
    const pathname=new URL(route.request().url()).pathname
    if(!pathname.startsWith('/api/'))return route.continue()
    let data={}
-   if(pathname==='/api/v1/apps'){
+   if(pathname==='/api/v1/apps/connect-remote'&&route.request().method()==='POST'){
+    lastRemoteMCPPayload=route.request().postDataJSON()
+    data={status:'success',app:{id:'remote-mcp-example',name:lastRemoteMCPPayload.name,description:'Fixture MCP connector',status:'connected',is_custom:true,base_url:lastRemoteMCPPayload.base_url,transport:lastRemoteMCPPayload.transport,capabilities:[]},tools:[]}
+   }
+   else if(pathname==='/api/v1/apps'){
      data={status:'success',total:7,apps:[
        {id:'google_sheets',name:'Google Sheets',description:'Hubungkan akun Google untuk memakai spreadsheet.',icon:'sheet',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
        {id:'google_drive',name:'Google Drive',description:'Hubungkan Google Drive untuk mencari dan mengelola file.',icon:'drive',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
@@ -2819,21 +2824,38 @@ try{
     await mcpModal.getByText('Hubungkan Server MCP Jarak Jauh', { exact: true }).waitFor({ state: 'visible' })
     const mcpName = mcpModal.locator('#remote-mcp-name')
     const mcpURL = mcpModal.locator('#remote-mcp-url')
-    const headerName = mcpModal.locator('#remote-mcp-header-name')
-    const headerValue = mcpModal.locator('#remote-mcp-header-value')
+    const headerName = mcpModal.locator('#remote-mcp-header-name-0')
+    const headerValue = mcpModal.locator('#remote-mcp-header-value-0')
     await mcpName.fill('Example connector')
     await mcpURL.fill('https://mcp.example.test/mcp')
     await headerName.fill('X-API-Key')
     await mcpModal.getByTestId('submit-remote-mcp-btn').click()
-    await mcpModal.getByRole('alert').getByText('Isi nama dan nilai header tambahan.').waitFor({ state: 'visible' })
+    await mcpModal.getByRole('alert').getByText('Isi nama dan nilai untuk setiap header tambahan.').waitFor({ state: 'visible' })
     await headerValue.fill('fixture-secret-value')
     assert.equal(await mcpModal.getByRole('alert').count(), 0, 'Correcting the custom header must clear the stale validation message')
+    await mcpModal.getByRole('button', { name: 'Tambah header lain', exact: true }).click()
+    const secondHeaderName = mcpModal.locator('#remote-mcp-header-name-1')
+    await secondHeaderName.fill('X-API-Key')
+    await mcpModal.locator('#remote-mcp-header-value-1').fill('fixture-tenant-value')
+    assert.equal(await mcpModal.getByTestId('remote-mcp-header-row').count(), 2, 'MCP connector form must support multiple custom headers')
+    await mcpModal.getByTestId('submit-remote-mcp-btn').click()
+    await mcpModal.getByRole('alert').getByText('Setiap header autentikasi harus memiliki nama yang unik.').waitFor({ state: 'visible' })
+    await secondHeaderName.fill('X-Tenant-ID')
+    assert.equal(await mcpModal.getByRole('alert').count(), 0, 'Correcting duplicate header names must clear the validation message')
+    await mcpModal.getByRole('button', { name: 'Tambah header lain', exact: true }).waitFor({ state: 'visible' })
+    await mcpModal.getByTestId('submit-remote-mcp-btn').waitFor({ state: 'visible' })
+    await mcpModal.getByRole('button', { name: 'Batal', exact: true }).waitFor({ state: 'visible' })
     await headerName.waitFor({ state: 'visible' })
     await headerValue.waitFor({ state: 'visible' })
     const modalBox = await mcpModal.boundingBox()
     assert.ok(modalBox && modalBox.x >= 0 && modalBox.y >= 0 && modalBox.x + modalBox.width <= width + 1,
       `MCP connection dialog must fit inside the ${width}px viewport (modal=${JSON.stringify(modalBox)})`)
     await page.screenshot({path:path.join(output,`apps-skills-mcp-connection-${width}.png`),fullPage:true})
+    const connectMCPResponse = page.waitForResponse(response => response.url().includes('/api/v1/apps/connect-remote') && response.request().method() === 'POST')
+    await mcpModal.getByTestId('submit-remote-mcp-btn').click()
+    await connectMCPResponse
+    await mcpModal.waitFor({ state: 'detached' })
+    assert.deepEqual(lastRemoteMCPPayload?.headers, {'X-API-Key':'fixture-secret-value','X-Tenant-ID':'fixture-tenant-value'}, 'Connector request must submit every custom authentication header')
     checks.push({width,apps_skills_mcp_custom_header_form:true})
     checks.push({width,apps_skills_google_sheets_oauth_setup_state:true})
     checks.push({width,apps_skills_google_drive_oauth_setup_state:true})
