@@ -50,6 +50,7 @@ type ServerConfig struct {
 	Env                 map[string]string `json:"env,omitempty"`
 	WorkingDir          string            `json:"working_dir,omitempty"`
 	APIKey              string            `json:"api_key,omitempty"`
+	Headers             map[string]string `json:"headers,omitempty"`
 	Enabled             bool              `json:"enabled"`
 	Timeout             time.Duration     `json:"timeout,omitempty"`
 	AllowPrivateNetwork bool              `json:"allow_private_network,omitempty"`
@@ -602,7 +603,7 @@ func (c *Client) callJSONRPCVersion(ctx context.Context, method string, params i
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		bodySnippet := readBodySnippet(resp.Body)
+		bodySnippet := c.readBodySnippet(resp.Body)
 		return nil, &httpStatusError{StatusCode: resp.StatusCode, Body: bodySnippet}
 	}
 
@@ -666,7 +667,7 @@ func (c *Client) sendNotification(ctx context.Context, method string, params int
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &httpStatusError{StatusCode: resp.StatusCode, Body: readBodySnippet(resp.Body)}
+		return &httpStatusError{StatusCode: resp.StatusCode, Body: c.readBodySnippet(resp.Body)}
 	}
 	return nil
 }
@@ -946,17 +947,116 @@ func readBodySnippet(r io.Reader) string {
 	return strings.TrimSpace(string(data))
 }
 
+func (c *Client) readBodySnippet(r io.Reader) string {
+	snippet := readBodySnippet(r)
+	secrets := make(map[string]struct{}, len(c.cfg.Headers)+len(c.cfg.Env)+2)
+	addSecret := func(value string) {
+		if value != "" {
+			secrets[value] = struct{}{}
+		}
+	}
+	addSecret(c.cfg.APIKey)
+	for _, value := range c.cfg.Headers {
+		addSecret(value)
+	}
+	for _, value := range c.cfg.Env {
+		addSecret(value)
+	}
+	c.authMu.Lock()
+	addSecret(c.oauthToken)
+	c.authMu.Unlock()
+	ordered := make([]string, 0, len(secrets))
+	for value := range secrets {
+		ordered = append(ordered, value)
+	}
+	sort.Slice(ordered, func(i, j int) bool { return len(ordered[i]) > len(ordered[j]) })
+	for _, value := range ordered {
+		snippet = strings.ReplaceAll(snippet, value, "[redacted]")
+	}
+	return snippet
+}
+
 func (c *Client) setHeaders(req *http.Request) error {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "Cuan-MCP-Client/0.1.0")
-	token, err := c.bearerToken(req.Context())
-	if err != nil {
+	if err := validateMCPHeaders(c.cfg.Headers); err != nil {
 		return err
+	}
+	hasAuthorization := false
+	for name := range c.cfg.Headers {
+		if strings.EqualFold(name, "Authorization") {
+			hasAuthorization = true
+			break
+		}
+	}
+	var token string
+	if hasAuthorization {
+		if strings.TrimSpace(c.cfg.APIKey) != "" || strings.TrimSpace(c.cfg.Env["MCP_OAUTH_REFRESH_TOKEN"]) != "" {
+			return errors.New("configure either a bearer token or an Authorization header, not both")
+		}
+	} else {
+		var err error
+		token, err = c.bearerToken(req.Context())
+		if err != nil {
+			return err
+		}
+	}
+	for name, value := range c.cfg.Headers {
+		if strings.EqualFold(name, "Authorization") && token != "" {
+			return errors.New("configure either a bearer token or an Authorization header, not both")
+		}
+		req.Header.Set(name, value)
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	return nil
+}
+
+func validateMCPHeaders(headers map[string]string) error {
+	if len(headers) > 64 {
+		return errors.New("too many custom MCP headers")
+	}
+	seen := make(map[string]struct{}, len(headers))
+	for name, value := range headers {
+		if !validMCPHeaderName(name) {
+			return fmt.Errorf("invalid MCP header name %q", name)
+		}
+		canonical := http.CanonicalHeaderKey(name)
+		if _, exists := seen[canonical]; exists {
+			return fmt.Errorf("duplicate MCP header name %q", name)
+		}
+		seen[canonical] = struct{}{}
+		switch strings.ToLower(name) {
+		case "host", "content-length", "connection", "transfer-encoding", "proxy-authorization", "proxy-connection", "keep-alive", "te", "trailer", "upgrade":
+			return fmt.Errorf("MCP header %q is reserved", name)
+		}
+		if len(value) > 8192 {
+			return fmt.Errorf("MCP header %q is too long", name)
+		}
+		for _, r := range value {
+			if r == '\t' {
+				continue
+			}
+			if r < 0x20 || r == 0x7f {
+				return fmt.Errorf("MCP header %q contains an invalid character", name)
+			}
+		}
+	}
+	return nil
+}
+
+func validMCPHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune("!#$%&'*+-.^_`|~", r) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // bearerToken accepts the existing static bearer configuration and an OAuth
@@ -1210,7 +1310,7 @@ func (c *Client) openSSEStream(handshakeCtx, streamCtx context.Context, hc *http
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet := readBodySnippet(resp.Body)
+		snippet := c.readBodySnippet(resp.Body)
 		resp.Body.Close()
 		return nil, "", &httpStatusError{StatusCode: resp.StatusCode, Body: snippet}
 	}

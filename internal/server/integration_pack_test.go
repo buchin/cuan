@@ -173,6 +173,10 @@ func TestInstallIntegrationPack_Bundle_HTTPAndStdio(t *testing.T) {
 	// 1. HTTP Integration Pack bundle (SKILL.md + HTTP MCP connector)
 	httpMCP := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/mcp/tools" {
+			if r.Header.Get("X-Pack-Key") != "integration-pack-secret" {
+				http.Error(rw, "missing integration pack auth", http.StatusUnauthorized)
+				return
+			}
 			_ = json.NewEncoder(rw).Encode(map[string]any{
 				"tools": []mcp.ToolDefinition{
 					{Name: "pack_http_ping", Description: "Ping HTTP pack"},
@@ -195,6 +199,7 @@ func TestInstallIntegrationPack_Bundle_HTTPAndStdio(t *testing.T) {
 			"name":      "HTTP Pack MCP",
 			"base_url":  httpMCP.URL,
 			"transport": "http",
+			"headers":   map[string]string{"X-Pack-Key": "integration-pack-secret"},
 		},
 	}
 	bodyBytes, _ := json.Marshal(httpBundle)

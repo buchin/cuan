@@ -457,6 +457,14 @@ func normalizeRemoteMCPConfig(cfg ServerConfig) (ServerConfig, error) {
 	}
 	cfg.ID = strings.TrimSpace(cfg.ID)
 	cfg.Description = strings.TrimSpace(cfg.Description)
+	if err := validateMCPHeaders(cfg.Headers); err != nil {
+		return cfg, err
+	}
+	for name := range cfg.Headers {
+		if strings.EqualFold(name, "Authorization") && (strings.TrimSpace(cfg.APIKey) != "" || strings.TrimSpace(cfg.Env["MCP_OAUTH_REFRESH_TOKEN"]) != "") {
+			return cfg, errors.New("configure either a bearer token or an Authorization header, not both")
+		}
+	}
 	if cfg.Transport == "" {
 		if strings.TrimSpace(cfg.Command) != "" {
 			cfg.Transport = TransportStdio
@@ -474,6 +482,9 @@ func normalizeRemoteMCPConfig(cfg ServerConfig) (ServerConfig, error) {
 			return cfg, err
 		}
 	case TransportStdio:
+		if len(cfg.Headers) > 0 {
+			return cfg, errors.New("custom HTTP headers are only supported for HTTP and SSE MCP servers; use environment variables for stdio")
+		}
 		cfg.Command = strings.TrimSpace(cfg.Command)
 		if cfg.Command == "" && strings.TrimSpace(cfg.BaseURL) != "" {
 			if cmd, args, wd, ok := DecodeStdioBaseURL(cfg.BaseURL); ok {

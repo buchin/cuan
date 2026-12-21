@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -382,8 +383,10 @@ func TestRemoteMCP_StreamableHTTP_Endpoint(t *testing.T) {
 
 func TestRemoteMCP_PersistenceAndStartupRecovery(t *testing.T) {
 	var authHeaderSeen atomic.Value
+	var tenantHeaderSeen atomic.Value
 	remoteMock := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		authHeaderSeen.Store(r.Header.Get("Authorization"))
+		tenantHeaderSeen.Store(r.Header.Get("X-Tenant-Key"))
 		if r.URL.Path == "/mcp/tools" && r.Method == http.MethodGet {
 			_ = json.NewEncoder(rw).Encode(map[string]any{
 				"tools": []mcp.ToolDefinition{
@@ -406,7 +409,7 @@ func TestRemoteMCP_PersistenceAndStartupRecovery(t *testing.T) {
 		"description": "Tebar MCP Connector",
 		"base_url": "` + remoteMock.URL + `",
 		"transport": "http",
-		"api_key": "tb_secret_123"
+		"headers": {"X-Tenant-Key": "tenant_secret_456"}
 	}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/apps/connect-remote", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
@@ -415,13 +418,16 @@ func TestRemoteMCP_PersistenceAndStartupRecovery(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from connect-remote, got %d: %s", w.Code, w.Body.String())
 	}
+	if strings.Contains(w.Body.String(), "tenant_secret_456") {
+		t.Fatalf("custom header value leaked in connect response: %s", w.Body.String())
+	}
 
 	// Verify persisted in repo with encrypted key
 	saved, err := sharedRepo.GetRemoteMCPConnector(context.Background(), "mcp_tebar")
 	if err != nil {
 		t.Fatalf("expected connector to be persisted in repo: %v", err)
 	}
-	if saved.APIKeyEncrypted == "" || saved.APIKeyEncrypted == "tb_secret_123" {
+	if saved.APIKeyEncrypted == "" || strings.Contains(saved.APIKeyEncrypted, "tenant_secret_456") {
 		t.Fatalf("expected API key to be stored encrypted, got %q", saved.APIKeyEncrypted)
 	}
 
@@ -452,8 +458,11 @@ func TestRemoteMCP_PersistenceAndStartupRecovery(t *testing.T) {
 	if restored == nil || restored.Status != "connected" {
 		t.Fatalf("expected mcp_tebar to be restored as connected, got %+v", restored)
 	}
-	if gotAuth, _ := authHeaderSeen.Load().(string); gotAuth != "Bearer tb_secret_123" {
-		t.Fatalf("expected decrypted Bearer token on reconnect, got %q", gotAuth)
+	if gotAuth, _ := authHeaderSeen.Load().(string); gotAuth != "" {
+		t.Fatalf("did not expect an Authorization bearer token, got %q", gotAuth)
+	}
+	if gotTenant, _ := tenantHeaderSeen.Load().(string); gotTenant != "tenant_secret_456" {
+		t.Fatalf("expected decrypted custom header on reconnect, got %q", gotTenant)
 	}
 
 	// 3. Unregister removes from both registry and DB

@@ -83,6 +83,8 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   const [remoteMCPBaseURL, setRemoteMCPBaseURL] = useState('')
   const [remoteMCPTransport, setRemoteMCPTransport] = useState<'http' | 'sse'>('http')
   const [remoteMCPAPIKey, setRemoteMCPAPIKey] = useState('')
+  const [remoteMCPHeaderName, setRemoteMCPHeaderName] = useState('')
+  const [remoteMCPHeaderValue, setRemoteMCPHeaderValue] = useState('')
   const [remoteMCPError, setRemoteMCPError] = useState<string | null>(null)
   const [connectingRemoteMCP, setConnectingRemoteMCP] = useState(false)
   const [unregisteringAppId, setUnregisteringAppId] = useState<string | null>(null)
@@ -246,18 +248,26 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setRemoteMCPBaseURL(existingApp.base_url || '')
       setRemoteMCPTransport(existingApp.transport === 'sse' ? 'sse' : 'http')
       setRemoteMCPAPIKey('')
+      setRemoteMCPHeaderName('')
+      setRemoteMCPHeaderValue('')
     } else {
       setEditingRemoteMCPId(null)
       setRemoteMCPName('')
       setRemoteMCPBaseURL('')
       setRemoteMCPTransport('http')
       setRemoteMCPAPIKey('')
+      setRemoteMCPHeaderName('')
+      setRemoteMCPHeaderValue('')
     }
     setIsRemoteMCPModalOpen(true)
   }
 
   const handleConnectRemoteMCP = async () => {
     if (!remoteMCPName.trim() || !remoteMCPBaseURL.trim()) return
+    if (Boolean(remoteMCPHeaderName.trim()) !== Boolean(remoteMCPHeaderValue.trim())) {
+      setRemoteMCPError(t('Enter both the custom header name and value.'))
+      return
+    }
     setConnectingRemoteMCP(true)
     setRemoteMCPError(null)
     setActionFeedback(null)
@@ -269,6 +279,10 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
         base_url: remoteMCPBaseURL.trim(),
         transport: remoteMCPTransport,
         api_key: remoteMCPAPIKey.trim() || undefined,
+        headers:
+          remoteMCPHeaderName.trim() && remoteMCPHeaderValue.trim()
+            ? { [remoteMCPHeaderName.trim()]: remoteMCPHeaderValue.trim() }
+            : undefined,
       })
       setApps((prev) => [res.app, ...prev.filter((a) => a.id !== res.app.id)])
       setActionFeedback({
@@ -1034,7 +1048,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs animate-in fade-in"
         >
-          <div className="w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-xl space-y-4">
+          <div data-testid="remote-mcp-modal" className="w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-xl space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-border/60">
               <div className="flex items-center gap-2">
                 <Plug className="h-4 w-4 text-primary" />
@@ -1133,7 +1147,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                   htmlFor="remote-mcp-apikey"
                   className="block text-xs font-semibold text-foreground"
                 >
-                  {t('API Key / Auth Token (Optional)')}
+                  {t('Bearer token (Optional)')}
                 </label>
                 <input
                   id="remote-mcp-apikey"
@@ -1143,9 +1157,49 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                   placeholder={
                     editingRemoteMCPId
                       ? t('Leave blank to keep existing key')
-                      : 'Bearer token or secret...'
+                      : t('Enter token without the Bearer prefix')
                   }
                   disabled={connectingRemoteMCP}
+                  className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
+                />
+              </div>
+
+              <div className="space-y-1.5 border-t border-border/60 pt-3">
+                <label
+                  htmlFor="remote-mcp-header-name"
+                  className="block text-xs font-semibold text-foreground"
+                >
+                  {t('Additional authentication header (Optional)')}
+                </label>
+                <input
+                  id="remote-mcp-header-name"
+                  type="text"
+                  value={remoteMCPHeaderName}
+                  onChange={(e) => {
+                    setRemoteMCPHeaderName(e.target.value)
+                    setRemoteMCPError(null)
+                  }}
+                  placeholder="e.g. X-API-Key"
+                  disabled={connectingRemoteMCP}
+                  autoComplete="off"
+                  className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
+                />
+                <input
+                  id="remote-mcp-header-value"
+                  type="password"
+                  value={remoteMCPHeaderValue}
+                  onChange={(e) => {
+                    setRemoteMCPHeaderValue(e.target.value)
+                    setRemoteMCPError(null)
+                  }}
+                  placeholder={
+                    editingRemoteMCPId
+                      ? t('Leave blank to keep existing header')
+                      : t('Header value')
+                  }
+                  disabled={connectingRemoteMCP}
+                  autoComplete="new-password"
+                  aria-label={t('Additional authentication header value')}
                   className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
                 />
               </div>

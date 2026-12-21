@@ -1072,5 +1072,12 @@
   "Choose which MCP actions this agent can use.": "Choose which MCP actions this agent can use.",
   "Allow": "Allow",
   "MCP tool access updated": "MCP tool access updated",
-  "Failed to update MCP tool access": "Failed to update MCP tool access"
+  "Failed to update MCP tool access": "Failed to update MCP tool access",
+  "Additional authentication header (Optional)": "Additional authentication header (Optional)",
+  "Additional authentication header value": "Additional authentication header value",
+  "Enter both the custom header name and value.": "Enter both the custom header name and value.",
+  "Leave blank to keep existing header": "Leave blank to keep existing header",
+  "Header value": "Header value",
+  "Bearer token (Optional)": "Bearer token (Optional)",
+  "Enter token without the Bearer prefix": "Enter token without the Bearer prefix"
 }

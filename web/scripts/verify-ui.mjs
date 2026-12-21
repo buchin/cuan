@@ -37,6 +37,7 @@ const COMPONENTS_BY_AREA = {
   studio: ['web/src/features/inbox/StudioView.tsx', 'web/src/features/inbox/StudioProjectSelector.tsx'],
   settings: [
     'web/src/features/settings/SettingsView.tsx',
+    'web/src/features/settings/AppsSkillsView.tsx',
     'web/src/features/agents/AgentSettingsView.tsx',
     'web/src/features/team/EditAgentModal.tsx',
   ],

@@ -131,6 +131,7 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 		Env         map[string]string `json:"env"`
 		WorkingDir  string            `json:"working_dir"`
 		APIKey      string            `json:"api_key"`
+		Headers     map[string]string `json:"headers"`
 		ClearAPIKey bool              `json:"clear_api_key"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -163,6 +164,7 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 		Env:         req.Env,
 		WorkingDir:  strings.TrimSpace(req.WorkingDir),
 		APIKey:      strings.TrimSpace(req.APIKey),
+		Headers:     req.Headers,
 		Enabled:     true,
 	}
 
@@ -232,8 +234,9 @@ func (s *Server) remoteMCPSecret() (string, error) {
 }
 
 type remoteMCPSecretPayload struct {
-	APIKey string            `json:"api_key,omitempty"`
-	Env    map[string]string `json:"env,omitempty"`
+	APIKey  string            `json:"api_key,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 func (s *Server) persistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, app *mcp.App) error {
@@ -242,16 +245,17 @@ func (s *Server) persistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, app
 	}
 	var encKey string
 	trimmedKey := strings.TrimSpace(cfg.APIKey)
-	if trimmedKey != "" || len(cfg.Env) > 0 {
+	if trimmedKey != "" || len(cfg.Env) > 0 || len(cfg.Headers) > 0 {
 		secret, err := s.remoteMCPSecret()
 		if err != nil {
 			return err
 		}
 		rawSecret := trimmedKey
-		if len(cfg.Env) > 0 {
+		if len(cfg.Env) > 0 || len(cfg.Headers) > 0 {
 			b, mErr := json.Marshal(remoteMCPSecretPayload{
-				APIKey: trimmedKey,
-				Env:    cfg.Env,
+				APIKey:  trimmedKey,
+				Env:     cfg.Env,
+				Headers: cfg.Headers,
 			})
 			if mErr != nil {
 				return mErr
@@ -341,15 +345,15 @@ func (s *Server) decryptRemoteMCPKey(id, encrypted string) string {
 	return decrypted
 }
 
-func (s *Server) decryptRemoteMCPConfigSecrets(id, encrypted string) (string, map[string]string) {
+func (s *Server) decryptRemoteMCPConfigSecrets(id, encrypted string) (string, map[string]string, map[string]string) {
 	decrypted := s.decryptRemoteMCPKey(id, encrypted)
 	if strings.HasPrefix(strings.TrimSpace(decrypted), "{") {
 		var payload remoteMCPSecretPayload
 		if err := json.Unmarshal([]byte(decrypted), &payload); err == nil {
-			return payload.APIKey, payload.Env
+			return payload.APIKey, payload.Env, payload.Headers
 		}
 	}
-	return decrypted, nil
+	return decrypted, nil, nil
 }
 
 type syncedRemoteMCPRecord struct {
@@ -464,7 +468,7 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			apiKey, envMap := s.decryptRemoteMCPConfigSecrets(c.ID, c.APIKeyEncrypted)
+			apiKey, envMap, headers := s.decryptRemoteMCPConfigSecrets(c.ID, c.APIKeyEncrypted)
 			connCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 
@@ -476,6 +480,7 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 				Transport:   mcp.TransportType(c.Transport),
 				Env:         envMap,
 				APIKey:      apiKey,
+				Headers:     headers,
 				Enabled:     c.Enabled,
 				Timeout:     5 * time.Second,
 			}
@@ -589,11 +594,16 @@ func (s *Server) upsertAndPersistRemoteMCP(ctx context.Context, cfg mcp.ServerCo
 		if cfg.Description == "" && existingDesc != "" {
 			cfg.Description = existingDesc
 		}
-		if !clearAPIKey && cfg.APIKey == "" && existingEncKey != "" {
-			decKey, decEnv := s.decryptRemoteMCPConfigSecrets(cfg.ID, existingEncKey)
-			cfg.APIKey = decKey
+		if existingEncKey != "" {
+			decKey, decEnv, decHeaders := s.decryptRemoteMCPConfigSecrets(cfg.ID, existingEncKey)
+			if !clearAPIKey && cfg.APIKey == "" {
+				cfg.APIKey = decKey
+			}
 			if len(cfg.Env) == 0 && len(decEnv) > 0 {
 				cfg.Env = decEnv
+			}
+			if len(cfg.Headers) == 0 && len(decHeaders) > 0 {
+				cfg.Headers = decHeaders
 			}
 		}
 	}
@@ -623,7 +633,7 @@ func (s *Server) disconnectAndPersistRemoteMCP(ctx context.Context, id string) (
 	if (app.IsCustom || mcp.IsGoogleWorkspaceAppID(id)) && s.remoteMCPRepo != nil {
 		if existing, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(ctx, id); getErr == nil && existing != nil {
 			if mcp.IsGoogleWorkspaceAppID(id) {
-				_, env := s.decryptRemoteMCPConfigSecrets(existing.ID, existing.APIKeyEncrypted)
+				_, env, _ := s.decryptRemoteMCPConfigSecrets(existing.ID, existing.APIKeyEncrypted)
 				if refresh := strings.TrimSpace(env["MCP_OAUTH_REFRESH_TOKEN"]); refresh != "" {
 					if err := revokeGoogleWorkspaceToken(ctx, refresh); err != nil {
 						log.Printf("[Apps] Google Workspace token revocation could not be confirmed for %s", id)
@@ -851,6 +861,7 @@ type installMCPConnectorRequest struct {
 	Env         map[string]string `json:"env"`
 	WorkingDir  string            `json:"working_dir"`
 	APIKey      string            `json:"api_key"`
+	Headers     map[string]string `json:"headers"`
 }
 
 // handleInstallSkill installs a modular skill from URL or raw markdown content,
@@ -926,6 +937,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 			Env:         connReq.Env,
 			WorkingDir:  strings.TrimSpace(connReq.WorkingDir),
 			APIKey:      strings.TrimSpace(connReq.APIKey),
+			Headers:     connReq.Headers,
 			Enabled:     true,
 		}
 		app, tools, statusCode, connErr := s.upsertAndPersistRemoteMCP(r.Context(), cfg, false)

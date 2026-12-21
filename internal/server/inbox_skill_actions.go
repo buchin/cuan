@@ -13,21 +13,22 @@ import (
 )
 
 type inboxSkillAction struct {
-	Action      string   `json:"action"` // "toggle", "install", "uninstall", "connect_mcp", "edit_mcp", "remove_mcp", "disconnect_mcp", "reconnect_mcp"
-	ID          string   `json:"id,omitempty"`
-	AppID       string   `json:"app_id,omitempty"`
-	AgentID     string   `json:"agent_id,omitempty"`
-	SkillID     string   `json:"skill_id,omitempty"`
-	Enabled     *bool    `json:"enabled,omitempty"`
-	URL         string   `json:"url,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	Description string   `json:"description,omitempty"`
-	Category    string   `json:"category,omitempty"`
-	Content     string   `json:"content,omitempty"`
-	APIKey      string   `json:"api_key,omitempty"`
-	ClearAPIKey bool     `json:"clear_api_key,omitempty"`
-	Transport   string   `json:"transport,omitempty"`
-	BoundAgents []string `json:"bound_agents,omitempty"`
+	Action      string            `json:"action"` // "toggle", "install", "uninstall", "connect_mcp", "edit_mcp", "remove_mcp", "disconnect_mcp", "reconnect_mcp"
+	ID          string            `json:"id,omitempty"`
+	AppID       string            `json:"app_id,omitempty"`
+	AgentID     string            `json:"agent_id,omitempty"`
+	SkillID     string            `json:"skill_id,omitempty"`
+	Enabled     *bool             `json:"enabled,omitempty"`
+	URL         string            `json:"url,omitempty"`
+	Name        string            `json:"name,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Category    string            `json:"category,omitempty"`
+	Content     string            `json:"content,omitempty"`
+	APIKey      string            `json:"api_key,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	ClearAPIKey bool              `json:"clear_api_key,omitempty"`
+	Transport   string            `json:"transport,omitempty"`
+	BoundAgents []string          `json:"bound_agents,omitempty"`
 }
 
 func (a *inboxSkillAction) mcpTarget() string {
@@ -174,6 +175,7 @@ func (s *Server) applyInboxSkill(ctx context.Context, q db.InboxRequest, content
 			BaseURL:     strings.TrimSpace(action.URL),
 			Transport:   mcp.TransportType(strings.TrimSpace(action.Transport)),
 			APIKey:      strings.TrimSpace(action.APIKey),
+			Headers:     action.Headers,
 			Description: strings.TrimSpace(action.Description),
 			Enabled:     true,
 		}
@@ -198,6 +200,7 @@ func (s *Server) applyInboxSkill(ctx context.Context, q db.InboxRequest, content
 			BaseURL:     strings.TrimSpace(action.URL),
 			Transport:   mcp.TransportType(strings.TrimSpace(action.Transport)),
 			APIKey:      strings.TrimSpace(action.APIKey),
+			Headers:     action.Headers,
 			Description: strings.TrimSpace(action.Description),
 			Enabled:     true,
 		}

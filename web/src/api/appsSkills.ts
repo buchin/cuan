@@ -203,6 +203,7 @@ export const appsSkillsApi = {
     base_url: string
     transport?: string
     api_key?: string
+    headers?: Record<string, string>
     description?: string
   }): Promise<{ status: string; app: App; tools: any[] }> {
     return apiFetch<{ status: string; app: App; tools: any[] }>(`/api/v1/apps/connect-remote`, {

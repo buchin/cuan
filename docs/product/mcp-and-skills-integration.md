@@ -26,13 +26,14 @@ results are preserved when returned by the server.
 
 An operator can add a server from **Settings → Integrations**. For a remote
 server, the connection needs its MCP endpoint and, when required by that
-server, an API key. Cuan validates the connection and returns the tools it
-discovered. Remote HTTP(S) destinations are checked against Cuan's public
-network policy; loopback, private, and link-local targets are rejected by
-default.
+server, a bearer token or provider-specific HTTP authentication header. Cuan
+validates the connection and returns the tools it discovered. Remote HTTP(S)
+destinations are checked against Cuan's public network policy; loopback,
+private, and link-local targets are rejected by default.
 
-Credentials are encrypted in Cuan's connector store. They must come from the
-operator's own provider account or deployment. Cuan must never borrow a
+Credentials are encrypted in Cuan's connector store. Custom headers are
+available to HTTP/SSE connectors and to integration packs. They must come from
+the operator's own provider account or deployment. Cuan must never borrow a
 developer's ambient login or put secrets in URLs, command arguments, or logs.
 
 ## Agent permissions

@@ -75,6 +75,86 @@ func TestMCPClient_DiscoverTools(t *testing.T) {
 	}
 }
 
+func TestMCPClient_DiscoverToolsWithProviderHeaders(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp/tools" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("X-Tenant-Key") != "tenant-secret" || r.Header.Get("X-Workspace") != "team-7" {
+			http.Error(w, "missing provider headers", http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"tools": []ToolDefinition{{Name: "read_record"}}})
+	}))
+	defer server.Close()
+
+	client := NewClient(ServerConfig{
+		BaseURL:   server.URL,
+		Transport: TransportHTTP,
+		Headers: map[string]string{
+			"X-Tenant-Key": "tenant-secret",
+			"X-Workspace":  "team-7",
+		},
+	}, server.Client())
+	defer client.Close()
+
+	tools, err := client.DiscoverTools(context.Background())
+	if err != nil || len(tools) != 1 || tools[0].Name != "read_record" {
+		t.Fatalf("discover with provider headers = (%+v, %v)", tools, err)
+	}
+}
+
+func TestMCPClientRejectsUnsafeProviderHeaders(t *testing.T) {
+	for name, value := range map[string]string{
+		"Bad Header": "x",
+		"Host":       "attacker.example",
+		"X-Token":    "one\r\nAuthorization: Bearer stolen",
+	} {
+		client := NewClient(ServerConfig{Headers: map[string]string{name: value}})
+		req, err := http.NewRequest(http.MethodGet, "https://mcp.example/mcp", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := client.setHeaders(req); err == nil {
+			t.Errorf("expected unsafe header %q to be rejected", name)
+		}
+		client.Close()
+	}
+	client := NewClient(ServerConfig{Headers: map[string]string{"X-Workspace": "a", "x-workspace": "b"}})
+	req, err := http.NewRequest(http.MethodGet, "https://mcp.example/mcp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.setHeaders(req); err == nil {
+		t.Fatal("duplicate case-insensitive header names should be rejected")
+	}
+	client.Close()
+}
+
+func TestMCPClientRedactsCustomHeaderValuesFromServerErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Tenant-Key") != "sensitive-tenant-token" {
+			http.Error(w, "missing auth", http.StatusUnauthorized)
+			return
+		}
+		http.Error(w, "invalid tenant token sensitive-tenant-token", http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	client := NewClient(ServerConfig{
+		BaseURL:   server.URL,
+		Transport: TransportHTTP,
+		Headers:   map[string]string{"X-Tenant-Key": "sensitive-tenant-token"},
+	}, server.Client())
+	defer client.Close()
+
+	_, err := client.DiscoverTools(context.Background())
+	if err == nil || strings.Contains(err.Error(), "sensitive-tenant-token") || !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("server error should redact custom header values, got %v", err)
+	}
+}
+
 func TestMCPClientRefreshesOAuthBearerForRemoteMCP(t *testing.T) {
 	var calls int
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
