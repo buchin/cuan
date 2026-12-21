@@ -1314,7 +1314,7 @@ func (c *CuanClient) ListProjectDeployments(ctx context.Context, projectID strin
 			return nil, fmt.Errorf("list project deployments: %w", err)
 		}
 		mapped, _ := result.(map[string]any)
-		return mapped, nil
+		return withoutDeploymentWebhookSecret(mapped), nil
 	}
 	endpoint := fmt.Sprintf("/api/v1/projects/%s/deployments?limit=%d", url.PathEscape(projectID), limit)
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
@@ -1332,7 +1332,17 @@ func (c *CuanClient) ListProjectDeployments(ctx context.Context, projectID strin
 	if err := json.Unmarshal(bodyBytes, &res); err != nil {
 		return nil, fmt.Errorf("unmarshal deployments: %w", err)
 	}
-	return res, nil
+	return withoutDeploymentWebhookSecret(res), nil
+}
+
+// Deployment history is safe to show to agents and CLI callers, but the
+// owner-facing API response also carries the signing secret used by the deploy
+// webhook. Keep that credential out of the generic read surface.
+func withoutDeploymentWebhookSecret(result map[string]any) map[string]any {
+	if result != nil {
+		delete(result, "webhook_secret")
+	}
+	return result
 }
 
 // GetProjectDeployment queries a single deployment (including build/deploy logs) from the Cuan API.

@@ -1068,7 +1068,7 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "list_project_deployments",
-		Description: "List recent deployments (queued, running, success, failed) and step summaries for a project via the Cuan API.",
+		Description: "List recent deployments (queued, running, success, failed) and step summaries for a project via the Cuan API. Webhook signing secrets are omitted.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

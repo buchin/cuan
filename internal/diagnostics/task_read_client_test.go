@@ -45,7 +45,7 @@ func TestBoundTaskSessionReadsUseScopedCapabilityEndpoints(t *testing.T) {
 		case r.URL.Path == "/api/v1/task-agent/task-123/reads/deployments":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"deployments": []map[string]any{{"id": "dep_1", "commit_sha": "abc123", "status": "success"}},
-				"total":       1, "live_sha": "abc123", "scope": "bound_project",
+				"total":       1, "live_sha": "abc123", "webhook_secret": "do-not-return", "scope": "bound_project",
 			})
 		case r.URL.Path == "/api/v1/task-agent/task-123/reads/deployments/dep_1":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -142,6 +142,9 @@ func TestBoundTaskSessionReadsUseScopedCapabilityEndpoints(t *testing.T) {
 	}
 	if deployments["live_sha"] != "abc123" {
 		t.Fatalf("scoped deployments lost live SHA: %+v", deployments)
+	}
+	if _, ok := deployments["webhook_secret"]; ok {
+		t.Fatalf("scoped deployment read leaked webhook secret: %+v", deployments)
 	}
 	if paths[len(paths)-1] != "/api/v1/task-agent/task-123/reads/deployments" {
 		t.Fatalf("deployments hit wrong path: %v", paths)
