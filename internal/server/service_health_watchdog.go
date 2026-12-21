@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,15 +38,15 @@ const (
 	// in 75 minutes), so an unchanged condition is only restated as a reminder.
 	serviceHealthReminderInterval = 6 * time.Hour
 	serviceHealthResolveAfter     = 10 * time.Minute
-	serviceHealthPSIFullFire    = 5.0  // percent of wall time fully stalled
-	serviceHealthPSIFullClear   = 2.0  // hysteresis clear threshold
-	serviceHealthPSISomeFire    = 25.0 // percent of wall time partly stalled
-	serviceHealthPSISomeClear   = 15.0 // hysteresis clear threshold
-	serviceHealthCgroupHighPct  = 95.0 // percent of MemoryHigh consumed
-	serviceHealthCgroupClearPct = 85.0 // hysteresis clear threshold
-	serviceHealthHighEventFire  = 100  // cgroup throttle events between samples
-	serviceHealthDBLatencyFire  = 2 * time.Second
-	serviceHealthDBLatencyClear = 1 * time.Second
+	serviceHealthPSIFullFire      = 5.0  // percent of wall time fully stalled
+	serviceHealthPSIFullClear     = 2.0  // hysteresis clear threshold
+	serviceHealthPSISomeFire      = 25.0 // percent of wall time partly stalled
+	serviceHealthPSISomeClear     = 15.0 // hysteresis clear threshold
+	serviceHealthCgroupHighPct    = 95.0 // percent of MemoryHigh consumed
+	serviceHealthCgroupClearPct   = 85.0 // hysteresis clear threshold
+	serviceHealthHighEventFire    = 100  // cgroup throttle events between samples
+	serviceHealthDBLatencyFire    = 2 * time.Second
+	serviceHealthDBLatencyClear   = 1 * time.Second
 )
 
 // servicePressureSnapshot is one sample of the signals that predicted the
@@ -69,6 +70,10 @@ type servicePressureSnapshot struct {
 	CgroupMaxLimit   uint64 // 0 when unlimited
 	CgroupHighEvents uint64
 	CgroupOOMKills   uint64
+
+	GoHeapAlloc  uint64
+	GoHeapSys    uint64
+	GoGoroutines int
 
 	AgentsCurrent    uint64
 	AgentsMaxLimit   uint64 // 0 when unlimited
@@ -244,6 +249,9 @@ func serviceHealthMessage(reason string, snap servicePressureSnapshot) string {
 		}
 		b.WriteString("\n")
 		b.WriteString(fmt.Sprintf("- Pekerja agent & build: %s\n", formatBytes(snap.AgentsCurrent)))
+	}
+	if snap.GoHeapAlloc > 0 || snap.GoHeapSys > 0 {
+		b.WriteString(fmt.Sprintf("- Heap Go proses pemantau: %s aktif, %s dicadangkan; %d goroutine\n", formatBytes(snap.GoHeapAlloc), formatBytes(snap.GoHeapSys), snap.GoGoroutines))
 	}
 	b.WriteString("\nPekerja agent dan build sudah dipisahkan ke cgroup tersendiri agar aplikasi tetap mendapat prioritas. Jika peringatan ini muncul berulang, eksekusi tugas sebaiknya dipindahkan ke runner kedua atau kapasitas server ditambah.")
 	return b.String()
@@ -469,6 +477,11 @@ func (s *Server) postServiceHealthAlert(ctx context.Context, reason, content str
 // then probes the database the same way /readyz does.
 func (s *Server) sampleServiceHealth(ctx context.Context) (servicePressureSnapshot, time.Duration, error) {
 	snap := servicePressureSnapshot{}
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	snap.GoHeapAlloc = mem.HeapAlloc
+	snap.GoHeapSys = mem.HeapSys
+	snap.GoGoroutines = runtime.NumGoroutine()
 	if some, full, ok := readMemoryPressure("/proc/pressure/memory"); ok {
 		snap.Valid = true
 		snap.PSISomeAvg10 = some
