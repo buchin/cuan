@@ -335,6 +335,8 @@ for maintenance_tool_name in "${maintenance_tool_names[@]}"; do
   maintenance_tool_paths+=("scripts/$maintenance_tool_name")
 done
 
+printf -v public_app_url_shell '%q' "${CUAN_PUBLIC_APP_URL:-}"
+
 if [[ "$is_local" == 1 ]]; then
   sudo -n mkdir -p /opt/cuan/maintenance
   sudo -n install -m 755 scripts/prune-release-artifacts.py "${maintenance_tool_paths[@]}" /opt/cuan/maintenance/
@@ -370,7 +372,7 @@ if [[ "$is_local" == 1 ]]; then
   if [[ "${allow_divergent:-0}" == 1 || "${CUAN_DEPLOY_ALLOW_DIVERGENT:-0}" == 1 ]]; then
     extra_activate_flags="--allow-divergent"
   fi
-  sudo -n CUAN_DEPLOY_ALLOW_RESUME="${CUAN_DEPLOY_ALLOW_RESUME:-1}" CUAN_DEPLOY_EXCLUDE_TASK="${CUAN_DEPLOY_EXCLUDE_TASK:-${TASK_ID:-}}" CUAN_DEPLOY_EXCLUDE_ATTEMPT="${CUAN_DEPLOY_EXCLUDE_ATTEMPT:-}" CUAN_TASK_CAPABILITY_FILE="${CUAN_TASK_CAPABILITY_FILE:-}" python3 scripts/activate-release.py --release "$release_sha" $extra_activate_flags
+  sudo -n CUAN_PUBLIC_APP_URL="${CUAN_PUBLIC_APP_URL:-}" CUAN_DEPLOY_ALLOW_RESUME="${CUAN_DEPLOY_ALLOW_RESUME:-1}" CUAN_DEPLOY_EXCLUDE_TASK="${CUAN_DEPLOY_EXCLUDE_TASK:-${TASK_ID:-}}" CUAN_DEPLOY_EXCLUDE_ATTEMPT="${CUAN_DEPLOY_EXCLUDE_ATTEMPT:-}" CUAN_TASK_CAPABILITY_FILE="${CUAN_TASK_CAPABILITY_FILE:-}" python3 scripts/activate-release.py --release "$release_sha" $extra_activate_flags
 else
   extra_activate_flags=""
   if [[ "${allow_divergent:-0}" == 1 || "${CUAN_DEPLOY_ALLOW_DIVERGENT:-0}" == 1 ]]; then
@@ -391,7 +393,7 @@ else
   sshpass -e rsync -az --partial --append-verify -e "sshpass -p '$DOJO_TERMAPI_VPS_PASSWORD' ssh -o StrictHostKeyChecking=no" "$release_dir/" "$release_host:.local/share/cuan-releases/$release_sha/"
   sshpass -e ssh "$release_host" "sudo -n rsync -a --delete /home/$DOJO_TERMAPI_VPS_USERNAME/.local/share/cuan-releases/$release_sha/ /opt/cuan/releases/$release_sha/"
   sshpass -e scp -q scripts/activate-release.py scripts/verify-authorized-release.py "$release_host:.local/share/cuan-s25/"
-  sshpass -e ssh "$release_host" "sudo -n CUAN_DEPLOY_ALLOW_RESUME=\"${CUAN_DEPLOY_ALLOW_RESUME:-1}\" CUAN_DEPLOY_EXCLUDE_TASK=\"${CUAN_DEPLOY_EXCLUDE_TASK:-${TASK_ID:-}}\" CUAN_DEPLOY_EXCLUDE_ATTEMPT=\"${CUAN_DEPLOY_EXCLUDE_ATTEMPT:-}\" CUAN_TASK_CAPABILITY_FILE=\"${CUAN_TASK_CAPABILITY_FILE:-}\" python3 .local/share/cuan-s25/activate-release.py --release $release_sha $extra_activate_flags"
+  sshpass -e ssh "$release_host" "sudo -n CUAN_PUBLIC_APP_URL=${public_app_url_shell} CUAN_DEPLOY_ALLOW_RESUME=\"${CUAN_DEPLOY_ALLOW_RESUME:-1}\" CUAN_DEPLOY_EXCLUDE_TASK=\"${CUAN_DEPLOY_EXCLUDE_TASK:-${TASK_ID:-}}\" CUAN_DEPLOY_EXCLUDE_ATTEMPT=\"${CUAN_DEPLOY_EXCLUDE_ATTEMPT:-}\" CUAN_TASK_CAPABILITY_FILE=\"${CUAN_TASK_CAPABILITY_FILE:-}\" python3 .local/share/cuan-s25/activate-release.py --release $release_sha $extra_activate_flags"
   unset SSHPASS
 fi
 

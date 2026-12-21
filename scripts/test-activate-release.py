@@ -54,9 +54,22 @@ class Gates(unittest.TestCase):
                      int(a.agent_slice_limits(ram)['MemoryMax'][:-1]))
             self.assertLessEqual(total + budget['reserve_mb'], ram, ram)
             self.assertGreater(budget['reserve_mb'], 0)
-            # The API keeps reclaim protection; the old hand-written drop-in lost it.
+            # The API keeps reclaim protection; the old hand-written limits
+            # lost it when active workers shared the host.
             self.assertIn(budget['service']['MemoryLow'], ('512M', '256M'))
             self.assertLess(int(budget['service']['MemoryHigh'][:-1]), int(budget['service']['MemoryMax'][:-1]))
+
+    def test_public_app_url_is_forwarded_to_the_native_release_environment(self):
+        with patch.dict(os.environ, {'CUAN_PUBLIC_APP_URL': 'https://cuan.example.test'}):
+            release_env = a.api_release_environment()
+        self.assertIn('CUAN_PUBLIC_APP_URL=https://cuan.example.test\n', release_env)
+        self.assertIn('CUAN_AUTO_MIGRATE=false\n', release_env)
+
+    def test_public_app_url_rejects_non_public_or_unsafe_origins(self):
+        for value in ('http://cuan.example.test', 'https://cuan.example.test/path', 'https://cuan.example.test:wrong', 'https://cuan.example.test\nINJECTED=true'):
+            with self.subTest(value=value), patch.dict(os.environ, {'CUAN_PUBLIC_APP_URL': value}):
+                with self.assertRaises(RuntimeError):
+                    a.api_release_environment()
 
     def test_service_memory_budget_is_a_managed_dropin(self):
         with tempfile.TemporaryDirectory() as directory:

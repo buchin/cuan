@@ -625,9 +625,7 @@ def authorize_service_releases(base, service, current_sha, target_sha, unit_root
 def configure_api_release(chat_worker=False):
     unit_dir = Path('/etc/systemd/system/' + SERVICE + '.service.d')
     unit_dir.mkdir(exist_ok=True)
-    (BASE / 'release.env').write_text(
-        'PATH=/home/ubuntu/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n'
-        f'CUAN_STATIC_DIR={BASE}/current/web/dist\nCUAN_AUTO_MIGRATE=false\n')
+    (BASE / 'release.env').write_text(api_release_environment())
     flag = ' --external-chat-worker' if chat_worker else ''
     (unit_dir / 'release.conf').write_text(
         f'[Service]\nEnvironmentFile={BASE}/release.env\nWorkingDirectory={BASE}/current\nExecStart=\n'
@@ -635,6 +633,34 @@ def configure_api_release(chat_worker=False):
         'Environment=PATH=/home/ubuntu/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n'
         f'Environment=CUAN_STATIC_DIR={BASE}/current/web/dist\nEnvironment=CUAN_AUTO_MIGRATE=false\n'
         'KillMode=process\n')
+
+
+def api_release_environment():
+    lines = [
+        'PATH=/home/ubuntu/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n'
+        f'CUAN_STATIC_DIR={BASE}/current/web/dist\nCUAN_AUTO_MIGRATE=false\n'
+    ]
+    public_app_url = os.environ.get('CUAN_PUBLIC_APP_URL', '').strip().rstrip('/')
+    if public_app_url:
+        try:
+            parsed = urllib.parse.urlsplit(public_app_url)
+            parsed.port
+        except ValueError as error:
+            raise RuntimeError('CUAN_PUBLIC_APP_URL must be a safe HTTPS origin (or local HTTP origin) without a path') from error
+        hostname = (parsed.hostname or '').lower().rstrip('.')
+        local_http = parsed.scheme == 'http' and (
+            hostname == 'localhost' or hostname.endswith('.localhost') or
+            hostname in ('127.0.0.1', '::1'))
+        unsafe_character = any(char.isspace() or char in '\\"\'`$' for char in public_app_url)
+        invalid_origin = (
+            not hostname or not parsed.netloc or
+            (parsed.scheme != 'https' and not local_http) or
+            parsed.username is not None or parsed.password is not None or
+            parsed.path or parsed.query or parsed.fragment or unsafe_character)
+        if invalid_origin:
+            raise RuntimeError('CUAN_PUBLIC_APP_URL must be a safe HTTPS origin (or local HTTP origin) without a path')
+        lines.append(f'CUAN_PUBLIC_APP_URL={public_app_url}\n')
+    return ''.join(lines)
 
 
 AGENT_SLICE_PATH = Path('/etc/systemd/system/cuan-agents.slice')
