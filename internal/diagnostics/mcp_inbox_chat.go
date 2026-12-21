@@ -14,6 +14,18 @@ import (
 // InboxChatSessionFileEnv names the private session file supplied to chat commands.
 const InboxChatSessionFileEnv = "CUAN_INBOX_CHAT_SESSION_FILE"
 
+func inboxChatSessionProjectID() string {
+	path := strings.TrimSpace(os.Getenv(InboxChatSessionFileEnv))
+	if path == "" || boundTaskSession() {
+		return ""
+	}
+	session, err := loadInboxChatSession(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(session.ProjectID)
+}
+
 // InboxChatRemoteConnector summarizes a connected external MCP connector
 // permitted for the current chat agent so MCP initialize instructions can
 // advertise connector ownership to lazy-MCP clients without network overhead.

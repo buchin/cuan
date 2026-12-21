@@ -13,6 +13,7 @@ export interface App {
   capabilities: string[]
   error?: string
   base_url?: string
+  project_id?: string
   transport?: string
   is_custom?: boolean
 }
@@ -199,6 +200,7 @@ export const appsSkillsApi = {
    */
   async connectRemoteApp(req: {
     id?: string
+    project_id?: string
     name: string
     base_url: string
     transport?: string
@@ -215,6 +217,7 @@ export const appsSkillsApi = {
   /** Start a provider-neutral browser authorization flow for a remote MCP server. */
   async startRemoteMCPOAuth(req: {
     id?: string
+    project_id?: string
     name: string
     base_url: string
     transport?: string

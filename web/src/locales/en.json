@@ -1020,6 +1020,8 @@
   "Google Sheets could not connect. Check access and try again.": "Google Sheets could not connect. Check access and try again.",
   "Google Sheets sign-in is not configured yet.": "Google Sheets sign-in is not configured yet.",
   "All projects": "All projects",
+  "Available in": "Available in",
+  "Choose one project to keep this connector available only for its work. All projects keeps it shared.": "Choose one project to keep this connector available only for its work. All projects keeps it shared.",
   "Filter by project": "Filter by project",
   "Switch active terminal": "Switch active terminal",
   "Open active terminal": "Open active terminal",

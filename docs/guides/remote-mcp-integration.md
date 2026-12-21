@@ -26,8 +26,12 @@ environment file, recreate or restart the app service so it receives the value.
 
 1. Open **Settings → Apps & Skills → Connect Remote MCP Server**.
 2. Enter a name and the MCP server URL that the Cuan server can reach.
-3. Choose **Sign in with the provider**. Cuan uses Streamable HTTP for OAuth.
-4. Complete the provider's consent page, then return to Cuan while it discovers
+3. Choose whether the connector is available to **All projects** or one
+   selected project. Project scope controls where Cuan offers and executes its
+   tools; the connection and encrypted credentials remain owned by this Cuan
+   installation.
+4. Choose **Sign in with the provider**. Cuan uses Streamable HTTP for OAuth.
+5. Complete the provider's consent page, then return to Cuan while it discovers
    and saves the server's tools.
 
 Cuan supports the MCP authorization-code flow with PKCE and public client
@@ -49,6 +53,10 @@ than sharing a central Cuan client identity.
   are controlled by that provider.
 - A provider that requires a pre-registered client outside standard MCP
   registration may need a provider-specific setup before it can connect.
+- A project-scoped connector is available to work in that project, including
+  its Inbox rooms, tasks, and project terminal. It is hidden from other
+  projects. Existing connectors remain available to all projects until their
+  owner changes the scope in Settings.
 - Changing the public URL after registering a provider client can invalidate
   its redirect URI. Update the provider registration to match the new callback.
 

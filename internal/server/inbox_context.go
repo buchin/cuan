@@ -360,13 +360,19 @@ func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) s
 		return ""
 	}
 	s.syncMCPRegistryState(ctx)
+	projectID := ""
+	if s.projectStudioRepo != nil && strings.TrimSpace(q.RoomID) != "" {
+		if room, err := s.projectStudioRepo.GetRoomByID(ctx, q.RoomID); err == nil && room != nil {
+			projectID = room.ProjectID
+		}
+	}
 	apps := s.MCPRegistry().ListApps()
 	var custom []*struct {
 		id, name, baseURL, transport, status, errMsg string
 		tools                                        []string
 	}
 	for _, app := range apps {
-		if app == nil || !app.IsCustom {
+		if app == nil || !app.IsCustom || (app.ProjectID != "" && app.ProjectID != projectID) {
 			continue
 		}
 		custom = append(custom, &struct {
@@ -389,7 +395,7 @@ func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) s
 	if agentID == "" {
 		agentID = "agent_cuan"
 	}
-	remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgent(agentID)
+	remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgentInProject(agentID, projectID)
 	toolsByApp := make(map[string][]mcp.ToolDefinition)
 	for _, t := range remoteTools {
 		toolsByApp[t.AppID] = append(toolsByApp[t.AppID], t)

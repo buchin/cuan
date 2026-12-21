@@ -44,6 +44,7 @@ const (
 // ServerConfig defines an external MCP server connection (e.g. tebar.app or local stdio).
 type ServerConfig struct {
 	ID                       string                                            `json:"id"`
+	ProjectID                string                                            `json:"project_id,omitempty"`
 	Name                     string                                            `json:"name"`
 	Description              string                                            `json:"description,omitempty"`
 	BaseURL                  string                                            `json:"base_url"`

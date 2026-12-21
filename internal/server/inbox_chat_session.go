@@ -70,10 +70,16 @@ func (s *Server) prepareInboxChatSession(ctx context.Context, workspace, crmSnap
 	if agentID == "" {
 		agentID = "agent_cuan"
 	}
+	projectID := ""
+	if s.projectStudioRepo != nil {
+		if room, roomErr := s.projectStudioRepo.GetRoomByID(ctx, trace.RoomID); roomErr == nil && room != nil {
+			projectID = room.ProjectID
+		}
+	}
 	var remoteConnectors []diagnostics.InboxChatRemoteConnector
 	if s.mcpRegistry != nil {
 		s.syncMCPRegistryState(ctx)
-		remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgent(agentID)
+		remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgentInProject(agentID, projectID)
 		toolsByApp := make(map[string][]string)
 		for _, rt := range remoteTools {
 			toolsByApp[rt.AppID] = append(toolsByApp[rt.AppID], rt.Name)
@@ -98,6 +104,7 @@ func (s *Server) prepareInboxChatSession(ctx context.Context, workspace, crmSnap
 		OwnerID:          owner,
 		AgentID:          agentID,
 		RoomID:           trace.RoomID,
+		ProjectID:        projectID,
 		RequestID:        trace.RequestID,
 		Workspace:        workspace,
 		CurrentContactID: currentContactID,

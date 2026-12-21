@@ -121,8 +121,10 @@ func (s *Server) projectTerminalCapabilityMiddleware(next http.Handler) http.Han
 			// belong to the terminal's usable integrations: listing and
 			// calling their tools is allowed, connecting/disconnecting
 			// them stays Owner-only below.
+			r = r.WithContext(context.WithValue(r.Context(), remoteMCPProjectScopeKey{}, claims.ProjectID))
 			s.handleListRemoteMCPTools(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/mcp/remote-tools/call":
+			r = r.WithContext(context.WithValue(r.Context(), remoteMCPProjectScopeKey{}, claims.ProjectID))
 			s.handleExecuteRemoteMCPTool(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == projectPath+"/terminal/sync-upstream" && r.URL.Query().Get("mode") == "connected":
 			for key, values := range r.URL.Query() {

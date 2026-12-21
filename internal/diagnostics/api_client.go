@@ -1569,9 +1569,20 @@ func (c *CuanClient) ListRemoteMCPTools(ctx context.Context) ([]mcp.ToolDefiniti
 // ListRemoteMCPToolsForAgent lists active remote MCP tools permitted for agentID
 // (or all connected remote tools when agentID is empty).
 func (c *CuanClient) ListRemoteMCPToolsForAgent(ctx context.Context, agentID string) ([]mcp.ToolDefinition, error) {
+	return c.ListRemoteMCPToolsForAgentInProject(ctx, agentID, "")
+}
+
+func (c *CuanClient) ListRemoteMCPToolsForAgentInProject(ctx context.Context, agentID, projectID string) ([]mcp.ToolDefinition, error) {
 	endpoint := "/api/v1/mcp/remote-tools"
+	query := url.Values{}
 	if normAgent := mcp.NormalizeSkillAgentID(agentID); normAgent != "" {
-		endpoint += "?agent_id=" + url.QueryEscape(normAgent)
+		query.Set("agent_id", normAgent)
+	}
+	if strings.TrimSpace(projectID) != "" {
+		query.Set("project_id", strings.TrimSpace(projectID))
+	}
+	if encoded := query.Encode(); encoded != "" {
+		endpoint += "?" + encoded
 	}
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -1598,12 +1609,19 @@ func (c *CuanClient) ExecuteRemoteMCPTool(ctx context.Context, name string, args
 
 // ExecuteRemoteMCPToolForAgent invokes a remote MCP tool scoped by agentID permissions.
 func (c *CuanClient) ExecuteRemoteMCPToolForAgent(ctx context.Context, agentID, name string, args map[string]any) (*mcp.ToolCallResponse, error) {
+	return c.ExecuteRemoteMCPToolForAgentInProject(ctx, agentID, "", name, args)
+}
+
+func (c *CuanClient) ExecuteRemoteMCPToolForAgentInProject(ctx context.Context, agentID, projectID, name string, args map[string]any) (*mcp.ToolCallResponse, error) {
 	payload := map[string]any{
 		"name":      name,
 		"arguments": args,
 	}
 	if normAgent := mcp.NormalizeSkillAgentID(agentID); normAgent != "" {
 		payload["agent_id"] = normAgent
+	}
+	if strings.TrimSpace(projectID) != "" {
+		payload["project_id"] = strings.TrimSpace(projectID)
 	}
 	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/mcp/remote-tools/call", payload)
 	if err != nil {

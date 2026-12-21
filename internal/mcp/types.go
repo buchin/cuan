@@ -13,6 +13,7 @@ type App struct {
 	ConnectionSupported bool       `json:"connection_supported"`
 	Account             string     `json:"account,omitempty"`
 	BaseURL             string     `json:"base_url,omitempty"`
+	ProjectID           string     `json:"project_id,omitempty"`
 	Transport           string     `json:"transport,omitempty"` // "http", "sse"
 	IsCustom            bool       `json:"is_custom,omitempty"`
 	ConnectedAt         *time.Time `json:"connected_at,omitempty"`

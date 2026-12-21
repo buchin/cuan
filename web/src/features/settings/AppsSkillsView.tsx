@@ -36,6 +36,8 @@ import {
 import { GroupedSection } from '../../components/layout/GroupedSection'
 import { SlideDrawer } from '../../components/layout/SlideDrawer'
 import { StatusDot } from '../../components/layout/StatusDot'
+import { projectsApi } from '../../api/projects'
+import type { Project } from '../../api/types'
 
 export interface AppsSkillsViewProps {
   showHeading?: boolean
@@ -57,6 +59,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
 
   const [activeTab, setActiveTab] = useState<'apps' | 'skills'>(initialTab)
   const [apps, setApps] = useState<App[]>([])
+  const [projects, setProjects] = useState<Project[]>([])
   const [googleWorkspaceConfigured, setGoogleWorkspaceConfigured] = useState<Record<string, boolean | undefined>>({})
   const [skills, setSkills] = useState<Skill[]>([])
   const [loading, setLoading] = useState(true)
@@ -81,6 +84,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   const [editingRemoteMCPId, setEditingRemoteMCPId] = useState<string | null>(null)
   const [remoteMCPName, setRemoteMCPName] = useState('')
   const [remoteMCPBaseURL, setRemoteMCPBaseURL] = useState('')
+  const [remoteMCPProjectID, setRemoteMCPProjectID] = useState('')
   const [remoteMCPTransport, setRemoteMCPTransport] = useState<'http' | 'sse'>('http')
   const [remoteMCPAuthMode, setRemoteMCPAuthMode] = useState<'manual' | 'oauth'>('manual')
   const [remoteMCPAPIKey, setRemoteMCPAPIKey] = useState('')
@@ -132,6 +136,12 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       )
       setApps(appsRes.apps || [])
       setSkills(skillsRes.skills || [])
+      try {
+        const availableProjects = await projectsApi.list()
+        setProjects(availableProjects.filter((project) => !project.is_archived))
+      } catch {
+        setProjects([])
+      }
       setGoogleWorkspaceConfigured(Object.fromEntries(googleSetup))
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : t('Failed to load apps and skills catalog')
@@ -248,6 +258,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setEditingRemoteMCPId(existingApp.id)
       setRemoteMCPName(existingApp.name || '')
       setRemoteMCPBaseURL(existingApp.base_url || '')
+      setRemoteMCPProjectID(existingApp.project_id || '')
       setRemoteMCPTransport(existingApp.transport === 'sse' ? 'sse' : 'http')
       setRemoteMCPAuthMode('manual')
       setRemoteMCPAPIKey('')
@@ -256,6 +267,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setEditingRemoteMCPId(null)
       setRemoteMCPName('')
       setRemoteMCPBaseURL('')
+      setRemoteMCPProjectID('')
       setRemoteMCPTransport('http')
       setRemoteMCPAuthMode('manual')
       setRemoteMCPAPIKey('')
@@ -297,6 +309,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       if (remoteMCPAuthMode === 'oauth') {
         const started = await appsSkillsApi.startRemoteMCPOAuth({
           id: editingRemoteMCPId || undefined,
+          project_id: remoteMCPProjectID || undefined,
           name: remoteMCPName.trim(),
           base_url: remoteMCPBaseURL.trim(),
           transport: remoteMCPTransport,
@@ -328,6 +341,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       } else {
         const res = await appsSkillsApi.connectRemoteApp({
           id: editingRemoteMCPId || undefined,
+          project_id: remoteMCPProjectID || undefined,
           name: remoteMCPName.trim(),
           base_url: remoteMCPBaseURL.trim(),
           transport: remoteMCPTransport,
@@ -647,6 +661,14 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                         {app.description && (
                           <p className="text-xs text-muted-foreground leading-relaxed">
                             {app.description}
+                          </p>
+                        )}
+
+                        {app.is_custom && (
+                          <p className="text-xs text-muted-foreground leading-relaxed">
+                            {t('Available in')}: {app.project_id
+                              ? projects.find((project) => project.id === app.project_id)?.name || app.project_id
+                              : t('All projects')}
                           </p>
                         )}
 
@@ -1213,6 +1235,25 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                   <option value="http">HTTP (JSON-RPC)</option>
                   <option value="sse" disabled={remoteMCPAuthMode === 'oauth'}>SSE (Server-Sent Events)</option>
                 </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="remote-mcp-project" className="block text-xs font-semibold text-foreground">
+                  {t('Available in')}
+                </label>
+                <select
+                  id="remote-mcp-project"
+                  value={remoteMCPProjectID}
+                  onChange={(e) => setRemoteMCPProjectID(e.target.value)}
+                  disabled={connectingRemoteMCP}
+                  className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
+                >
+                  <option value="">{t('All projects')}</option>
+                  {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                </select>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  {t('Choose one project to keep this connector available only for its work. All projects keeps it shared.')}
+                </p>
               </div>
 
               <div className="space-y-1.5">

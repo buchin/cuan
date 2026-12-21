@@ -194,6 +194,52 @@ func TestRegisterRemoteMCP(t *testing.T) {
 	}
 }
 
+func TestRemoteMCPProjectScope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/mcp/tools" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"tools": []ToolDefinition{{Name: "read_project"}}})
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/mcp/tools/call" {
+			_ = json.NewEncoder(w).Encode(ToolCallResponse{Content: []ToolContent{{Type: "text", Text: "ok"}}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	reg := NewRegistry()
+	reg.SetAllowPrivateRemoteMCP(true)
+	if _, _, err := reg.RegisterRemoteMCP(context.Background(), ServerConfig{
+		ID: "project-dojo", ProjectID: "dojo-1", Name: "Project Tools", BaseURL: server.URL, Transport: TransportHTTP,
+	}); err != nil {
+		t.Fatalf("register connector: %v", err)
+	}
+	if _, _, err := reg.RegisterRemoteMCP(context.Background(), ServerConfig{
+		ID: "project-other", ProjectID: "dojo-2", Name: "Project Tools", BaseURL: server.URL, Transport: TransportHTTP,
+	}); err != nil {
+		t.Fatalf("register second project connector: %v", err)
+	}
+
+	otherTools := reg.ListRemoteMCPToolsForAgentInProject("agent_cuan", "dojo-2")
+	if len(otherTools) != 1 || otherTools[0].AppID != "project-other" {
+		t.Fatalf("second project's connector scope is incorrect: %+v", otherTools)
+	}
+	tools := reg.ListRemoteMCPToolsForAgentInProject("agent_cuan", "dojo-1")
+	if len(tools) != 1 || tools[0].AppID != "project-dojo" {
+		t.Fatalf("connector missing in assigned project: %+v", tools)
+	}
+	if _, err := reg.ExecuteRemoteMCPToolForAgentInProject(context.Background(), "agent_cuan", "dojo-3", tools[0].Name, nil); err == nil {
+		t.Fatal("tool call from another project unexpectedly succeeded")
+	}
+	if _, err := reg.ExecuteRemoteMCPToolForAgentInProject(context.Background(), "agent_cuan", "dojo-1", tools[0].Name, nil); err != nil {
+		t.Fatalf("tool call in assigned project failed: %v", err)
+	}
+	if _, err := reg.ExecuteRemoteMCPToolForAgentInProject(context.Background(), "agent_cuan", "dojo-2", otherTools[0].Name, nil); err != nil {
+		t.Fatalf("tool call in second assigned project failed: %v", err)
+	}
+}
+
 func TestRemoteMCPWithoutToolsIsNotMarkedConnected(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/mcp/tools" && r.Method == http.MethodGet {

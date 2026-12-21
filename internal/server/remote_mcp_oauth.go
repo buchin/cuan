@@ -269,6 +269,7 @@ func (s *Server) handleStartRemoteMCPOAuth(w http.ResponseWriter, r *http.Reques
 	}
 	var req struct {
 		ID          string `json:"id"`
+		ProjectID   string `json:"project_id"`
 		Name        string `json:"name"`
 		Description string `json:"description"`
 		BaseURL     string `json:"base_url"`
@@ -279,12 +280,22 @@ func (s *Server) handleStartRemoteMCPOAuth(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	cfg := mcp.ServerConfig{
-		ID: strings.TrimSpace(req.ID), Name: strings.TrimSpace(req.Name), Description: strings.TrimSpace(req.Description),
+		ID: strings.TrimSpace(req.ID), ProjectID: strings.TrimSpace(req.ProjectID), Name: strings.TrimSpace(req.Name), Description: strings.TrimSpace(req.Description),
 		BaseURL: strings.TrimSpace(req.BaseURL), Transport: mcp.TransportType(strings.TrimSpace(req.Transport)), Enabled: true,
 	}
 	if cfg.Name == "" || cfg.BaseURL == "" {
 		respondJSONError(w, http.StatusBadRequest, "connector name and MCP server URL are required")
 		return
+	}
+	if cfg.ProjectID != "" {
+		if s.projectSvc == nil {
+			respondJSONError(w, http.StatusServiceUnavailable, "project-scoped MCP connectors are unavailable")
+			return
+		}
+		if _, err := s.projectSvc.Get(r.Context(), cfg.ProjectID); err != nil {
+			respondJSONError(w, http.StatusBadRequest, "selected project was not found")
+			return
+		}
 	}
 	if cfg.Transport == "" {
 		cfg.Transport = mcp.TransportHTTP

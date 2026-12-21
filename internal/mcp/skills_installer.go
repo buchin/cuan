@@ -576,6 +576,7 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 	}
 	app := &App{
 		ID:                  cfg.ID,
+		ProjectID:           strings.TrimSpace(cfg.ProjectID),
 		Name:                cfg.Name,
 		Description:         cfg.Description,
 		Icon:                "plug",
@@ -883,13 +884,24 @@ func (r *Registry) ListRemoteMCPTools() []ToolDefinition {
 // unless the remote name already carries the connector prefix, and every definition includes
 // AppID/AppName/RemoteName metadata and connector-attributed descriptions.
 func (r *Registry) ListRemoteMCPToolsForAgent(agentID string) []ToolDefinition {
+	return r.ListRemoteMCPToolsForAgentInProject(agentID, "")
+}
+
+// ListRemoteMCPToolsForAgentInProject includes global connectors and connectors
+// assigned to projectID. Empty project context intentionally exposes only global
+// connectors so background turns cannot inherit an unrelated project's tools.
+func (r *Registry) ListRemoteMCPToolsForAgentInProject(agentID, projectID string) []ToolDefinition {
 	normAgent := NormalizeSkillAgentID(agentID)
+	projectID = strings.TrimSpace(projectID)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
 	usedBaseURL := make(map[string]string)
 	var tools []ToolDefinition
 	for _, app := range r.sortedConnectedCustomAppsLocked() {
+		if app.ProjectID != "" && app.ProjectID != projectID {
+			continue
+		}
 		if !r.isAppAllowedLocked(normAgent, app.ID) {
 			continue
 		}
@@ -953,13 +965,16 @@ type resolvedRemoteMCPTool struct {
 	exposed string
 }
 
-func (r *Registry) resolveRemoteMCPToolLocked(normAgent, toolName string) (resolvedRemoteMCPTool, bool, error) {
+func (r *Registry) resolveRemoteMCPToolLocked(normAgent, projectID, toolName string) (resolvedRemoteMCPTool, bool, error) {
 	apps := r.sortedConnectedCustomAppsLocked()
 	var exactExposed []resolvedRemoteMCPTool
 	var exactIDQualified []resolvedRemoteMCPTool
 	var exactRaw []resolvedRemoteMCPTool
 
 	for _, app := range apps {
+		if app.ProjectID != "" && app.ProjectID != projectID {
+			continue
+		}
 		client := r.remoteClients[app.ID]
 		idSlug := toSlug(app.ID)
 		for _, capName := range app.Capabilities {
@@ -1039,11 +1054,16 @@ func (r *Registry) IsRemoteMCPTool(toolName string) bool {
 // IsRemoteMCPToolAllowedForAgent checks whether toolName belongs to a connected custom Remote MCP app
 // and is permitted for agentID (or globally permitted when agentID is empty).
 func (r *Registry) IsRemoteMCPToolAllowedForAgent(agentID, toolName string) (allowed bool, knownRemote bool) {
+	return r.IsRemoteMCPToolAllowedForAgentInProject(agentID, "", toolName)
+}
+
+func (r *Registry) IsRemoteMCPToolAllowedForAgentInProject(agentID, projectID, toolName string) (allowed bool, knownRemote bool) {
 	normAgent := NormalizeSkillAgentID(agentID)
+	projectID = strings.TrimSpace(projectID)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	match, known, _ := r.resolveRemoteMCPToolLocked(normAgent, toolName)
+	match, known, _ := r.resolveRemoteMCPToolLocked(normAgent, projectID, toolName)
 	if !known {
 		return false, false
 	}
@@ -1054,9 +1074,14 @@ func (r *Registry) IsRemoteMCPToolAllowedForAgent(agentID, toolName string) (all
 // app and is permitted for agentID. Accepts both connector-prefixed exposed names (e.g. tebar__create_post)
 // and unambiguous raw remote tool names (e.g. create_post).
 func (r *Registry) ExecuteRemoteMCPToolForAgent(ctx context.Context, agentID, toolName string, args map[string]any) (*ToolCallResponse, error) {
+	return r.ExecuteRemoteMCPToolForAgentInProject(ctx, agentID, "", toolName, args)
+}
+
+func (r *Registry) ExecuteRemoteMCPToolForAgentInProject(ctx context.Context, agentID, projectID, toolName string, args map[string]any) (*ToolCallResponse, error) {
 	normAgent := NormalizeSkillAgentID(agentID)
+	projectID = strings.TrimSpace(projectID)
 	r.mu.RLock()
-	match, known, resolveErr := r.resolveRemoteMCPToolLocked(normAgent, toolName)
+	match, known, resolveErr := r.resolveRemoteMCPToolLocked(normAgent, projectID, toolName)
 	r.mu.RUnlock()
 
 	if !known {

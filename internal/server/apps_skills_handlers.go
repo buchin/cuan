@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/crypto"
 	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/mcp"
@@ -29,6 +30,21 @@ func (s *Server) MCPRegistry() *mcp.Registry {
 // ============================================================================
 // Apps Endpoints
 // ============================================================================
+
+type remoteMCPProjectScopeKey struct{}
+
+func (s *Server) remoteMCPProjectScope(r *http.Request) string {
+	if projectID, ok := r.Context().Value(remoteMCPProjectScopeKey{}).(string); ok {
+		return strings.TrimSpace(projectID)
+	}
+	roomID, _, inboxTurn := auth.InboxTurnSessionBinding(auth.ExtractToken(r))
+	if inboxTurn && s.projectStudioRepo != nil {
+		if room, err := s.projectStudioRepo.GetRoomByID(r.Context(), roomID); err == nil && room != nil {
+			return room.ProjectID
+		}
+	}
+	return ""
+}
 
 // handleListApps returns catalog of integrated external third-party apps.
 // Route: GET /api/v1/apps
@@ -121,6 +137,7 @@ func (s *Server) handleDisconnectApp(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID          string            `json:"id"`
+		ProjectID   string            `json:"project_id"`
 		ExtensionID string            `json:"extension_id"`
 		Name        string            `json:"name"`
 		Description string            `json:"description"`
@@ -155,6 +172,7 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 
 	cfg := mcp.ServerConfig{
 		ID:          strings.TrimSpace(req.ID),
+		ProjectID:   strings.TrimSpace(req.ProjectID),
 		Name:        strings.TrimSpace(req.Name),
 		Description: strings.TrimSpace(req.Description),
 		BaseURL:     strings.TrimSpace(req.BaseURL),
@@ -269,6 +287,7 @@ func (s *Server) persistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, app
 	}
 	return s.remoteMCPRepo.UpsertRemoteMCPConnector(ctx, &cuanDB.RemoteMCPConnector{
 		ID:              app.ID,
+		ProjectID:       strings.TrimSpace(cfg.ProjectID),
 		Name:            app.Name,
 		Description:     app.Description,
 		BaseURL:         app.BaseURL,
@@ -537,6 +556,7 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 
 			cfg := mcp.ServerConfig{
 				ID:          c.ID,
+				ProjectID:   c.ProjectID,
 				Name:        c.Name,
 				Description: c.Description,
 				BaseURL:     c.BaseURL,
@@ -624,6 +644,15 @@ func (s *Server) findRemoteMCPConnector(ctx context.Context, idOrName string) (*
 }
 
 func (s *Server) upsertAndPersistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, clearAPIKey bool) (*mcp.App, []mcp.ToolDefinition, int, error) {
+	if projectID := strings.TrimSpace(cfg.ProjectID); projectID != "" {
+		if s.projectSvc == nil {
+			return nil, nil, http.StatusServiceUnavailable, errors.New("project-scoped MCP connectors are unavailable")
+		}
+		if _, err := s.projectSvc.Get(ctx, projectID); err != nil {
+			return nil, nil, http.StatusBadRequest, errors.New("selected project was not found")
+		}
+		cfg.ProjectID = projectID
+	}
 	s.syncMCPRegistryState(ctx)
 	reg := s.MCPRegistry()
 
@@ -753,7 +782,8 @@ func (s *Server) handleListRemoteMCPTools(w http.ResponseWriter, r *http.Request
 		agentID = strings.TrimSpace(r.Header.Get("X-Cuan-Agent-ID"))
 	}
 	reg := s.MCPRegistry()
-	tools := reg.ListRemoteMCPToolsForAgent(agentID)
+	projectID := s.remoteMCPProjectScope(r)
+	tools := reg.ListRemoteMCPToolsForAgentInProject(agentID, projectID)
 	if tools == nil {
 		tools = []mcp.ToolDefinition{}
 	}
@@ -772,6 +802,7 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 		Name      string         `json:"name"`
 		Arguments map[string]any `json:"arguments"`
 		AgentID   string         `json:"agent_id,omitempty"`
+		ProjectID string         `json:"project_id,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
@@ -789,10 +820,11 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 	if agentID == "" {
 		agentID = strings.TrimSpace(r.Header.Get("X-Cuan-Agent-ID"))
 	}
+	projectID := s.remoteMCPProjectScope(r)
 
 	s.syncMCPRegistryState(r.Context())
 	reg := s.MCPRegistry()
-	resp, err := reg.ExecuteRemoteMCPToolForAgent(r.Context(), agentID, toolName, req.Arguments)
+	resp, err := reg.ExecuteRemoteMCPToolForAgentInProject(r.Context(), agentID, projectID, toolName, req.Arguments)
 	if err != nil {
 		if errors.Is(err, mcp.ErrPermissionDenied) {
 			respondJSONError(w, http.StatusForbidden, err.Error())

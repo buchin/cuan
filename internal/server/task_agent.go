@@ -688,7 +688,12 @@ func (s *Server) handleTaskAgentRemoteMCPTools(w http.ResponseWriter, r *http.Re
 		return
 	}
 	s.syncMCPRegistryState(r.Context())
-	tools := s.MCPRegistry().ListRemoteMCPToolsForAgent(s.taskAgentGrantEffectiveID(g))
+	detail, err := s.taskSvc.GetTaskDetail(r.Context(), g.TaskID)
+	if err != nil || detail == nil {
+		respondJSONError(w, http.StatusNotFound, "task project is unavailable")
+		return
+	}
+	tools := s.MCPRegistry().ListRemoteMCPToolsForAgentInProject(s.taskAgentGrantEffectiveID(g), detail.ProjectID)
 	if tools == nil {
 		tools = []mcp.ToolDefinition{}
 	}
@@ -720,7 +725,12 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 		return
 	}
 	s.syncMCPRegistryState(r.Context())
-	resp, err := s.MCPRegistry().ExecuteRemoteMCPToolForAgent(r.Context(), s.taskAgentGrantEffectiveID(g), toolName, req.Arguments)
+	detail, err := s.taskSvc.GetTaskDetail(r.Context(), g.TaskID)
+	if err != nil || detail == nil {
+		respondJSONError(w, http.StatusNotFound, "task project is unavailable")
+		return
+	}
+	resp, err := s.MCPRegistry().ExecuteRemoteMCPToolForAgentInProject(r.Context(), s.taskAgentGrantEffectiveID(g), detail.ProjectID, toolName, req.Arguments)
 	if err != nil {
 		if errors.Is(err, mcp.ErrPermissionDenied) {
 			respondJSONError(w, http.StatusForbidden, err.Error())

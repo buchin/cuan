@@ -381,7 +381,13 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && strings.TrimSpace(trace.AgentID) != "" {
 					chatAgentID = trace.AgentID
 				}
-				remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgent(chatAgentID)
+				projectID := ""
+				if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && s.projectStudioRepo != nil {
+					if room, roomErr := s.projectStudioRepo.GetRoomByID(ctx, trace.RoomID); roomErr == nil && room != nil {
+						projectID = room.ProjectID
+					}
+				}
+				remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgentInProject(chatAgentID, projectID)
 				if len(remoteTools) > 0 {
 					allowedRemoteTools = make(map[string]bool, len(remoteTools)*2)
 					for _, rt := range remoteTools {

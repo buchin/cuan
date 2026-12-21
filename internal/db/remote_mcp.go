@@ -19,6 +19,7 @@ var (
 // RemoteMCPConnector represents a persisted external MCP server configuration.
 type RemoteMCPConnector struct {
 	ID              string    `json:"id"`
+	ProjectID       string    `json:"project_id,omitempty"`
 	Name            string    `json:"name"`
 	Description     string    `json:"description"`
 	BaseURL         string    `json:"base_url"`
@@ -62,10 +63,11 @@ func (r *SQLRemoteMCPConnectorRepository) UpsertRemoteMCPConnector(ctx context.C
 
 	query := `
 		INSERT INTO remote_mcp_connectors (
-			id, name, description, base_url, transport, api_key_encrypted, enabled, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			id, project_id, name, description, base_url, transport, api_key_encrypted, enabled, created_at, updated_at
+		) VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8, $9, $10)
 		ON CONFLICT (id) DO UPDATE SET
 			name = EXCLUDED.name,
+			project_id = EXCLUDED.project_id,
 			description = EXCLUDED.description,
 			base_url = EXCLUDED.base_url,
 			transport = EXCLUDED.transport,
@@ -75,6 +77,7 @@ func (r *SQLRemoteMCPConnectorRepository) UpsertRemoteMCPConnector(ctx context.C
 	`
 	_, err := r.db.ExecContext(ctx, query,
 		strings.TrimSpace(c.ID),
+		strings.TrimSpace(c.ProjectID),
 		strings.TrimSpace(c.Name),
 		strings.TrimSpace(c.Description),
 		strings.TrimSpace(c.BaseURL),
@@ -92,7 +95,7 @@ func (r *SQLRemoteMCPConnectorRepository) UpsertRemoteMCPConnector(ctx context.C
 
 func (r *SQLRemoteMCPConnectorRepository) ListRemoteMCPConnectors(ctx context.Context) ([]*RemoteMCPConnector, error) {
 	query := `
-		SELECT id, name, description, base_url, transport, api_key_encrypted, enabled, created_at, updated_at
+		SELECT id, COALESCE(project_id, ''), name, description, base_url, transport, api_key_encrypted, enabled, created_at, updated_at
 		FROM remote_mcp_connectors
 		ORDER BY created_at ASC, id ASC
 	`
@@ -107,6 +110,7 @@ func (r *SQLRemoteMCPConnectorRepository) ListRemoteMCPConnectors(ctx context.Co
 		var c RemoteMCPConnector
 		if err := rows.Scan(
 			&c.ID,
+			&c.ProjectID,
 			&c.Name,
 			&c.Description,
 			&c.BaseURL,
@@ -132,13 +136,14 @@ func (r *SQLRemoteMCPConnectorRepository) GetRemoteMCPConnector(ctx context.Cont
 		return nil, ErrRemoteMCPInvalidInput
 	}
 	query := `
-		SELECT id, name, description, base_url, transport, api_key_encrypted, enabled, created_at, updated_at
+		SELECT id, COALESCE(project_id, ''), name, description, base_url, transport, api_key_encrypted, enabled, created_at, updated_at
 		FROM remote_mcp_connectors
 		WHERE id = $1
 	`
 	var c RemoteMCPConnector
 	err := r.db.QueryRowContext(ctx, query, id).Scan(
 		&c.ID,
+		&c.ProjectID,
 		&c.Name,
 		&c.Description,
 		&c.BaseURL,

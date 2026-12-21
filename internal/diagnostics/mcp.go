@@ -1300,7 +1300,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			}
 		} else if client := GetCuanClient(); client != nil && client.IsConfigured() {
 			listCtx, listCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			remoteTools, err := client.ListRemoteMCPToolsForAgent(listCtx, activeMCPAgentID())
+			remoteTools, err := client.ListRemoteMCPToolsForAgentInProject(listCtx, activeMCPAgentID(), inboxChatSessionProjectID())
 			listCancel()
 			if err == nil && len(remoteTools) > 0 {
 				tools = appendRemoteMCPTools(tools, remoteTools)
@@ -1822,7 +1822,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			}
 			if !boundTaskSession() {
 				if client := GetCuanClient(); client != nil && client.IsConfigured() {
-					callResp, callErr := client.ExecuteRemoteMCPToolForAgent(ctx, activeMCPAgentID(), callParams.Name, callParams.Arguments)
+					callResp, callErr := client.ExecuteRemoteMCPToolForAgentInProject(ctx, activeMCPAgentID(), inboxChatSessionProjectID(), callParams.Name, callParams.Arguments)
 					if callErr == nil && callResp != nil {
 						resp.Result = map[string]any{
 							"content": callResp.Content,
