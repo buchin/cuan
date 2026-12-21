@@ -913,6 +913,7 @@ func (s *Server) StartNotificationDispatcher(ctx context.Context) {
 }
 
 func (s *Server) notificationChatCandidatesSQL(ctx context.Context, owner string, retainedIDs []string) ([]ownerNotification, error) {
+	started := time.Now()
 	rows, err := s.db.QueryContext(ctx, `
  SELECT c.kind,c.id,c.room_id,c.created_at,c.content,c.state,c.safe_error,c.next_state,COALESCE(NULLIF(c.context,''),NULLIF(r.title,''),p.name,'')
  FROM (
@@ -927,8 +928,10 @@ func (s *Server) notificationChatCandidatesSQL(ctx context.Context, owner string
 	if err != nil {
 		return nil, err
 	}
+	queryDuration := time.Since(started)
 	items := []ownerNotification{}
 	approvalRooms := map[string]bool{}
+	scanStarted := time.Now()
 	for rows.Next() {
 		var kind, id, room, content, state, safe, context string
 		var at time.Time
@@ -969,7 +972,9 @@ func (s *Server) notificationChatCandidatesSQL(ctx context.Context, owner string
 	if err != nil {
 		return nil, err
 	}
+	scanDuration := time.Since(scanStarted)
 	if len(approvalRooms) > 0 {
+		decisionStarted := time.Now()
 		rooms := make([]string, 0, len(approvalRooms))
 		for room := range approvalRooms {
 			rooms = append(rooms, room)
@@ -1003,6 +1008,13 @@ func (s *Server) notificationChatCandidatesSQL(ctx context.Context, owner string
 				items[i].ActionLabel = "View conversation"
 			}
 		}
+		if elapsed := time.Since(started); elapsed >= 250*time.Millisecond {
+			log.Printf("[Notifications] slow chat SQL total_ms=%d candidate_query_ms=%d candidate_scan_ms=%d approval_decisions_ms=%d candidate_rows=%d approval_rooms=%d",
+				elapsed.Milliseconds(), queryDuration.Milliseconds(), scanDuration.Milliseconds(), time.Since(decisionStarted).Milliseconds(), len(items), len(approvalRooms))
+		}
+	} else if elapsed := time.Since(started); elapsed >= 250*time.Millisecond {
+		log.Printf("[Notifications] slow chat SQL total_ms=%d candidate_query_ms=%d candidate_scan_ms=%d candidate_rows=%d approval_rooms=0",
+			elapsed.Milliseconds(), queryDuration.Milliseconds(), scanDuration.Milliseconds(), len(items))
 	}
 	return items, nil
 }
