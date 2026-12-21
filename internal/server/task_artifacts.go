@@ -151,28 +151,30 @@ func isValidImageAttachmentBytes(name string, data []byte) bool {
 }
 
 func (s *Server) taskArtifactOwner(ctx context.Context, d *task.TaskDetailResponse) (string, error) {
-	if d == nil || d.SourceRoomID == "" {
-		return "", errors.New("This task has no Inbox conversation for file delivery")
+	if d == nil {
+		return "", errors.New("The task's original conversation owner is unavailable")
 	}
-	if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
-		if requests, err := store.ListInboxRequests(ctx, d.SourceRoomID); err == nil {
-			for _, q := range requests {
-				if d.SourceMessageID != "" && q.MessageID == d.SourceMessageID && q.OwnerID != "" {
-					return q.OwnerID, nil
-				}
-			}
-			if d.SourceMessageID == "" {
+	if d.SourceRoomID != "" {
+		if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
+			if requests, err := store.ListInboxRequests(ctx, d.SourceRoomID); err == nil {
 				for _, q := range requests {
-					if q.OwnerID != "" {
+					if d.SourceMessageID != "" && q.MessageID == d.SourceMessageID && q.OwnerID != "" {
 						return q.OwnerID, nil
 					}
 				}
+				if d.SourceMessageID == "" {
+					for _, q := range requests {
+						if q.OwnerID != "" {
+							return q.OwnerID, nil
+						}
+					}
+				}
+			} else if d.SourceMessageID != "" {
+				return "", errors.New("Conversation ownership is unavailable")
 			}
 		} else if d.SourceMessageID != "" {
 			return "", errors.New("Conversation ownership is unavailable")
 		}
-	} else if d.SourceMessageID != "" {
-		return "", errors.New("This task has no Inbox conversation for file delivery")
 	}
 	if s.taskSvc != nil {
 		if launch, err := s.taskSvc.LatestLaunch(ctx, d.ID); err == nil && launch != nil && launch.OwnerID != "" {
@@ -218,6 +220,31 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 	}
 	id := delegationMessageID(key)
 	content := encodeAttachmentMessage("Files from this work session", ids)
+	if d.SourceRoomID == "" {
+		attemptID := ""
+		if d.LatestAttempt != nil {
+			attemptID = d.LatestAttempt.ID
+		}
+		activityID := taskActivityID("task-files", d.ID, key)
+		if activities, err := s.taskSvc.Store().ListActivities(ctx, d.ID); err == nil {
+			for _, existing := range activities {
+				if existing.ID != activityID {
+					continue
+				}
+				if existing.ActivityType == "work_files" && existing.Author == "Cuan" && existing.Message == content && existing.AttemptID != nil && *existing.AttemptID == attemptID {
+					return nil
+				}
+				return errors.New("A different file delivery already exists for this attempt; check it before retrying")
+			}
+		} else {
+			return err
+		}
+		var attempt *string
+		if attemptID != "" {
+			attempt = &attemptID
+		}
+		return s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: activityID, TaskID: d.ID, AttemptID: attempt, ActivityType: "work_files", Author: "Cuan", Message: content, CreatedAt: time.Now().UTC()})
+	}
 	if existing, err := s.projectStudioRepo.GetMessageByID(ctx, id); err == nil && existing != nil {
 		if existing.RoomID == d.SourceRoomID && existing.Content == content {
 			return nil

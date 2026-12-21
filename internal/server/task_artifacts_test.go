@@ -139,6 +139,67 @@ func TestTaskArtifactJSONContentReachesIndependentReview(t *testing.T) {
 	taskArtifactDeliveryFormatContract(t, false, "json")
 }
 
+func TestStandaloneTaskArtifactsReachTaskTimelineAndDownload(t *testing.T) {
+	s, token, call, _ := inboxFixture(t)
+	ctx := context.Background()
+	owner, err := s.authSvc.ValidateToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.taskSvc.CreateTask(ctx, owner.ID, task.CreateTaskRequest{ProjectID: "default", Title: "Prepare standalone report", Instructions: "Create a verified report file.", AssignedAgent: "agent_lifecycle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := s.taskSvc.CreateAttempt(ctx, created.ID, owner.ID, task.CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "agent_lifecycle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil || detail.SourceRoomID != "" || detail.LatestAttempt == nil || detail.LatestAttempt.ID != attempt.ID {
+		t.Fatalf("expected a standalone task with a current attempt: %#v, %v", detail, err)
+	}
+	resolvedOwner, err := s.taskArtifactOwner(ctx, detail)
+	if err != nil || resolvedOwner != owner.ID {
+		t.Fatalf("standalone task owner was not resolved: owner=%q err=%v", resolvedOwner, err)
+	}
+	attachment := conversationAttachment{ID: delegationMessageID("standalone-test:" + attempt.ID), Name: "report.txt", Type: "text/plain; charset=utf-8", Size: int64(len("verified standalone result\n")), URL: "/api/v1/chat/attachments/" + delegationMessageID("standalone-test:"+attempt.ID)}
+	files := []preparedTaskArtifact{{attachment: attachment, data: []byte("verified standalone result\n")}}
+	key := "task-delivery:" + attempt.ID
+	if err := s.publishTaskArtifactsWithKey(ctx, detail, resolvedOwner, files, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.publishTaskArtifactsWithKey(ctx, detail, resolvedOwner, files, key); err != nil {
+		t.Fatalf("retry was not idempotent: %v", err)
+	}
+	activities, err := s.taskSvc.Store().ListActivities(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delivered int
+	for _, activity := range activities {
+		if activity.ActivityType == "work_files" {
+			delivered++
+			if activity.AttemptID == nil || *activity.AttemptID != attempt.ID || !strings.Contains(activity.Message, attachment.ID) {
+				t.Fatalf("standalone file event lost task provenance: %#v", activity)
+			}
+		}
+	}
+	if delivered != 1 {
+		t.Fatalf("expected exactly one task timeline delivery, got %d", delivered)
+	}
+	response := call("GET", attachment.URL, "")
+	if response.Code != 200 || response.Body.String() != string(files[0].data) {
+		t.Fatalf("standalone attachment download failed: status=%d body=%q", response.Code, response.Body.String())
+	}
+}
+
+func TestStandaloneTaskArtifactOwnerRequiresAnOwner(t *testing.T) {
+	s := &Server{}
+	if _, err := s.taskArtifactOwner(context.Background(), &task.TaskDetailResponse{ID: "task_without_owner"}); err == nil {
+		t.Fatal("standalone task without a resolvable owner was accepted")
+	}
+}
+
 func TestBlockedTaskReportCanDeliverEvidenceArtifact(t *testing.T) {
 	s, token, _, _ := inboxFixture(t)
 	ctx := context.Background()
