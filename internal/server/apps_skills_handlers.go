@@ -799,10 +799,12 @@ func (s *Server) handleListRemoteMCPTools(w http.ResponseWriter, r *http.Request
 // Alias: POST /api/mcp/remote-tools/call
 func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name      string         `json:"name"`
-		Arguments map[string]any `json:"arguments"`
-		AgentID   string         `json:"agent_id,omitempty"`
-		ProjectID string         `json:"project_id,omitempty"`
+		Name           string         `json:"name"`
+		Arguments      map[string]any `json:"arguments"`
+		RequestState   string         `json:"request_state,omitempty"`
+		InputResponses map[string]any `json:"input_responses,omitempty"`
+		AgentID        string         `json:"agent_id,omitempty"`
+		ProjectID      string         `json:"project_id,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
@@ -824,7 +826,7 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 
 	s.syncMCPRegistryState(r.Context())
 	reg := s.MCPRegistry()
-	resp, err := reg.ExecuteRemoteMCPToolForAgentInProject(r.Context(), agentID, projectID, toolName, req.Arguments)
+	resp, err := reg.ExecuteRemoteMCPToolWithInputForAgentInProject(r.Context(), agentID, projectID, toolName, req.Arguments, req.RequestState, req.InputResponses)
 	if err != nil {
 		if errors.Is(err, mcp.ErrPermissionDenied) {
 			respondJSONError(w, http.StatusForbidden, err.Error())

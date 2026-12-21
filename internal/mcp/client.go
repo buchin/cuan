@@ -74,8 +74,10 @@ type ToolDefinition struct {
 
 // ToolCallRequest is the payload sent to execute a remote tool.
 type ToolCallRequest struct {
-	ToolName  string                 `json:"tool_name"`
-	Arguments map[string]interface{} `json:"arguments"`
+	ToolName       string                 `json:"tool_name"`
+	Arguments      map[string]interface{} `json:"arguments"`
+	RequestState   string                 `json:"request_state,omitempty"`
+	InputResponses map[string]interface{} `json:"input_responses,omitempty"`
 }
 
 // ToolCallResponse encapsulates the result returned by the remote MCP server.
@@ -83,6 +85,9 @@ type ToolCallResponse struct {
 	Content           []ToolContent  `json:"content"`
 	StructuredContent map[string]any `json:"structuredContent,omitempty"`
 	IsError           bool           `json:"is_error"`
+	ResultType        string         `json:"result_type,omitempty"`
+	RequestState      string         `json:"request_state,omitempty"`
+	InputRequests     map[string]any `json:"input_requests,omitempty"`
 }
 
 // ToolContent holds a typed output chunk from a tool execution.
@@ -277,6 +282,13 @@ func (c *Client) discoverToolsWithOAuth(ctx context.Context) ([]ToolDefinition, 
 
 // ExecuteTool invokes a specific capability on the external MCP server.
 func (c *Client) ExecuteTool(ctx context.Context, toolName string, args map[string]interface{}) (*ToolCallResponse, error) {
+	return c.ExecuteToolWithInput(ctx, toolName, args, "", nil)
+}
+
+// ExecuteToolWithInput resumes an MCP multi-roundtrip tool call when the
+// server previously returned input_required. The caller must preserve the
+// request state and pair each response with its input request ID.
+func (c *Client) ExecuteToolWithInput(ctx context.Context, toolName string, args map[string]interface{}, requestState string, inputResponses map[string]interface{}) (*ToolCallResponse, error) {
 	if toolName == "" {
 		return nil, errors.New("tool name is required")
 	}
@@ -284,7 +296,7 @@ func (c *Client) ExecuteTool(ctx context.Context, toolName string, args map[stri
 		if c.cfg.Transport != TransportHTTP {
 			return nil, errors.New("standard MCP OAuth is supported only with Streamable HTTP transport")
 		}
-		return c.executeToolWithOAuth(ctx, toolName, args)
+		return c.executeToolWithOAuth(ctx, toolName, args, requestState, inputResponses)
 	}
 
 	c.sessionMu.Lock()
@@ -292,12 +304,15 @@ func (c *Client) ExecuteTool(ctx context.Context, toolName string, args map[stri
 	c.sessionMu.Unlock()
 
 	if useLegacy {
+		if requestState != "" || len(inputResponses) > 0 {
+			return nil, errors.New("MCP multi-roundtrip input is not supported by the legacy REST transport")
+		}
 		return c.executeToolLegacy(ctx, toolName, args)
 	}
 
-	resp, err := c.executeToolStreamable(ctx, toolName, args)
+	resp, err := c.executeToolStreamable(ctx, toolName, args, requestState, inputResponses)
 	if err != nil {
-		if c.cfg.Transport == TransportHTTP && c.shouldFallbackToLegacy(err) {
+		if requestState == "" && len(inputResponses) == 0 && c.cfg.Transport == TransportHTTP && c.shouldFallbackToLegacy(err) {
 			legacyResp, legacyErr := c.executeToolLegacy(ctx, toolName, args)
 			if legacyErr == nil {
 				c.sessionMu.Lock()
@@ -316,8 +331,10 @@ func (c *Client) usesStandardOAuth() bool {
 	return c.cfg.OAuthHandler != nil && strings.TrimSpace(c.cfg.Env["MCP_OAUTH_REFRESH_TOKEN"]) == ""
 }
 
-func (c *Client) executeToolWithOAuth(ctx context.Context, toolName string, args map[string]interface{}) (*ToolCallResponse, error) {
-	client := mcpSDK.NewClient(&mcpSDK.Implementation{Name: "cuan-mcp-client", Version: "0.1.0"}, nil)
+func (c *Client) executeToolWithOAuth(ctx context.Context, toolName string, args map[string]interface{}, requestState string, inputResponses map[string]interface{}) (*ToolCallResponse, error) {
+	client := mcpSDK.NewClient(&mcpSDK.Implementation{Name: "cuan-mcp-client", Version: "0.1.0"}, &mcpSDK.ClientOptions{
+		MultiRoundTrip: &mcpSDK.MultiRoundTripOptions{Disabled: true},
+	})
 	session, err := client.Connect(ctx, &mcpSDK.StreamableClientTransport{
 		Endpoint:             c.streamableEndpoint(),
 		HTTPClient:           c.httpClient,
@@ -329,11 +346,30 @@ func (c *Client) executeToolWithOAuth(ctx context.Context, toolName string, args
 	}
 	defer session.Close()
 
-	result, err := session.CallTool(ctx, &mcpSDK.CallToolParams{Name: toolName, Arguments: args})
+	params := &mcpSDK.CallToolParams{Name: toolName, Arguments: args, RequestState: requestState}
+	if len(inputResponses) > 0 {
+		encoded, marshalErr := json.Marshal(inputResponses)
+		if marshalErr != nil {
+			return nil, fmt.Errorf("encode MCP input responses: %w", marshalErr)
+		}
+		if unmarshalErr := json.Unmarshal(encoded, &params.InputResponses); unmarshalErr != nil {
+			return nil, fmt.Errorf("decode MCP input responses: %w", unmarshalErr)
+		}
+	}
+	result, err := session.CallTool(ctx, params)
 	if err != nil {
 		return nil, err
 	}
-	response := &ToolCallResponse{IsError: result.IsError}
+	response := &ToolCallResponse{IsError: result.IsError, ResultType: "complete"}
+	if result.NeedsInput() {
+		response.ResultType = "input_required"
+		response.RequestState = result.RequestState
+		response.InputRequests = make(map[string]any, len(result.InputRequests))
+		for id, request := range result.InputRequests {
+			response.InputRequests[id] = request
+		}
+		response.IsError = true
+	}
 	if structured, ok := result.StructuredContent.(map[string]any); ok {
 		response.StructuredContent = structured
 	}
@@ -423,7 +459,7 @@ func (c *Client) discoverToolsStreamable(ctx context.Context) ([]ToolDefinition,
 	return allTools, nil
 }
 
-func (c *Client) executeToolStreamable(ctx context.Context, toolName string, args map[string]interface{}) (*ToolCallResponse, error) {
+func (c *Client) executeToolStreamable(ctx context.Context, toolName string, args map[string]interface{}, requestState string, inputResponses map[string]interface{}) (*ToolCallResponse, error) {
 	if err := c.ensureInitialized(ctx); err != nil {
 		return nil, err
 	}
@@ -435,6 +471,12 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 	params := map[string]interface{}{
 		"name":      toolName,
 		"arguments": args,
+	}
+	if requestState != "" {
+		params["requestState"] = requestState
+	}
+	if len(inputResponses) > 0 {
+		params["inputResponses"] = inputResponses
 	}
 
 	c.sessionMu.Lock()
@@ -461,6 +503,8 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 
 	var rawResult struct {
 		ResultType        string         `json:"resultType"`
+		RequestState      string         `json:"requestState"`
+		InputRequests     map[string]any `json:"inputRequests"`
 		Content           []ToolContent  `json:"content"`
 		StructuredContent map[string]any `json:"structuredContent"`
 		IsErrorCamel      bool           `json:"isError"`
@@ -471,15 +515,23 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 	}
 	if strings.EqualFold(strings.TrimSpace(rawResult.ResultType), "input_required") {
 		return &ToolCallResponse{
-			Content: []ToolContent{{Type: "text", Text: "This MCP action needs user confirmation. Cuan cannot yet complete this server's approval form, so the action was not run."}},
-			IsError: true,
+			Content:       rawResult.Content,
+			IsError:       true,
+			ResultType:    "input_required",
+			RequestState:  rawResult.RequestState,
+			InputRequests: rawResult.InputRequests,
 		}, nil
+	}
+	resultType := strings.TrimSpace(rawResult.ResultType)
+	if resultType == "" {
+		resultType = "complete"
 	}
 
 	return &ToolCallResponse{
 		Content:           rawResult.Content,
 		StructuredContent: rawResult.StructuredContent,
 		IsError:           rawResult.IsErrorCamel || rawResult.IsErrorSnake,
+		ResultType:        resultType,
 	}, nil
 }
 

@@ -654,3 +654,86 @@ func TestRemoteMCP_AgentRuntimeEndpoints_EditReconnect_And_SecretGuard(t *testin
 		t.Fatal("expected error from remoteMCPSecret when AuthSecret is empty")
 	}
 }
+
+func TestRemoteMCP_AgentRuntimeEndpointResumesMultiRoundTrip(t *testing.T) {
+	var calls atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				Name           string         `json:"name"`
+				RequestState   string         `json:"requestState"`
+				InputResponses map[string]any `json:"inputResponses"`
+			} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode MCP request: %v", err)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "server/discover":
+			result = map[string]any{"supportedVersions": []string{"2026-07-28"}, "capabilities": map[string]any{}}
+		case "tools/list":
+			result = map[string]any{"tools": []map[string]any{{"name": "send_email", "inputSchema": map[string]any{"type": "object"}}}}
+		case "tools/call":
+			if calls.Add(1) == 1 {
+				result = map[string]any{
+					"resultType":   "input_required",
+					"requestState": "state-123",
+					"inputRequests": map[string]any{
+						"confirm": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "form", "message": "Confirm the email"}},
+					},
+				}
+			} else {
+				if req.Params.RequestState != "state-123" || req.Params.InputResponses["confirm"] == nil {
+					t.Errorf("MCP retry lost request state or input response: %+v", req.Params)
+				}
+				result = map[string]any{"resultType": "complete", "content": []map[string]any{{"type": "text", "text": "sent"}}}
+			}
+		default:
+			t.Errorf("unexpected MCP method %q", req.Method)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer remote.Close()
+
+	s := setupTestServerForAppsSkills(t)
+	connectBody := []byte(`{"id":"mcp_forms","name":"Form Tool","base_url":"` + remote.URL + `/mcp","transport":"http"}`)
+	connectReq := httptest.NewRequest(http.MethodPost, "/api/v1/apps/connect-remote", bytes.NewReader(connectBody))
+	connectW := httptest.NewRecorder()
+	s.router.ServeHTTP(connectW, connectReq)
+	if connectW.Code != http.StatusOK {
+		t.Fatalf("connect-remote failed: %d %s", connectW.Code, connectW.Body.String())
+	}
+
+	call := func(body string) (*httptest.ResponseRecorder, mcp.ToolCallResponse) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/mcp/remote-tools/call", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		s.router.ServeHTTP(w, req)
+		var response mcp.ToolCallResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatalf("decode MCP response %q: %v", w.Body.String(), err)
+		}
+		return w, response
+	}
+
+	firstW, first := call(`{"name":"send_email","arguments":{"to":"owner@example.com"}}`)
+	if firstW.Code != http.StatusOK || !first.IsError || first.ResultType != "input_required" || first.RequestState != "state-123" {
+		t.Fatalf("first call did not preserve MCP input request: %d %+v", firstW.Code, first)
+	}
+	secondBody, err := json.Marshal(map[string]any{
+		"name": "send_email", "arguments": map[string]any{"to": "owner@example.com"},
+		"request_state":   first.RequestState,
+		"input_responses": map[string]any{"confirm": map[string]any{"action": "accept", "content": map[string]any{"approved": true}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondW, second := call(string(secondBody))
+	if secondW.Code != http.StatusOK || second.ResultType != "complete" || len(second.Content) != 1 || second.Content[0].Text != "sent" || calls.Load() != 2 {
+		t.Fatalf("MCP retry did not finish exactly once: %d %+v (calls=%d)", secondW.Code, second, calls.Load())
+	}
+}

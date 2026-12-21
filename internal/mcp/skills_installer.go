@@ -1078,6 +1078,12 @@ func (r *Registry) ExecuteRemoteMCPToolForAgent(ctx context.Context, agentID, to
 }
 
 func (r *Registry) ExecuteRemoteMCPToolForAgentInProject(ctx context.Context, agentID, projectID, toolName string, args map[string]any) (*ToolCallResponse, error) {
+	return r.ExecuteRemoteMCPToolWithInputForAgentInProject(ctx, agentID, projectID, toolName, args, "", nil)
+}
+
+// ExecuteRemoteMCPToolWithInputForAgentInProject resumes a server-requested
+// MCP multi-roundtrip while keeping the usual agent, project, and tool checks.
+func (r *Registry) ExecuteRemoteMCPToolWithInputForAgentInProject(ctx context.Context, agentID, projectID, toolName string, args map[string]any, requestState string, inputResponses map[string]any) (*ToolCallResponse, error) {
 	normAgent := NormalizeSkillAgentID(agentID)
 	projectID = strings.TrimSpace(projectID)
 	r.mu.RLock()
@@ -1100,7 +1106,7 @@ func (r *Registry) ExecuteRemoteMCPToolForAgentInProject(ctx context.Context, ag
 		return nil, fmt.Errorf("remote MCP client unavailable for connector %s", match.app.ID)
 	}
 	return SafeExecuteTool(ctx, func(execCtx context.Context, execArgs map[string]any) (*ToolCallResponse, error) {
-		return match.client.ExecuteTool(execCtx, match.rawName, execArgs)
+		return match.client.ExecuteToolWithInput(execCtx, match.rawName, execArgs, requestState, inputResponses)
 	}, args, DefaultToolTimeout)
 }
 

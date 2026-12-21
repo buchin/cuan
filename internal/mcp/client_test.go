@@ -664,8 +664,59 @@ func TestMCPClientDoesNotTreatMCPApprovalAsSuccessfulExecution(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ExecuteTool returned transport error: %v", err)
 		}
-		if resp == nil || !resp.IsError || len(resp.Content) != 1 || !strings.Contains(resp.Content[0].Text, "action was not run") {
+		if resp == nil || !resp.IsError || resp.ResultType != "input_required" || resp.RequestState != "opaque-fixture" || resp.InputRequests["approval_choice"] == nil {
 			t.Fatalf("approval request must be surfaced as an unrun action, got %+v", resp)
+		}
+	})
+
+	t.Run("multi-roundtrip retry", func(t *testing.T) {
+		callCount := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params struct {
+					RequestState   string         `json:"requestState"`
+					InputResponses map[string]any `json:"inputResponses"`
+				} `json:"params"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode request: %v", err)
+				return
+			}
+			if req.Method == "notifications/initialized" {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			result := map[string]any{}
+			if req.Method == "tools/call" {
+				callCount++
+				if callCount == 1 {
+					result = map[string]any{
+						"resultType":    "input_required",
+						"requestState":  "state-123",
+						"inputRequests": map[string]any{"confirm": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "form"}}},
+					}
+				} else {
+					if req.Params.RequestState != "state-123" || req.Params.InputResponses["confirm"] == nil {
+						t.Errorf("retry lost elicitation state/response: %+v", req.Params)
+					}
+					result = map[string]any{"resultType": "complete", "content": []map[string]any{{"type": "text", "text": "sent"}}}
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+		}))
+		defer server.Close()
+
+		client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
+		first, err := client.ExecuteTool(context.Background(), "send_email", map[string]any{"to": "outside@example.com"})
+		if err != nil || first == nil || first.ResultType != "input_required" {
+			t.Fatalf("first call should request input, resp=%+v err=%v", first, err)
+		}
+		second, err := client.ExecuteToolWithInput(context.Background(), "send_email", map[string]any{"to": "outside@example.com"}, first.RequestState, map[string]any{"confirm": map[string]any{"action": "accept"}})
+		if err != nil || second == nil || second.ResultType != "complete" || len(second.Content) != 1 || second.Content[0].Text != "sent" {
+			t.Fatalf("retry should complete, resp=%+v err=%v", second, err)
 		}
 	})
 
