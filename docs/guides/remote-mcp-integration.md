@@ -47,6 +47,23 @@ callback and public client metadata are tied to `CUAN_PUBLIC_APP_URL`; each
 self-hosted installation therefore registers itself with the provider rather
 than sharing a central Cuan client identity.
 
+## Private MCP servers on self-hosted installations
+
+Remote MCP connectors cannot reach loopback, private, or link-local network
+addresses by default. A self-hosted operator can explicitly enable them by
+setting `CUAN_MCP_ALLOW_PRIVATE_NETWORK=true` in the installation environment.
+Docker Compose passes this setting to the app container. Leave it `false` for
+the normal public-endpoint policy, and recreate or restart the app service after
+changing it.
+
+This setting applies to every remote MCP connector in that Cuan installation.
+When enabled, connectors can reach services available from the Cuan host,
+including other containers on its network. Only enable it when connector owners
+are trusted with that network and the host's firewall and network isolation are
+configured for those connections. It is an operator setting, not a per-provider
+or per-project permission. Project scope and per-agent tool permissions still
+apply to which discovered tools an agent can use.
+
 ## Provider-requested input
 
 When a connected MCP tool needs more information, Cuan can continue the same

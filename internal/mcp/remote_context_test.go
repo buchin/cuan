@@ -6,11 +6,38 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestRemoteMCPPrivateNetworkRequiresInstallationPolicyForRegisterAndRestore(t *testing.T) {
+	ctx := context.Background()
+	for _, operation := range []struct {
+		name string
+		run  func(*Registry, ServerConfig) error
+	}{
+		{name: "register", run: func(r *Registry, cfg ServerConfig) error {
+			_, _, err := r.RegisterRemoteMCP(ctx, cfg)
+			return err
+		}},
+		{name: "restore", run: func(r *Registry, cfg ServerConfig) error {
+			_, _, err := r.RestoreRemoteMCP(ctx, cfg)
+			return err
+		}},
+	} {
+		t.Run(operation.name, func(t *testing.T) {
+			registry := NewRegistry()
+			cfg := ServerConfig{ID: "mcp_private_fixture", Name: "Private fixture", BaseURL: "http://127.0.0.1:8080/mcp", Transport: TransportHTTP, AllowPrivateNetwork: true}
+			err := operation.run(registry, cfg)
+			if err == nil || !strings.Contains(err.Error(), "loopback, private") {
+				t.Fatalf("connector-level setting bypassed the disabled installation policy: %v", err)
+			}
+		})
+	}
+}
 
 func TestRemoteMCPContextIsNamespacedAndRechecksAgentProjectAccess(t *testing.T) {
 	var readURI string

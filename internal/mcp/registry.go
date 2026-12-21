@@ -68,7 +68,9 @@ type Registry struct {
 	allowPrivateRemoteMCP bool
 }
 
-// SetAllowPrivateRemoteMCP configures whether Remote MCP URLs may target private/loopback networks (for tests/local dev).
+// SetAllowPrivateRemoteMCP applies the installation-wide operator policy for
+// remote MCP URLs that target private or loopback networks. When disabled,
+// persisted connector settings cannot override the policy.
 func (r *Registry) SetAllowPrivateRemoteMCP(allow bool) {
 	r.mu.Lock()
 	r.allowPrivateRemoteMCP = allow

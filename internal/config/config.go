@@ -75,6 +75,7 @@ type Config struct {
 	BaseDomain                string
 	CaddyAdminURL             string
 	AppMode                   string
+	MCPAllowPrivateNetwork    bool
 }
 
 func loadEnvFiles() {
@@ -173,6 +174,7 @@ func Load() *Config {
 	if appMode != "studio" {
 		appMode = "marketing"
 	}
+	mcpAllowPrivateNetwork := strings.EqualFold(strings.TrimSpace(getEnv("CUAN_MCP_ALLOW_PRIVATE_NETWORK", "false")), "true")
 
 	intervalSec, _ := strconv.Atoi(getEnv("CUAN_RUNNER_INTERVAL_SEC", "5"))
 	if intervalSec < 1 {
@@ -260,6 +262,7 @@ func Load() *Config {
 		BaseDomain:                baseDomain,
 		CaddyAdminURL:             caddyAdminURL,
 		AppMode:                   appMode,
+		MCPAllowPrivateNetwork:    mcpAllowPrivateNetwork,
 	}
 }
 

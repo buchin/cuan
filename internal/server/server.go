@@ -658,6 +658,9 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		}(),
 		router: r,
 	}
+	if cfg != nil {
+		s.mcpRegistry.SetAllowPrivateRemoteMCP(cfg.MCPAllowPrivateNetwork)
+	}
 
 	s.wireTaskService(tSvc)
 

@@ -18,11 +18,10 @@ import (
 func setupTestServerForAppsSkills(t *testing.T) *Server {
 	t.Helper()
 	cfg := &config.Config{
-		AuthSecret: "test-auth-secret-key-cuan-32b-length",
+		AuthSecret:             "test-auth-secret-key-cuan-32b-length",
+		MCPAllowPrivateNetwork: true,
 	}
-	s := NewServer(cfg, nil)
-	s.mcpRegistry.SetAllowPrivateRemoteMCP(true)
-	return s
+	return NewServer(cfg, nil)
 }
 
 func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
@@ -378,6 +377,38 @@ func TestRemoteMCP_StreamableHTTP_Endpoint(t *testing.T) {
 
 	if mcpW.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from streamable remote MCP connect, got %d: %s", mcpW.Code, mcpW.Body.String())
+	}
+}
+
+func TestRemoteMCP_PrivateNetworkRequiresOperatorOptIn(t *testing.T) {
+	remoteMock := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp/tools" {
+			http.NotFound(rw, r)
+			return
+		}
+		_ = json.NewEncoder(rw).Encode(map[string]any{
+			"tools": []mcp.ToolDefinition{{Name: "read_status", Description: "Read status"}},
+		})
+	}))
+	defer remoteMock.Close()
+
+	payload := []byte(`{"id":"mcp_local_fixture","name":"Local MCP","base_url":"` + remoteMock.URL + `","transport":"http"}`)
+	connect := func(server *Server) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/apps/connect-remote", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		server.router.ServeHTTP(w, req)
+		return w
+	}
+
+	blocked := NewServer(&config.Config{AuthSecret: "test-auth-secret-key-cuan-32b-length"}, nil)
+	if w := connect(blocked); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "loopback, private") {
+		t.Fatalf("private MCP endpoint should be blocked by default, got %d: %s", w.Code, w.Body.String())
+	}
+
+	allowed := NewServer(&config.Config{AuthSecret: "test-auth-secret-key-cuan-32b-length", MCPAllowPrivateNetwork: true}, nil)
+	if w := connect(allowed); w.Code != http.StatusOK {
+		t.Fatalf("explicit operator setting should allow the private MCP endpoint, got %d: %s", w.Code, w.Body.String())
 	}
 }
 

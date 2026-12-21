@@ -15,6 +15,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-cuan}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your environment file}@db:5432/${POSTGRES_DB:-cuan}?sslmode=disable
       CUAN_AUTH_SECRET: ${CUAN_AUTH_SECRET:?Set CUAN_AUTH_SECRET in your environment file}
       CUAN_PUBLIC_APP_URL: ${CUAN_PUBLIC_APP_URL:-http://localhost:8080}
+      CUAN_MCP_ALLOW_PRIVATE_NETWORK: ${CUAN_MCP_ALLOW_PRIVATE_NETWORK:-false}
       CUAN_STATIC_DIR: /app/web/dist
       CUAN_AUTO_MIGRATE: "true"
       CUAN_DB_MAX_OPEN_CONNS: ${CUAN_DB_MAX_OPEN_CONNS:-25}

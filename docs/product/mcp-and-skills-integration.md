@@ -96,8 +96,10 @@ agents receive each connector.
   still held by the Cuan installation and are not separate per-project
   accounts.
 - Private or local network endpoints are rejected by default for remote
-  connections; local-process stdio configuration is a separate host-level
-  operator choice.
+  connections. Self-hosted operators can explicitly opt in with
+  `CUAN_MCP_ALLOW_PRIVATE_NETWORK=true`; this applies to all remote MCP
+  connectors in that installation and requires trusting their owners with the
+  Cuan host's reachable network.
 - A successful connection and tool listing confirm protocol availability, not
   that a tool is safe for every task or that a requested side effect completed.
 - For MCP 2026-07-28 multi-round-trip calls, the client preserves an

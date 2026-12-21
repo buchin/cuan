@@ -707,9 +707,7 @@ func (r *Registry) uniqueRemoteMCPIDLocked(name string) string {
 // RegisterRemoteMCP connects to an external MCP server, discovers its tools, and wires them into the registry.
 func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*App, []ToolDefinition, error) {
 	r.mu.RLock()
-	if !cfg.AllowPrivateNetwork && r.allowPrivateRemoteMCP {
-		cfg.AllowPrivateNetwork = true
-	}
+	cfg.AllowPrivateNetwork = r.allowPrivateRemoteMCP
 	r.mu.RUnlock()
 
 	cfg, err := normalizeRemoteMCPConfig(cfg)
@@ -746,9 +744,7 @@ func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*Ap
 // If the remote endpoint is unreachable, it records the connector with status "error" instead of omitting it.
 func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App, []ToolDefinition, error) {
 	r.mu.RLock()
-	if !cfg.AllowPrivateNetwork && r.allowPrivateRemoteMCP {
-		cfg.AllowPrivateNetwork = true
-	}
+	cfg.AllowPrivateNetwork = r.allowPrivateRemoteMCP
 	r.mu.RUnlock()
 
 	cfg, err := normalizeRemoteMCPConfig(cfg)
