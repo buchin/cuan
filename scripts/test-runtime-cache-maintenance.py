@@ -109,8 +109,9 @@ class MaintenanceInstall(unittest.TestCase):
             self.assertIn('--kind npm --legacy-accounts ' + str(home), service)
             self.assertIn('--kind composer --apply', service)
             self.assertNotIn('/usr/local/bin/cuan-disk-guard', service)
-            self.assertEqual(service.count('ExecStart='), 10)
+            self.assertEqual(service.count('ExecStart='), 11)
             self.assertIn('prune-shared-go-build-cache.py --cache ' + str(base / 'data/.cache/go-build'), service)
+            self.assertIn('/prune-go-build-temp.py --root /tmp --min-free-gib 8 --apply', service)
             for snapshots in ('data/projects/verification-snapshots', 'data/workspaces/verification'):
                 self.assertIn('--snapshots ' + str(base / snapshots) + ' --under-storage-pressure --apply', service)
                 self.assertIn('/compact-verification-source.py --snapshots ' + str(base / snapshots) + ' --apply', service)

@@ -44,6 +44,16 @@ the service home explicitly to enable provider/staging cleanup. Missing install
 paths or rollback evidence stop cleanup; they do not trigger broader deletion.
 Failure to reclaim enough space leaves ordinary storage admission in place.
 
+The same installed maintenance job also checks only direct children of `/tmp`
+whose names match Go's `go-build` plus numeric temporary ID. It runs this pass
+only below 8 GiB free, keeps directories newer than one hour, and skips any
+directory referenced by a process environment, argument, working directory,
+executable, or open descriptor. Linked files, hard-linked files, special files,
+and nested mounts make the whole directory ineligible. It never scans or removes
+other `/tmp` entries, user caches, workspaces, or task checkpoints. This covers
+compiler temporary directories left behind after a process exits abnormally;
+it does not reclaim persistent Go module or build caches.
+
 The deployment gate exercises the actual scheduled entry point with a live
 provider lock, preserving credentials, conversation history, warm cache objects,
 unknown staging files and pending workspace checkpoints. Missing rollback state

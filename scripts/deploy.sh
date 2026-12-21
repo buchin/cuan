@@ -137,6 +137,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   python3 scripts/test-compact-verification-source.py
   python3 scripts/test-prune-native-release-caches.py
   python3 scripts/test-prune-runtime-build-cache.py
+  python3 scripts/test-prune-go-build-temp.py
   python3 scripts/test-runtime-cache-maintenance.py
 fi
 

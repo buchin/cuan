@@ -87,6 +87,7 @@ class ReleaseBuildGateTests(unittest.TestCase):
             "test-compact-verification-source.py",
             "test-prune-native-release-caches.py",
             "test-prune-runtime-build-cache.py",
+            "test-prune-go-build-temp.py",
             "test-runtime-cache-maintenance.py",
         ]:
             (self.repo / "scripts" / check_script).write_text("#!/usr/bin/env python3\nimport sys; sys.exit(0)\n")
