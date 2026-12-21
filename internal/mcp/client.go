@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -605,16 +606,16 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 		return nil, err
 	}
 	if strings.HasPrefix(requestState, mcpTaskRequestStatePrefix) {
-		taskID := strings.TrimPrefix(requestState, mcpTaskRequestStatePrefix)
-		if taskID == "" {
-			return nil, errors.New("MCP task continuation is missing its task ID")
+		taskID, pollIntervalMS, err := parseMCPTaskRequestState(requestState)
+		if err != nil {
+			return nil, err
 		}
 		if len(inputResponses) > 0 {
 			if _, err := c.callJSONRPC(ctx, "tasks/update", map[string]any{"taskId": taskID, "inputResponses": inputResponses}); err != nil {
 				return nil, fmt.Errorf("MCP task input could not be submitted: %w", err)
 			}
 		}
-		return c.pollMCPTask(ctx, taskID, 1000)
+		return c.pollMCPTask(ctx, taskID, pollIntervalMS)
 	}
 
 	if args == nil {
@@ -1162,7 +1163,11 @@ func (c *Client) pollMCPTask(ctx context.Context, taskID string, pollIntervalMS 
 			c.cancelMCPTask(taskID)
 			return nil, fmt.Errorf("failed to decode MCP task status: %w", err)
 		}
-		result, err := c.consumeMCPTaskState(ctx, taskID, state.Status, state.PollIntervalMS, state.InputRequests, state.Result, state.Error)
+		nextPollIntervalMS := state.PollIntervalMS
+		if nextPollIntervalMS <= 0 {
+			nextPollIntervalMS = pollIntervalMS
+		}
+		result, err := c.consumeMCPTaskState(ctx, taskID, state.Status, nextPollIntervalMS, state.InputRequests, state.Result, state.Error)
 		if err != nil {
 			if strings.EqualFold(strings.TrimSpace(state.Status), "working") || strings.EqualFold(strings.TrimSpace(state.Status), "input_required") {
 				c.cancelMCPTask(taskID)
@@ -1172,7 +1177,7 @@ func (c *Client) pollMCPTask(ctx context.Context, taskID string, pollIntervalMS 
 		if result != nil {
 			return result, err
 		}
-		pollIntervalMS = state.PollIntervalMS
+		pollIntervalMS = nextPollIntervalMS
 	}
 }
 
@@ -1186,7 +1191,7 @@ func (c *Client) consumeMCPTaskState(ctx context.Context, taskID, status string,
 		if len(inputRequests) == 0 {
 			return nil, errors.New("MCP task requires input but did not include any input requests")
 		}
-		return &ToolCallResponse{IsError: true, ResultType: "input_required", RequestState: mcpTaskRequestStatePrefix + taskID, InputRequests: inputRequests}, nil
+		return &ToolCallResponse{IsError: true, ResultType: "input_required", RequestState: mcpTaskRequestState(taskID, pollIntervalMS), InputRequests: inputRequests}, nil
 	case "completed":
 		if len(rawResult) == 0 {
 			return nil, errors.New("MCP task completed without a result")
@@ -1208,6 +1213,45 @@ func (c *Client) consumeMCPTaskState(ctx context.Context, taskID, status string,
 	default:
 		return nil, fmt.Errorf("MCP server returned unknown task status %q", status)
 	}
+}
+
+// mcpTaskRequestState retains the server's polling guidance while a task waits
+// for owner input. The request state is opaque to callers and is persisted by
+// Cuan's continuation flow, so it is the right place to keep the interval with
+// the provider task handle.
+func mcpTaskRequestState(taskID string, pollIntervalMS int64) string {
+	if pollIntervalMS <= 0 {
+		pollIntervalMS = 1000
+	}
+	encodedTaskID := base64.RawURLEncoding.EncodeToString([]byte(taskID))
+	return fmt.Sprintf("%sv1:%d:%s", mcpTaskRequestStatePrefix, pollIntervalMS, encodedTaskID)
+}
+
+func parseMCPTaskRequestState(requestState string) (string, int64, error) {
+	if !strings.HasPrefix(requestState, mcpTaskRequestStatePrefix) {
+		return "", 0, errors.New("MCP task continuation is invalid")
+	}
+	state := strings.TrimPrefix(requestState, mcpTaskRequestStatePrefix)
+	if strings.HasPrefix(state, "v1:") {
+		parts := strings.SplitN(strings.TrimPrefix(state, "v1:"), ":", 2)
+		if len(parts) != 2 {
+			return "", 0, errors.New("MCP task continuation is invalid")
+		}
+		pollIntervalMS, err := strconv.ParseInt(parts[0], 10, 64)
+		if err != nil || pollIntervalMS <= 0 {
+			return "", 0, errors.New("MCP task continuation has an invalid polling interval")
+		}
+		taskID, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil || len(taskID) == 0 {
+			return "", 0, errors.New("MCP task continuation is missing its task ID")
+		}
+		return string(taskID), pollIntervalMS, nil
+	}
+	// Continue to accept request states saved before the interval was retained.
+	if state == "" {
+		return "", 0, errors.New("MCP task continuation is missing its task ID")
+	}
+	return state, 1000, nil
 }
 
 func mcpTaskErrorMessage(rpcError map[string]any) string {

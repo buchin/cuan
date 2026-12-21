@@ -647,7 +647,7 @@ func TestMCPClient_StreamableHTTPTaskInputCanResume(t *testing.T) {
 		case "server/discover":
 			result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{"extensions": map[string]any{mcpTasksExtension: map[string]any{}}}}
 		case "tools/call":
-			result = map[string]any{"resultType": "task", "taskId": "fixture-task-input", "status": "input_required", "inputRequests": map[string]any{"confirm": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "form", "requestedSchema": map[string]any{"type": "object"}}}}}
+			result = map[string]any{"resultType": "task", "taskId": "fixture-task-input", "status": "working", "pollIntervalMs": 1}
 		case "tasks/update":
 			updateCalls++
 			if req.Params["taskId"] != "fixture-task-input" {
@@ -660,7 +660,11 @@ func TestMCPClient_StreamableHTTPTaskInputCanResume(t *testing.T) {
 			result = map[string]any{"resultType": "complete"}
 		case "tasks/get":
 			getCalls++
-			result = map[string]any{"resultType": "complete", "status": "completed", "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "confirmed and done"}}}}
+			if getCalls == 1 {
+				result = map[string]any{"resultType": "complete", "status": "input_required", "pollIntervalMs": 37, "inputRequests": map[string]any{"confirm": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "form", "requestedSchema": map[string]any{"type": "object"}}}}}
+			} else {
+				result = map[string]any{"resultType": "complete", "status": "completed", "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "confirmed and done"}}}}
+			}
 		default:
 			t.Errorf("unexpected MCP method %q", req.Method)
 			http.Error(w, "unexpected method", http.StatusBadRequest)
@@ -674,15 +678,34 @@ func TestMCPClient_StreamableHTTPTaskInputCanResume(t *testing.T) {
 	client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
 	defer client.Close()
 	first, err := client.ExecuteTool(context.Background(), "publish", map[string]any{"draft": "post-1"})
-	if err != nil || first == nil || first.ResultType != "input_required" || first.RequestState != mcpTaskRequestStatePrefix+"fixture-task-input" {
+	if err != nil || first == nil || first.ResultType != "input_required" {
 		t.Fatalf("expected resumable task input, response=%+v error=%v", first, err)
+	}
+	if taskID, pollIntervalMS, parseErr := parseMCPTaskRequestState(first.RequestState); parseErr != nil || taskID != "fixture-task-input" || pollIntervalMS != 37 {
+		t.Fatalf("task continuation lost provider polling guidance: task=%q interval=%d error=%v", taskID, pollIntervalMS, parseErr)
 	}
 	second, err := client.ExecuteToolWithInput(context.Background(), "publish", map[string]any{"draft": "post-1"}, first.RequestState, map[string]any{"confirm": map[string]any{"action": "accept"}})
 	if err != nil || second == nil || second.ResultType != "complete" || second.Content[0].Text != "confirmed and done" {
 		t.Fatalf("task continuation did not finish: response=%+v error=%v", second, err)
 	}
-	if updateCalls != 1 || getCalls != 1 {
-		t.Fatalf("tasks/update calls=%d tasks/get calls=%d, want one each", updateCalls, getCalls)
+	if updateCalls != 1 || getCalls != 2 {
+		t.Fatalf("tasks/update calls=%d tasks/get calls=%d, want one update and two polls", updateCalls, getCalls)
+	}
+}
+
+func TestMCPTaskRequestStateAcceptsLegacyAndRejectsMalformedValues(t *testing.T) {
+	if taskID, interval, err := parseMCPTaskRequestState(mcpTaskRequestStatePrefix + "legacy:task-id"); err != nil || taskID != "legacy:task-id" || interval != 1000 {
+		t.Fatalf("legacy task continuation failed: task=%q interval=%d error=%v", taskID, interval, err)
+	}
+	for _, state := range []string{
+		mcpTaskRequestStatePrefix,
+		mcpTaskRequestStatePrefix + "v1:0:Zm9v",
+		mcpTaskRequestStatePrefix + "v1:1000:%%%",
+		mcpTaskRequestStatePrefix + "v1:not-an-interval:Zm9v",
+	} {
+		if _, _, err := parseMCPTaskRequestState(state); err == nil {
+			t.Fatalf("malformed MCP task continuation accepted: %q", state)
+		}
 	}
 }
 
