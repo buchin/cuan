@@ -69,6 +69,10 @@ server task after the owner responds. When the calling Cuan execution is
 cancelled, Cuan sends `tasks/cancel`; the provider controls whether its work can
 stop immediately.
 
+Remote tool definitions preserve standard MCP title, input schema, output
+schema, and annotations. Annotations are untrusted hints from the server; Cuan
+never uses them to grant permission or treat an operation as safe.
+
 Remote resources and prompts follow the MCP server's standard `resources/list`,
 `resources/read`, `prompts/list`, and `prompts/get` methods. Cuan namespaces
 resource URIs and prompt names by connector so multiple servers can expose the

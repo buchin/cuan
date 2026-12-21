@@ -407,13 +407,16 @@ func TestMCPClient_StreamableHTTP_DiscoverAndExecuteJSON(t *testing.T) {
 					"tools": []map[string]interface{}{
 						{
 							"name":        "tebar_schedule_post",
+							"title":       "Schedule social post",
 							"description": "Schedule a post across social platforms",
+							"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true},
 							"inputSchema": map[string]interface{}{
 								"type": "object",
 								"properties": map[string]interface{}{
 									"caption": map[string]interface{}{"type": "string"},
 								},
 							},
+							"outputSchema": map[string]any{"type": "object", "properties": map[string]any{"post_id": map[string]any{"type": "string"}}},
 						},
 					},
 				},
@@ -457,6 +460,9 @@ func TestMCPClient_StreamableHTTP_DiscoverAndExecuteJSON(t *testing.T) {
 	}
 	if tools[0].InputSchema == nil || tools[0].InputSchema["type"] != "object" {
 		t.Fatalf("expected inputSchema to be parsed into InputSchema, got %+v", tools[0].InputSchema)
+	}
+	if tools[0].Title != "Schedule social post" || tools[0].OutputSchema["type"] != "object" || tools[0].Annotations["idempotentHint"] != true {
+		t.Fatalf("expected standard MCP tool metadata to be preserved, got %+v", tools[0])
 	}
 
 	resp, err := client.ExecuteTool(context.Background(), "tebar_schedule_post", map[string]interface{}{

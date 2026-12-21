@@ -19,9 +19,12 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 				"status": "success",
 				"tools": []mcp.ToolDefinition{
 					{
-						Name:        "tebar_send_broadcast",
-						Description: "Send broadcast via Tebar MCP",
-						InputSchema: map[string]any{"type": "object"},
+						Name:         "tebar_send_broadcast",
+						Title:        "Send broadcast",
+						Description:  "Send broadcast via Tebar MCP",
+						InputSchema:  map[string]any{"type": "object"},
+						OutputSchema: map[string]any{"type": "object", "properties": map[string]any{"broadcast_id": map[string]any{"type": "string"}}},
+						Annotations:  map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
 					},
 				},
 			})
@@ -86,8 +89,8 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 	if len(lines) != 6 {
 		t.Fatalf("expected 6 JSON-RPC responses, got %d: %s", len(lines), out.String())
 	}
-	if !strings.Contains(lines[0], "tebar_send_broadcast") {
-		t.Fatalf("expected tools/list to expose tebar_send_broadcast, got %s", lines[0])
+	if !strings.Contains(lines[0], "tebar_send_broadcast") || !strings.Contains(lines[0], "outputSchema") || !strings.Contains(lines[0], "idempotentHint") || !strings.Contains(lines[0], "Send broadcast") {
+		t.Fatalf("expected tools/list to preserve standard MCP tool metadata, got %s", lines[0])
 	}
 	if !strings.Contains(lines[1], "executed:tebar_send_broadcast") {
 		t.Fatalf("expected tools/call to execute tebar_send_broadcast, got %s", lines[1])

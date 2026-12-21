@@ -66,12 +66,15 @@ type ServerConfig struct {
 
 // ToolDefinition describes a capability exposed by the remote MCP server.
 type ToolDefinition struct {
-	Name        string                 `json:"name"`
-	Description string                 `json:"description"`
-	InputSchema map[string]interface{} `json:"input_schema,omitempty"`
-	AppID       string                 `json:"app_id,omitempty"`
-	AppName     string                 `json:"app_name,omitempty"`
-	RemoteName  string                 `json:"remote_name,omitempty"`
+	Name         string                 `json:"name"`
+	Title        string                 `json:"title,omitempty"`
+	Description  string                 `json:"description"`
+	InputSchema  map[string]interface{} `json:"input_schema,omitempty"`
+	OutputSchema map[string]interface{} `json:"output_schema,omitempty"`
+	Annotations  map[string]interface{} `json:"annotations,omitempty"`
+	AppID        string                 `json:"app_id,omitempty"`
+	AppName      string                 `json:"app_name,omitempty"`
+	RemoteName   string                 `json:"remote_name,omitempty"`
 }
 
 // ToolCallRequest is the payload sent to execute a remote tool.
@@ -418,7 +421,15 @@ func (c *Client) discoverToolsWithOAuth(ctx context.Context) ([]ToolDefinition, 
 				continue
 			}
 			schema, _ := tool.InputSchema.(map[string]any)
-			tools = append(tools, ToolDefinition{Name: tool.Name, Description: tool.Description, InputSchema: schema})
+			outputSchema, _ := tool.OutputSchema.(map[string]any)
+			tools = append(tools, ToolDefinition{
+				Name:         tool.Name,
+				Title:        tool.Title,
+				Description:  tool.Description,
+				InputSchema:  schema,
+				OutputSchema: outputSchema,
+				Annotations:  sdkToolAnnotations(tool.Annotations),
+			})
 		}
 		if result.NextCursor == "" {
 			return tools, nil
@@ -426,6 +437,26 @@ func (c *Client) discoverToolsWithOAuth(ctx context.Context) ([]ToolDefinition, 
 		cursor = result.NextCursor
 	}
 	return nil, errors.New("MCP server returned too many tools/list pages")
+}
+
+func sdkToolAnnotations(annotations *mcpSDK.ToolAnnotations) map[string]any {
+	if annotations == nil {
+		return nil
+	}
+	result := map[string]any{
+		"idempotentHint": annotations.IdempotentHint,
+		"readOnlyHint":   annotations.ReadOnlyHint,
+	}
+	if annotations.Title != "" {
+		result["title"] = annotations.Title
+	}
+	if annotations.DestructiveHint != nil {
+		result["destructiveHint"] = *annotations.DestructiveHint
+	}
+	if annotations.OpenWorldHint != nil {
+		result["openWorldHint"] = *annotations.OpenWorldHint
+	}
+	return result
 }
 
 // ExecuteTool invokes a specific capability on the external MCP server.
@@ -518,10 +549,14 @@ func (c *Client) discoverToolsStreamable(ctx context.Context) ([]ToolDefinition,
 
 		var result struct {
 			Tools []struct {
-				Name             string                 `json:"name"`
-				Description      string                 `json:"description"`
-				InputSchemaCamel map[string]interface{} `json:"inputSchema,omitempty"`
-				InputSchemaSnake map[string]interface{} `json:"input_schema,omitempty"`
+				Title             string                 `json:"title,omitempty"`
+				Name              string                 `json:"name"`
+				Description       string                 `json:"description"`
+				InputSchemaCamel  map[string]interface{} `json:"inputSchema,omitempty"`
+				InputSchemaSnake  map[string]interface{} `json:"input_schema,omitempty"`
+				OutputSchemaCamel map[string]interface{} `json:"outputSchema,omitempty"`
+				OutputSchemaSnake map[string]interface{} `json:"output_schema,omitempty"`
+				Annotations       map[string]interface{} `json:"annotations,omitempty"`
 			} `json:"tools"`
 			NextCursor string `json:"nextCursor,omitempty"`
 		}
@@ -534,10 +569,17 @@ func (c *Client) discoverToolsStreamable(ctx context.Context) ([]ToolDefinition,
 			if schema == nil {
 				schema = t.InputSchemaSnake
 			}
+			outputSchema := t.OutputSchemaCamel
+			if outputSchema == nil {
+				outputSchema = t.OutputSchemaSnake
+			}
 			allTools = append(allTools, ToolDefinition{
-				Name:        t.Name,
-				Description: t.Description,
-				InputSchema: schema,
+				Name:         t.Name,
+				Title:        t.Title,
+				Description:  t.Description,
+				InputSchema:  schema,
+				OutputSchema: outputSchema,
+				Annotations:  t.Annotations,
 			})
 		}
 
