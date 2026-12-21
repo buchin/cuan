@@ -19,6 +19,33 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
+const managedInboxTaskInstructionsPrefix = "Cuan managed delegation v1.\n"
+
+func (s *Server) watchdogTaskStatusReferences(ctx context.Context, status string) ([]task.TaskStatusReference, error) {
+	if s == nil || s.taskSvc == nil {
+		return nil, nil
+	}
+	if reader, ok := s.taskSvc.Store().(task.TaskStatusReader); ok {
+		return reader.TaskStatusReferences(ctx, status, managedInboxTaskInstructionsPrefix)
+	}
+	items, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: status})
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]task.TaskStatusReference, 0, len(items))
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		refs = append(refs, task.TaskStatusReference{
+			ID:                item.ID,
+			SourceRoomID:      item.SourceRoomID,
+			ManagedDelegation: strings.HasPrefix(item.Instructions, managedInboxTaskInstructionsPrefix),
+		})
+	}
+	return refs, nil
+}
+
 var (
 	watchdogAlertMu      sync.Mutex
 	lastStorageAlertTime time.Time
@@ -276,25 +303,25 @@ func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
 	if s.taskSvc == nil || !s.executesInbox() {
 		return
 	}
-	blocked, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusBlocked})
+	blocked, err := s.watchdogTaskStatusReferences(ctx, task.TaskStatusBlocked)
 	if err != nil {
 		return
 	}
-	review, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusReview})
+	review, err := s.watchdogTaskStatusReferences(ctx, task.TaskStatusReview)
 	if err != nil {
 		return
 	}
-	candidates := append(append([]*task.TaskItemResponse{}, blocked...), review...)
+	candidates := append(blocked, review...)
 	if len(candidates) == 0 {
 		return
 	}
 	for _, item := range candidates {
-		if item == nil || item.ID == "" || item.SourceRoomID == "" {
+		if item.ID == "" || item.SourceRoomID == "" {
 			continue
 		}
 		// Inbox delegations have an owner message and are handled by the Inbox
 		// watchdog, which can revalidate it.
-		if strings.HasPrefix(item.Instructions, "Cuan managed delegation v1.\n") {
+		if item.ManagedDelegation {
 			continue
 		}
 		watchdogAlertMu.Lock()
@@ -374,9 +401,9 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		return
 	}
 
-	blockedTasks, _ := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusBlocked})
-	reviewTasks, _ := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusReview})
-	var tasks []*task.TaskItemResponse
+	blockedTasks, _ := s.watchdogTaskStatusReferences(ctx, task.TaskStatusBlocked)
+	reviewTasks, _ := s.watchdogTaskStatusReferences(ctx, task.TaskStatusReview)
+	var tasks []task.TaskStatusReference
 	tasks = append(tasks, blockedTasks...)
 	tasks = append(tasks, reviewTasks...)
 	if len(tasks) == 0 {
@@ -390,7 +417,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 
 	candidateIDs := make([]string, 0, len(tasks))
 	for _, t := range tasks {
-		if t.SourceRoomID != "" && strings.HasPrefix(t.Instructions, "Cuan managed delegation v1.\n") {
+		if t.SourceRoomID != "" && t.ManagedDelegation {
 			candidateIDs = append(candidateIDs, t.ID)
 		}
 	}
@@ -401,7 +428,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 
 	requestsByRoom := make(map[string][]db.InboxRequest)
 	for _, t := range tasks {
-		if t.SourceRoomID == "" || !strings.HasPrefix(t.Instructions, "Cuan managed delegation v1.\n") {
+		if t.SourceRoomID == "" || !t.ManagedDelegation {
 			continue
 		}
 
@@ -1573,10 +1600,10 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 	}
 	s.reopenWatchdogClosedInboxTasks(ctx)
 
-	reviewTasks, _ := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusReview})
-	blockedTasks, _ := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusBlocked})
+	reviewTasks, _ := s.watchdogTaskStatusReferences(ctx, task.TaskStatusReview)
+	blockedTasks, _ := s.watchdogTaskStatusReferences(ctx, task.TaskStatusBlocked)
 
-	var candidates []*task.TaskItemResponse
+	var candidates []task.TaskStatusReference
 	candidates = append(candidates, reviewTasks...)
 	candidates = append(candidates, blockedTasks...)
 	if len(candidates) == 0 {
@@ -1584,7 +1611,7 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 	}
 
 	for _, item := range candidates {
-		if item == nil || item.ID == "" {
+		if item.ID == "" {
 			continue
 		}
 		detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)

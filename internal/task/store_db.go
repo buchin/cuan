@@ -61,6 +61,32 @@ func (s *DBStore) RecentTaskIDsByStatus(ctx context.Context, status string, limi
 	return ids, nil
 }
 
+func (s *DBStore) TaskStatusReferences(ctx context.Context, status, instructionsPrefix string) ([]TaskStatusReference, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, status, COALESCE(source_room_id::text,''),
+		       LEFT(COALESCE(instructions,''), LENGTH($2)) = $2, created_at
+		FROM tasks
+		WHERE status=$1
+		ORDER BY created_at DESC
+	`, status, instructionsPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("list task status references: %w", err)
+	}
+	defer rows.Close()
+	refs := make([]TaskStatusReference, 0)
+	for rows.Next() {
+		var ref TaskStatusReference
+		if err := rows.Scan(&ref.ID, &ref.Status, &ref.SourceRoomID, &ref.ManagedDelegation, &ref.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan task status reference: %w", err)
+		}
+		refs = append(refs, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read task status references: %w", err)
+	}
+	return refs, nil
+}
+
 func (s *DBStore) CreateTask(ctx context.Context, t *Task) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

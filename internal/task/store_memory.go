@@ -97,6 +97,31 @@ func (m *MemoryStore) RecentTaskIDsByStatus(ctx context.Context, status string, 
 	return ids, nil
 }
 
+func (m *MemoryStore) TaskStatusReferences(ctx context.Context, status, instructionsPrefix string) ([]TaskStatusReference, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	refs := make([]TaskStatusReference, 0)
+	for _, t := range m.tasks {
+		if t.Status != status {
+			continue
+		}
+		refs = append(refs, TaskStatusReference{
+			ID:                t.ID,
+			Status:            t.Status,
+			SourceRoomID:      t.SourceRoomID,
+			ManagedDelegation: strings.HasPrefix(t.Instructions, instructionsPrefix),
+			CreatedAt:         t.CreatedAt,
+		})
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].CreatedAt.Equal(refs[j].CreatedAt) {
+			return refs[i].ID > refs[j].ID
+		}
+		return refs[i].CreatedAt.After(refs[j].CreatedAt)
+	})
+	return refs, nil
+}
+
 func (m *MemoryStore) CreateTask(ctx context.Context, t *Task) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 var (
@@ -53,4 +54,14 @@ type WorkerTaskCounter interface {
 type TaskStatusReader interface {
 	HasTasksByStatus(ctx context.Context, status string) (bool, error)
 	RecentTaskIDsByStatus(ctx context.Context, status string, limit int) ([]string, error)
+	TaskStatusReferences(ctx context.Context, status, instructionsPrefix string) ([]TaskStatusReference, error)
+}
+
+// TaskStatusReference is the minimal task context used by periodic watchdogs.
+type TaskStatusReference struct {
+	ID                string
+	Status            string
+	SourceRoomID      string
+	ManagedDelegation bool
+	CreatedAt         time.Time
 }
