@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -980,7 +981,13 @@ func (s *Server) notificationChatCandidatesSQL(ctx context.Context, owner string
 		for room := range approvalRooms {
 			rooms = append(rooms, room)
 		}
-		decisions, err := s.db.QueryContext(ctx, `SELECT m.room_id::text,m.content FROM project_messages m JOIN inbox_requests q ON q.message_id=m.id WHERE (q.owner_id=$1 OR q.owner_id IN (SELECT id FROM owners WHERE is_active=true)) AND m.author_type='user' AND m.room_id::text=ANY($2) AND m.content LIKE $3 AND m.content LIKE '%"approval":%' ORDER BY m.created_at`, owner, rooms, attachmentEnvelope+"%")
+		roomParams := make([]string, 0, len(rooms))
+		decisionArgs := []any{owner, attachmentEnvelope + "%", "%\"approval\":%"}
+		for _, room := range rooms {
+			decisionArgs = append(decisionArgs, room)
+			roomParams = append(roomParams, fmt.Sprintf("$%d::uuid", len(decisionArgs)))
+		}
+		decisions, err := s.db.QueryContext(ctx, `SELECT m.room_id::text,m.content FROM inbox_requests q JOIN project_messages m ON m.id=q.message_id WHERE (q.owner_id=$1 OR q.owner_id IN (SELECT id FROM owners WHERE is_active=true)) AND q.room_id IN (`+strings.Join(roomParams, ",")+") AND m.author_type='user' AND m.content LIKE $2 AND m.content LIKE $3 ORDER BY m.created_at", decisionArgs...)
 		if err != nil {
 			return nil, err
 		}
