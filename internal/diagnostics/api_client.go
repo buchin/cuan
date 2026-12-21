@@ -1613,9 +1613,22 @@ func (c *CuanClient) ExecuteRemoteMCPToolForAgent(ctx context.Context, agentID, 
 }
 
 func (c *CuanClient) ExecuteRemoteMCPToolForAgentInProject(ctx context.Context, agentID, projectID, name string, args map[string]any) (*mcp.ToolCallResponse, error) {
+	return c.ExecuteRemoteMCPToolWithInputForAgentInProject(ctx, agentID, projectID, name, args, "", nil)
+}
+
+// ExecuteRemoteMCPToolWithInputForAgentInProject resumes a remote MCP call
+// after the provider requested typed input, preserving its opaque continuation
+// state within the same agent and project scope.
+func (c *CuanClient) ExecuteRemoteMCPToolWithInputForAgentInProject(ctx context.Context, agentID, projectID, name string, args map[string]any, requestState string, inputResponses map[string]any) (*mcp.ToolCallResponse, error) {
 	payload := map[string]any{
 		"name":      name,
 		"arguments": args,
+	}
+	if strings.TrimSpace(requestState) != "" {
+		payload["request_state"] = requestState
+	}
+	if len(inputResponses) > 0 {
+		payload["input_responses"] = inputResponses
 	}
 	if normAgent := mcp.NormalizeSkillAgentID(agentID); normAgent != "" {
 		payload["agent_id"] = normAgent

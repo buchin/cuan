@@ -112,7 +112,7 @@ func listTaskSessionRemoteMCPTools(ctx context.Context) ([]mcp.ToolDefinition, e
 	return payload.Tools, nil
 }
 
-func executeTaskSessionRemoteMCPTool(ctx context.Context, name string, args map[string]any) (*mcp.ToolCallResponse, error) {
+func executeTaskSessionRemoteMCPTool(ctx context.Context, name string, args map[string]any, requestState string, inputResponses map[string]any) (*mcp.ToolCallResponse, error) {
 	capData, err := loadTaskSessionCapability()
 	if err != nil {
 		return nil, err
@@ -120,6 +120,12 @@ func executeTaskSessionRemoteMCPTool(ctx context.Context, name string, args map[
 	payload := map[string]any{
 		"name":      name,
 		"arguments": args,
+	}
+	if strings.TrimSpace(requestState) != "" {
+		payload["request_state"] = requestState
+	}
+	if len(inputResponses) > 0 {
+		payload["input_responses"] = inputResponses
 	}
 	status, raw, err := doTaskSessionCapabilityRequest(ctx, capData, http.MethodPost, "/mcp/remote-tools/call", payload)
 	if err != nil {

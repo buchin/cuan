@@ -133,6 +133,59 @@ func TestTaskSessionMCPWithoutCapabilityNeverUsesOwner(t *testing.T) {
 	}
 }
 
+func TestTaskSessionRemoteMCPPreservesInputContinuation(t *testing.T) {
+	var calls int
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/task-agent/grant-1/mcp/remote-tools/call" {
+			t.Errorf("unexpected task capability request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		var payload struct {
+			Name           string         `json:"name"`
+			Arguments      map[string]any `json:"arguments"`
+			RequestState   string         `json:"request_state"`
+			InputResponses map[string]any `json:"input_responses"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload.Name != "send_message" || payload.Arguments["text"] != "hello" {
+			t.Errorf("remote tool identity or arguments changed: %+v", payload)
+		}
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		if calls == 1 {
+			if payload.RequestState != "" || len(payload.InputResponses) != 0 {
+				t.Errorf("first call unexpectedly had continuation fields: %+v", payload)
+			}
+			_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"approval needed"}],"is_error":true,"result_type":"input_required","request_state":"opaque-provider-state","input_requests":{"confirm":{"type":"boolean"}}}`))
+			return
+		}
+		if payload.RequestState != "opaque-provider-state" || payload.InputResponses["confirm"] != true {
+			t.Errorf("retry lost provider continuation: %+v", payload)
+		}
+		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"sent"}],"is_error":false,"result_type":"complete"}`))
+	}))
+	defer api.Close()
+	capJSON, _ := json.Marshal(taskcli.Capability{API: api.URL + "/api/v1/task-agent/grant-1", Token: "task-capability", TaskID: "task-1", AttemptID: "attempt-1"})
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", string(capJSON))
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+
+	var out, errOut bytes.Buffer
+	requests := []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"text":"hello"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_message","arguments":{"text":"hello"},"requestState":"opaque-provider-state","inputResponses":{"confirm":true}}}`,
+	}
+	if code := RunMCP(strings.NewReader(strings.Join(requests, "\n")+"\n"), &out, &errOut); code != 0 {
+		t.Fatalf("RunMCP failed (%d): %s", code, errOut.String())
+	}
+	output := out.String()
+	if calls != 2 || !strings.Contains(output, `"resultType":"input_required"`) || !strings.Contains(output, `"inputRequests"`) || !strings.Contains(output, `"requestState":"opaque-provider-state"`) || !strings.Contains(output, `"text":"sent"`) || !strings.Contains(output, `"resultType":"complete"`) {
+		t.Fatalf("remote MCP continuation was not preserved through task session: calls=%d output=%s", calls, output)
+	}
+}
+
 func TestCreateCurrentProjectRepositoryMCP(t *testing.T) {
 	var calledPath string
 	var body map[string]any

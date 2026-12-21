@@ -1160,6 +1160,34 @@ func appendRemoteMCPTools(tools []mcpToolDefinition, remoteTools []mcp.ToolDefin
 	return tools
 }
 
+// remoteMCPCallResult preserves MCP's standard multi-round-trip result fields
+// so a capable host can collect input and retry the original tool call.
+func remoteMCPCallResult(callResp *mcp.ToolCallResponse) map[string]any {
+	if strings.EqualFold(strings.TrimSpace(callResp.ResultType), "input_required") {
+		inputRequests := callResp.InputRequests
+		if inputRequests == nil {
+			inputRequests = map[string]any{}
+		}
+		result := map[string]any{
+			"resultType":    "input_required",
+			"inputRequests": inputRequests,
+		}
+		if callResp.RequestState != "" {
+			result["requestState"] = callResp.RequestState
+		}
+		return result
+	}
+	result := map[string]any{
+		"resultType": "complete",
+		"content":    callResp.Content,
+		"isError":    callResp.IsError,
+	}
+	if len(callResp.StructuredContent) > 0 {
+		result["structuredContent"] = callResp.StructuredContent
+	}
+	return result
+}
+
 // RunMCP implements a Stdio MCP (Model Context Protocol) JSON-RPC 2.0 server.
 func RunMCP(in io.Reader, out io.Writer, errOut io.Writer) int {
 	return runMCP(in, out, errOut, handleMCPRequest)
@@ -1320,8 +1348,10 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 
 	case "tools/call":
 		var callParams struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
+			Name           string         `json:"name"`
+			Arguments      map[string]any `json:"arguments"`
+			RequestState   string         `json:"requestState,omitempty"`
+			InputResponses map[string]any `json:"inputResponses,omitempty"`
 		}
 		if err := json.Unmarshal(req.Params, &callParams); err != nil {
 			resp.Error = &jsonRPCError{Code: -32602, Message: "Invalid params: " + err.Error()}
@@ -1801,7 +1831,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			toolResult, toolErr = GetCuanClient().RotateProjectTerminalGitToken(ctx, projectID)
 		default:
 			if boundTaskSession() {
-				callResp, callErr := executeTaskSessionRemoteMCPTool(ctx, callParams.Name, callParams.Arguments)
+				callResp, callErr := executeTaskSessionRemoteMCPTool(ctx, callParams.Name, callParams.Arguments, callParams.RequestState, callParams.InputResponses)
 				if callErr != nil {
 					if errors.Is(callErr, errRemoteMCPToolNotFound) {
 						toolErr = fmt.Errorf("Unknown tool: %s", callParams.Name)
@@ -1811,10 +1841,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 					break
 				}
 				if callResp != nil {
-					resp.Result = map[string]any{
-						"content": callResp.Content,
-						"isError": callResp.IsError,
-					}
+					resp.Result = remoteMCPCallResult(callResp)
 					sendResponse(out, resp)
 					return
 				}
@@ -1822,12 +1849,9 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			}
 			if !boundTaskSession() {
 				if client := GetCuanClient(); client != nil && client.IsConfigured() {
-					callResp, callErr := client.ExecuteRemoteMCPToolForAgentInProject(ctx, activeMCPAgentID(), inboxChatSessionProjectID(), callParams.Name, callParams.Arguments)
+					callResp, callErr := client.ExecuteRemoteMCPToolWithInputForAgentInProject(ctx, activeMCPAgentID(), inboxChatSessionProjectID(), callParams.Name, callParams.Arguments, callParams.RequestState, callParams.InputResponses)
 					if callErr == nil && callResp != nil {
-						resp.Result = map[string]any{
-							"content": callResp.Content,
-							"isError": callResp.IsError,
-						}
+						resp.Result = remoteMCPCallResult(callResp)
 						sendResponse(out, resp)
 						return
 					}

@@ -102,8 +102,12 @@ agents receive each connector.
   that a tool is safe for every task or that a requested side effect completed.
 - For MCP 2026-07-28 multi-round-trip calls, the client preserves an
   `input_required` result and can retry with the provider's opaque request state
-  and typed responses. Inbox and task-agent flows do not yet collect that input
-  from a user and resume the original tool call.
+  and typed responses. The Cuan stdio MCP bridge carries the standard
+  `resultType`, `inputRequests`, and `requestState` result fields; a capable
+  host can retry `tools/call` with `requestState` and `inputResponses`. Inbox
+  does not yet collect that input from a user and resume the original tool
+  call, so this flow currently depends on the connected MCP host supporting
+  multi-round-trip input.
 
 See [Integration Principles](integration-principles.md) for connection UX,
 credential isolation, cancellation, and verification requirements.

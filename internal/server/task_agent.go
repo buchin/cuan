@@ -712,8 +712,10 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 		return
 	}
 	var req struct {
-		Name      string         `json:"name"`
-		Arguments map[string]any `json:"arguments"`
+		Name           string         `json:"name"`
+		Arguments      map[string]any `json:"arguments"`
+		RequestState   string         `json:"request_state,omitempty"`
+		InputResponses map[string]any `json:"input_responses,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
@@ -730,7 +732,7 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 		respondJSONError(w, http.StatusNotFound, "task project is unavailable")
 		return
 	}
-	resp, err := s.MCPRegistry().ExecuteRemoteMCPToolForAgentInProject(r.Context(), s.taskAgentGrantEffectiveID(g), detail.ProjectID, toolName, req.Arguments)
+	resp, err := s.MCPRegistry().ExecuteRemoteMCPToolWithInputForAgentInProject(r.Context(), s.taskAgentGrantEffectiveID(g), detail.ProjectID, toolName, req.Arguments, req.RequestState, req.InputResponses)
 	if err != nil {
 		if errors.Is(err, mcp.ErrPermissionDenied) {
 			respondJSONError(w, http.StatusForbidden, err.Error())
