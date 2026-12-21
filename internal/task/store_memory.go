@@ -33,6 +33,30 @@ func NewMemoryStore() *MemoryStore {
 	}
 }
 
+func (m *MemoryStore) CountWorkerTasks(ctx context.Context) (queued, running int, err error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	runningTasks := make(map[string]struct{})
+	for _, a := range m.attempts {
+		if a.Status == AttemptStatusRunning {
+			runningTasks[a.TaskID] = struct{}{}
+		}
+	}
+	for _, t := range m.tasks {
+		if t.Status == TaskStatusQueued || t.Status == TaskStatusPending {
+			queued++
+		}
+		if t.Status == TaskStatusDoing {
+			running++
+			continue
+		}
+		if _, ok := runningTasks[t.ID]; ok {
+			running++
+		}
+	}
+	return queued, running, nil
+}
+
 func (m *MemoryStore) CreateTask(ctx context.Context, t *Task) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

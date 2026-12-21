@@ -42,3 +42,9 @@ type Store interface {
 	IsProjectActive(ctx context.Context, projectID string, excludeTaskID string) (bool, error)
 	IsProjectLaneActive(ctx context.Context, projectID string, lane string, excludeTaskID string) (bool, error)
 }
+
+// WorkerTaskCounter returns queue and running task counts without loading full
+// task records. Stores that do not implement it can keep using ListTasks.
+type WorkerTaskCounter interface {
+	CountWorkerTasks(ctx context.Context) (queued, running int, err error)
+}

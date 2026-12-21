@@ -17,6 +17,21 @@ func NewDBStore(db *sql.DB) *DBStore {
 	return &DBStore{db: db}
 }
 
+func (s *DBStore) CountWorkerTasks(ctx context.Context) (queued, running int, err error) {
+	err = s.db.QueryRowContext(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM tasks WHERE status IN ('queued', 'pending')),
+			(SELECT COUNT(*) FROM tasks WHERE status = 'doing') +
+			(SELECT COUNT(DISTINCT a.task_id)
+			 FROM task_attempts a JOIN tasks t ON t.id = a.task_id
+			 WHERE a.status = 'running' AND t.status <> 'doing')
+	`).Scan(&queued, &running)
+	if err != nil {
+		return 0, 0, fmt.Errorf("count worker tasks: %w", err)
+	}
+	return queued, running, nil
+}
+
 func (s *DBStore) CreateTask(ctx context.Context, t *Task) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

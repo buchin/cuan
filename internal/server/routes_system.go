@@ -503,19 +503,17 @@ func (s *Server) handleGetWorkerHealth(w http.ResponseWriter, r *http.Request) {
 
 	var queuedCount, runningCount int
 	if s.taskSvc != nil {
-		tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{})
-		if err == nil {
+		if counter, ok := s.taskSvc.Store().(task.WorkerTaskCounter); ok {
+			queuedCount, runningCount, _ = counter.CountWorkerTasks(ctx)
+		} else if tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{}); err == nil {
 			for _, t := range tasks {
 				st := strings.ToLower(strings.TrimSpace(t.Status))
 				if st == task.TaskStatusQueued || st == task.TaskStatusPending {
 					queuedCount++
 				} else if st == task.TaskStatusDoing {
 					runningCount++
-				} else if t.LatestAttempt != nil {
-					attSt := strings.ToLower(strings.TrimSpace(t.LatestAttempt.Status))
-					if attSt == task.AttemptStatusRunning {
-						runningCount++
-					}
+				} else if t.LatestAttempt != nil && strings.EqualFold(strings.TrimSpace(t.LatestAttempt.Status), task.AttemptStatusRunning) {
+					runningCount++
 				}
 			}
 		}
