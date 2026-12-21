@@ -109,7 +109,7 @@ func ListProjects(ctx context.Context, limit int) (any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("Cuan connection unavailable; project list could not be confirmed")
 		}
-		return map[string]any{"projects": redactProjectEnvironments(projects), "total": len(projects)}, nil
+		return map[string]any{"projects": redactProjectsSensitiveSettings(projects), "total": len(projects)}, nil
 	}
 	db := getPlatformDB()
 	if db == nil {
@@ -157,7 +157,7 @@ func GetProject(ctx context.Context, projectID string) (any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("Cuan connection unavailable; project state could not be confirmed")
 		}
-		redactProjectEnvironment(result)
+		redactProjectSensitiveSettings(result)
 		return result, nil
 	}
 	db := getPlatformDB()
@@ -1865,7 +1865,11 @@ func CreateProject(ctx context.Context, name, description, repoURL, branch strin
 		return nil, fmt.Errorf("name is required")
 	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
-		return client.CreateProject(ctx, name, description, repoURL, branch)
+		result, err := client.CreateProject(ctx, name, description, repoURL, branch)
+		if err == nil {
+			redactProjectSensitiveSettings(result)
+		}
+		return result, err
 	}
 	db := getPlatformDB()
 	if db == nil {
@@ -1898,7 +1902,11 @@ func UpdateProject(ctx context.Context, id, name, description, repoURL, branch s
 		return nil, fmt.Errorf("project_id is required")
 	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
-		return client.UpdateProject(ctx, id, name, description, repoURL, branch)
+		result, err := client.UpdateProject(ctx, id, name, description, repoURL, branch)
+		if err == nil {
+			redactProjectSensitiveSettings(result)
+		}
+		return result, err
 	}
 	db := getPlatformDB()
 	if db == nil {

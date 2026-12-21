@@ -169,15 +169,62 @@ func TestProjectEnvironmentInputErrors(t *testing.T) {
 }
 
 func TestProjectEnvironmentGeneralInspectionRedacts(t *testing.T) {
-	p := map[string]any{"id": "project", "metadata": map[string]any{"cuan_settings": map[string]any{"goal": "keep", "environment": "PASSWORD=private-secret"}}}
-	redactProjectEnvironments([]map[string]any{p})
+	p := map[string]any{"id": "project", "webhook_secret": "top-level-secret", "metadata": map[string]any{"deploy_webhook_secret": "private-webhook-secret", "cuan_settings": map[string]any{"goal": "keep", "environment": "PASSWORD=private-secret"}}}
+	redactProjectsSensitiveSettings([]map[string]any{p})
 	raw, _ := json.Marshal(p)
-	if strings.Contains(string(raw), "private-secret") {
-		t.Fatal("general project inspection leaked environment")
+	for _, secret := range []string{"top-level-secret", "private-webhook-secret", "private-secret"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("general project inspection leaked a project credential: %s", secret)
+		}
 	}
 	settings := p["metadata"].(map[string]any)["cuan_settings"].(map[string]any)
 	if settings["goal"] != "keep" {
 		t.Fatal("unrelated project setting changed")
+	}
+}
+
+func TestProjectMCPReadsAndWritesRedactWebhookSecrets(t *testing.T) {
+	project := map[string]any{
+		"id":             "proj_a",
+		"name":           "Alpha",
+		"repo_url":       "https://github.com/example/alpha",
+		"default_branch": "dev",
+		"updated_at":     "2026-11-03T00:00:00Z",
+		"metadata": map[string]any{
+			"deploy_webhook_secret": "private-webhook-secret",
+			"cuan_settings":         map[string]any{"environment": "TOKEN=private-env-secret"},
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj_a":
+			_ = json.NewEncoder(w).Encode(project)
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/projects/proj_a/settings":
+			_ = json.NewEncoder(w).Encode(project)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	previous := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: server.URL, AuthToken: "fixture", HTTPClient: server.Client()}
+	t.Cleanup(func() { globalCuanClient = previous })
+
+	for _, read := range []func() (any, error){
+		func() (any, error) { return GetProject(context.Background(), "proj_a") },
+		func() (any, error) { return UpdateProject(context.Background(), "proj_a", "", "", "", "") },
+	} {
+		result, err := read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(result)
+		for _, secret := range []string{"private-webhook-secret", "private-env-secret"} {
+			if strings.Contains(string(raw), secret) {
+				t.Fatalf("project MCP operation leaked a credential: %s", secret)
+			}
+		}
 	}
 }
 

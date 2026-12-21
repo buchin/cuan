@@ -214,18 +214,22 @@ func updateEnvironmentMCP(ctx context.Context, args map[string]any) (ProjectEnvi
 	return GetCuanClient().UpdateProjectEnvironment(ctx, id, values, lists["unset"])
 }
 
-// General project inspection must not disclose environment values incidentally.
-func redactProjectEnvironment(p map[string]any) {
+// General project inspection must not disclose project credentials incidentally.
+func redactProjectSensitiveSettings(p map[string]any) {
+	delete(p, "webhook_secret")
 	metadata, _ := p["metadata"].(map[string]any)
+	if _, exists := metadata["deploy_webhook_secret"]; exists {
+		metadata["deploy_webhook_secret"] = "[REDACTED]"
+	}
 	settings, _ := metadata["cuan_settings"].(map[string]any)
 	if _, exists := settings["environment"]; exists {
 		settings["environment"] = "[REDACTED: use get_project_environment]"
 	}
 }
 
-func redactProjectEnvironments(projects []map[string]any) []map[string]any {
+func redactProjectsSensitiveSettings(projects []map[string]any) []map[string]any {
 	for _, p := range projects {
-		redactProjectEnvironment(p)
+		redactProjectSensitiveSettings(p)
 	}
 	return projects
 }
