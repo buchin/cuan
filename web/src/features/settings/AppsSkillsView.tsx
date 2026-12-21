@@ -54,6 +54,13 @@ const googleWorkspaceServices = {
   google_chat: 'Google Chat',
 } as const
 
+function encodeStdioMCPBaseURL(command: string, args: string[]): string {
+  const url = new URL('stdio://local')
+  url.searchParams.set('cmd', command)
+  args.forEach((arg) => url.searchParams.append('arg', arg))
+  return url.toString()
+}
+
 export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: AppsSkillsViewProps) {
   const { t } = useLanguage()
 
@@ -85,7 +92,10 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   const [remoteMCPName, setRemoteMCPName] = useState('')
   const [remoteMCPBaseURL, setRemoteMCPBaseURL] = useState('')
   const [remoteMCPProjectID, setRemoteMCPProjectID] = useState('')
-  const [remoteMCPTransport, setRemoteMCPTransport] = useState<'http' | 'sse'>('http')
+  const [remoteMCPTransport, setRemoteMCPTransport] = useState<'http' | 'sse' | 'stdio'>('http')
+  const [remoteMCPCommand, setRemoteMCPCommand] = useState('')
+  const [remoteMCPArgs, setRemoteMCPArgs] = useState('')
+  const [remoteMCPEnv, setRemoteMCPEnv] = useState<Array<{ name: string; value: string }>>([{ name: '', value: '' }])
   const [remoteMCPAuthMode, setRemoteMCPAuthMode] = useState<'manual' | 'oauth'>('manual')
   const [remoteMCPAPIKey, setRemoteMCPAPIKey] = useState('')
   const [remoteMCPHeaders, setRemoteMCPHeaders] = useState<Array<{ name: string; value: string }>>([{ name: '', value: '' }])
@@ -259,7 +269,11 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setRemoteMCPName(existingApp.name || '')
       setRemoteMCPBaseURL(existingApp.base_url || '')
       setRemoteMCPProjectID(existingApp.project_id || '')
-      setRemoteMCPTransport(existingApp.transport === 'sse' ? 'sse' : 'http')
+      const transport = existingApp.transport === 'sse' || existingApp.transport === 'stdio' ? existingApp.transport : 'http'
+      setRemoteMCPTransport(transport)
+      setRemoteMCPCommand('')
+      setRemoteMCPArgs('')
+      setRemoteMCPEnv([{ name: '', value: '' }])
       setRemoteMCPAuthMode('manual')
       setRemoteMCPAPIKey('')
       setRemoteMCPHeaders([{ name: '', value: '' }])
@@ -269,6 +283,9 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setRemoteMCPBaseURL('')
       setRemoteMCPProjectID('')
       setRemoteMCPTransport('http')
+      setRemoteMCPCommand('')
+      setRemoteMCPArgs('')
+      setRemoteMCPEnv([{ name: '', value: '' }])
       setRemoteMCPAuthMode('manual')
       setRemoteMCPAPIKey('')
       setRemoteMCPHeaders([{ name: '', value: '' }])
@@ -277,26 +294,44 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   }
 
   const handleConnectRemoteMCP = async () => {
-    if (!remoteMCPName.trim() || !remoteMCPBaseURL.trim()) return
-    const popup = remoteMCPAuthMode === 'oauth'
+    const isStdio = remoteMCPTransport === 'stdio'
+    const hasStdioCommand = Boolean(remoteMCPCommand.trim()) || Boolean(editingRemoteMCPId && remoteMCPBaseURL.startsWith('stdio://'))
+    if (!remoteMCPName.trim() || (isStdio ? !hasStdioCommand : !remoteMCPBaseURL.trim())) return
+    const useOAuth = !isStdio && remoteMCPAuthMode === 'oauth'
+    const popup = useOAuth
       ? window.open('about:blank', '_blank', 'popup,width=560,height=720')
       : null
-    if (remoteMCPAuthMode === 'oauth' && !popup) {
+    if (useOAuth && !popup) {
       setRemoteMCPError(t('Allow the sign-in window to open, then try again.'))
       return
     }
     remoteMCPOAuthPopup.current = popup
     const configuredHeaders = remoteMCPHeaders.map(({ name, value }) => ({ name: name.trim(), value: value.trim() }))
-    if (remoteMCPAuthMode === 'manual' && configuredHeaders.some(({ name, value }) => Boolean(name) !== Boolean(value))) {
+    if (!isStdio && remoteMCPAuthMode === 'manual' && configuredHeaders.some(({ name, value }) => Boolean(name) !== Boolean(value))) {
       setRemoteMCPError(t('Enter both the custom header name and value for each header.'))
       popup?.close()
       return
     }
     const nonEmptyHeaders = configuredHeaders.filter(({ name, value }) => name && value)
     const uniqueHeaderNames = new Set(nonEmptyHeaders.map(({ name }) => name.toLowerCase()))
-    if (remoteMCPAuthMode === 'manual' && uniqueHeaderNames.size !== nonEmptyHeaders.length) {
+    if (!isStdio && remoteMCPAuthMode === 'manual' && uniqueHeaderNames.size !== nonEmptyHeaders.length) {
       setRemoteMCPError(t('Each authentication header must have a unique name.'))
       popup?.close()
+      return
+    }
+    const configuredEnv = remoteMCPEnv.map(({ name, value }) => ({ name: name.trim(), value: value.trim() }))
+    if (isStdio && configuredEnv.some(({ name, value }) => Boolean(name) !== Boolean(value))) {
+      setRemoteMCPError(t('Enter both the environment variable name and value for each row.'))
+      return
+    }
+    const nonEmptyEnv = configuredEnv.filter(({ name, value }) => name && value)
+    const envNames = new Set(nonEmptyEnv.map(({ name }) => name))
+    if (isStdio && envNames.size !== nonEmptyEnv.length) {
+      setRemoteMCPError(t('Each environment variable must have a unique name.'))
+      return
+    }
+    if (isStdio && nonEmptyEnv.some(({ name }) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))) {
+      setRemoteMCPError(t('Environment variable names can use letters, numbers, and underscores, and cannot start with a number.'))
       return
     }
     setConnectingRemoteMCP(true)
@@ -306,7 +341,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
     let startedFlowID: string | null = null
     try {
       let connectedApp: App | null = null
-      if (remoteMCPAuthMode === 'oauth') {
+      if (useOAuth) {
         const started = await appsSkillsApi.startRemoteMCPOAuth({
           id: editingRemoteMCPId || undefined,
           project_id: remoteMCPProjectID || undefined,
@@ -339,12 +374,22 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
         remoteMCPOAuthPopup.current = null
         setRemoteMCPOAuthFlowID(null)
       } else {
+        const stdioArgs = isStdio && remoteMCPCommand.trim()
+          ? remoteMCPArgs.split(/\r?\n/).map((arg) => arg.trim()).filter(Boolean)
+          : []
         const res = await appsSkillsApi.connectRemoteApp({
           id: editingRemoteMCPId || undefined,
           project_id: remoteMCPProjectID || undefined,
           name: remoteMCPName.trim(),
-          base_url: remoteMCPBaseURL.trim(),
+          base_url: isStdio && remoteMCPCommand.trim()
+            ? encodeStdioMCPBaseURL(remoteMCPCommand.trim(), stdioArgs)
+            : remoteMCPBaseURL.trim(),
           transport: remoteMCPTransport,
+          command: isStdio ? remoteMCPCommand.trim() || undefined : undefined,
+          args: isStdio && remoteMCPCommand.trim() ? stdioArgs : undefined,
+          env: isStdio && nonEmptyEnv.length > 0
+            ? Object.fromEntries(nonEmptyEnv.map(({ name, value }) => [name, value]))
+            : undefined,
           api_key: remoteMCPAPIKey.trim() || undefined,
           headers: nonEmptyHeaders.length > 0
             ? Object.fromEntries(nonEmptyHeaders.map(({ name, value }) => [name, value]))
@@ -358,8 +403,8 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setActionFeedback({
         type: 'success',
         message: editingRemoteMCPId
-          ? t('Remote MCP reconnected successfully! Tools updated.')
-          : t('Remote MCP connected successfully! Tools registered.'),
+          ? t('MCP connector reconnected successfully! Tools updated.')
+          : t('MCP connector connected successfully! Tools registered.'),
       })
       setIsRemoteMCPModalOpen(false)
       setEditingRemoteMCPId(null)
@@ -371,7 +416,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       popup?.close()
       remoteMCPOAuthPopup.current = null
       setRemoteMCPOAuthFlowID(null)
-      const msg = err instanceof Error ? err.message : t('Failed to connect remote MCP server')
+      const msg = err instanceof Error ? err.message : t('Failed to connect MCP server')
       setRemoteMCPError(msg)
     } finally {
       setConnectingRemoteMCP(false)
@@ -1143,14 +1188,14 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs animate-in fade-in"
         >
-          <div data-testid="remote-mcp-modal" className="w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-xl space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-border/60">
+          <div data-testid="remote-mcp-modal" className="flex w-full max-w-md max-h-[calc(100dvh-2rem)] flex-col gap-4 overflow-hidden rounded-xl border border-border bg-card p-5 shadow-xl">
+            <div className="flex shrink-0 items-center justify-between pb-2 border-b border-border/60">
               <div className="flex items-center gap-2">
                 <Plug className="h-4 w-4 text-primary" />
                 <h3 className="text-sm font-bold text-foreground">
                   {editingRemoteMCPId
                     ? t('Edit & Reconnect MCP Server')
-                    : t('Connect Remote MCP Server')}
+                    : t('Connect MCP Server')}
                 </h3>
               </div>
               <button
@@ -1164,7 +1209,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               </button>
             </div>
 
-            <div className="space-y-3">
+            <div data-testid="remote-mcp-modal-content" className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain">
               {remoteMCPError && (
                 <div
                   role="alert"
@@ -1177,9 +1222,9 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               )}
 
               <p className="text-xs text-muted-foreground leading-relaxed">
-                {t(
-                  'Connect remote MCP servers via HTTP or SSE. Tools will be discovered and registered automatically.'
-                )}
+                {remoteMCPTransport === 'stdio'
+                  ? t('Run a local MCP process on the Cuan host. Its tools will be discovered and registered automatically.')
+                  : t('Connect a remote MCP server over HTTP or SSE. Its tools will be discovered and registered automatically.')}
               </p>
 
               <div className="space-y-1.5">
@@ -1202,24 +1247,6 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
 
               <div className="space-y-1.5">
                 <label
-                  htmlFor="remote-mcp-url"
-                  className="block text-xs font-semibold text-foreground"
-                >
-                  {t('Base URL')}
-                </label>
-                <input
-                  id="remote-mcp-url"
-                  type="url"
-                  value={remoteMCPBaseURL}
-                  onChange={(e) => setRemoteMCPBaseURL(e.target.value)}
-                  placeholder="https://mcp.example.com or http://localhost:8080"
-                  disabled={connectingRemoteMCP}
-                  className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label
                   htmlFor="remote-mcp-transport"
                   className="block text-xs font-semibold text-foreground"
                 >
@@ -1228,14 +1255,155 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                 <select
                   id="remote-mcp-transport"
                   value={remoteMCPTransport}
-                  onChange={(e) => setRemoteMCPTransport(e.target.value as 'http' | 'sse')}
+                  onChange={(e) => {
+                    const nextTransport = e.target.value as 'http' | 'sse' | 'stdio'
+                    if (nextTransport === 'stdio') {
+                      setRemoteMCPAuthMode('manual')
+                      if (remoteMCPTransport !== 'stdio') {
+                        setRemoteMCPBaseURL('')
+                        setRemoteMCPCommand('')
+                        setRemoteMCPArgs('')
+                      }
+                    } else if (remoteMCPTransport === 'stdio') {
+                      setRemoteMCPBaseURL('')
+                      setRemoteMCPCommand('')
+                      setRemoteMCPArgs('')
+                    }
+                    setRemoteMCPTransport(nextTransport)
+                    setRemoteMCPError(null)
+                  }}
                   disabled={connectingRemoteMCP}
                   className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
                 >
                   <option value="http">HTTP (JSON-RPC)</option>
                   <option value="sse" disabled={remoteMCPAuthMode === 'oauth'}>SSE (Server-Sent Events)</option>
+                  <option value="stdio">{t('Local process (stdio)')}</option>
                 </select>
               </div>
+
+              {remoteMCPTransport === 'stdio' ? (
+                <>
+                  <div className="space-y-1.5">
+                    <label htmlFor="remote-mcp-command" className="block text-xs font-semibold text-foreground">
+                      {t('Command on the Cuan host')}
+                    </label>
+                    <input
+                      id="remote-mcp-command"
+                      type="text"
+                      value={remoteMCPCommand}
+                      onChange={(e) => {
+                        setRemoteMCPCommand(e.target.value)
+                        setRemoteMCPBaseURL('')
+                      }}
+                      placeholder="npx"
+                      disabled={connectingRemoteMCP}
+                      autoComplete="off"
+                      className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
+                    />
+                    {editingRemoteMCPId && !remoteMCPCommand.trim() && remoteMCPBaseURL.startsWith('stdio://') && (
+                      <p className="text-xs text-muted-foreground leading-relaxed">
+                        {t('Leave command and arguments blank to keep the saved process configuration. Enter a command to replace it.')}
+                      </p>
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="remote-mcp-args" className="block text-xs font-semibold text-foreground">
+                      {t('Arguments (one per line)')}
+                    </label>
+                    <textarea
+                      id="remote-mcp-args"
+                      rows={3}
+                      value={remoteMCPArgs}
+                      onChange={(e) => {
+                        setRemoteMCPArgs(e.target.value)
+                        setRemoteMCPBaseURL('')
+                      }}
+                      placeholder={'-y\n@provider/mcp-server'}
+                      disabled={connectingRemoteMCP}
+                      className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50 resize-y"
+                    />
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      {t('Each line is one argument. The process runs on the Cuan host; do not put credentials in command arguments.')}
+                    </p>
+                  </div>
+                  <div className="space-y-2 border-t border-border/60 pt-3" data-testid="stdio-mcp-env">
+                    <p className="text-xs font-semibold text-foreground">{t('Environment variables')}</p>
+                    <div className="space-y-2">
+                      {remoteMCPEnv.map((variable, index) => (
+                        <div key={index} className="flex items-start gap-2" data-testid="stdio-mcp-env-row">
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <input
+                              id={`stdio-mcp-env-name-${index}`}
+                              type="text"
+                              value={variable.name}
+                              onChange={(e) => setRemoteMCPEnv((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, name: e.target.value } : item))}
+                              placeholder={t('Variable name, for example API_KEY')}
+                              disabled={connectingRemoteMCP}
+                              autoComplete="off"
+                              aria-label={t('Environment variable name')}
+                              className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
+                            />
+                            <input
+                              id={`stdio-mcp-env-value-${index}`}
+                              type="password"
+                              value={variable.value}
+                              onChange={(e) => setRemoteMCPEnv((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, value: e.target.value } : item))}
+                              placeholder={t('Environment variable value')}
+                              disabled={connectingRemoteMCP}
+                              autoComplete="new-password"
+                              aria-label={t('Environment variable value')}
+                              className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
+                            />
+                          </div>
+                          {remoteMCPEnv.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setRemoteMCPEnv((current) => current.filter((_, itemIndex) => itemIndex !== index))}
+                              disabled={connectingRemoteMCP}
+                              className="mt-1 inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                              aria-label={t('Remove environment variable')}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setRemoteMCPEnv((current) => current.length < 64 ? [...current, { name: '', value: '' }] : current)}
+                      disabled={connectingRemoteMCP || remoteMCPEnv.length >= 64}
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {t('Add environment variable')}
+                    </button>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      {t('Values are stored with this Cuan installation and sent only to the local MCP process.')}
+                    </p>
+                    {editingRemoteMCPId && (
+                      <p className="text-xs text-muted-foreground leading-relaxed">
+                        {t('Saved environment values are hidden. Enter every value this process needs when changing its environment.')}
+                      </p>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-1.5">
+                  <label htmlFor="remote-mcp-url" className="block text-xs font-semibold text-foreground">
+                    {t('Base URL')}
+                  </label>
+                  <input
+                    id="remote-mcp-url"
+                    type="url"
+                    value={remoteMCPBaseURL}
+                    onChange={(e) => setRemoteMCPBaseURL(e.target.value)}
+                    placeholder="https://mcp.example.com or http://localhost:8080"
+                    disabled={connectingRemoteMCP}
+                    className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
+                  />
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <label htmlFor="remote-mcp-project" className="block text-xs font-semibold text-foreground">
@@ -1256,7 +1424,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                 </p>
               </div>
 
-              <div className="space-y-1.5">
+              {remoteMCPTransport !== 'stdio' && <div className="space-y-1.5">
                 <label htmlFor="remote-mcp-auth-mode" className="block text-xs font-semibold text-foreground">
                   {t('Sign-in method')}
                 </label>
@@ -1275,9 +1443,9 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                   <option value="manual">{t('Token or custom headers')}</option>
                   <option value="oauth">{t('Sign in with the provider')}</option>
                 </select>
-              </div>
+              </div>}
 
-              {remoteMCPAuthMode === 'oauth' ? (
+              {remoteMCPTransport === 'stdio' ? null : remoteMCPAuthMode === 'oauth' ? (
                 <p className="rounded-lg bg-muted/40 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
                   {t('Cuan will open the provider sign-in page. Access is saved securely for this Cuan installation.')}
                 </p>
@@ -1373,7 +1541,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               )}
             </div>
 
-            <div className="sticky bottom-0 z-10 -mx-5 -mb-5 flex flex-col-reverse items-center justify-end gap-2 border-t border-border/60 bg-card px-5 pb-5 pt-3 sm:flex-row">
+            <div className="z-10 -mx-5 -mb-5 flex shrink-0 flex-col-reverse items-center justify-end gap-2 border-t border-border/60 bg-card px-5 pb-5 pt-3 sm:flex-row">
               <button
                 type="button"
                 onClick={() => connectingRemoteMCP && remoteMCPAuthMode === 'oauth' ? void handleCancelRemoteMCPConnect() : setIsRemoteMCPModalOpen(false)}
@@ -1385,7 +1553,9 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               <button
                 type="button"
                 onClick={handleConnectRemoteMCP}
-                disabled={connectingRemoteMCP || !remoteMCPName.trim() || !remoteMCPBaseURL.trim()}
+                disabled={connectingRemoteMCP || !remoteMCPName.trim() || (remoteMCPTransport === 'stdio'
+                  ? !remoteMCPCommand.trim() && !(editingRemoteMCPId && remoteMCPBaseURL.startsWith('stdio://'))
+                  : !remoteMCPBaseURL.trim())}
                 className="w-full sm:w-auto inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg bg-primary px-5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors shadow-xs disabled:opacity-50 cursor-pointer"
                 data-testid="submit-remote-mcp-btn"
               >
@@ -1398,7 +1568,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                   <>
                     <Check className="h-3.5 w-3.5" />
                     <span>
-                      {remoteMCPAuthMode === 'oauth'
+                      {remoteMCPTransport !== 'stdio' && remoteMCPAuthMode === 'oauth'
                         ? t('Sign in and connect')
                         : editingRemoteMCPId
                           ? t('Save & Reconnect')

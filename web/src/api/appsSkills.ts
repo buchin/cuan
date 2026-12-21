@@ -202,8 +202,11 @@ export const appsSkillsApi = {
     id?: string
     project_id?: string
     name: string
-    base_url: string
+    base_url?: string
     transport?: string
+    command?: string
+    args?: string[]
+    env?: Record<string, string>
     api_key?: string
     headers?: Record<string, string>
     description?: string

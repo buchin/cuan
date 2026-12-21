@@ -24,12 +24,14 @@ does not assume provider-specific paths such as `/mcp/tools` or `/mcp/call`.
 Text, image/audio data, resource links, embedded resources, and structured
 results are preserved when returned by the server.
 
-An operator can add a server from **Settings → Integrations**. For a remote
-server, the connection needs its MCP endpoint and, when required by that
-server, a bearer token or provider-specific HTTP authentication header. Cuan
-validates the connection and returns the tools it discovered. Remote HTTP(S)
-destinations are checked against Cuan's public network policy; loopback,
-private, and link-local targets are rejected by default.
+An operator can add a server from **Settings → Integrations**. A remote server
+uses its MCP endpoint and, when required, a bearer token, provider-specific HTTP
+authentication header, or provider sign-in. A local stdio server runs as a
+process on the Cuan host; the operator supplies its installed command, one
+argument per field, and any environment variables it needs. Cuan validates the
+connection and returns the tools it discovered. Remote HTTP(S) destinations are
+checked against Cuan's public network policy; loopback, private, and link-local
+targets are rejected by default.
 
 The operator can make a connector available to all projects or assign it to
 one project. All-projects remains the default for existing and new connectors.
@@ -41,9 +43,12 @@ encrypted credentials remain owned by the Cuan installation; project scope
 does not create another provider account.
 
 Credentials are encrypted in Cuan's connector store. Custom headers are
-available to HTTP/SSE connectors and to integration packs. They must come from
-the operator's own provider account or deployment. Cuan must never borrow a
+available to HTTP/SSE connectors. Stdio environment variables are encrypted
+with the connector and sent only to that local process. They must come from the
+operator's own provider account or deployment. Cuan must never borrow a
 developer's ambient login or put secrets in URLs, command arguments, or logs.
+The operator is responsible for installing and trusting a stdio server package
+on the Cuan host.
 
 ## Agent permissions
 
