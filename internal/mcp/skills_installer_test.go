@@ -303,6 +303,58 @@ Instructions stay installed when the connector is removed.
 	}
 }
 
+func TestLinkedCommunitySkillDoesNotExposeConnectorPermissions(t *testing.T) {
+	ctx := context.Background()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/mcp/tools" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"tools": []ToolDefinition{{Name: "read_data"}, {Name: "write_data"}}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	reg := NewRegistry()
+	reg.SetAllowPrivateRemoteMCP(true)
+	app, _, err := reg.RegisterRemoteMCP(ctx, ServerConfig{
+		ID: "permission-mcp", Name: "Permission MCP", BaseURL: server.URL, Transport: TransportHTTP,
+	})
+	if err != nil {
+		t.Fatalf("register connector: %v", err)
+	}
+	if _, err := reg.InstallSkillFromContent(ctx, "community_workflow", "Community Workflow", "Instructions for using the connector", "custom", "Use available tools to complete the workflow.", []string{"agent_cuan"}); err != nil {
+		t.Fatalf("install community skill: %v", err)
+	}
+	if err := reg.AttachSkillApp("community_workflow", app.ID, app.Capabilities); err != nil {
+		t.Fatalf("attach community skill: %v", err)
+	}
+
+	views, err := reg.GetAgentSkills("agent_cuan")
+	if err != nil {
+		t.Fatalf("list agent skills: %v", err)
+	}
+	for _, view := range views {
+		if view.SkillID == "community_workflow" && (view.RemoteMCP || len(view.ToolPermissions) != 0) {
+			t.Fatalf("linked community skill must not present connector permission controls: %+v", view)
+		}
+		if view.SkillID == GoogleWorkspaceSkillID(app.ID) && (!view.RemoteMCP || len(view.ToolPermissions) != 2) {
+			t.Fatalf("connector skill must own the MCP permission controls: %+v", view)
+		}
+	}
+
+	communityAllowed := []string{"read_data"}
+	if _, err := reg.UpdateAgentSkills("agent_cuan", []AgentSkillInput{{SkillID: "community_workflow", Enabled: true, AllowedTools: &communityAllowed}}); err == nil {
+		t.Fatal("expected linked community skill tool permission update to be rejected")
+	}
+	connectorAllowed := []string{"read_data"}
+	if _, err := reg.UpdateAgentSkills("agent_cuan", []AgentSkillInput{{SkillID: GoogleWorkspaceSkillID(app.ID), Enabled: true, AllowedTools: &connectorAllowed}}); err != nil {
+		t.Fatalf("set connector tool permissions: %v", err)
+	}
+	if allowed, known := reg.IsRemoteMCPToolAllowedForAgent("agent_cuan", "write_data"); !known || allowed {
+		t.Fatalf("connector permission must be enforced by runtime, got allowed=%v known=%v", allowed, known)
+	}
+}
+
 func TestRemoteMCPWithoutToolsIsNotMarkedConnected(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/mcp/tools" && r.Method == http.MethodGet {

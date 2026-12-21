@@ -732,7 +732,7 @@ func (r *Registry) agentSkillViewLocked(agentID string, skill *Skill) AgentSkill
 		Tools:       skill.Tools,
 		UpdatedAt:   skill.UpdatedAt,
 	}
-	if app == nil || !app.IsCustom {
+	if app == nil || !app.IsCustom || skill.ID != GoogleWorkspaceSkillID(app.ID) {
 		return view
 	}
 	view.RemoteMCP = true
@@ -777,7 +777,7 @@ func (r *Registry) UpdateAgentSkills(agentID string, inputs []AgentSkillInput) (
 			}
 			if input.AllowedTools != nil {
 				app := r.apps[skill.AppID]
-				if app == nil || !app.IsCustom {
+				if app == nil || !app.IsCustom || skill.ID != GoogleWorkspaceSkillID(app.ID) {
 					return nil, fmt.Errorf("per-tool permissions are only supported for remote MCP connectors")
 				}
 				knownTools := make(map[string]bool, len(app.Capabilities))

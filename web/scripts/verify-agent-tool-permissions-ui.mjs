@@ -36,13 +36,17 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
 `
 
 let skills = [{
-  skill_id: 'skill_dojo', name: 'Dojo Tools', description: 'Akses order dan membership Dojo.',
-  icon: 'plug', category: 'automation', app_id: 'dojo', remote_mcp: true, enabled: true,
+  skill_id: 'skill_community-mcp', name: 'Community MCP Tools', description: 'Tools from the operator-configured MCP server.',
+  icon: 'plug', category: 'automation', app_id: 'community-mcp', remote_mcp: true, enabled: true,
   tools: ['check_user_access', 'grant_user_access'],
   tool_permissions: [
-    { name: 'check_user_access', description: 'Periksa akses member.', enabled: true },
-    { name: 'grant_user_access', description: 'Berikan akses member.', enabled: true },
+    { name: 'check_user_access', description: 'Read a connected service.', enabled: true },
+    { name: 'grant_user_access', description: 'Change data in a connected service.', enabled: true },
   ],
+}, {
+  skill_id: 'community_workflow', name: 'Community Workflow', description: 'Instructions that use an MCP server when needed.',
+  icon: 'sparkles', category: 'custom', app_id: 'community-mcp', remote_mcp: false, enabled: true,
+  tools: ['check_user_access', 'grant_user_access'],
 }]
 const permissionCalls = []
 
@@ -138,10 +142,11 @@ try {
   })
   await page.goto(origin, { waitUntil: 'networkidle' })
   await page.getByTestId('agent-skills-section').waitFor({ state: 'visible' })
-  await page.getByText('Dojo Tools', { exact: true }).waitFor({ state: 'visible' })
-  check('The real agent skills section and Dojo connector are visible', true)
+  await page.getByText('Community MCP Tools', { exact: true }).waitFor({ state: 'visible' })
+  await page.getByText('Community Workflow', { exact: true }).waitFor({ state: 'visible' })
+  check('The real agent skills section shows the generic connector and its linked community skill', true)
   const disclosure = page.getByText(/Izin per alat/)
-  check('The per-tool permission summary shows both available tools', (await disclosure.innerText()).includes('2/2'))
+  check('Only the connector row owns a per-tool permission summary', await disclosure.count() === 1 && (await disclosure.innerText()).includes('2/2'))
   await disclosure.click()
   const readSwitch = page.getByRole('switch', { name: /Izinkan check_user_access/ })
   const writeSwitch = page.getByRole('switch', { name: /Izinkan grant_user_access/ })
@@ -150,8 +155,8 @@ try {
   await page.waitForFunction(() => document.querySelector('[aria-label="Izinkan grant_user_access"]')?.getAttribute('aria-checked') === 'false')
   check('Disabling a write action leaves read access enabled',
     await readSwitch.getAttribute('aria-checked') === 'true' && await writeSwitch.getAttribute('aria-checked') === 'false')
-  check('The API receives an exact allowlist without the write action',
-    permissionCalls.length === 1 && JSON.stringify(permissionCalls[0].skills?.[0]?.allowed_tools) === '["check_user_access"]',
+  check('The API receives the exact allowlist on the connector skill row',
+    permissionCalls.length === 1 && permissionCalls[0].skills?.[0]?.skill_id === 'skill_community-mcp' && JSON.stringify(permissionCalls[0].skills?.[0]?.allowed_tools) === '["check_user_access"]',
     JSON.stringify(permissionCalls))
   await writeSwitch.scrollIntoViewIfNeeded()
   await page.screenshot({ path: path.join(outputDir, 'agent-tool-permissions-desktop-1440.png'), fullPage: false })
