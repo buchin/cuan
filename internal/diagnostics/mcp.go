@@ -1388,6 +1388,9 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			break
 		}
 		resp.Result = map[string]any{"resources": remoteContext.Resources}
+		if len(remoteContext.Warnings) > 0 {
+			resp.Result.(map[string]any)["_meta"] = map[string]any{"cuanWarnings": remoteContext.Warnings}
+		}
 
 	case "resources/read":
 		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {
@@ -1423,6 +1426,9 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			break
 		}
 		resp.Result = map[string]any{"prompts": remoteContext.Prompts}
+		if len(remoteContext.Warnings) > 0 {
+			resp.Result.(map[string]any)["_meta"] = map[string]any{"cuanWarnings": remoteContext.Warnings}
+		}
 
 	case "prompts/get":
 		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {

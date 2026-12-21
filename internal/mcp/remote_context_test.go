@@ -11,6 +11,8 @@ import (
 func TestRemoteMCPContextIsNamespacedAndRechecksAgentProjectAccess(t *testing.T) {
 	var readURI string
 	var promptArgs map[string]any
+	resourceDiscoveryFails := false
+	promptCapabilityUnsupported := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID     json.RawMessage        `json:"id"`
@@ -28,11 +30,19 @@ func TestRemoteMCPContextIsNamespacedAndRechecksAgentProjectAccess(t *testing.T)
 		case "tools/list":
 			result = map[string]any{"tools": []map[string]any{{"name": "read_status", "inputSchema": map[string]any{"type": "object"}}}}
 		case "resources/list":
+			if resourceDiscoveryFails {
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32003, "message": "provider authorization expired"}})
+				return
+			}
 			result = map[string]any{"resources": []map[string]any{{"uri": "notion://workspace/page-1", "name": "Project notes", "mimeType": "text/markdown"}}}
 		case "resources/read":
 			readURI, _ = req.Params["uri"].(string)
 			result = map[string]any{"contents": []map[string]any{{"uri": readURI, "mimeType": "text/markdown", "text": "the project notes"}}}
 		case "prompts/list":
+			if promptCapabilityUnsupported {
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "Method not found"}})
+				return
+			}
 			result = map[string]any{"prompts": []map[string]any{{"name": "draft_update", "description": "Draft a project update", "arguments": []map[string]any{{"name": "topic", "required": true}}}}}
 		case "prompts/get":
 			promptArgs, _ = req.Params["arguments"].(map[string]any)
@@ -87,5 +97,11 @@ func TestRemoteMCPContextIsNamespacedAndRechecksAgentProjectAccess(t *testing.T)
 	}
 	if _, err := registry.ReadRemoteMCPResourceForAgentInProject(context.Background(), "agent_cc", "project-1", remoteContext.Resources[0]["uri"].(string)); err == nil {
 		t.Fatal("disabled agent unexpectedly read a remote resource")
+	}
+	resourceDiscoveryFails = true
+	promptCapabilityUnsupported = true
+	partialContext := registry.ListRemoteMCPContextForAgentInProject(context.Background(), "agent_cuan", "project-1")
+	if len(partialContext.Resources) != 0 || len(partialContext.Warnings) != 1 || partialContext.Warnings[0].Capability != "resources" {
+		t.Fatalf("real discovery failure was hidden or unsupported prompt capability was reported as failure: %+v", partialContext)
 	}
 }

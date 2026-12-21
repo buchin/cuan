@@ -119,6 +119,20 @@ type jsonRPCError struct {
 	Data    json.RawMessage `json:"data,omitempty"`
 }
 
+type remoteRPCError struct {
+	Code    int
+	Message string
+}
+
+func (e *remoteRPCError) Error() string {
+	return fmt.Sprintf("mcp rpc error %d: %s", e.Code, e.Message)
+}
+
+func isUnsupportedRemoteMethod(err error) bool {
+	var rpcErr *remoteRPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == -32601
+}
+
 type jsonRPCResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
@@ -925,7 +939,7 @@ func (c *Client) callJSONRPCVersion(ctx context.Context, method string, params i
 	}
 
 	if rpcResp.Error != nil {
-		return nil, fmt.Errorf("mcp rpc error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
+		return nil, &remoteRPCError{Code: rpcResp.Error.Code, Message: rpcResp.Error.Message}
 	}
 
 	return rpcResp, nil

@@ -16,8 +16,18 @@ const remotePromptPrefix = "cuan_remote_mcp."
 // RemoteMCPContext groups standard MCP resources and prompts from the remote
 // connectors currently available to an agent in a project.
 type RemoteMCPContext struct {
-	Resources []map[string]any `json:"resources"`
-	Prompts   []map[string]any `json:"prompts"`
+	Resources []map[string]any          `json:"resources"`
+	Prompts   []map[string]any          `json:"prompts"`
+	Warnings  []RemoteMCPContextWarning `json:"warnings,omitempty"`
+}
+
+// RemoteMCPContextWarning reports a failed optional capability without
+// exposing provider response bodies or connector credentials to the agent.
+type RemoteMCPContextWarning struct {
+	ConnectorID   string `json:"connectorId"`
+	ConnectorName string `json:"connectorName"`
+	Capability    string `json:"capability"`
+	Message       string `json:"message"`
 }
 
 type remoteMCPContextConnector struct {
@@ -70,6 +80,8 @@ func (r *Registry) ListRemoteMCPContextForAgentInProject(ctx context.Context, ag
 				copy["_meta"] = meta
 				result.Resources = append(result.Resources, copy)
 			}
+		} else if !isUnsupportedRemoteMethod(err) && !errors.Is(err, context.Canceled) {
+			result.Warnings = append(result.Warnings, remoteMCPContextWarning(connector, "resources", err))
 		}
 		prompts, err := connector.client.ListPrompts(ctx)
 		if err == nil {
@@ -88,6 +100,8 @@ func (r *Registry) ListRemoteMCPContextForAgentInProject(ctx context.Context, ag
 				copy["_meta"] = meta
 				result.Prompts = append(result.Prompts, copy)
 			}
+		} else if !isUnsupportedRemoteMethod(err) && !errors.Is(err, context.Canceled) {
+			result.Warnings = append(result.Warnings, remoteMCPContextWarning(connector, "prompts", err))
 		}
 	}
 	sort.Slice(result.Resources, func(i, j int) bool {
@@ -96,7 +110,33 @@ func (r *Registry) ListRemoteMCPContextForAgentInProject(ctx context.Context, ag
 	sort.Slice(result.Prompts, func(i, j int) bool {
 		return fmt.Sprint(result.Prompts[i]["name"]) < fmt.Sprint(result.Prompts[j]["name"])
 	})
+	sort.Slice(result.Warnings, func(i, j int) bool {
+		if result.Warnings[i].ConnectorID == result.Warnings[j].ConnectorID {
+			return result.Warnings[i].Capability < result.Warnings[j].Capability
+		}
+		return result.Warnings[i].ConnectorID < result.Warnings[j].ConnectorID
+	})
 	return result
+}
+
+func remoteMCPContextWarning(connector remoteMCPContextConnector, capability string, err error) RemoteMCPContextWarning {
+	message := "The connected server could not provide this MCP capability."
+	var rpcErr *remoteRPCError
+	var statusErr *httpStatusError
+	switch {
+	case errors.As(err, &rpcErr):
+		message = fmt.Sprintf("The connected server returned MCP error code %d.", rpcErr.Code)
+	case errors.As(err, &statusErr):
+		message = fmt.Sprintf("The connected server returned HTTP status %d.", statusErr.StatusCode)
+	case errors.Is(err, context.DeadlineExceeded):
+		message = "The connected server did not respond before the request timed out."
+	}
+	return RemoteMCPContextWarning{
+		ConnectorID:   connector.app.ID,
+		ConnectorName: connector.app.Name,
+		Capability:    capability,
+		Message:       message,
+	}
 }
 
 // ReadRemoteMCPResourceForAgentInProject resolves a Cuan-namespaced resource

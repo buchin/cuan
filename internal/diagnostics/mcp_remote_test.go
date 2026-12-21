@@ -39,6 +39,7 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(mcp.RemoteMCPContext{
 				Resources: []map[string]any{{"uri": "cuan-remote-mcp://resource-1", "name": "Current notes", "mimeType": "text/plain"}},
 				Prompts:   []map[string]any{{"name": "cuan_remote_mcp.connector.summarize", "description": "Summarize a topic", "arguments": []map[string]any{{"name": "topic", "required": true}}}},
+				Warnings:  []mcp.RemoteMCPContextWarning{{ConnectorID: "mcp_calendar", ConnectorName: "Calendar", Capability: "resources", Message: "The connected server could not provide this MCP capability."}},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/mcp/remote-context/resources/read":
 			var req struct {
@@ -91,10 +92,10 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 	if !strings.Contains(lines[1], "executed:tebar_send_broadcast") {
 		t.Fatalf("expected tools/call to execute tebar_send_broadcast, got %s", lines[1])
 	}
-	if !strings.Contains(lines[2], "cuan-remote-mcp://resource-1") || !strings.Contains(lines[3], "remote notes") {
+	if !strings.Contains(lines[2], "cuan-remote-mcp://resource-1") || !strings.Contains(lines[2], "cuanWarnings") || !strings.Contains(lines[3], "remote notes") {
 		t.Fatalf("expected remote MCP resource discovery and read, got %s / %s", lines[2], lines[3])
 	}
-	if !strings.Contains(lines[4], "cuan_remote_mcp.connector.summarize") || !strings.Contains(lines[5], "launch") {
+	if !strings.Contains(lines[4], "cuan_remote_mcp.connector.summarize") || !strings.Contains(lines[4], "cuanWarnings") || !strings.Contains(lines[5], "launch") {
 		t.Fatalf("expected remote MCP prompt discovery and expansion, got %s / %s", lines[4], lines[5])
 	}
 }
