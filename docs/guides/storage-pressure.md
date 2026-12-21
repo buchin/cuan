@@ -197,6 +197,14 @@ managed build caches, stopping when 4 GiB is available. The 2 GiB execution
 admission floor stays unchanged. This is headroom management, not proof that an
 arbitrarily large build fits.
 
+The native release compiler also uses the shared `data/.cache/go-build` cache.
+Below 3 GiB free, installed maintenance may clear only this recognized Go cache
+with `/usr/bin/go clean -cache`. Release builds and the cleaner share the
+persistent Go build lock; older processes that still reference the cache block
+cleanup. Deployments use the installed gate when it is available. Module source,
+workspace content, task reports and credentials are outside this cache. OSS
+installs without the native maintenance service keep their own cache policy.
+
 ### Warmth protection and pressure regimes
 
 To prevent premature eviction of warm Go build caches between workflow stages

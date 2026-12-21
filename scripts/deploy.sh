@@ -292,6 +292,13 @@ export GOCACHE="${GOCACHE:-$persistent_cache_base/go-build}"
 export GOMODCACHE="${GOMODCACHE:-$persistent_cache_base/go-mod}"
 export GOPATH="${GOPATH:-$persistent_cache_base/gopath}"
 mkdir -p "$GOCACHE" "$GOMODCACHE" "$GOPATH"
+# Native deployments and scheduled cache maintenance share one persistent lock
+# so the release build cache cannot be cleared while a build is using it.
+go_build_gate_dir="${CUAN_GO_BUILD_GATE_DIR:-/opt/cuan/maintenance/go-build-gate}"
+if [[ -x "$go_build_gate_dir/go" && -f "$go_build_gate_dir/build.lock" ]]; then
+  PATH="$go_build_gate_dir:$PATH"
+  export PATH
+fi
 # Each concurrent go build creates its own temporary dependency graph. On the
 # production host that multiplied peak disk use and exhausted the filesystem.
 # Serial builds reuse Go's completed cache entries and stop at the first failure.

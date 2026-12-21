@@ -11,7 +11,7 @@ import pwd
 import re
 import stat
 
-TOOLS = ('prune-native-release-caches.py', 'prune-runtime-build-cache.py', 'prune-provider-go-cache.py', 'prune-verification-dependencies.py', 'compact-verification-source.py', 'prune-native-database-backups.py', 'cuan-go-build-gate.sh')
+TOOLS = ('prune-native-release-caches.py', 'prune-runtime-build-cache.py', 'prune-provider-go-cache.py', 'prune-verification-dependencies.py', 'compact-verification-source.py', 'prune-native-database-backups.py', 'prune-shared-go-build-cache.py', 'cuan-go-build-gate.sh')
 
 
 def atomic_write(path, payload, mode):
@@ -138,6 +138,7 @@ Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=180
 ExecStart={command} --runtime {base}/data/go-build-runtime --apply
+ExecStart=/usr/bin/python3 {target}/prune-shared-go-build-cache.py --cache {base}/data/.cache/go-build --gate {gate}/build.lock --apply
 ExecStart={command} --runtime {base}/data/php-build-runtime --kind composer --apply
 ExecStart={command} --runtime {base}/data/npm-build-runtime --kind npm --legacy-accounts {service_home}/.local/share/cuan/accounts --apply
 ExecStart=/usr/bin/python3 {target}/prune-verification-dependencies.py --snapshots {base}/data/projects/release-workspaces --under-storage-pressure --apply
