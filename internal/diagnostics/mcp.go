@@ -44,13 +44,28 @@ type jsonRPCError struct {
 	Data    any    `json:"data,omitempty"`
 }
 
-const remoteMCPToolExecutionTimeout = 30 * time.Minute
+const (
+	defaultRemoteMCPToolExecutionTimeout = 30 * time.Minute
+	maxRemoteMCPToolExecutionTimeout     = 24 * time.Hour
+)
+
+func configuredRemoteMCPToolExecutionTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("CUAN_MCP_TASK_TIMEOUT"))
+	if raw == "" {
+		return defaultRemoteMCPToolExecutionTimeout
+	}
+	timeout, err := time.ParseDuration(raw)
+	if err != nil || timeout < time.Second || timeout > maxRemoteMCPToolExecutionTimeout {
+		return defaultRemoteMCPToolExecutionTimeout
+	}
+	return timeout
+}
 
 // Remote MCP Tasks can legitimately remain working longer than ordinary
 // diagnostics calls. Keep their request context separate from the short
 // timeout used by local tools so provider polling does not cancel them early.
 func remoteMCPToolExecutionContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), remoteMCPToolExecutionTimeout)
+	return context.WithTimeout(context.Background(), configuredRemoteMCPToolExecutionTimeout())
 }
 
 type mcpToolDefinition struct {

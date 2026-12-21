@@ -1716,7 +1716,7 @@ func (c *CuanClient) ExecuteRemoteMCPToolWithInputForAgentInProject(ctx context.
 		Transport:     baseHTTPClient.Transport,
 		CheckRedirect: baseHTTPClient.CheckRedirect,
 		Jar:           baseHTTPClient.Jar,
-		Timeout:       remoteMCPToolExecutionTimeout,
+		Timeout:       configuredRemoteMCPToolExecutionTimeout(),
 	}
 	resp, err := c.doRequestWithHTTPClient(ctx, http.MethodPost, "/api/v1/mcp/remote-tools/call", payload, remoteHTTPClient)
 	if err != nil {

@@ -12,7 +12,24 @@ import (
 	"github.com/buchin/cuan/internal/mcp"
 )
 
-func TestRemoteMCPToolExecutionContextAllowsLongTasks(t *testing.T) {
+func TestRemoteMCPToolExecutionTimeoutConfiguration(t *testing.T) {
+	t.Setenv("CUAN_MCP_TASK_TIMEOUT", "")
+	if got := configuredRemoteMCPToolExecutionTimeout(); got != 30*time.Minute {
+		t.Fatalf("default remote MCP task timeout = %s, want 30m", got)
+	}
+	t.Setenv("CUAN_MCP_TASK_TIMEOUT", "90m")
+	if got := configuredRemoteMCPToolExecutionTimeout(); got != 90*time.Minute {
+		t.Fatalf("configured remote MCP task timeout = %s, want 90m", got)
+	}
+	t.Setenv("CUAN_MCP_TASK_TIMEOUT", "25h")
+	if got := configuredRemoteMCPToolExecutionTimeout(); got != 30*time.Minute {
+		t.Fatalf("out-of-range timeout should use default, got %s", got)
+	}
+	t.Setenv("CUAN_MCP_TASK_TIMEOUT", "not-a-duration")
+	if got := configuredRemoteMCPToolExecutionTimeout(); got != 30*time.Minute {
+		t.Fatalf("invalid timeout should use default, got %s", got)
+	}
+	t.Setenv("CUAN_MCP_TASK_TIMEOUT", "")
 	ctx, cancel := remoteMCPToolExecutionContext()
 	defer cancel()
 	deadline, ok := ctx.Deadline()
@@ -28,6 +45,7 @@ func TestRemoteMCPToolExecutionContextAllowsLongTasks(t *testing.T) {
 }
 
 func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
+	t.Setenv("CUAN_MCP_TASK_TIMEOUT", "45m")
 	remoteToolListFails := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
