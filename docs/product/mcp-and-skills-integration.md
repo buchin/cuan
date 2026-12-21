@@ -105,9 +105,12 @@ agents receive each connector.
   and typed responses. The Cuan stdio MCP bridge carries the standard
   `resultType`, `inputRequests`, and `requestState` result fields; a capable
   host can retry `tools/call` with `requestState` and `inputResponses`. Inbox
-  does not yet collect that input from a user and resume the original tool
-  call, so this flow currently depends on the connected MCP host supporting
-  multi-round-trip input.
+  also collects supported form and URL elicitation requests and resumes the
+  same tool call. Form requests are limited to scalar string, boolean, number,
+  and integer fields; unsupported schemas are reported instead of being sent
+  as an incomplete response. Each provider response is treated as untrusted
+  data, and a completed continuation is recorded before Cuan resumes the
+  conversation.
 
 See [Integration Principles](integration-principles.md) for connection UX,
 credential isolation, cancellation, and verification requirements.
