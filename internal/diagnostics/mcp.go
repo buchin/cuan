@@ -44,6 +44,15 @@ type jsonRPCError struct {
 	Data    any    `json:"data,omitempty"`
 }
 
+const remoteMCPToolExecutionTimeout = 30 * time.Minute
+
+// Remote MCP Tasks can legitimately remain working longer than ordinary
+// diagnostics calls. Keep their request context separate from the short
+// timeout used by local tools so provider polling does not cancel them early.
+func remoteMCPToolExecutionContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), remoteMCPToolExecutionTimeout)
+}
+
 type mcpToolDefinition struct {
 	Name         string         `json:"name"`
 	Title        string         `json:"title,omitempty"`
@@ -1958,7 +1967,9 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			toolResult, toolErr = GetCuanClient().RotateProjectTerminalGitToken(ctx, projectID)
 		default:
 			if boundTaskSession() {
-				callResp, callErr := executeTaskSessionRemoteMCPTool(ctx, callParams.Name, callParams.Arguments, callParams.RequestState, callParams.InputResponses)
+				remoteCtx, cancelRemote := remoteMCPToolExecutionContext()
+				callResp, callErr := executeTaskSessionRemoteMCPTool(remoteCtx, callParams.Name, callParams.Arguments, callParams.RequestState, callParams.InputResponses)
+				cancelRemote()
 				if callErr != nil {
 					if errors.Is(callErr, errRemoteMCPToolNotFound) {
 						toolErr = fmt.Errorf("Unknown tool: %s", callParams.Name)
@@ -1976,7 +1987,9 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			}
 			if !boundTaskSession() {
 				if client := GetCuanClient(); client != nil && client.IsConfigured() {
-					callResp, callErr := client.ExecuteRemoteMCPToolWithInputForAgentInProject(ctx, activeMCPAgentID(), inboxChatSessionProjectID(), callParams.Name, callParams.Arguments, callParams.RequestState, callParams.InputResponses)
+					remoteCtx, cancelRemote := remoteMCPToolExecutionContext()
+					callResp, callErr := client.ExecuteRemoteMCPToolWithInputForAgentInProject(remoteCtx, activeMCPAgentID(), inboxChatSessionProjectID(), callParams.Name, callParams.Arguments, callParams.RequestState, callParams.InputResponses)
+					cancelRemote()
 					if callErr == nil && callResp != nil {
 						resp.Result = remoteMCPCallResult(callResp)
 						sendResponse(out, resp)

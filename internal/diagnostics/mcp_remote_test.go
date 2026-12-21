@@ -7,9 +7,25 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/mcp"
 )
+
+func TestRemoteMCPToolExecutionContextAllowsLongTasks(t *testing.T) {
+	ctx, cancel := remoteMCPToolExecutionContext()
+	defer cancel()
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Until(deadline) < 29*time.Minute {
+		t.Fatalf("remote MCP task timeout is too short: deadline=%v present=%v", deadline, ok)
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		t.Fatal("remote MCP tool execution context must remain bounded")
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("remote MCP tool execution context started expired: %v", err)
+	}
+}
 
 func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 	remoteToolListFails := false
@@ -34,6 +50,7 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 				},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/mcp/remote-tools/call":
+			time.Sleep(60 * time.Millisecond)
 			var req struct {
 				Name      string         `json:"name"`
 				Arguments map[string]any `json:"arguments"`
@@ -75,6 +92,7 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 		globalCuanClient = prevClient
 		cachedCuanConfig = prevCfg
 	}()
+	globalCuanClient.HTTPClient.Timeout = 10 * time.Millisecond
 
 	reqs := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,

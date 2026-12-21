@@ -111,8 +111,9 @@ credentials.
 
 - OAuth is currently available for Streamable HTTP, not the legacy SSE transport.
 - MCP Tasks are currently available for the 2026-07-28 Streamable HTTP protocol.
-  Task polling runs inside the current Cuan tool execution; a Cuan process
-  restart does not resume a task that was still being polled.
+  Task polling runs inside the current Cuan tool execution, which is bounded
+  to 30 minutes. A Cuan process restart does not resume a task that was still
+  being polled.
 - Resources and prompts require an MCP transport. Legacy REST tool adapters do
   not expose those capabilities.
 - Provider consent screens, scopes, account selection, and registration rules

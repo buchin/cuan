@@ -221,10 +221,17 @@ func (c *CuanClient) IsConfigured() bool {
 }
 
 func (c *CuanClient) doRequest(ctx context.Context, method, endpoint string, body any) (*http.Response, error) {
+	return c.doRequestWithHTTPClient(ctx, method, endpoint, body, c.HTTPClient)
+}
+
+func (c *CuanClient) doRequestWithHTTPClient(ctx context.Context, method, endpoint string, body any, httpClient *http.Client) (*http.Response, error) {
 	if method != http.MethodGet && method != http.MethodHead {
 		if err := taskSessionOwnerWriteError(); err != nil {
 			return nil, err
 		}
+	}
+	if httpClient == nil {
+		httpClient = http.DefaultClient
 	}
 
 	u := c.BaseURL + endpoint
@@ -259,7 +266,7 @@ func (c *CuanClient) doRequest(ctx context.Context, method, endpoint string, bod
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.HTTPClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
 		return resp, err
 	}
@@ -273,7 +280,7 @@ func (c *CuanClient) doRequest(ctx context.Context, method, endpoint string, bod
 	if err != nil {
 		return nil, err
 	}
-	return c.HTTPClient.Do(retryReq)
+	return httpClient.Do(retryReq)
 }
 
 // tryRefreshAccessToken exchanges the stored single-use refresh token for a
@@ -1701,7 +1708,17 @@ func (c *CuanClient) ExecuteRemoteMCPToolWithInputForAgentInProject(ctx context.
 	if strings.TrimSpace(projectID) != "" {
 		payload["project_id"] = strings.TrimSpace(projectID)
 	}
-	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/mcp/remote-tools/call", payload)
+	baseHTTPClient := c.HTTPClient
+	if baseHTTPClient == nil {
+		baseHTTPClient = http.DefaultClient
+	}
+	remoteHTTPClient := &http.Client{
+		Transport:     baseHTTPClient.Transport,
+		CheckRedirect: baseHTTPClient.CheckRedirect,
+		Jar:           baseHTTPClient.Jar,
+		Timeout:       remoteMCPToolExecutionTimeout,
+	}
+	resp, err := c.doRequestWithHTTPClient(ctx, http.MethodPost, "/api/v1/mcp/remote-tools/call", payload, remoteHTTPClient)
 	if err != nil {
 		return nil, fmt.Errorf("execute remote mcp tool: %w", err)
 	}
