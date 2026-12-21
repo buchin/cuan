@@ -15,6 +15,7 @@ import (
 	"github.com/buchin/cuan/internal/crypto"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/mcp"
+	"github.com/buchin/cuan/internal/project"
 )
 
 func TestSplitInboxSecretInput(t *testing.T) {
@@ -41,6 +42,45 @@ func TestSplitInboxSecretInput(t *testing.T) {
 	bad := "Masukkan key.\n```cuan-secret\n{\"label\":\"API Key\",\"target\":\"mcp_connect\"}\n```"
 	if _, parsed := splitInboxSecretInput("agent", bad); parsed != nil {
 		t.Fatalf("expected invalid mcp_connect without url to be rejected")
+	}
+
+	// Project environment targets must use portable names; malformed keys can
+	// otherwise be interpreted as additional assignments during serialization.
+	badProjectEnv := "Masukkan key.\n```cuan-secret\n{\"label\":\"VPS access\",\"target\":\"project_env\",\"params\":{\"project_id\":\"proj_test\",\"env_key\":\"SSH_PASS\\nINJECTED\"}}\n```"
+	if _, parsed := splitInboxSecretInput("agent", badProjectEnv); parsed != nil {
+		t.Fatalf("expected invalid project environment name to be rejected")
+	}
+}
+
+func TestProjectEnvironmentSecretInputUsesSingleLineEnvironmentContract(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	store := project.NewMemoryStore()
+	const projectID = "proj_environment_secret_test"
+	if err := store.CreateProject(context.Background(), &project.Project{ID: projectID, Name: "Dojo", DefaultBranch: "main", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	s.projectSvc = project.NewService(store, nil, "test-auth-secret", t.TempDir())
+	input := &InboxSecretInput{Target: "project_env", Params: map[string]string{"project_id": projectID, "env_key": "DOJO_VPS_TOKEN"}}
+
+	if _, code, err := s.processInboxSecretTarget(context.Background(), "room", "message", input, "line-one\nINJECTED=value"); code != http.StatusBadRequest || err == nil {
+		t.Fatalf("expected multiline project environment value to be rejected, code=%d err=%v", code, err)
+	}
+
+	const secret = "fixture-project-token-value"
+	confirmation, code, err := s.processInboxSecretTarget(context.Background(), "room", "message", input, secret)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("valid single-line secret was rejected, code=%d err=%v", code, err)
+	}
+	if !strings.Contains(confirmation, "DOJO_VPS_TOKEN") {
+		t.Fatalf("confirmation does not name the saved key: %q", confirmation)
+	}
+	saved, err := s.projectSvc.Get(context.Background(), projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := project.ParseEnvironment(project.SettingsFromMetadata(saved.Metadata).Environment)
+	if got["DOJO_VPS_TOKEN"] != secret || len(got) != 1 {
+		t.Fatalf("project environment does not contain only the intended entry: %#v", got)
 	}
 }
 

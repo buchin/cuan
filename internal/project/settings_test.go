@@ -392,6 +392,31 @@ DOJO_VPS_PASSWORD="falcon-27%-panda"
 	}
 }
 
+func TestValidateEnvironmentEntry(t *testing.T) {
+	for _, tc := range []struct {
+		key   string
+		value string
+		valid bool
+	}{
+		{"APP_URL", "https://example.test", true},
+		{"_TOKEN2", "", true},
+		{"9APP", "value", false},
+		{"APP-NAME", "value", false},
+		{"APP_NAME", "line one\nINJECTED=value", false},
+		{"APP_NAME", "value\x00suffix", false},
+		{"APP_NAME", " value", false},
+		{"APP_NAME", `"quoted"`, false},
+	} {
+		err := ValidateEnvironmentEntry(tc.key, tc.value)
+		if tc.valid && err != nil {
+			t.Errorf("expected %q to be valid, got %v", tc.key, err)
+		}
+		if !tc.valid && err == nil {
+			t.Errorf("expected %q=%q to be rejected", tc.key, tc.value)
+		}
+	}
+}
+
 func TestRewriteEnvironmentKey(t *testing.T) {
 	raw := "FOO=bar\nCUAN_PUBLICATION_HEALTH_URL=https://cuan.dojo.cc/healthz\nBAZ=qux"
 	rewritten := rewriteEnvironmentKey(raw, "CUAN_PUBLICATION_HEALTH_URL", "https://app.cuan.work/healthz")

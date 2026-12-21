@@ -76,19 +76,13 @@ func (c *CuanClient) UpdateProjectEnvironment(ctx context.Context, id string, va
 		return ProjectEnvironmentResult{}, fmt.Errorf("provide values or keys to unset")
 	}
 	for key, value := range values {
-		if !environmentKey.MatchString(key) {
-			return ProjectEnvironmentResult{}, fmt.Errorf("invalid environment variable name")
-		}
-		if strings.ContainsAny(value, "\r\n\x00") || strings.TrimSpace(value) != value {
-			return ProjectEnvironmentResult{}, fmt.Errorf("environment values must be single-line without surrounding whitespace")
-		}
-		if strings.HasPrefix(value, "\"") || strings.HasPrefix(value, "'") {
-			return ProjectEnvironmentResult{}, fmt.Errorf("pass unquoted environment values")
+		if err := project.ValidateEnvironmentEntry(key, value); err != nil {
+			return ProjectEnvironmentResult{}, err
 		}
 	}
 	removed := map[string]bool{}
 	for _, key := range unset {
-		if !environmentKey.MatchString(key) {
+		if !project.ValidEnvironmentKey(key) {
 			return ProjectEnvironmentResult{}, fmt.Errorf("invalid environment variable name")
 		}
 		if _, ok := values[key]; ok {
@@ -167,7 +161,7 @@ func (c *CuanClient) UpdateProjectEnvironment(ctx context.Context, id string, va
 
 func environmentFromProcess(names []string, values map[string]string) error {
 	for _, name := range names {
-		if !environmentKey.MatchString(name) {
+		if !project.ValidEnvironmentKey(name) {
 			return fmt.Errorf("invalid environment variable name")
 		}
 		value, ok := os.LookupEnv(name)
@@ -207,7 +201,7 @@ func updateEnvironmentMCP(ctx context.Context, args map[string]any) (ProjectEnvi
 			}
 			for _, entry := range entries {
 				name, ok := entry.(string)
-				if !ok || !environmentKey.MatchString(name) {
+				if !ok || !project.ValidEnvironmentKey(name) {
 					return ProjectEnvironmentResult{}, fmt.Errorf("invalid environment variable name")
 				}
 				lists[key] = append(lists[key], name)

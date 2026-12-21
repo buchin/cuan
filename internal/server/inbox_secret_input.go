@@ -89,6 +89,9 @@ func parseInboxSecretInput(content string) (string, *InboxSecretInput, error) {
 		if strings.TrimSpace(s.Params["project_id"]) == "" || strings.TrimSpace(s.Params["env_key"]) == "" {
 			return "", nil, errors.New("params.project_id and params.env_key are required for project_env secret input.")
 		}
+		if !project.ValidEnvironmentKey(strings.TrimSpace(s.Params["env_key"])) {
+			return "", nil, errors.New("invalid environment variable name")
+		}
 	case "vault":
 		// General encrypted storage; no required params
 	default:
@@ -305,6 +308,9 @@ func (s *Server) processInboxSecretTarget(ctx context.Context, roomID, messageID
 		}
 		projID := strings.TrimSpace(input.Params["project_id"])
 		envKey := strings.TrimSpace(input.Params["env_key"])
+		if err := project.ValidateEnvironmentEntry(envKey, secretValue); err != nil {
+			return "", http.StatusBadRequest, err
+		}
 		curr, err := s.projectSvc.Get(ctx, projID)
 		if err != nil || curr == nil {
 			return "", http.StatusNotFound, errors.New("Project tidak ditemukan")

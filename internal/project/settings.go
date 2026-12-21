@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,27 @@ const VerificationPHPVersionSetting = "CUAN_VERIFICATION_PHP_VERSION"
 
 var ErrSettingsConflict = errors.New("Project changed elsewhere. Reload before saving.")
 var settingsMu sync.Mutex
+var environmentNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// ValidEnvironmentKey reports whether key is a portable environment name.
+func ValidEnvironmentKey(key string) bool {
+	return environmentNamePattern.MatchString(key)
+}
+
+// ValidateEnvironmentEntry enforces the single-line assignment contract shared
+// by project settings, chat actions, and external tools.
+func ValidateEnvironmentEntry(key, value string) error {
+	if !ValidEnvironmentKey(key) {
+		return errors.New("invalid environment variable name")
+	}
+	if strings.ContainsAny(value, "\r\n\x00") || strings.TrimSpace(value) != value {
+		return errors.New("environment values must be single-line without surrounding whitespace")
+	}
+	if strings.HasPrefix(value, `"`) || strings.HasPrefix(value, `'`) {
+		return errors.New("pass unquoted environment values")
+	}
+	return nil
+}
 
 type Settings struct {
 	Goal              string `json:"goal"`

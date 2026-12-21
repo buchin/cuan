@@ -65,8 +65,8 @@ func parseInboxProject(content string) (string, *inboxProjectAction, error) {
 		if strings.TrimSpace(a.ProjectID) == "" {
 			return "", nil, errors.New("Project ID is required.")
 		}
-		if strings.TrimSpace(a.EnvKey) == "" {
-			return "", nil, errors.New("Environment key is required.")
+		if err := project.ValidateEnvironmentEntry(strings.TrimSpace(a.EnvKey), a.EnvValue); err != nil {
+			return "", nil, err
 		}
 	}
 	return strings.TrimSpace(normalized[:start]), &a, nil
