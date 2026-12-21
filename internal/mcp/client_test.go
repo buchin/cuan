@@ -222,6 +222,17 @@ func TestMCPClient_StreamableHTTP_DiscoverAndExecuteJSON(t *testing.T) {
 		mu.Lock()
 		methods = append(methods, req.Method)
 		mu.Unlock()
+		if req.Method == "server/discover" {
+			if got := r.Header.Get("MCP-Protocol-Version"); got != mcpCurrentProtocolVersion {
+				t.Errorf("discovery request protocol version = %q", got)
+			}
+		} else if req.Method == "initialize" {
+			if got := r.Header.Get("MCP-Protocol-Version"); got != "" {
+				t.Errorf("initialize unexpectedly carried MCP-Protocol-Version: %q", got)
+			}
+		} else if got := r.Header.Get("MCP-Protocol-Version"); got != mcpLegacyProtocolVersion {
+			t.Errorf("legacy request protocol version = %q", got)
+		}
 
 		switch req.Method {
 		case "initialize":
@@ -231,7 +242,7 @@ func TestMCPClient_StreamableHTTP_DiscoverAndExecuteJSON(t *testing.T) {
 				"jsonrpc": "2.0",
 				"id":      req.ID,
 				"result": map[string]interface{}{
-					"protocolVersion": "2025-03-26",
+					"protocolVersion": "2025-11-25",
 					"capabilities":    map[string]interface{}{"tools": map[string]interface{}{}},
 					"serverInfo":      map[string]string{"name": "tebar-mcp", "version": "1.0.0"},
 				},
@@ -315,9 +326,94 @@ func TestMCPClient_StreamableHTTP_DiscoverAndExecuteJSON(t *testing.T) {
 		t.Fatalf("unexpected ExecuteTool response: %+v", resp)
 	}
 
-	expectedOrder := []string{"initialize", "notifications/initialized", "tools/list", "tools/call"}
+	expectedOrder := []string{"server/discover", "initialize", "notifications/initialized", "tools/list", "tools/call"}
 	if strings.Join(methods, ",") != strings.Join(expectedOrder, ",") {
 		t.Fatalf("unexpected RPC call sequence: got %v, want %v", methods, expectedOrder)
+	}
+}
+
+func TestMCPClient_StreamableHTTP_2026StatelessLifecycle(t *testing.T) {
+	var methods []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp" || r.Method != http.MethodPost {
+			t.Errorf("unexpected MCP request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			ID     json.RawMessage        `json:"id"`
+			Method string                 `json:"method"`
+			Params map[string]interface{} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		methods = append(methods, req.Method)
+		if got := r.Header.Get("MCP-Protocol-Version"); got != mcpCurrentProtocolVersion {
+			t.Errorf("protocol version header = %q", got)
+		}
+		if got := r.Header.Get("Mcp-Method"); got != req.Method {
+			t.Errorf("method header = %q, request method = %q", got, req.Method)
+		}
+		meta, _ := req.Params["_meta"].(map[string]interface{})
+		if got := meta["io.modelcontextprotocol/protocolVersion"]; got != mcpCurrentProtocolVersion {
+			t.Errorf("request protocol version metadata = %#v", got)
+		}
+		if _, exists := r.Header[http.CanonicalHeaderKey("Mcp-Session-Id")]; exists {
+			t.Errorf("stateless MCP request unexpectedly carried a session ID")
+		}
+
+		var result interface{}
+		switch req.Method {
+		case "server/discover":
+			result = map[string]interface{}{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]interface{}{}}
+		case "tools/list":
+			result = map[string]interface{}{"tools": []map[string]interface{}{{"name": "read_status", "inputSchema": map[string]interface{}{"type": "object"}}}}
+		case "tools/call":
+			if got := r.Header.Get("Mcp-Name"); got != "read_status" {
+				t.Errorf("tool name header = %q", got)
+			}
+			result = map[string]interface{}{
+				"content": []map[string]any{
+					{"type": "text", "text": "ready"},
+					{"type": "image", "data": "aW1hZ2U=", "mimeType": "image/png"},
+					{"type": "resource_link", "uri": "file:///receipt.pdf", "name": "receipt"},
+				},
+				"structuredContent": map[string]any{"status": "ready"},
+			}
+		default:
+			t.Errorf("unexpected RPC method %q", req.Method)
+			http.Error(w, "unknown method", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer server.Close()
+
+	client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp", Transport: TransportHTTP}, server.Client())
+	defer client.Close()
+	tools, err := client.DiscoverTools(context.Background())
+	if err != nil {
+		t.Fatalf("DiscoverTools failed: %v", err)
+	}
+	if len(tools) != 1 || tools[0].Name != "read_status" {
+		t.Fatalf("unexpected tools: %+v", tools)
+	}
+	response, err := client.ExecuteTool(context.Background(), "read_status", nil)
+	if err != nil {
+		t.Fatalf("ExecuteTool failed: %v", err)
+	}
+	if response.IsError || len(response.Content) != 3 || response.Content[0].Text != "ready" || response.StructuredContent["status"] != "ready" {
+		t.Fatalf("unexpected tool result: %+v", response)
+	}
+	if response.Content[1].Data != "aW1hZ2U=" || response.Content[1].MimeType != "image/png" || response.Content[2].URI != "file:///receipt.pdf" {
+		t.Fatalf("MCP image/resource content was not preserved: %+v", response.Content)
+	}
+	if got := strings.Join(methods, ","); got != "server/discover,tools/list,tools/call" {
+		t.Fatalf("unexpected RPC sequence: %s", got)
 	}
 }
 
@@ -349,7 +445,7 @@ func TestMCPClient_StreamableHTTP_SSEResponseAndPagination(t *testing.T) {
 			writeSSE(map[string]interface{}{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
-				"result":  map[string]interface{}{"protocolVersion": "2025-03-26"},
+				"result":  map[string]interface{}{"protocolVersion": "2025-11-25"},
 			})
 		case "notifications/initialized":
 			w.WriteHeader(http.StatusNoContent)
@@ -458,22 +554,26 @@ func TestMCPClientDoesNotTreatMCPApprovalAsSuccessfulExecution(t *testing.T) {
 				t.Errorf("decode request: %v", err)
 				return
 			}
-			if req.Method == "notifications/initialized" {
-				w.WriteHeader(http.StatusAccepted)
-				return
-			}
 			w.Header().Set("Content-Type", "application/json")
-			if req.Method == "initialize" {
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"jsonrpc": "2.0", "id": req.ID,
-					"result": map[string]any{"protocolVersion": mcpProtocolVersion, "capabilities": map[string]any{}, "serverInfo": map[string]any{"name": "fixture", "version": "1"}},
-				})
-				return
+			var result any
+			var rpcError any
+			switch req.Method {
+			case "server/discover":
+				result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{}}
+			case "tools/list":
+				result = map[string]any{"tools": []map[string]any{{"name": "send_email", "inputSchema": map[string]any{"type": "object"}}}}
+			case "tools/call":
+				rpcError = map[string]any{"code": -32600, "message": "MissingRequiredClientCapability: elicitation/form"}
+			default:
+				t.Errorf("unexpected request method %q", req.Method)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"jsonrpc": "2.0", "id": req.ID,
-				"error": map[string]any{"code": -32600, "message": "MissingRequiredClientCapability: elicitation/form"},
-			})
+			payload := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+			if rpcError != nil {
+				payload["error"] = rpcError
+			} else {
+				payload["result"] = result
+			}
+			_ = json.NewEncoder(w).Encode(payload)
 		}))
 		defer server.Close()
 
@@ -637,7 +737,7 @@ func TestMCPClient_SSETransport(t *testing.T) {
 				resp, _ := json.Marshal(map[string]any{
 					"jsonrpc": "2.0",
 					"id":      req.ID,
-					"result":  map[string]any{"protocolVersion": mcpProtocolVersion},
+					"result":  map[string]any{"protocolVersion": mcpLegacyProtocolVersion},
 				})
 				msgCh <- string(resp)
 				w.WriteHeader(http.StatusAccepted)

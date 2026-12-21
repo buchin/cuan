@@ -16,10 +16,13 @@ optional connector recipe or setup guide for its own server.
 ## Connection model
 
 Cuan connects to MCP servers through the standard MCP protocol. The registered
-client supports HTTP and SSE transports for remote servers, and stdio for a
-process configured on the Cuan host. It discovers tools from the server and
-calls them through MCP; it does not assume provider-specific paths such as
-`/mcp/tools` or `/mcp/call`.
+client supports the current stateless `2026-07-28` lifecycle over Streamable
+HTTP and stdio, and falls back to the `2025-11-25` initialize handshake for
+servers on earlier revisions. The older SSE transport keeps its legacy
+handshake. It discovers tools from the server and calls them through MCP; it
+does not assume provider-specific paths such as `/mcp/tools` or `/mcp/call`.
+Text, image/audio data, resource links, embedded resources, and structured
+results are preserved when returned by the server.
 
 An operator can add a server from **Settings → Integrations**. For a remote
 server, the connection needs its MCP endpoint and, when required by that

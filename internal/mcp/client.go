@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	mcpProtocolVersion = "2025-03-26"
-	mcpMaxListPages    = 50
-	mcpMaxErrBodyBytes = 1024
+	mcpCurrentProtocolVersion = "2026-07-28"
+	mcpLegacyProtocolVersion  = "2025-11-25"
+	mcpMaxListPages           = 50
+	mcpMaxErrBodyBytes        = 1024
 )
 
 // TransportType identifies how Cuan talks to the MCP server.
@@ -72,14 +73,23 @@ type ToolCallRequest struct {
 
 // ToolCallResponse encapsulates the result returned by the remote MCP server.
 type ToolCallResponse struct {
-	Content []ToolContent `json:"content"`
-	IsError bool          `json:"is_error"`
+	Content           []ToolContent  `json:"content"`
+	StructuredContent map[string]any `json:"structuredContent,omitempty"`
+	IsError           bool           `json:"is_error"`
 }
 
 // ToolContent holds a typed output chunk from a tool execution.
 type ToolContent struct {
-	Type string `json:"type"` // "text", "image", "resource"
-	Text string `json:"text,omitempty"`
+	Type        string         `json:"type"`
+	Text        string         `json:"text,omitempty"`
+	Data        string         `json:"data,omitempty"`
+	MimeType    string         `json:"mimeType,omitempty"`
+	URI         string         `json:"uri,omitempty"`
+	Name        string         `json:"name,omitempty"`
+	Description string         `json:"description,omitempty"`
+	Resource    map[string]any `json:"resource,omitempty"`
+	Annotations map[string]any `json:"annotations,omitempty"`
+	Meta        map[string]any `json:"_meta,omitempty"`
 }
 
 type jsonRPCRequest struct {
@@ -134,6 +144,7 @@ type Client struct {
 	sessionID        string
 	resolvedEndpoint string
 	initialized      bool
+	protocolVersion  string
 	legacyREST       bool
 	nextReqID        atomic.Int64
 
@@ -346,10 +357,11 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 	}
 
 	var rawResult struct {
-		ResultType   string        `json:"resultType"`
-		Content      []ToolContent `json:"content"`
-		IsErrorCamel bool          `json:"isError"`
-		IsErrorSnake bool          `json:"is_error"`
+		ResultType        string         `json:"resultType"`
+		Content           []ToolContent  `json:"content"`
+		StructuredContent map[string]any `json:"structuredContent"`
+		IsErrorCamel      bool           `json:"isError"`
+		IsErrorSnake      bool           `json:"is_error"`
 	}
 	if err := json.Unmarshal(rpcResp.Result, &rawResult); err != nil {
 		return nil, fmt.Errorf("failed to decode tool execution response: %w", err)
@@ -362,8 +374,9 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 	}
 
 	return &ToolCallResponse{
-		Content: rawResult.Content,
-		IsError: rawResult.IsErrorCamel || rawResult.IsErrorSnake,
+		Content:           rawResult.Content,
+		StructuredContent: rawResult.StructuredContent,
+		IsError:           rawResult.IsErrorCamel || rawResult.IsErrorSnake,
 	}, nil
 }
 
@@ -394,8 +407,26 @@ func (c *Client) ensureInitialized(ctx context.Context) error {
 	}
 	c.sessionMu.Unlock()
 
+	// The 2026-07-28 MCP revision removed initialize and transport sessions.
+	// Probe it first on Streamable HTTP and stdio, then use the established
+	// initialize handshake when the server only supports an earlier revision.
+	// Legacy SSE predates Streamable HTTP and keeps its established handshake.
+	if c.cfg.Transport != TransportSSE {
+		if supported, err := c.discoverModernProtocol(ctx); err == nil && supported {
+			c.sessionMu.Lock()
+			c.protocolVersion = mcpCurrentProtocolVersion
+			c.initialized = true
+			c.sessionMu.Unlock()
+			return nil
+		} else if err != nil {
+			if !isMCPCompatibilityProbeFailure(err) || (isHTTPStatus(err, http.StatusNotFound) && c.isExplicitMCPEndpoint()) {
+				return fmt.Errorf("mcp server discovery failed: %w", err)
+			}
+		}
+	}
+
 	initParams := map[string]interface{}{
-		"protocolVersion": mcpProtocolVersion,
+		"protocolVersion": mcpLegacyProtocolVersion,
 		"capabilities":    map[string]interface{}{},
 		"clientInfo": map[string]string{
 			"name":    "cuan-mcp-client",
@@ -403,7 +434,8 @@ func (c *Client) ensureInitialized(ctx context.Context) error {
 		},
 	}
 
-	if _, err := c.callJSONRPC(ctx, "initialize", initParams); err != nil {
+	initResponse, err := c.callJSONRPC(ctx, "initialize", initParams)
+	if err != nil {
 		if c.cfg.Transport == TransportHTTP && !c.isExplicitMCPEndpoint() {
 			var statusErr *httpStatusError
 			if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusMethodNotAllowed) {
@@ -412,8 +444,9 @@ func (c *Client) ensureInitialized(ctx context.Context) error {
 				prev := c.resolvedEndpoint
 				c.resolvedEndpoint = mcpURL
 				c.sessionMu.Unlock()
-				if _, retryErr := c.callJSONRPC(ctx, "initialize", initParams); retryErr == nil {
+				if retried, retryErr := c.callJSONRPC(ctx, "initialize", initParams); retryErr == nil {
 					err = nil
+					initResponse = retried
 				} else {
 					c.sessionMu.Lock()
 					c.resolvedEndpoint = prev
@@ -425,6 +458,19 @@ func (c *Client) ensureInitialized(ctx context.Context) error {
 			return fmt.Errorf("mcp initialize failed: %w", err)
 		}
 	}
+
+	negotiatedVersion := mcpLegacyProtocolVersion
+	if initResponse != nil {
+		var result struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		if json.Unmarshal(initResponse.Result, &result) == nil && strings.TrimSpace(result.ProtocolVersion) != "" {
+			negotiatedVersion = strings.TrimSpace(result.ProtocolVersion)
+		}
+	}
+	c.sessionMu.Lock()
+	c.protocolVersion = negotiatedVersion
+	c.sessionMu.Unlock()
 
 	// Send notifications/initialized (best-effort for minimal servers that may return 202/200/204).
 	if err := c.sendNotification(ctx, "notifications/initialized", nil); err != nil {
@@ -440,9 +486,57 @@ func (c *Client) ensureInitialized(ctx context.Context) error {
 	return nil
 }
 
+func isMCPMethodNotFound(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "-32601")
+}
+
+func isMCPCompatibilityProbeFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isMCPMethodNotFound(err) || errors.Is(err, io.EOF) {
+		return true
+	}
+	return isHTTPStatus(err, http.StatusBadRequest) || isHTTPStatus(err, http.StatusNotFound) || isHTTPStatus(err, http.StatusMethodNotAllowed)
+}
+
+func isHTTPStatus(err error, code int) bool {
+	var statusErr *httpStatusError
+	return errors.As(err, &statusErr) && statusErr.StatusCode == code
+}
+
+func (c *Client) discoverModernProtocol(ctx context.Context) (bool, error) {
+	params := map[string]any{
+		"_meta": map[string]any{
+			"io.modelcontextprotocol/protocolVersion":    mcpCurrentProtocolVersion,
+			"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+			"io.modelcontextprotocol/clientInfo": map[string]string{
+				"name": "cuan-mcp-client", "version": "0.1.0",
+			},
+		},
+	}
+	response, err := c.callJSONRPCVersion(ctx, "server/discover", params, mcpCurrentProtocolVersion)
+	if err != nil {
+		return false, err
+	}
+	var result struct {
+		SupportedVersions []string `json:"supportedVersions"`
+	}
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		return false, fmt.Errorf("decode server discovery: %w", err)
+	}
+	for _, version := range result.SupportedVersions {
+		if version == mcpCurrentProtocolVersion {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (c *Client) resetSession() {
 	c.sessionMu.Lock()
 	c.sessionID = ""
+	c.protocolVersion = ""
 	c.initialized = false
 	c.sessionMu.Unlock()
 	c.closeSSE()
@@ -455,6 +549,16 @@ func (c *Client) Close() {
 }
 
 func (c *Client) callJSONRPC(ctx context.Context, method string, params interface{}) (*jsonRPCResponse, error) {
+	c.sessionMu.Lock()
+	version := c.protocolVersion
+	c.sessionMu.Unlock()
+	return c.callJSONRPCVersion(ctx, method, params, version)
+}
+
+func (c *Client) callJSONRPCVersion(ctx context.Context, method string, params interface{}, version string) (*jsonRPCResponse, error) {
+	if version == mcpCurrentProtocolVersion {
+		params = addModernRequestMetadata(params)
+	}
 	reqID := c.nextReqID.Add(1)
 	payload := jsonRPCRequest{
 		JSONRPC: "2.0",
@@ -485,7 +589,7 @@ func (c *Client) callJSONRPC(ctx context.Context, method string, params interfac
 		}()
 	}
 
-	resp, err := c.doJSONRPCRequest(ctx, payload)
+	resp, err := c.doJSONRPCRequestVersion(ctx, payload, version)
 	if err != nil {
 		return nil, err
 	}
@@ -568,6 +672,10 @@ func (c *Client) sendNotification(ctx context.Context, method string, params int
 }
 
 func (c *Client) doJSONRPCRequest(ctx context.Context, payload jsonRPCRequest) (*http.Response, error) {
+	return c.doJSONRPCRequestVersion(ctx, payload, c.currentProtocolVersion())
+}
+
+func (c *Client) doJSONRPCRequestVersion(ctx context.Context, payload jsonRPCRequest, version string) (*http.Response, error) {
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode json-rpc request: %w", err)
@@ -591,6 +699,19 @@ func (c *Client) doJSONRPCRequest(ctx context.Context, payload jsonRPCRequest) (
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	if version != "" {
+		req.Header.Set("MCP-Protocol-Version", version)
+	}
+	if version == mcpCurrentProtocolVersion {
+		req.Header.Set("Mcp-Method", payload.Method)
+		if payload.Method == "tools/call" {
+			if params, ok := payload.Params.(map[string]any); ok {
+				if name, ok := params["name"].(string); ok && name != "" {
+					req.Header.Set("Mcp-Name", name)
+				}
+			}
+		}
+	}
 
 	c.sessionMu.Lock()
 	sid := c.sessionID
@@ -600,6 +721,28 @@ func (c *Client) doJSONRPCRequest(ctx context.Context, payload jsonRPCRequest) (
 	}
 
 	return c.httpClient.Do(req)
+}
+
+func (c *Client) currentProtocolVersion() string {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	return c.protocolVersion
+}
+
+func addModernRequestMetadata(params interface{}) interface{} {
+	values, ok := params.(map[string]any)
+	if !ok || values == nil {
+		values = map[string]any{}
+	}
+	meta, _ := values["_meta"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["io.modelcontextprotocol/protocolVersion"] = mcpCurrentProtocolVersion
+	meta["io.modelcontextprotocol/clientCapabilities"] = map[string]any{}
+	meta["io.modelcontextprotocol/clientInfo"] = map[string]string{"name": "cuan-mcp-client", "version": "0.1.0"}
+	values["_meta"] = meta
+	return values
 }
 
 func parseJSONResponse(r io.Reader) (*jsonRPCResponse, error) {

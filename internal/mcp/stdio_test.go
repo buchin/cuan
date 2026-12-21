@@ -42,9 +42,20 @@ func TestHelperProcessStdioMCP(t *testing.T) {
 
 		var result any
 		switch req.Method {
+		case "server/discover":
+			if os.Getenv("GO_MCP_MODERN") == "1" {
+				result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{}}
+			}
 		case "initialize":
+			if os.Getenv("GO_MCP_MODERN") == "1" {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"error": map[string]any{"code": -32601, "message": "initialize is not available in stateless mode"},
+				})
+				continue
+			}
 			result = map[string]any{
-				"protocolVersion": mcpProtocolVersion,
+				"protocolVersion": mcpLegacyProtocolVersion,
 				"capabilities":    map[string]any{},
 				"serverInfo":      map[string]string{"name": "stdio-test-mcp", "version": "1.0.0"},
 			}
@@ -95,6 +106,32 @@ func TestHelperProcessStdioMCP(t *testing.T) {
 		})
 	}
 	os.Exit(0)
+}
+
+func TestClient_TransportStdio_2026StatelessLifecycle(t *testing.T) {
+	t.Setenv("GO_MCP_MODERN", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client := NewClient(ServerConfig{
+		ID: "mcp_stdio_modern_test", Name: "Modern stdio test", Transport: TransportStdio,
+		Command: os.Args[0], Args: []string{"-test.run=^TestHelperProcessStdioMCP$"},
+		Env: map[string]string{"GO_WANT_STDIO_MCP_HELPER": "1", "GO_MCP_MODERN": "1"}, Timeout: 5 * time.Second,
+	})
+	defer client.Close()
+	tools, err := client.DiscoverTools(ctx)
+	if err != nil {
+		t.Fatalf("DiscoverTools over modern stdio failed: %v", err)
+	}
+	if len(tools) != 2 {
+		t.Fatalf("unexpected tools: %+v", tools)
+	}
+	if got := client.currentProtocolVersion(); got != mcpCurrentProtocolVersion {
+		t.Fatalf("negotiated protocol version = %q", got)
+	}
+	response, err := client.ExecuteTool(ctx, "stdio_echo", map[string]any{"message": "hello"})
+	if err != nil || response.IsError || len(response.Content) != 1 || response.Content[0].Text != "echo:hello" {
+		t.Fatalf("unexpected tool call result: response=%+v err=%v", response, err)
+	}
 }
 
 func TestClient_TransportStdio_SandboxedAndJSONRPC(t *testing.T) {
