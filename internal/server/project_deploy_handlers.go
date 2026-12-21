@@ -53,18 +53,17 @@ type ProjectDeploymentItem struct {
 
 // ProjectDeploymentsResponse is the JSON response for GET /api/v1/projects/{id}/deployments.
 type ProjectDeploymentsResponse struct {
-	ProjectID     string                  `json:"project_id"`
-	ProjectName   string                  `json:"project_name"`
-	Branch        string                  `json:"branch"`
-	Domain        string                  `json:"domain"`
-	Deployments   []ProjectDeploymentItem `json:"deployments"`
-	Total         int                     `json:"total"`
-	LiveSHA       string                  `json:"live_sha,omitempty"`
-	WebhookURL    string                  `json:"webhook_url,omitempty"`
-	WebhookSecret string                  `json:"webhook_secret,omitempty"`
-	AutoDeploy    bool                    `json:"auto_deploy"`
-	DeployBranch  string                  `json:"deploy_branch,omitempty"`
-	DeployScript  string                  `json:"deploy_script,omitempty"`
+	ProjectID    string                  `json:"project_id"`
+	ProjectName  string                  `json:"project_name"`
+	Branch       string                  `json:"branch"`
+	Domain       string                  `json:"domain"`
+	Deployments  []ProjectDeploymentItem `json:"deployments"`
+	Total        int                     `json:"total"`
+	LiveSHA      string                  `json:"live_sha,omitempty"`
+	WebhookURL   string                  `json:"webhook_url,omitempty"`
+	AutoDeploy   bool                    `json:"auto_deploy"`
+	DeployBranch string                  `json:"deploy_branch,omitempty"`
+	DeployScript string                  `json:"deploy_script,omitempty"`
 }
 
 // UpdateProjectDeploymentConfigRequest defines the JSON payload for updating project deployment configuration.
@@ -893,21 +892,19 @@ func (s *Server) handleGetProjectDeployments(w http.ResponseWriter, r *http.Requ
 	}
 
 	webhookURL := s.resolveProjectDeployWebhookURL(proj)
-	webhookSecret := s.resolveProjectDeployWebhookSecret(proj)
 
 	respondJSON(w, http.StatusOK, ProjectDeploymentsResponse{
-		ProjectID:     proj.ID,
-		ProjectName:   proj.Name,
-		Branch:        branch,
-		Domain:        domain,
-		Deployments:   items,
-		Total:         len(items),
-		LiveSHA:       liveSHA,
-		WebhookURL:    webhookURL,
-		WebhookSecret: webhookSecret,
-		AutoDeploy:    settings.IsAutoDeployEnabled(),
-		DeployBranch:  settings.DeployBranch,
-		DeployScript:  settings.DeployScript,
+		ProjectID:    proj.ID,
+		ProjectName:  proj.Name,
+		Branch:       branch,
+		Domain:       domain,
+		Deployments:  items,
+		Total:        len(items),
+		LiveSHA:      liveSHA,
+		WebhookURL:   webhookURL,
+		AutoDeploy:   settings.IsAutoDeployEnabled(),
+		DeployBranch: settings.DeployBranch,
+		DeployScript: settings.DeployScript,
 	})
 }
 

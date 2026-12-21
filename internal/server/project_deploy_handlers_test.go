@@ -74,13 +74,22 @@ func TestProjectDeployHandlers_GetDeploymentsEmptyAndSeed(t *testing.T) {
 		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
 	}
 
+	getBody := rec.Body.String()
 	var resp ProjectDeploymentsResponse
-	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+	if err := json.Unmarshal([]byte(getBody), &resp); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
 
 	if resp.ProjectID != projID {
 		t.Errorf("expected project ID %s, got %s", projID, resp.ProjectID)
+	}
+	proj, err := s.projectSvc.Get(context.Background(), projID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateSecret := s.resolveProjectDeployWebhookSecret(proj)
+	if strings.Contains(getBody, "webhook_secret") || strings.Contains(getBody, privateSecret) {
+		t.Fatal("deployments response exposed the webhook signing secret")
 	}
 }
 
@@ -247,10 +256,10 @@ func TestProjectDeployWebhook_UnauthorizedAndSuccess(t *testing.T) {
 	reqGet := httptest.NewRequest("GET", "/api/v1/projects/"+projID+"/deployments", nil)
 	recGet := httptest.NewRecorder()
 	r.ServeHTTP(recGet, reqGet)
+	getBody := recGet.Body.String()
 	var getResp ProjectDeploymentsResponse
-	_ = json.NewDecoder(recGet.Body).Decode(&getResp)
-	if getResp.WebhookSecret == "" {
-		t.Error("expected non-empty webhook secret in deployments response")
+	if err := json.Unmarshal([]byte(getBody), &getResp); err != nil {
+		t.Fatalf("failed to decode deployments response: %v", err)
 	}
 	if !strings.Contains(getResp.WebhookURL, "/webhooks/deploy") {
 		t.Errorf("expected valid webhook URL, got %s", getResp.WebhookURL)
