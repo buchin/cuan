@@ -982,12 +982,13 @@ func (s *Server) notificationChatCandidatesSQL(ctx context.Context, owner string
 			rooms = append(rooms, room)
 		}
 		roomParams := make([]string, 0, len(rooms))
-		decisionArgs := []any{owner, attachmentEnvelope + "%", "%\"approval\":%"}
+		decisionArgs := []any{owner, attachmentEnvelope + "%"}
 		for _, room := range rooms {
 			decisionArgs = append(decisionArgs, room)
 			roomParams = append(roomParams, fmt.Sprintf("$%d::uuid", len(decisionArgs)))
 		}
-		decisions, err := s.db.QueryContext(ctx, `SELECT m.room_id::text,m.content FROM inbox_requests q JOIN project_messages m ON m.id=q.message_id WHERE (q.owner_id=$1 OR q.owner_id IN (SELECT id FROM owners WHERE is_active=true)) AND q.room_id IN (`+strings.Join(roomParams, ",")+") AND m.author_type='user' AND m.content LIKE $2 AND m.content LIKE $3 ORDER BY m.created_at", decisionArgs...)
+		decisionQuery := `SELECT m.room_id::text,m.content FROM inbox_requests q JOIN project_messages m ON m.id=q.message_id WHERE (q.owner_id=$1 OR q.owner_id IN (SELECT id FROM owners WHERE is_active=true)) AND q.room_id IN (` + strings.Join(roomParams, ",") + `) AND m.author_type='user' AND m.content LIKE $2 AND m.content LIKE '%"approval":%' ORDER BY m.created_at`
+		decisions, err := s.db.QueryContext(ctx, decisionQuery, decisionArgs...)
 		if err != nil {
 			return nil, err
 		}

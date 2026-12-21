@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS idx_project_messages_notification_decision_candidates;
