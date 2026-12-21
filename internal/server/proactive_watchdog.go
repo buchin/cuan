@@ -145,24 +145,29 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 		return
 	}
 
-	// 1. Disk Health & Proactive Prune
-	storagePath := "/"
-	if s.cfg != nil && s.cfg.WorkspacesDir != "" {
-		storagePath = s.cfg.WorkspacesDir
-	}
-	s.withStorageWatchdogLease(ctx, storagePath, func() {
-		telemetry := s.getServerTelemetry(ctx, storagePath)
-		if telemetry.DiskWarning || telemetry.DiskUsedPercent > 85.0 {
-			log.Printf("[Watchdog] Proactive maintenance requested: disk space at %.1f%% used (%s free)",
-				telemetry.DiskUsedPercent, formatBytes(telemetry.DiskFreeBytes))
-			if taskStorageCritical(telemetry) && s.scheduler != nil {
-				_ = s.scheduler.Request(storageMaintenanceJob, 10*time.Second)
-			} else {
-				s.requestStorageMaintenanceForPressure(telemetry)
-			}
-			s.checkProactiveStorageAlert(ctx, telemetry)
+	// The chat worker does not start the scheduler. Let the API process own
+	// disk checks and maintenance requests so a worker cannot claim the shared
+	// watchdog lease and send a request to a scheduler that will never run.
+	if s.ownsStorageMaintenanceScheduler() {
+		// 1. Disk Health & Proactive Prune
+		storagePath := "/"
+		if s.cfg != nil && s.cfg.WorkspacesDir != "" {
+			storagePath = s.cfg.WorkspacesDir
 		}
-	})
+		s.withStorageWatchdogLease(ctx, storagePath, func() {
+			telemetry := s.getServerTelemetry(ctx, storagePath)
+			if telemetry.DiskWarning || telemetry.DiskUsedPercent > 85.0 {
+				log.Printf("[Watchdog] Proactive maintenance requested: disk space at %.1f%% used (%s free)",
+					telemetry.DiskUsedPercent, formatBytes(telemetry.DiskFreeBytes))
+				if taskStorageCritical(telemetry) {
+					_ = s.scheduler.Request(storageMaintenanceJob, 10*time.Second)
+				} else {
+					s.requestStorageMaintenanceForPressure(telemetry)
+				}
+				s.checkProactiveStorageAlert(ctx, telemetry)
+			}
+		})
+	}
 
 	// 1b. Service Health: memory pressure, cgroup throttling and database
 	// responsiveness. This is the signal that predicted the outage, when
@@ -206,6 +211,10 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 	// 5. Deployment Lane Queue Drain:
 	// Memproses antrean deployment yang tertunda (queued) saat idle dan memulihkan build yang macet.
 	s.drainQueuedProjectDeployments(ctx)
+}
+
+func (s *Server) ownsStorageMaintenanceScheduler() bool {
+	return s != nil && s.scheduler != nil && (s.cfg == nil || s.cfg.InboxExecutionRole != "worker")
 }
 
 const storageMaintenancePressureThreshold = 4 * 1024 * 1024 * 1024

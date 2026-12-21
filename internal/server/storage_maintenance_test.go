@@ -102,6 +102,25 @@ func TestStorageMaintenancePressureShortensRequestCooldownNearAdmissionFloor(t *
 	}
 }
 
+func TestStorageWatchdogSchedulerOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		role string
+		owns bool
+	}{
+		{name: "api process owns scheduler", role: "api", owns: true},
+		{name: "chat worker does not own scheduler", role: "worker", owns: false},
+		{name: "unconfigured process owns scheduler", owns: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Server{cfg: &config.Config{InboxExecutionRole: tc.role}, scheduler: scheduler.New()}
+			if got := s.ownsStorageMaintenanceScheduler(); got != tc.owns {
+				t.Fatalf("ownsStorageMaintenanceScheduler() = %t, want %t", got, tc.owns)
+			}
+		})
+	}
+}
+
 func TestPruneIdleStorageArtifacts_PreservesRecentAndKeepNewest(t *testing.T) {
 	root := t.TempDir()
 	now := time.Now()
