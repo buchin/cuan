@@ -64,8 +64,11 @@ func configuredRemoteMCPToolExecutionTimeout() time.Duration {
 // Remote MCP Tasks can legitimately remain working longer than ordinary
 // diagnostics calls. Keep their request context separate from the short
 // timeout used by local tools so provider polling does not cancel them early.
-func remoteMCPToolExecutionContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), configuredRemoteMCPToolExecutionTimeout())
+func remoteMCPToolExecutionContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(parent, configuredRemoteMCPToolExecutionTimeout())
 }
 
 type mcpToolDefinition struct {
@@ -1268,7 +1271,7 @@ func RunPublicWebMCP(in io.Reader, out io.Writer, errOut io.Writer) int {
 	return runMCP(in, out, errOut, handlePublicWebMCPRequest)
 }
 
-func handlePublicWebMCPRequest(req jsonRPCRequest, out io.Writer) {
+func handlePublicWebMCPRequest(ctx context.Context, req jsonRPCRequest, out io.Writer) {
 	if req.Method == "resources/list" || req.Method == "resources/read" || req.Method == "prompts/list" || req.Method == "prompts/get" {
 		sendResponse(out, jsonRPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCError{Code: -32601, Message: "MCP context is unavailable in public web chat mode"}})
 		return
@@ -1292,15 +1295,63 @@ func handlePublicWebMCPRequest(req jsonRPCRequest, out io.Writer) {
 			return
 		}
 	}
-	handleMCPRequest(req, out)
+	handleMCPRequest(ctx, req, out)
 }
 
-func runMCP(in io.Reader, out io.Writer, errOut io.Writer, handler func(jsonRPCRequest, io.Writer)) int {
+type synchronizedMCPWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (w *synchronizedMCPWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.w.Write(p)
+}
+
+func mcpRequestIDKey(id any) (string, bool) {
+	if id == nil {
+		return "", false
+	}
+	encoded, err := json.Marshal(id)
+	if err != nil {
+		return "", false
+	}
+	return string(encoded), true
+}
+
+func runMCP(in io.Reader, out io.Writer, errOut io.Writer, handler func(context.Context, jsonRPCRequest, io.Writer)) int {
 	scanner := bufio.NewScanner(in)
 	// Support large JSON-RPC messages up to 1MB
 	buf := make([]byte, 1024*1024)
 	scanner.Buffer(buf, 1024*1024)
 
+	writer := &synchronizedMCPWriter{w: out}
+	var activeMu sync.Mutex
+	active := make(map[string]context.CancelFunc)
+	var requests sync.WaitGroup
+	type pendingMCPRequest struct {
+		key    string
+		req    jsonRPCRequest
+		ctx    context.Context
+		cancel context.CancelFunc
+	}
+	queue := make(chan pendingMCPRequest, 1024)
+	requests.Add(1)
+	go func() {
+		defer requests.Done()
+		for pending := range queue {
+			if err := pending.ctx.Err(); err != nil {
+				sendResponse(writer, jsonRPCResponse{JSONRPC: "2.0", ID: pending.req.ID, Error: &jsonRPCError{Code: -32800, Message: "Request cancelled"}})
+			} else {
+				handler(pending.ctx, pending.req, writer)
+			}
+			pending.cancel()
+			activeMu.Lock()
+			delete(active, pending.key)
+			activeMu.Unlock()
+		}
+	}()
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		if len(line) == 0 {
@@ -1316,18 +1367,43 @@ func runMCP(in io.Reader, out io.Writer, errOut io.Writer, handler func(jsonRPCR
 					Message: "Parse error: " + err.Error(),
 				},
 			}
-			sendResponse(out, resp)
+			sendResponse(writer, resp)
 			continue
 		}
 
-		// In JSON-RPC 2.0 and MCP, requests without an ID are notifications.
-		// The server MUST NOT send any response to a notification.
+		// MCP cancellation is a notification and must be read while the
+		// corresponding request is still running.
 		if req.ID == nil {
+			if req.Method == "notifications/cancelled" {
+				var params struct {
+					RequestID any `json:"requestId"`
+				}
+				if json.Unmarshal(req.Params, &params) == nil {
+					if key, ok := mcpRequestIDKey(params.RequestID); ok {
+						activeMu.Lock()
+						cancel := active[key]
+						activeMu.Unlock()
+						if cancel != nil {
+							cancel()
+						}
+					}
+				}
+			}
 			continue
 		}
 
-		handler(req, out)
+		key, ok := mcpRequestIDKey(req.ID)
+		if !ok {
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		activeMu.Lock()
+		active[key] = cancel
+		activeMu.Unlock()
+		queue <- pendingMCPRequest{key: key, req: req, ctx: ctx, cancel: cancel}
 	}
+	close(queue)
+	requests.Wait()
 
 	return 0
 }
@@ -1342,7 +1418,7 @@ func recoveryMCPToolAllowed(name string) bool {
 	return false
 }
 
-func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
+func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer) {
 	resp := jsonRPCResponse{
 		JSONRPC: "2.0",
 		ID:      req.ID,
@@ -1396,7 +1472,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 				filtered = append(filtered, tool)
 			}
 			tools = append(filtered, taskSessionMCPTools...)
-			listCtx, listCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			listCtx, listCancel := context.WithTimeout(parent, 3*time.Second)
 			remoteTools, err := listTaskSessionRemoteMCPTools(listCtx)
 			listCancel()
 			if err == nil && len(remoteTools) > 0 {
@@ -1405,7 +1481,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 				discoveryWarnings = append(discoveryWarnings, remoteMCPToolDiscoveryWarning())
 			}
 		} else if client := GetCuanClient(); client != nil && client.IsConfigured() {
-			listCtx, listCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			listCtx, listCancel := context.WithTimeout(parent, 3*time.Second)
 			remoteTools, err := client.ListRemoteMCPToolsForAgentInProject(listCtx, activeMCPAgentID(), inboxChatSessionProjectID())
 			listCancel()
 			if err == nil && len(remoteTools) > 0 {
@@ -1425,7 +1501,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			resp.Result = map[string]any{"resources": []any{}}
 			break
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
 		remoteContext, err := listRemoteMCPContext(ctx)
 		if err != nil {
@@ -1449,7 +1525,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			resp.Error = &jsonRPCError{Code: -32602, Message: "Invalid params: resource URI is required"}
 			break
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 		defer cancel()
 		result, err := readRemoteMCPResource(ctx, params.URI)
 		if err != nil {
@@ -1463,7 +1539,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			resp.Result = map[string]any{"prompts": []any{}}
 			break
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
 		remoteContext, err := listRemoteMCPContext(ctx)
 		if err != nil {
@@ -1488,7 +1564,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			resp.Error = &jsonRPCError{Code: -32602, Message: "Invalid params: prompt name is required"}
 			break
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 		defer cancel()
 		result, err := getRemoteMCPPrompt(ctx, params.Name, params.Arguments)
 		if err != nil {
@@ -1514,7 +1590,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			break
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 		defer cancel()
 
 		pathVal, _ := callParams.Arguments["path"].(string)
@@ -1982,7 +2058,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			toolResult, toolErr = GetCuanClient().RotateProjectTerminalGitToken(ctx, projectID)
 		default:
 			if boundTaskSession() {
-				remoteCtx, cancelRemote := remoteMCPToolExecutionContext()
+				remoteCtx, cancelRemote := remoteMCPToolExecutionContext(parent)
 				callResp, callErr := executeTaskSessionRemoteMCPTool(remoteCtx, callParams.Name, callParams.Arguments, callParams.RequestState, callParams.InputResponses)
 				cancelRemote()
 				if callErr != nil {
@@ -2002,7 +2078,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			}
 			if !boundTaskSession() {
 				if client := GetCuanClient(); client != nil && client.IsConfigured() {
-					remoteCtx, cancelRemote := remoteMCPToolExecutionContext()
+					remoteCtx, cancelRemote := remoteMCPToolExecutionContext(parent)
 					callResp, callErr := client.ExecuteRemoteMCPToolWithInputForAgentInProject(remoteCtx, activeMCPAgentID(), inboxChatSessionProjectID(), callParams.Name, callParams.Arguments, callParams.RequestState, callParams.InputResponses)
 					cancelRemote()
 					if callErr == nil && callResp != nil {

@@ -1,6 +1,7 @@
 package diagnostics
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,8 +105,8 @@ func RunInboxChatMCP(path string, in io.Reader, out, errOut io.Writer) int {
 	prevAgent := setActiveInboxChatAgentID(chatAgent)
 	defer setActiveInboxChatAgentID(prevAgent)
 
-	return runMCP(in, out, errOut, func(req jsonRPCRequest, out io.Writer) {
-		session.handle(req, out)
+	return runMCP(in, out, errOut, func(ctx context.Context, req jsonRPCRequest, out io.Writer) {
+		session.handle(ctx, req, out)
 	})
 }
 
@@ -148,7 +149,7 @@ func buildInboxChatMCPInstructions(connectors []InboxChatRemoteConnector) string
 	return b.String()
 }
 
-func (session InboxChatSession) handle(req jsonRPCRequest, out io.Writer) {
+func (session InboxChatSession) handle(ctx context.Context, req jsonRPCRequest, out io.Writer) {
 	if req.Method == "initialize" && len(session.RemoteConnectors) > 0 {
 		if instructions := buildInboxChatMCPInstructions(session.RemoteConnectors); instructions != "" {
 			sendResponse(out, jsonRPCResponse{
@@ -170,7 +171,7 @@ func (session InboxChatSession) handle(req jsonRPCRequest, out io.Writer) {
 		}
 	}
 	if req.Method != "tools/call" {
-		handleMCPRequest(req, out)
+		handleMCPRequest(ctx, req, out)
 		return
 	}
 
@@ -229,7 +230,7 @@ func (session InboxChatSession) handle(req jsonRPCRequest, out io.Writer) {
 		}
 	}
 
-	handleMCPRequest(req, out)
+	handleMCPRequest(ctx, req, out)
 }
 
 func sendChatToolError(out io.Writer, id any, message string) {

@@ -2,7 +2,10 @@ package diagnostics
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,7 +33,7 @@ func TestRemoteMCPToolExecutionTimeoutConfiguration(t *testing.T) {
 		t.Fatalf("invalid timeout should use default, got %s", got)
 	}
 	t.Setenv("CUAN_MCP_TASK_TIMEOUT", "")
-	ctx, cancel := remoteMCPToolExecutionContext()
+	ctx, cancel := remoteMCPToolExecutionContext(context.Background())
 	defer cancel()
 	deadline, ok := ctx.Deadline()
 	if !ok || time.Until(deadline) < 29*time.Minute {
@@ -41,6 +44,67 @@ func TestRemoteMCPToolExecutionTimeoutConfiguration(t *testing.T) {
 	}
 	if err := ctx.Err(); err != nil {
 		t.Fatalf("remote MCP tool execution context started expired: %v", err)
+	}
+	parent, stopParent := context.WithCancel(context.Background())
+	cancelled, stopChild := remoteMCPToolExecutionContext(parent)
+	stopParent()
+	defer stopChild()
+	select {
+	case <-cancelled.Done():
+	case <-time.After(time.Second):
+		t.Fatal("remote MCP execution did not inherit caller cancellation")
+	}
+}
+
+func TestRunMCPForwardsCancellationNotificationToRequestContext(t *testing.T) {
+	var output bytes.Buffer
+	var observed error
+	started := make(chan struct{})
+	done := make(chan struct{})
+	input, inputWriter := io.Pipe()
+	defer input.Close()
+	runDone := make(chan int, 1)
+	go func() {
+		runDone <- runMCP(input, &output, &output, func(ctx context.Context, req jsonRPCRequest, out io.Writer) {
+			close(started)
+			<-ctx.Done()
+			observed = ctx.Err()
+			close(done)
+			sendResponse(out, jsonRPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCError{Code: -32800, Message: "Request cancelled"}})
+		})
+	}()
+	if _, err := io.WriteString(inputWriter, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"long_tool\"}\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("request handler did not start")
+	}
+	if _, err := io.WriteString(inputWriter, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":7,\"reason\":\"caller stopped\"}}\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := inputWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-runDone:
+		if code != 0 {
+			t.Fatalf("runMCP returned %d", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("runMCP did not finish after cancellation")
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("request handler did not observe MCP cancellation")
+	}
+	if !errors.Is(observed, context.Canceled) {
+		t.Fatalf("handler cancellation = %v, want context.Canceled", observed)
+	}
+	if !strings.Contains(output.String(), "Request cancelled") {
+		t.Fatalf("cancelled handler did not return its response: %s", output.String())
 	}
 }
 

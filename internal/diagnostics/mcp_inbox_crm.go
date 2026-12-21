@@ -1,6 +1,7 @@
 package diagnostics
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -35,10 +36,10 @@ func RunInboxCRMMCP(path string, in io.Reader, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "CRM snapshot unavailable or expired")
 		return 1
 	}
-	return runMCP(in, out, errOut, func(req jsonRPCRequest, out io.Writer) { snapshot.handle(req, out) })
+	return runMCP(in, out, errOut, func(ctx context.Context, req jsonRPCRequest, out io.Writer) { snapshot.handle(ctx, req, out) })
 }
 
-func (snapshot InboxCRMSnapshot) handle(req jsonRPCRequest, out io.Writer) {
+func (snapshot InboxCRMSnapshot) handle(ctx context.Context, req jsonRPCRequest, out io.Writer) {
 	if req.Method == "tools/list" {
 		tools := []mcpToolDefinition{}
 		for _, tool := range nativeMCPTools {
@@ -56,7 +57,7 @@ func (snapshot InboxCRMSnapshot) handle(req jsonRPCRequest, out io.Writer) {
 		return
 	}
 	if req.Method != "tools/call" {
-		handlePublicWebMCPRequest(req, out)
+		handlePublicWebMCPRequest(ctx, req, out)
 		return
 	}
 	var params struct {
@@ -68,7 +69,7 @@ func (snapshot InboxCRMSnapshot) handle(req jsonRPCRequest, out io.Writer) {
 		return
 	}
 	if params.Name != "list_contacts" && params.Name != "get_contact" {
-		handlePublicWebMCPRequest(req, out)
+		handlePublicWebMCPRequest(ctx, req, out)
 		return
 	}
 	result, err := snapshot.lookup(params.Name, params.Arguments)
