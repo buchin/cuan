@@ -2575,5 +2575,10 @@
   "Task result": "Hasil task",
   "Open": "Buka",
   "days ago": "hari yang lalu",
-  "Semua file dari chat & task": "Semua file dari chat & task"
+  "Semua file dari chat & task": "Semua file dari chat & task",
+  "Signing secret": "Kunci penandatanganan",
+  "Reveal to view signing secret": "Tampilkan untuk melihat kunci penandatanganan",
+  "Reveal": "Tampilkan",
+  "Hide": "Sembunyikan",
+  "Could not load webhook secret.": "Kunci webhook tidak dapat dimuat."
 }

@@ -147,6 +147,11 @@ export const projectsApi = {
     return apiFetch<ProjectDeploymentsResponse>(`/api/v1/projects/${encodeURIComponent(id)}/deployments${qs}`)
   },
 
+  revealDeployWebhookSecret: async (id: string): Promise<{ webhook_secret: string }> =>
+    apiFetch<{ webhook_secret: string }>(`/api/v1/projects/${encodeURIComponent(id)}/deployment-webhook-secret/reveal`, {
+      method: 'POST',
+    }),
+
   getDeploymentDetail: async (id: string, depId: string): Promise<{ deployment: ProjectDeploymentItem }> => {
     return apiFetch<{ deployment: ProjectDeploymentItem }>(`/api/v1/projects/${encodeURIComponent(id)}/deployments/${encodeURIComponent(depId)}`)
   },
@@ -213,7 +218,6 @@ export interface ProjectDeploymentsResponse {
   total: number
   live_sha?: string
   webhook_url?: string
-  webhook_secret?: string
   auto_deploy?: boolean
   deploy_branch?: string
   deploy_script?: string

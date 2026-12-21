@@ -151,6 +151,34 @@ createRoot(document.getElementById('root')).render(
 );
 `
 
+// Render the real deployment settings drawer and exercise the explicit,
+// on-demand reveal flow. Routine history data deliberately has no secret.
+const deploymentsEntry = `import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {BrowserRouter} from 'react-router-dom';
+import {LanguageProvider} from '/src/context/LanguageContext.tsx';
+import {AuthProvider} from '/src/context/AuthContext.tsx';
+import {ProjectDeploymentsView} from '/src/features/projects/ProjectDeploymentsView.tsx';
+import '/src/index.css';
+
+function AppFixture() {
+  return React.createElement('div', { style: { height: '100dvh' } },
+    React.createElement(ProjectDeploymentsView, {
+      project: { id: 'proj_deployments_fixture', name: 'dojo', default_branch: 'dev' },
+    }));
+}
+
+createRoot(document.getElementById('root')).render(
+  React.createElement(BrowserRouter, null,
+    React.createElement(LanguageProvider, null,
+      React.createElement(AuthProvider, null,
+        React.createElement(AppFixture)
+      )
+    )
+  )
+);
+`
+
 const webRoot = path.resolve('web')
 process.chdir(webRoot)
 const server = await createServer({
@@ -164,15 +192,17 @@ const server = await createServer({
     resolveId(id) {
       if (id === '/__projects_entry.jsx') return '\0projects-fixture-entry.jsx'
       if (id === '/__activity_entry.jsx') return '\0activity-fixture-entry.jsx'
+      if (id === '/__deployments_entry.jsx') return '\0deployments-fixture-entry.jsx'
     },
     load(id) {
       if (id === '\0projects-fixture-entry.jsx') return entry
       if (id === '\0activity-fixture-entry.jsx') return activityEntry
+      if (id === '\0deployments-fixture-entry.jsx') return deploymentsEntry
     },
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
-        if (req.url.startsWith('/projects') || req.url.startsWith('/activity-fixture')) {
-          const script = req.url.startsWith('/activity-fixture') ? '/__activity_entry.jsx' : '/__projects_entry.jsx'
+        if (req.url.startsWith('/projects') || req.url.startsWith('/activity-fixture') || req.url.startsWith('/deployments-fixture')) {
+          const script = req.url.startsWith('/activity-fixture') ? '/__activity_entry.jsx' : req.url.startsWith('/deployments-fixture') ? '/__deployments_entry.jsx' : '/__projects_entry.jsx'
           res.setHeader('Content-Type', 'text/html')
           res.end(await server.transformIndexHtml(req.url, `<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body class="dark"><div id="root"></div><script type="module" src="${script}"></script></body></html>`))
         } else next()
@@ -344,6 +374,44 @@ try {
         }),
       })
     })
+    const revealSecret = 'fixture-signing-secret-never-from-history'
+    let revealRequests = 0
+    await page.route('**/api/v1/projects/*/deployment-webhook-secret/reveal', async (route) => {
+      revealRequests++
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ webhook_secret: revealSecret }),
+      })
+    })
+    await page.goto(new URL('/deployments-fixture', origin).href, { waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('#deployments-webhook-btn', { state: 'visible' })
+    await page.locator('#deployments-webhook-btn').click()
+    await page.locator('#deployment-webhook-secret-reveal').waitFor({ state: 'visible' })
+    const secretInput = page.locator('[data-testid="deployment-webhook-secret"]')
+    assert.equal(await secretInput.inputValue(), '', 'Signing secret must be empty before explicit reveal')
+    assert.equal(revealRequests, 0, 'Opening settings must not request the signing secret')
+    assert.equal(await secretInput.getAttribute('placeholder'), 'Tampilkan untuk melihat kunci penandatanganan', 'Fixture must show the reveal guidance')
+    await secretInput.scrollIntoViewIfNeeded()
+    const deploymentName = width === 390 ? 'project-deployments-secret-hidden-mobile-390.png' : 'project-deployments-secret-hidden-desktop-1440.png'
+    const deploymentPath = path.join(output, deploymentName)
+    await page.screenshot({ path: deploymentPath })
+    console.log(`Saved screenshot: ${deploymentPath}`)
+
+    await page.locator('#deployment-webhook-secret-reveal').click()
+    await page.waitForFunction((expected) => document.querySelector('[data-testid="deployment-webhook-secret"]')?.value === expected, revealSecret)
+    assert.equal(revealRequests, 1, 'Explicit reveal must request the secret exactly once')
+    const hideButton = page.getByRole('button', { name: 'Sembunyikan' }).last()
+    await hideButton.waitFor({ state: 'visible' })
+    assert.equal(await secretInput.inputValue(), revealSecret, 'Explicit reveal must show the returned signing secret')
+    const shownName = width === 390 ? 'project-deployments-secret-shown-mobile-390.png' : 'project-deployments-secret-shown-desktop-1440.png'
+    const shownPath = path.join(output, shownName)
+    await page.screenshot({ path: shownPath })
+    console.log(`Saved screenshot: ${shownPath}`)
+    await hideButton.click()
+    assert.equal(await secretInput.inputValue(), '', 'Hide must clear the secret from the drawer')
+    assert.equal(revealRequests, 1, 'Hide must not trigger another request')
+
     await page.goto(new URL('/activity-fixture', origin).href, { waitUntil: 'domcontentloaded' })
     await page.waitForSelector('text=Terminal project', { state: 'visible' })
     const activityText = await page.locator('body').innerText()
@@ -358,7 +426,7 @@ try {
     await browser.close()
     browser = null
   }
-  console.log('PASS: All 4 project list DoD criteria verified successfully!')
+  console.log('PASS: Project list, activity branch and explicit deployment-secret reveal verified successfully!')
 } finally {
   if (browser) await browser.close()
   await server.close()

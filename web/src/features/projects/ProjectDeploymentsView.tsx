@@ -54,6 +54,9 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
   const [copiedSha, setCopiedSha] = useState(false)
   const [copiedUrl, setCopiedUrl] = useState(false)
   const [copiedSecret, setCopiedSecret] = useState(false)
+  const [webhookSecret, setWebhookSecret] = useState('')
+  const [loadingWebhookSecret, setLoadingWebhookSecret] = useState(false)
+  const [webhookSecretError, setWebhookSecretError] = useState('')
 
   const selectedDeployment = useMemo(() => {
     if (!selectedDepId || !data) return null
@@ -161,10 +164,31 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
   }
 
   const handleCopySecret = () => {
-    if (!data?.webhook_secret) return
-    navigator.clipboard.writeText(data.webhook_secret)
+    if (!webhookSecret) return
+    navigator.clipboard.writeText(webhookSecret)
     setCopiedSecret(true)
     setTimeout(() => setCopiedSecret(false), 2000)
+  }
+
+  const handleToggleWebhookSecret = async () => {
+    if (loadingWebhookSecret) return
+    if (webhookSecret) {
+      setWebhookSecret('')
+      setWebhookSecretError('')
+      setCopiedSecret(false)
+      return
+    }
+
+    setLoadingWebhookSecret(true)
+    setWebhookSecretError('')
+    try {
+      const response = await projectsApi.revealDeployWebhookSecret(project.id)
+      setWebhookSecret(response.webhook_secret)
+    } catch {
+      setWebhookSecretError(t('Could not load webhook secret.'))
+    } finally {
+      setLoadingWebhookSecret(false)
+    }
   }
 
   const handleSaveConfig = async () => {
@@ -682,7 +706,12 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
       {/* SlideDrawer: Webhook & Deployment Settings */}
       <SlideDrawer
         isOpen={isWebhookOpen}
-        onClose={() => setIsWebhookOpen(false)}
+        onClose={() => {
+          setIsWebhookOpen(false)
+          setWebhookSecret('')
+          setWebhookSecretError('')
+          setCopiedSecret(false)
+        }}
         title={
           <div className="flex items-center gap-2">
             <Sliders className="h-5 w-5 text-foreground" />
@@ -871,29 +900,55 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
 
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-foreground flex items-center justify-between">
-                <span>{t('Secret Token')}</span>
+                <span>{t('Signing secret')}</span>
                 <span className="text-[11px] text-muted-foreground">{t('HMAC-SHA256')}</span>
               </label>
               <div className="flex items-center gap-2">
                 <input
                   type="text"
                   readOnly
-                  value={data?.webhook_secret || ''}
+                  aria-label={t('Signing secret')}
+                  data-testid="deployment-webhook-secret"
+                  placeholder={t('Reveal to view signing secret')}
+                  value={webhookSecret}
                   className="flex-1 rounded-lg border border-border/50 bg-muted/40 px-3 py-2 font-mono text-xs text-foreground focus:outline-none select-all"
                 />
-                <button
-                  type="button"
-                  onClick={handleCopySecret}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted/60 transition-colors shrink-0 cursor-pointer"
-                >
-                  {copiedSecret ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5 text-muted-foreground" />
-                  )}
-                  <span>{copiedSecret ? t('Tersalin') : t('Salin')}</span>
-                </button>
+                {!webhookSecret ? (
+                  <button
+                    type="button"
+                    id="deployment-webhook-secret-reveal"
+                    onClick={() => void handleToggleWebhookSecret()}
+                    disabled={loadingWebhookSecret}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted/60 transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {loadingWebhookSecret && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>{loadingWebhookSecret ? t('Memuat…') : t('Reveal')}</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleCopySecret}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted/60 transition-colors shrink-0 cursor-pointer"
+                    >
+                      {copiedSecret ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+                      )}
+                      <span>{copiedSecret ? t('Tersalin') : t('Salin')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleWebhookSecret}
+                      className="inline-flex min-h-[34px] items-center justify-center rounded-lg px-2 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                    >
+                      {t('Hide')}
+                    </button>
+                  </>
+                )}
               </div>
+              {webhookSecretError && <p role="alert" className="text-xs text-destructive">{webhookSecretError}</p>}
             </div>
           </div>
 

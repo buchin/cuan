@@ -10,6 +10,7 @@ export const VISUAL_AREAS = [
   'account',
   'navigation',
   'media',
+  'projects',
 ]
 
 // Native receipt budget: at most this many screenshots may be attached as
@@ -196,6 +197,12 @@ const AREA_CAPTURES = {
     'media-drawer-1920.png',
     'media-drawer-nopublic-1920.png',
   ],
+  projects: [
+    'project-deployments-secret-hidden-mobile-390.png',
+    'project-deployments-secret-hidden-desktop-1440.png',
+    'project-deployments-secret-shown-mobile-390.png',
+    'project-deployments-secret-shown-desktop-1440.png',
+  ],
 }
 
 const FULL_SENTINELS = new Set(['all', 'full', '*'])
@@ -292,6 +299,8 @@ function changedFileAreas(value) {
   // adding a broad navigation area that can crowd out focused settings shots.
   if (lower.startsWith('web/src/locales/')) return []
   if (lower === 'web/src/api/appsskills.ts') return ['settings']
+  if (lower === 'web/src/api/projects.ts') return ['projects']
+  if (lower.startsWith('web/src/features/projects/')) return ['projects']
   if (lower === 'web/src/features/team/editagentmodal.tsx') return ['settings']
   if (lower === 'web/src/features/settings/appsskillsview.tsx') return ['settings']
   if (lower === 'web/src/features/settings/integrationoverview.tsx') return ['settings']

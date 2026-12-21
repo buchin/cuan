@@ -93,6 +93,30 @@ func TestProjectDeployHandlers_GetDeploymentsEmptyAndSeed(t *testing.T) {
 	}
 }
 
+func TestRevealProjectDeployWebhookSecretRequiresExplicitEndpoint(t *testing.T) {
+	s, projID := setupTestDeployServer(t)
+	r := chi.NewRouter()
+	r.Post("/api/v1/projects/{id}/deployment-webhook-secret/reveal", s.handleRevealProjectDeployWebhookSecret)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projID+"/deployment-webhook-secret/reveal", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var response map[string]string
+	if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
+		t.Fatalf("failed to decode reveal response: %v", err)
+	}
+	proj, err := s.projectSvc.Get(context.Background(), projID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response["webhook_secret"] != s.resolveProjectDeployWebhookSecret(proj) {
+		t.Fatal("explicit reveal did not return the configured signing secret")
+	}
+}
+
 func TestProjectDeployHandlers_TriggerAndGetDetail(t *testing.T) {
 	s, projID := setupTestDeployServer(t)
 

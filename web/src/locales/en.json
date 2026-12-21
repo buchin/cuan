@@ -1129,5 +1129,10 @@
   "Waiting for sign-in...": "Waiting for sign-in...",
   "Use tools from a connected MCP server": "Use tools from a connected MCP server",
   "Instructions only": "Instructions only",
-  "The skill will use this connector’s tools. Its endpoint and credentials stay with the connector.": "The skill will use this connector’s tools. Its endpoint and credentials stay with the connector."
+  "The skill will use this connector’s tools. Its endpoint and credentials stay with the connector.": "The skill will use this connector’s tools. Its endpoint and credentials stay with the connector.",
+  "Signing secret": "Signing secret",
+  "Reveal to view signing secret": "Reveal to view signing secret",
+  "Reveal": "Reveal",
+  "Hide": "Hide",
+  "Could not load webhook secret.": "Could not load webhook secret."
 }

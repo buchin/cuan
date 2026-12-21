@@ -89,6 +89,7 @@ func (s *Server) registerDeployerV1Routes(r chi.Router) {
 	r.Post("/projects/{id}/script-deploy/restart", s.handleScriptDeployRestart)
 	r.Get("/projects/{id}/script-deploy/status", s.handleScriptDeployStatus)
 	r.Get("/projects/{id}/deployments", s.handleGetProjectDeployments)
+	r.Post("/projects/{id}/deployment-webhook-secret/reveal", s.handleRevealProjectDeployWebhookSecret)
 	r.Post("/projects/{id}/deployments", s.handleTriggerProjectDeployment)
 	r.Get("/projects/{id}/deployments/{dep_id}", s.handleGetProjectDeploymentDetail)
 	r.Post("/projects/{id}/deployments/{dep_id}/cancel", s.handleCancelProjectDeployment)

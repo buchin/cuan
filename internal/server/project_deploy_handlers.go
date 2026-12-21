@@ -908,6 +908,36 @@ func (s *Server) handleGetProjectDeployments(w http.ResponseWriter, r *http.Requ
 	})
 }
 
+// handleRevealProjectDeployWebhookSecret returns the signing secret only after
+// an explicit Owner UI action. Deployment history remains safe for routine
+// polling and MCP diagnostics.
+func (s *Server) handleRevealProjectDeployWebhookSecret(w http.ResponseWriter, r *http.Request) {
+	projectID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if projectID == "" {
+		respondJSONError(w, http.StatusBadRequest, "project id is required")
+		return
+	}
+	if s.projectSvc == nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "project service unavailable")
+		return
+	}
+	proj, err := s.projectSvc.Get(r.Context(), projectID)
+	if err != nil {
+		if errors.Is(err, project.ErrProjectNotFound) {
+			respondJSONError(w, http.StatusNotFound, "project not found")
+			return
+		}
+		respondJSONError(w, http.StatusInternalServerError, "could not load project webhook settings")
+		return
+	}
+	secret := s.resolveProjectDeployWebhookSecret(proj)
+	if strings.TrimSpace(secret) == "" {
+		respondJSONError(w, http.StatusServiceUnavailable, "project webhook secret is unavailable")
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]string{"webhook_secret": secret})
+}
+
 // handleGetProjectDeploymentDetail returns detailed information and logs for a single deployment.
 // GET /api/v1/projects/{id}/deployments/{dep_id}
 func (s *Server) handleGetProjectDeploymentDetail(w http.ResponseWriter, r *http.Request) {

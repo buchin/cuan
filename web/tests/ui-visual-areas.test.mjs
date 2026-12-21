@@ -16,6 +16,7 @@ const NON_DIAGRAM_AREAS = VISUAL_AREAS.filter((area) => area !== 'diagrams')
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts')
 const fixtureSource = fs.readFileSync(path.join(scripts, 'verify-inbox-work-panel.mjs'), 'utf8')
+const projectsFixtureSource = fs.readFileSync(path.join(scripts, 'verify-projects-ui.mjs'), 'utf8')
 const mermaidSource = fs.readFileSync(path.join(scripts, 'mermaid-browser-checks.mjs'), 'utf8')
 
 // A backend diff never reaches the visual script, and when classification hands
@@ -26,6 +27,8 @@ test('frontend feature paths map to their own visual area', () => {
     ['web/src/features/inbox/StudioView.tsx', ['studio']],
     ['web/src/features/inbox/ChatMarkdown.tsx', ['diagrams', 'inbox']],
     ['web/src/features/tasks/TaskSessionPage.tsx', ['session']],
+    ['web/src/features/projects/ProjectDeploymentsView.tsx', ['projects']],
+    ['web/src/api/projects.ts', ['projects']],
     ['web/src/features/settings/SettingsView.tsx', ['settings', 'account']],
   ])
   for (const [file, expected] of cases) {
@@ -222,7 +225,9 @@ test('every curated capture exists in the real fixtures', () => {
   }
   for (const name of captureNamesForAreas(VISUAL_AREAS)) {
     const template = templateFor(name)
-    const source = name.startsWith('mermaid-') ? mermaidSource : fixtureSource
+    const source = name.startsWith('mermaid-')
+      ? mermaidSource
+      : name.startsWith('project-deployments-secret-') ? projectsFixtureSource : fixtureSource
     if (template.includes('${width}') || template.includes('${theme}')) {
       assert.ok(source.includes(template), `${name} must be captured via ${template}`)
     } else {

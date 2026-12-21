@@ -45,6 +45,7 @@ const COMPONENTS_BY_AREA = {
   account: ['web/src/features/settings/SettingsView.tsx'],
   navigation: ['web/src/components/layout/AppShell.tsx'],
   media: ['web/src/features/media/MediaView.tsx'],
+  projects: ['web/src/features/projects/ProjectDeploymentsView.tsx'],
 }
 
 const output = path.resolve(process.argv[2] || '')
@@ -62,9 +63,12 @@ const selection = selectVisualAreas({
 })
 const areas = selection.areas
 const mermaidCaptures = mermaidCaptureNamesForAreas(areas)
-const workflowCaptures = workflowCaptureNamesForAreas(areas)
+const workflowCaptures = workflowCaptureNamesForAreas(areas).filter((name) =>
+  !name.startsWith('project-deployments-secret-'))
 const agentPermissionCaptures = captureNamesForAreas(areas).filter((name) =>
   name.startsWith('agent-tool-permissions-'))
+const projectCaptures = captureNamesForAreas(areas).filter((name) =>
+  name.startsWith('project-deployments-secret-'))
 if (mermaidCaptures.length + workflowCaptures.length > VISUAL_RECEIPT_BUDGET) {
   throw new Error(`Selected visual evidence exceeds the native receipt budget: ${areas.join(', ')}`)
 }
@@ -142,6 +146,21 @@ try {
     if (permissionFixture.error || permissionFixture.status !== 0)
       throw new Error('Agent connector permission verification failed', { cause: permissionFixture.error })
     for (const name of agentPermissionCaptures) {
+      const stat = await fs.stat(path.join(workflowDirectory, name))
+      if (!stat.isFile() || stat.size === 0) throw new Error(`Missing visual evidence: ${name}`)
+      captures.push('workflow/' + name)
+    }
+  }
+
+  if (projectCaptures.length > 0) {
+    const projectFixture = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./verify-projects-ui.mjs', import.meta.url)),
+      workflowDirectory,
+    ], { cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: 'inherit',
+         env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=512' } })
+    if (projectFixture.error || projectFixture.status !== 0)
+      throw new Error('Project deployment visual verification failed', { cause: projectFixture.error })
+    for (const name of projectCaptures) {
       const stat = await fs.stat(path.join(workflowDirectory, name))
       if (!stat.isFile() || stat.size === 0) throw new Error(`Missing visual evidence: ${name}`)
       captures.push('workflow/' + name)
