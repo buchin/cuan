@@ -56,6 +56,9 @@ func (s *Server) registerAgentRoutes(r chi.Router) {
 	r.Delete("/api/apps/{id}/custom", s.handleUnregisterRemoteApp)
 	r.Get("/api/mcp/remote-tools", s.handleListRemoteMCPTools)
 	r.Post("/api/mcp/remote-tools/call", s.handleExecuteRemoteMCPTool)
+	r.Get("/api/mcp/remote-context", s.handleListRemoteMCPContext)
+	r.Post("/api/mcp/remote-context/resources/read", s.handleReadRemoteMCPResource)
+	r.Post("/api/mcp/remote-context/prompts/get", s.handleGetRemoteMCPPrompt)
 	r.Get("/api/skills", s.handleListSkills)
 	r.Post("/api/skills/install", s.handleInstallSkill)
 	r.Delete("/api/skills/{id}", s.handleUninstallSkill)
@@ -164,6 +167,9 @@ func (s *Server) registerAgentV1Routes(r chi.Router) {
 	r.Route("/mcp", func(mr chi.Router) {
 		mr.Get("/remote-tools", s.handleListRemoteMCPTools)
 		mr.Post("/remote-tools/call", s.handleExecuteRemoteMCPTool)
+		mr.Get("/remote-context", s.handleListRemoteMCPContext)
+		mr.Post("/remote-context/resources/read", s.handleReadRemoteMCPResource)
+		mr.Post("/remote-context/prompts/get", s.handleGetRemoteMCPPrompt)
 	})
 
 	r.Route("/skills", func(sr chi.Router) {

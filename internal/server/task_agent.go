@@ -704,6 +704,74 @@ func (s *Server) handleTaskAgentRemoteMCPTools(w http.ResponseWriter, r *http.Re
 	})
 }
 
+func (s *Server) handleTaskAgentRemoteMCPContext(w http.ResponseWriter, r *http.Request) {
+	g, _, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
+		return
+	}
+	s.syncMCPRegistryState(r.Context())
+	detail, err := s.taskSvc.GetTaskDetail(r.Context(), g.TaskID)
+	if err != nil || detail == nil {
+		respondJSONError(w, http.StatusNotFound, "task project is unavailable")
+		return
+	}
+	context := s.MCPRegistry().ListRemoteMCPContextForAgentInProject(r.Context(), s.taskAgentGrantEffectiveID(g), detail.ProjectID)
+	respondJSON(w, http.StatusOK, context)
+}
+
+func (s *Server) handleTaskAgentRemoteMCPResourceRead(w http.ResponseWriter, r *http.Request) {
+	g, _, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		URI string `json:"uri"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	s.syncMCPRegistryState(r.Context())
+	detail, err := s.taskSvc.GetTaskDetail(r.Context(), g.TaskID)
+	if err != nil || detail == nil {
+		respondJSONError(w, http.StatusNotFound, "task project is unavailable")
+		return
+	}
+	result, err := s.MCPRegistry().ReadRemoteMCPResourceForAgentInProject(r.Context(), s.taskAgentGrantEffectiveID(g), detail.ProjectID, req.URI)
+	if err != nil {
+		writeRemoteMCPContextError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleTaskAgentRemoteMCPPromptGet(w http.ResponseWriter, r *http.Request) {
+	g, _, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	s.syncMCPRegistryState(r.Context())
+	detail, err := s.taskSvc.GetTaskDetail(r.Context(), g.TaskID)
+	if err != nil || detail == nil {
+		respondJSONError(w, http.StatusNotFound, "task project is unavailable")
+		return
+	}
+	result, err := s.MCPRegistry().GetRemoteMCPPromptForAgentInProject(r.Context(), s.taskAgentGrantEffectiveID(g), detail.ProjectID, req.Name, req.Arguments)
+	if err != nil {
+		writeRemoteMCPContextError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, result)
+}
+
 // handleTaskAgentRemoteMCPToolCall executes a remote MCP tool permitted for the task grant's agent.
 // Route: POST /api/v1/task-agent/{id}/mcp/remote-tools/call
 func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http.Request) {

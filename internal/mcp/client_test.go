@@ -775,6 +775,88 @@ func TestMCPClient_StreamableHTTPTaskCancellationIsForwarded(t *testing.T) {
 	}
 }
 
+func TestMCPClient_StreamableHTTPResourcesAndPrompts(t *testing.T) {
+	var resourceCursors []string
+	var promptCursors []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage        `json:"id"`
+			Method string                 `json:"method"`
+			Params map[string]interface{} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "server/discover":
+			result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}}
+		case "resources/list":
+			cursor, _ := req.Params["cursor"].(string)
+			resourceCursors = append(resourceCursors, cursor)
+			if cursor == "" {
+				result = map[string]any{"resources": []map[string]any{{"uri": "notes://current", "name": "Current notes", "mimeType": "text/plain"}}, "nextCursor": "page-2"}
+			} else {
+				result = map[string]any{"resources": []map[string]any{{"uri": "notes://archive", "name": "Archive"}}}
+			}
+		case "resources/read":
+			if req.Params["uri"] != "notes://current" {
+				t.Errorf("resource URI = %#v", req.Params["uri"])
+			}
+			result = map[string]any{"contents": []map[string]any{{"uri": "notes://current", "mimeType": "text/plain", "text": "project notes"}}}
+		case "prompts/list":
+			cursor, _ := req.Params["cursor"].(string)
+			promptCursors = append(promptCursors, cursor)
+			if cursor == "" {
+				result = map[string]any{"prompts": []map[string]any{{"name": "summarize", "arguments": []map[string]any{{"name": "topic", "required": true}}}}, "nextCursor": "page-b"}
+			} else {
+				result = map[string]any{"prompts": []map[string]any{{"name": "draft"}}}
+			}
+		case "prompts/get":
+			if req.Params["name"] != "summarize" {
+				t.Errorf("prompt name = %#v", req.Params["name"])
+			}
+			arguments, _ := req.Params["arguments"].(map[string]interface{})
+			if arguments["topic"] != "launch" {
+				t.Errorf("prompt arguments = %#v", arguments)
+			}
+			result = map[string]any{"description": "summary prompt", "messages": []map[string]any{{"role": "user", "content": map[string]any{"type": "text", "text": "Summarize launch"}}}}
+		default:
+			t.Errorf("unexpected MCP method %q", req.Method)
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer server.Close()
+
+	client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
+	defer client.Close()
+	resources, err := client.ListResources(context.Background())
+	if err != nil || len(resources) != 2 || resources[1]["uri"] != "notes://archive" {
+		t.Fatalf("resource pagination failed: resources=%+v error=%v", resources, err)
+	}
+	resource, err := client.ReadResource(context.Background(), "notes://current")
+	contents, _ := resource["contents"].([]any)
+	if err != nil || len(contents) != 1 || contents[0].(map[string]any)["text"] != "project notes" {
+		t.Fatalf("resource read failed: result=%+v error=%v", resource, err)
+	}
+	prompts, err := client.ListPrompts(context.Background())
+	if err != nil || len(prompts) != 2 || prompts[0]["name"] != "summarize" {
+		t.Fatalf("prompt pagination failed: prompts=%+v error=%v", prompts, err)
+	}
+	prompt, err := client.GetPrompt(context.Background(), "summarize", map[string]any{"topic": "launch"})
+	messages, _ := prompt["messages"].([]any)
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("prompt expansion failed: result=%+v error=%v", prompt, err)
+	}
+	if len(resourceCursors) != 2 || resourceCursors[1] != "page-2" || len(promptCursors) != 2 || promptCursors[1] != "page-b" {
+		t.Fatalf("pagination cursors were not followed: resources=%v prompts=%v", resourceCursors, promptCursors)
+	}
+}
+
 func TestMCPClient_StreamableHTTP_SSEResponseAndPagination(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/mcp" || r.Method != http.MethodPost {

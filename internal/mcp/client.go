@@ -246,6 +246,137 @@ func (c *Client) DiscoverTools(ctx context.Context) ([]ToolDefinition, error) {
 	return tools, nil
 }
 
+// ListResources returns the remote MCP resources exposed by this connector.
+func (c *Client) ListResources(ctx context.Context) ([]map[string]any, error) {
+	if err := c.ensureInitialized(ctx); err != nil {
+		return nil, err
+	}
+	c.sessionMu.Lock()
+	legacy := c.legacyREST
+	c.sessionMu.Unlock()
+	if legacy {
+		return nil, errors.New("MCP resources are not supported by the legacy REST transport")
+	}
+	var all []map[string]any
+	var cursor string
+	for page := 0; page < mcpMaxListPages; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		response, err := c.callJSONRPC(ctx, "resources/list", params)
+		if err != nil {
+			return nil, fmt.Errorf("MCP resource discovery failed: %w", err)
+		}
+		var result struct {
+			Resources  []map[string]any `json:"resources"`
+			NextCursor string           `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(response.Result, &result); err != nil {
+			return nil, fmt.Errorf("decode MCP resources: %w", err)
+		}
+		all = append(all, result.Resources...)
+		if result.NextCursor == "" {
+			return all, nil
+		}
+		cursor = result.NextCursor
+	}
+	return nil, errors.New("MCP server returned too many resources/list pages")
+}
+
+// ReadResource reads one resource from the remote MCP server.
+func (c *Client) ReadResource(ctx context.Context, uri string) (map[string]any, error) {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return nil, errors.New("MCP resource URI is required")
+	}
+	if err := c.ensureInitialized(ctx); err != nil {
+		return nil, err
+	}
+	c.sessionMu.Lock()
+	legacy := c.legacyREST
+	c.sessionMu.Unlock()
+	if legacy {
+		return nil, errors.New("MCP resources are not supported by the legacy REST transport")
+	}
+	response, err := c.callJSONRPC(ctx, "resources/read", map[string]any{"uri": uri})
+	if err != nil {
+		return nil, fmt.Errorf("MCP resource read failed: %w", err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		return nil, fmt.Errorf("decode MCP resource contents: %w", err)
+	}
+	return result, nil
+}
+
+// ListPrompts returns the prompt templates exposed by the remote MCP server.
+func (c *Client) ListPrompts(ctx context.Context) ([]map[string]any, error) {
+	if err := c.ensureInitialized(ctx); err != nil {
+		return nil, err
+	}
+	c.sessionMu.Lock()
+	legacy := c.legacyREST
+	c.sessionMu.Unlock()
+	if legacy {
+		return nil, errors.New("MCP prompts are not supported by the legacy REST transport")
+	}
+	var all []map[string]any
+	var cursor string
+	for page := 0; page < mcpMaxListPages; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		response, err := c.callJSONRPC(ctx, "prompts/list", params)
+		if err != nil {
+			return nil, fmt.Errorf("MCP prompt discovery failed: %w", err)
+		}
+		var result struct {
+			Prompts    []map[string]any `json:"prompts"`
+			NextCursor string           `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(response.Result, &result); err != nil {
+			return nil, fmt.Errorf("decode MCP prompts: %w", err)
+		}
+		all = append(all, result.Prompts...)
+		if result.NextCursor == "" {
+			return all, nil
+		}
+		cursor = result.NextCursor
+	}
+	return nil, errors.New("MCP server returned too many prompts/list pages")
+}
+
+// GetPrompt expands one remote MCP prompt template using the supplied arguments.
+func (c *Client) GetPrompt(ctx context.Context, name string, arguments map[string]any) (map[string]any, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, errors.New("MCP prompt name is required")
+	}
+	if err := c.ensureInitialized(ctx); err != nil {
+		return nil, err
+	}
+	c.sessionMu.Lock()
+	legacy := c.legacyREST
+	c.sessionMu.Unlock()
+	if legacy {
+		return nil, errors.New("MCP prompts are not supported by the legacy REST transport")
+	}
+	if arguments == nil {
+		arguments = map[string]any{}
+	}
+	response, err := c.callJSONRPC(ctx, "prompts/get", map[string]any{"name": name, "arguments": arguments})
+	if err != nil {
+		return nil, fmt.Errorf("MCP prompt expansion failed: %w", err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		return nil, fmt.Errorf("decode MCP prompt result: %w", err)
+	}
+	return result, nil
+}
+
 // discoverToolsWithOAuth uses the official MCP Go SDK for the standard
 // Streamable HTTP authorization flow while keeping Cuan's safe HTTP transport.
 func (c *Client) discoverToolsWithOAuth(ctx context.Context) ([]ToolDefinition, error) {

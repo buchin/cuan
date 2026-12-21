@@ -1188,6 +1188,39 @@ func remoteMCPCallResult(callResp *mcp.ToolCallResponse) map[string]any {
 	return result
 }
 
+func listRemoteMCPContext(ctx context.Context) (mcp.RemoteMCPContext, error) {
+	if boundTaskSession() {
+		return listTaskSessionRemoteMCPContext(ctx)
+	}
+	client := GetCuanClient()
+	if client == nil || !client.IsConfigured() {
+		return mcp.RemoteMCPContext{Resources: []map[string]any{}, Prompts: []map[string]any{}}, nil
+	}
+	return client.ListRemoteMCPContextForAgentInProject(ctx, activeMCPAgentID(), inboxChatSessionProjectID())
+}
+
+func readRemoteMCPResource(ctx context.Context, uri string) (map[string]any, error) {
+	if boundTaskSession() {
+		return readTaskSessionRemoteMCPResource(ctx, uri)
+	}
+	client := GetCuanClient()
+	if client == nil || !client.IsConfigured() {
+		return nil, errRemoteMCPToolNotFound
+	}
+	return client.ReadRemoteMCPResourceForAgentInProject(ctx, activeMCPAgentID(), inboxChatSessionProjectID(), uri)
+}
+
+func getRemoteMCPPrompt(ctx context.Context, name string, arguments map[string]any) (map[string]any, error) {
+	if boundTaskSession() {
+		return getTaskSessionRemoteMCPPrompt(ctx, name, arguments)
+	}
+	client := GetCuanClient()
+	if client == nil || !client.IsConfigured() {
+		return nil, errRemoteMCPToolNotFound
+	}
+	return client.GetRemoteMCPPromptForAgentInProject(ctx, activeMCPAgentID(), inboxChatSessionProjectID(), name, arguments)
+}
+
 // RunMCP implements a Stdio MCP (Model Context Protocol) JSON-RPC 2.0 server.
 func RunMCP(in io.Reader, out io.Writer, errOut io.Writer) int {
 	return runMCP(in, out, errOut, handleMCPRequest)
@@ -1200,6 +1233,10 @@ func RunPublicWebMCP(in io.Reader, out io.Writer, errOut io.Writer) int {
 }
 
 func handlePublicWebMCPRequest(req jsonRPCRequest, out io.Writer) {
+	if req.Method == "resources/list" || req.Method == "resources/read" || req.Method == "prompts/list" || req.Method == "prompts/get" {
+		sendResponse(out, jsonRPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCError{Code: -32601, Message: "MCP context is unavailable in public web chat mode"}})
+		return
+	}
 	if req.Method == "tools/list" {
 		tools := []mcpToolDefinition{}
 		for _, tool := range nativeMCPTools {
@@ -1280,7 +1317,9 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 		resp.Result = map[string]any{
 			"protocolVersion": "2024-11-05",
 			"capabilities": map[string]any{
-				"tools": map[string]any{},
+				"tools":     map[string]any{},
+				"resources": map[string]any{},
+				"prompts":   map[string]any{},
 			},
 			"serverInfo": map[string]any{
 				"name":    "cuan-platform-mcp",
@@ -1337,14 +1376,75 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 		resp.Result = map[string]any{"tools": tools}
 
 	case "resources/list":
-		resp.Result = map[string]any{
-			"resources": []any{},
+		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {
+			resp.Result = map[string]any{"resources": []any{}}
+			break
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		remoteContext, err := listRemoteMCPContext(ctx)
+		if err != nil {
+			resp.Error = &jsonRPCError{Code: -32000, Message: "Could not list connected MCP resources: " + err.Error()}
+			break
+		}
+		resp.Result = map[string]any{"resources": remoteContext.Resources}
+
+	case "resources/read":
+		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {
+			resp.Error = &jsonRPCError{Code: -32601, Message: "MCP resources are unavailable in recovery mode"}
+			break
+		}
+		var params struct {
+			URI string `json:"uri"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil || strings.TrimSpace(params.URI) == "" {
+			resp.Error = &jsonRPCError{Code: -32602, Message: "Invalid params: resource URI is required"}
+			break
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		result, err := readRemoteMCPResource(ctx, params.URI)
+		if err != nil {
+			resp.Error = &jsonRPCError{Code: -32000, Message: "Could not read connected MCP resource: " + err.Error()}
+			break
+		}
+		resp.Result = result
 
 	case "prompts/list":
-		resp.Result = map[string]any{
-			"prompts": []any{},
+		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {
+			resp.Result = map[string]any{"prompts": []any{}}
+			break
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		remoteContext, err := listRemoteMCPContext(ctx)
+		if err != nil {
+			resp.Error = &jsonRPCError{Code: -32000, Message: "Could not list connected MCP prompts: " + err.Error()}
+			break
+		}
+		resp.Result = map[string]any{"prompts": remoteContext.Prompts}
+
+	case "prompts/get":
+		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {
+			resp.Error = &jsonRPCError{Code: -32601, Message: "MCP prompts are unavailable in recovery mode"}
+			break
+		}
+		var params struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil || strings.TrimSpace(params.Name) == "" {
+			resp.Error = &jsonRPCError{Code: -32602, Message: "Invalid params: prompt name is required"}
+			break
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		result, err := getRemoteMCPPrompt(ctx, params.Name, params.Arguments)
+		if err != nil {
+			resp.Error = &jsonRPCError{Code: -32000, Message: "Could not expand connected MCP prompt: " + err.Error()}
+			break
+		}
+		resp.Result = result
 
 	case "tools/call":
 		var callParams struct {

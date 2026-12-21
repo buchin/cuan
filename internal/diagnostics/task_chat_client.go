@@ -112,6 +112,52 @@ func listTaskSessionRemoteMCPTools(ctx context.Context) ([]mcp.ToolDefinition, e
 	return payload.Tools, nil
 }
 
+func listTaskSessionRemoteMCPContext(ctx context.Context) (mcp.RemoteMCPContext, error) {
+	capData, err := loadTaskSessionCapability()
+	if err != nil {
+		return mcp.RemoteMCPContext{}, err
+	}
+	status, raw, err := doTaskSessionCapabilityRequest(ctx, capData, http.MethodGet, "/mcp/remote-context", nil)
+	if err != nil {
+		return mcp.RemoteMCPContext{}, fmt.Errorf("list task session remote mcp context: %w", err)
+	}
+	if status < 200 || status >= 300 {
+		return mcp.RemoteMCPContext{}, fmt.Errorf("list task session remote mcp context failed (status %d): %s", status, strings.TrimSpace(string(raw)))
+	}
+	var result mcp.RemoteMCPContext
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return mcp.RemoteMCPContext{}, fmt.Errorf("unmarshal task session remote mcp context: %w", err)
+	}
+	return result, nil
+}
+
+func readTaskSessionRemoteMCPResource(ctx context.Context, uri string) (map[string]any, error) {
+	return taskSessionRemoteMCPContextCall(ctx, "/mcp/remote-context/resources/read", map[string]any{"uri": uri})
+}
+
+func getTaskSessionRemoteMCPPrompt(ctx context.Context, name string, arguments map[string]any) (map[string]any, error) {
+	return taskSessionRemoteMCPContextCall(ctx, "/mcp/remote-context/prompts/get", map[string]any{"name": name, "arguments": arguments})
+}
+
+func taskSessionRemoteMCPContextCall(ctx context.Context, path string, payload map[string]any) (map[string]any, error) {
+	capData, err := loadTaskSessionCapability()
+	if err != nil {
+		return nil, err
+	}
+	status, raw, err := doTaskSessionCapabilityRequest(ctx, capData, http.MethodPost, path, payload)
+	if err != nil {
+		return nil, fmt.Errorf("task session remote mcp context request: %w", err)
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("task session remote mcp context request failed (status %d): %s", status, strings.TrimSpace(string(raw)))
+	}
+	var result map[string]any
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("unmarshal task session remote mcp context result: %w", err)
+	}
+	return result, nil
+}
+
 func executeTaskSessionRemoteMCPTool(ctx context.Context, name string, args map[string]any, requestState string, inputResponses map[string]any) (*mcp.ToolCallResponse, error) {
 	capData, err := loadTaskSessionCapability()
 	if err != nil {

@@ -794,6 +794,75 @@ func (s *Server) handleListRemoteMCPTools(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// handleListRemoteMCPContext exposes MCP resources and prompts from the
+// connectors available to the current agent and project.
+func (s *Server) handleListRemoteMCPContext(w http.ResponseWriter, r *http.Request) {
+	s.syncMCPRegistryState(r.Context())
+	agentID := strings.TrimSpace(r.URL.Query().Get("agent_id"))
+	if agentID == "" {
+		agentID = strings.TrimSpace(r.Header.Get("X-Cuan-Agent-ID"))
+	}
+	context := s.MCPRegistry().ListRemoteMCPContextForAgentInProject(r.Context(), agentID, s.remoteMCPProjectScope(r))
+	respondJSON(w, http.StatusOK, map[string]any{"status": "success", "resources": context.Resources, "prompts": context.Prompts})
+}
+
+// handleReadRemoteMCPResource reads one Cuan-namespaced remote MCP resource.
+func (s *Server) handleReadRemoteMCPResource(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URI string `json:"uri"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	agentID := strings.TrimSpace(r.URL.Query().Get("agent_id"))
+	if agentID == "" {
+		agentID = strings.TrimSpace(r.Header.Get("X-Cuan-Agent-ID"))
+	}
+	s.syncMCPRegistryState(r.Context())
+	result, err := s.MCPRegistry().ReadRemoteMCPResourceForAgentInProject(r.Context(), agentID, s.remoteMCPProjectScope(r), req.URI)
+	if err != nil {
+		writeRemoteMCPContextError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, result)
+}
+
+// handleGetRemoteMCPPrompt expands one Cuan-namespaced remote MCP prompt.
+func (s *Server) handleGetRemoteMCPPrompt(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	agentID := strings.TrimSpace(r.URL.Query().Get("agent_id"))
+	if agentID == "" {
+		agentID = strings.TrimSpace(r.Header.Get("X-Cuan-Agent-ID"))
+	}
+	s.syncMCPRegistryState(r.Context())
+	result, err := s.MCPRegistry().GetRemoteMCPPromptForAgentInProject(r.Context(), agentID, s.remoteMCPProjectScope(r), req.Name, req.Arguments)
+	if err != nil {
+		writeRemoteMCPContextError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, result)
+}
+
+func writeRemoteMCPContextError(w http.ResponseWriter, err error) {
+	if errors.Is(err, mcp.ErrPermissionDenied) {
+		respondJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "invalid Cuan remote MCP") {
+		respondJSONError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	respondJSONError(w, http.StatusBadGateway, err.Error())
+}
+
 // handleExecuteRemoteMCPTool executes a tool on a connected custom Remote MCP server.
 // Route: POST /api/v1/mcp/remote-tools/call
 // Alias: POST /api/mcp/remote-tools/call

@@ -32,7 +32,8 @@ environment file, recreate or restart the app service so it receives the value.
    installation.
 4. Choose **Sign in with the provider**. Cuan uses Streamable HTTP for OAuth.
 5. Complete the provider's consent page, then return to Cuan while it discovers
-   and saves the server's tools.
+   and saves the server's tools. MCP resources and prompts are discovered when
+   an agent starts a session and are read or expanded on demand.
 
 Cuan supports the MCP authorization-code flow with PKCE and public client
 registration through Client ID Metadata Documents or Dynamic Client
@@ -68,12 +69,27 @@ server task after the owner responds. When the calling Cuan execution is
 cancelled, Cuan sends `tasks/cancel`; the provider controls whether its work can
 stop immediately.
 
+Remote resources and prompts follow the MCP server's standard `resources/list`,
+`resources/read`, `prompts/list`, and `prompts/get` methods. Cuan namespaces
+resource URIs and prompt names by connector so multiple servers can expose the
+same URI or name. Each read or prompt expansion checks the connector's current
+connection, project scope, and agent permission again. Disabling a connector
+for an agent removes its resources and prompts from that agent's sessions and
+blocks later reads.
+
+Connector access controls resources and prompts as a whole. The per-tool
+allowlist in **Settings → Apps & Skills** applies to tool calls; it does not
+filter individual resources or prompts. A server that does not implement one
+of these optional MCP capabilities is simply omitted from that list.
+
 ## Limitations
 
 - OAuth is currently available for Streamable HTTP, not the legacy SSE transport.
 - MCP Tasks are currently available for the 2026-07-28 Streamable HTTP protocol.
   Task polling runs inside the current Cuan tool execution; a Cuan process
   restart does not resume a task that was still being polled.
+- Resources and prompts require an MCP transport. Legacy REST tool adapters do
+  not expose those capabilities.
 - Provider consent screens, scopes, account selection, and registration rules
   are controlled by that provider.
 - A provider that requires a pre-registered client outside standard MCP

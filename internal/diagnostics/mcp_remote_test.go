@@ -35,6 +35,24 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 				IsError: false,
 				Content: []mcp.ToolContent{{Type: "text", Text: "executed:" + req.Name}},
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mcp/remote-context":
+			_ = json.NewEncoder(w).Encode(mcp.RemoteMCPContext{
+				Resources: []map[string]any{{"uri": "cuan-remote-mcp://resource-1", "name": "Current notes", "mimeType": "text/plain"}},
+				Prompts:   []map[string]any{{"name": "cuan_remote_mcp.connector.summarize", "description": "Summarize a topic", "arguments": []map[string]any{{"name": "topic", "required": true}}}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/mcp/remote-context/resources/read":
+			var req struct {
+				URI string `json:"uri"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"contents": []map[string]any{{"uri": req.URI, "mimeType": "text/plain", "text": "remote notes"}}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/mcp/remote-context/prompts/get":
+			var req struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"description": req.Name, "messages": []map[string]any{{"role": "user", "content": map[string]any{"type": "text", "text": req.Arguments["topic"]}}}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -52,6 +70,10 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 	reqs := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tebar_send_broadcast","arguments":{"msg":"halo"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"resources/list"}`,
+		`{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"cuan-remote-mcp://resource-1"}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"prompts/list"}`,
+		`{"jsonrpc":"2.0","id":6,"method":"prompts/get","params":{"name":"cuan_remote_mcp.connector.summarize","arguments":{"topic":"launch"}}}`,
 	}, "\n") + "\n"
 
 	var out, errOut bytes.Buffer
@@ -60,13 +82,19 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("expected 2 JSON-RPC responses, got %d: %s", len(lines), out.String())
+	if len(lines) != 6 {
+		t.Fatalf("expected 6 JSON-RPC responses, got %d: %s", len(lines), out.String())
 	}
 	if !strings.Contains(lines[0], "tebar_send_broadcast") {
 		t.Fatalf("expected tools/list to expose tebar_send_broadcast, got %s", lines[0])
 	}
 	if !strings.Contains(lines[1], "executed:tebar_send_broadcast") {
 		t.Fatalf("expected tools/call to execute tebar_send_broadcast, got %s", lines[1])
+	}
+	if !strings.Contains(lines[2], "cuan-remote-mcp://resource-1") || !strings.Contains(lines[3], "remote notes") {
+		t.Fatalf("expected remote MCP resource discovery and read, got %s / %s", lines[2], lines[3])
+	}
+	if !strings.Contains(lines[4], "cuan_remote_mcp.connector.summarize") || !strings.Contains(lines[5], "launch") {
+		t.Fatalf("expected remote MCP prompt discovery and expansion, got %s / %s", lines[4], lines[5])
 	}
 }

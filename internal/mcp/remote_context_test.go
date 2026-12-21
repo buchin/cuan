@@ -1,0 +1,91 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestRemoteMCPContextIsNamespacedAndRechecksAgentProjectAccess(t *testing.T) {
+	var readURI string
+	var promptArgs map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage        `json:"id"`
+			Method string                 `json:"method"`
+			Params map[string]interface{} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "server/discover":
+			result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}}
+		case "tools/list":
+			result = map[string]any{"tools": []map[string]any{{"name": "read_status", "inputSchema": map[string]any{"type": "object"}}}}
+		case "resources/list":
+			result = map[string]any{"resources": []map[string]any{{"uri": "notion://workspace/page-1", "name": "Project notes", "mimeType": "text/markdown"}}}
+		case "resources/read":
+			readURI, _ = req.Params["uri"].(string)
+			result = map[string]any{"contents": []map[string]any{{"uri": readURI, "mimeType": "text/markdown", "text": "the project notes"}}}
+		case "prompts/list":
+			result = map[string]any{"prompts": []map[string]any{{"name": "draft_update", "description": "Draft a project update", "arguments": []map[string]any{{"name": "topic", "required": true}}}}}
+		case "prompts/get":
+			promptArgs, _ = req.Params["arguments"].(map[string]any)
+			result = map[string]any{"description": "Draft a project update", "messages": []map[string]any{{"role": "user", "content": map[string]any{"type": "text", "text": promptArgs["topic"]}}}}
+		default:
+			t.Errorf("unexpected MCP method %q", req.Method)
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer server.Close()
+
+	registry := NewRegistry()
+	registry.SetAllowPrivateRemoteMCP(true)
+	if _, _, err := registry.RegisterRemoteMCP(context.Background(), ServerConfig{ID: "mcp_notes", Name: "Notes", ProjectID: "project-1", BaseURL: server.URL + "/mcp", Transport: TransportHTTP}); err != nil {
+		t.Fatalf("register connector: %v", err)
+	}
+
+	remoteContext := registry.ListRemoteMCPContextForAgentInProject(context.Background(), "agent_cuan", "project-1")
+	if len(remoteContext.Resources) != 1 || remoteContext.Resources[0]["uri"] == "notion://workspace/page-1" {
+		t.Fatalf("resource URI was not namespaced: %+v", remoteContext.Resources)
+	}
+	meta := remoteContext.Resources[0]["_meta"].(map[string]any)
+	remoteMeta := meta["cuanRemoteMCP"].(map[string]any)
+	if remoteMeta["connectorId"] != "mcp_notes" || remoteMeta["remoteUri"] != "notion://workspace/page-1" {
+		t.Fatalf("resource connector attribution is missing: %#v", remoteMeta)
+	}
+	resource, err := registry.ReadRemoteMCPResourceForAgentInProject(context.Background(), "agent_cuan", "project-1", remoteContext.Resources[0]["uri"].(string))
+	if err != nil || readURI != "notion://workspace/page-1" || resource["contents"].([]any)[0].(map[string]any)["text"] != "the project notes" {
+		t.Fatalf("resource read failed: URI=%q result=%+v error=%v", readURI, resource, err)
+	}
+	if len(remoteContext.Prompts) != 1 || remoteContext.Prompts[0]["name"] == "draft_update" {
+		t.Fatalf("prompt name was not namespaced: %+v", remoteContext.Prompts)
+	}
+	prompt, err := registry.GetRemoteMCPPromptForAgentInProject(context.Background(), "agent_cuan", "project-1", remoteContext.Prompts[0]["name"].(string), map[string]any{"topic": "release"})
+	if err != nil || promptArgs["topic"] != "release" || prompt["description"] != "Draft a project update" {
+		t.Fatalf("prompt expansion failed: args=%+v result=%+v error=%v", promptArgs, prompt, err)
+	}
+
+	wrongProject := registry.ListRemoteMCPContextForAgentInProject(context.Background(), "agent_cuan", "project-2")
+	if len(wrongProject.Resources) != 0 || len(wrongProject.Prompts) != 0 {
+		t.Fatalf("connector crossed project scope: %+v", wrongProject)
+	}
+	if err := registry.ToggleAgentSkill("agent_cc", "skill_mcp_notes", false); err != nil {
+		t.Fatalf("disable connector for agent: %v", err)
+	}
+	deniedContext := registry.ListRemoteMCPContextForAgentInProject(context.Background(), "agent_cc", "project-1")
+	if len(deniedContext.Resources) != 0 || len(deniedContext.Prompts) != 0 {
+		t.Fatalf("disabled connector remained listed: %+v", deniedContext)
+	}
+	if _, err := registry.ReadRemoteMCPResourceForAgentInProject(context.Background(), "agent_cc", "project-1", remoteContext.Resources[0]["uri"].(string)); err == nil {
+		t.Fatal("disabled agent unexpectedly read a remote resource")
+	}
+}

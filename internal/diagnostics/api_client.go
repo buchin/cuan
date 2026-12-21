@@ -1602,6 +1602,71 @@ func (c *CuanClient) ListRemoteMCPToolsForAgentInProject(ctx context.Context, ag
 	return payload.Tools, nil
 }
 
+func (c *CuanClient) ListRemoteMCPContextForAgentInProject(ctx context.Context, agentID, projectID string) (mcp.RemoteMCPContext, error) {
+	endpoint := remoteMCPContextEndpoint(agentID, projectID, "")
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return mcp.RemoteMCPContext{}, fmt.Errorf("list remote mcp context: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return mcp.RemoteMCPContext{}, fmt.Errorf("list remote mcp context failed (status %d): %s", resp.StatusCode, string(body))
+	}
+	var payload mcp.RemoteMCPContext
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return mcp.RemoteMCPContext{}, fmt.Errorf("unmarshal remote mcp context: %w", err)
+	}
+	if payload.Resources == nil {
+		payload.Resources = []map[string]any{}
+	}
+	if payload.Prompts == nil {
+		payload.Prompts = []map[string]any{}
+	}
+	return payload, nil
+}
+
+func (c *CuanClient) ReadRemoteMCPResourceForAgentInProject(ctx context.Context, agentID, projectID, uri string) (map[string]any, error) {
+	return c.remoteMCPContextCall(ctx, agentID, projectID, "/resources/read", map[string]any{"uri": uri})
+}
+
+func (c *CuanClient) GetRemoteMCPPromptForAgentInProject(ctx context.Context, agentID, projectID, name string, arguments map[string]any) (map[string]any, error) {
+	return c.remoteMCPContextCall(ctx, agentID, projectID, "/prompts/get", map[string]any{"name": name, "arguments": arguments})
+}
+
+func (c *CuanClient) remoteMCPContextCall(ctx context.Context, agentID, projectID, subPath string, payload map[string]any) (map[string]any, error) {
+	endpoint := remoteMCPContextEndpoint(agentID, projectID, subPath)
+	resp, err := c.doRequest(ctx, http.MethodPost, endpoint, payload)
+	if err != nil {
+		return nil, fmt.Errorf("remote mcp context request: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("remote mcp context request failed (status %d): %s", resp.StatusCode, string(body))
+	}
+	var result map[string]any
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("unmarshal remote mcp context result: %w", err)
+	}
+	return result, nil
+}
+
+func remoteMCPContextEndpoint(agentID, projectID, subPath string) string {
+	endpoint := "/api/v1/mcp/remote-context" + subPath
+	query := url.Values{}
+	if normAgent := mcp.NormalizeSkillAgentID(agentID); normAgent != "" {
+		query.Set("agent_id", normAgent)
+	}
+	if strings.TrimSpace(projectID) != "" {
+		query.Set("project_id", strings.TrimSpace(projectID))
+	}
+	if encoded := query.Encode(); encoded != "" {
+		endpoint += "?" + encoded
+	}
+	return endpoint
+}
+
 // ExecuteRemoteMCPTool invokes a tool on a connected custom Remote MCP server.
 func (c *CuanClient) ExecuteRemoteMCPTool(ctx context.Context, name string, args map[string]any) (*mcp.ToolCallResponse, error) {
 	return c.ExecuteRemoteMCPToolForAgent(ctx, strings.TrimSpace(os.Getenv("CUAN_AGENT_ID")), name, args)
