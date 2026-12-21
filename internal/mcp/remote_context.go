@@ -8,10 +8,14 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 )
 
 const remoteResourceScheme = "cuan-remote-mcp"
 const remotePromptPrefix = "cuan_remote_mcp."
+const remoteMCPContextConcurrency = 8
+const remoteMCPContextConnectorTimeout = 5 * time.Second
 
 // RemoteMCPContext groups standard MCP resources and prompts from the remote
 // connectors currently available to an agent in a project.
@@ -62,47 +66,29 @@ func (r *Registry) remoteMCPContextConnectors(agentID, projectID string) []remot
 func (r *Registry) ListRemoteMCPContextForAgentInProject(ctx context.Context, agentID, projectID string) RemoteMCPContext {
 	connectors := r.remoteMCPContextConnectors(agentID, projectID)
 	result := RemoteMCPContext{Resources: []map[string]any{}, Prompts: []map[string]any{}}
-	for _, connector := range connectors {
-		resources, err := connector.client.ListResources(ctx)
-		if err == nil {
-			for _, resource := range resources {
-				remoteURI, _ := resource["uri"].(string)
-				if strings.TrimSpace(remoteURI) == "" {
-					continue
-				}
-				copy := cloneJSONMap(resource)
-				copy["uri"] = encodeRemoteResourceURI(connector.app.ID, remoteURI)
-				meta, _ := copy["_meta"].(map[string]any)
-				if meta == nil {
-					meta = map[string]any{}
-				}
-				meta["cuanRemoteMCP"] = map[string]any{"connectorId": connector.app.ID, "connectorName": connector.app.Name, "remoteUri": remoteURI}
-				copy["_meta"] = meta
-				result.Resources = append(result.Resources, copy)
+	perConnector := make([]RemoteMCPContext, len(connectors))
+	sem := make(chan struct{}, remoteMCPContextConcurrency)
+	var wg sync.WaitGroup
+	for i, connector := range connectors {
+		wg.Add(1)
+		go func(i int, connector remoteMCPContextConnector) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
 			}
-		} else if !isUnsupportedRemoteMethod(err) && !errors.Is(err, context.Canceled) {
-			result.Warnings = append(result.Warnings, remoteMCPContextWarning(connector, "resources", err))
-		}
-		prompts, err := connector.client.ListPrompts(ctx)
-		if err == nil {
-			for _, prompt := range prompts {
-				remoteName, _ := prompt["name"].(string)
-				if strings.TrimSpace(remoteName) == "" {
-					continue
-				}
-				copy := cloneJSONMap(prompt)
-				copy["name"] = encodeRemotePromptName(connector.app.ID, remoteName)
-				meta, _ := copy["_meta"].(map[string]any)
-				if meta == nil {
-					meta = map[string]any{}
-				}
-				meta["cuanRemoteMCP"] = map[string]any{"connectorId": connector.app.ID, "connectorName": connector.app.Name, "remoteName": remoteName}
-				copy["_meta"] = meta
-				result.Prompts = append(result.Prompts, copy)
-			}
-		} else if !isUnsupportedRemoteMethod(err) && !errors.Is(err, context.Canceled) {
-			result.Warnings = append(result.Warnings, remoteMCPContextWarning(connector, "prompts", err))
-		}
+			defer func() { <-sem }()
+			connectorCtx, cancel := context.WithTimeout(ctx, remoteMCPContextConnectorTimeout)
+			defer cancel()
+			perConnector[i] = listRemoteMCPConnectorContext(connectorCtx, connector)
+		}(i, connector)
+	}
+	wg.Wait()
+	for _, connectorContext := range perConnector {
+		result.Resources = append(result.Resources, connectorContext.Resources...)
+		result.Prompts = append(result.Prompts, connectorContext.Prompts...)
+		result.Warnings = append(result.Warnings, connectorContext.Warnings...)
 	}
 	sort.Slice(result.Resources, func(i, j int) bool {
 		return fmt.Sprint(result.Resources[i]["uri"]) < fmt.Sprint(result.Resources[j]["uri"])
@@ -116,6 +102,63 @@ func (r *Registry) ListRemoteMCPContextForAgentInProject(ctx context.Context, ag
 		}
 		return result.Warnings[i].ConnectorID < result.Warnings[j].ConnectorID
 	})
+	return result
+}
+
+func listRemoteMCPConnectorContext(ctx context.Context, connector remoteMCPContextConnector) RemoteMCPContext {
+	result := RemoteMCPContext{Resources: []map[string]any{}, Prompts: []map[string]any{}}
+	var resources []map[string]any
+	var prompts []map[string]any
+	var resourceErr, promptErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		resources, resourceErr = connector.client.ListResources(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		prompts, promptErr = connector.client.ListPrompts(ctx)
+	}()
+	wg.Wait()
+	if resourceErr == nil {
+		for _, resource := range resources {
+			remoteURI, _ := resource["uri"].(string)
+			if strings.TrimSpace(remoteURI) == "" {
+				continue
+			}
+			copy := cloneJSONMap(resource)
+			copy["uri"] = encodeRemoteResourceURI(connector.app.ID, remoteURI)
+			meta, _ := copy["_meta"].(map[string]any)
+			if meta == nil {
+				meta = map[string]any{}
+			}
+			meta["cuanRemoteMCP"] = map[string]any{"connectorId": connector.app.ID, "connectorName": connector.app.Name, "remoteUri": remoteURI}
+			copy["_meta"] = meta
+			result.Resources = append(result.Resources, copy)
+		}
+	} else if !isUnsupportedRemoteMethod(resourceErr) && !errors.Is(resourceErr, context.Canceled) {
+		result.Warnings = append(result.Warnings, remoteMCPContextWarning(connector, "resources", resourceErr))
+	}
+	if promptErr == nil {
+		for _, prompt := range prompts {
+			remoteName, _ := prompt["name"].(string)
+			if strings.TrimSpace(remoteName) == "" {
+				continue
+			}
+			copy := cloneJSONMap(prompt)
+			copy["name"] = encodeRemotePromptName(connector.app.ID, remoteName)
+			meta, _ := copy["_meta"].(map[string]any)
+			if meta == nil {
+				meta = map[string]any{}
+			}
+			meta["cuanRemoteMCP"] = map[string]any{"connectorId": connector.app.ID, "connectorName": connector.app.Name, "remoteName": remoteName}
+			copy["_meta"] = meta
+			result.Prompts = append(result.Prompts, copy)
+		}
+	} else if !isUnsupportedRemoteMethod(promptErr) && !errors.Is(promptErr, context.Canceled) {
+		result.Warnings = append(result.Warnings, remoteMCPContextWarning(connector, "prompts", promptErr))
+	}
 	return result
 }
 

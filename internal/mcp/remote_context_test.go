@@ -3,9 +3,13 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestRemoteMCPContextIsNamespacedAndRechecksAgentProjectAccess(t *testing.T) {
@@ -103,5 +107,69 @@ func TestRemoteMCPContextIsNamespacedAndRechecksAgentProjectAccess(t *testing.T)
 	partialContext := registry.ListRemoteMCPContextForAgentInProject(context.Background(), "agent_cuan", "project-1")
 	if len(partialContext.Resources) != 0 || len(partialContext.Warnings) != 1 || partialContext.Warnings[0].Capability != "resources" {
 		t.Fatalf("real discovery failure was hidden or unsupported prompt capability was reported as failure: %+v", partialContext)
+	}
+}
+
+func TestRemoteMCPContextDiscoversConnectorsConcurrently(t *testing.T) {
+	const connectorCount = 4
+	var resourceRequests atomic.Int32
+	var releaseOnce sync.Once
+	releaseResources := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "server/discover":
+			result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}}
+		case "initialize":
+			result = map[string]any{"protocolVersion": mcpCurrentProtocolVersion, "capabilities": map[string]any{}}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/list":
+			result = map[string]any{"tools": []map[string]any{{"name": "noop", "inputSchema": map[string]any{"type": "object"}}}}
+		case "resources/list":
+			if resourceRequests.Add(1) == connectorCount {
+				releaseOnce.Do(func() { close(releaseResources) })
+			}
+			select {
+			case <-releaseResources:
+			case <-r.Context().Done():
+				return
+			}
+			result = map[string]any{"resources": []map[string]any{{"uri": "fixture://shared", "name": "Shared fixture"}}}
+		case "prompts/list":
+			result = map[string]any{"prompts": []map[string]any{}}
+		default:
+			t.Errorf("unexpected method %q", req.Method)
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer server.Close()
+
+	registry := NewRegistry()
+	registry.SetAllowPrivateRemoteMCP(true)
+	for i := 0; i < connectorCount; i++ {
+		id := fmt.Sprintf("mcp_parallel_%d", i)
+		if _, _, err := registry.RegisterRemoteMCP(context.Background(), ServerConfig{ID: id, Name: id, BaseURL: server.URL + "/mcp", Transport: TransportHTTP}); err != nil {
+			t.Fatalf("register connector %s: %v", id, err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	remoteContext := registry.ListRemoteMCPContextForAgentInProject(ctx, "agent_cuan", "")
+	if resourceRequests.Load() != connectorCount || len(remoteContext.Resources) != connectorCount || len(remoteContext.Warnings) != 0 {
+		t.Fatalf("connector discovery was serialized or lost results: requests=%d context=%+v", resourceRequests.Load(), remoteContext)
 	}
 }
