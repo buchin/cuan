@@ -1198,6 +1198,13 @@ func (r *Registry) UnregisterRemoteMCP(ctx context.Context, appID string) error 
 		return fmt.Errorf("app '%s' not found", appID)
 	}
 
+	// Community skills can refer to a connector without being owned by it.
+	// Clear those references before removing the app so a later restart does
+	// not load permanently disabled skills with a dangling AppID.
+	if err := r.detachSkillsFromAppLocked(appID); err != nil {
+		return fmt.Errorf("detach skills from remote MCP %s: %w", appID, err)
+	}
+
 	delete(r.remoteTools, appID)
 	r.removeRemoteConnectorFlatToolsLocked(appID, app.Capabilities)
 	delete(r.apps, appID)
@@ -1212,5 +1219,38 @@ func (r *Registry) UnregisterRemoteMCP(ctx context.Context, appID string) error 
 		delete(r.agentSkills[agentID], companionSkillID)
 	}
 
+	return nil
+}
+
+func (r *Registry) detachSkillsFromAppLocked(appID string) error {
+	for skillID, skill := range r.skills {
+		if skill == nil || skill.AppID != appID || skillID == GoogleWorkspaceSkillID(appID) {
+			continue
+		}
+
+		// Restore the skill's own declared tool names. AttachSkillApp may have
+		// filled an empty list with connector capabilities for prompt context.
+		var declaredTools []string
+		if strings.TrimSpace(r.skillsDir) != "" {
+			path := filepath.Join(r.skillsDir, skillID, "SKILL.md")
+			data, err := os.ReadFile(path)
+			if err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("read skill %s: %w", skillID, err)
+			}
+			if err == nil {
+				meta, _ := parseSkillMarkdown(string(data))
+				declaredTools, _ = meta["tools"].([]string)
+			}
+		}
+		if err := writeSkillIntegrationMetadata(r.skillsDir, skillID, skillIntegrationMetadata{Tools: declaredTools}); err != nil {
+			return fmt.Errorf("clear integration metadata for skill %s: %w", skillID, err)
+		}
+		skill.AppID = ""
+		skill.Tools = append([]string(nil), declaredTools...)
+		skill.UpdatedAt = time.Now()
+		for _, permissions := range r.agentSkillToolPerms {
+			delete(permissions, skillID)
+		}
+	}
 	return nil
 }

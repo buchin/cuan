@@ -240,6 +240,69 @@ func TestRemoteMCPProjectScope(t *testing.T) {
 	}
 }
 
+func TestUnregisterRemoteMCPDetachesCommunitySkills(t *testing.T) {
+	ctx := context.Background()
+	skillsDir := t.TempDir()
+	skillDir := filepath.Join(skillsDir, "community_skill")
+	if err := os.MkdirAll(skillDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	skillMarkdown := `---
+name: Community Skill
+description: Uses a connected MCP when available.
+tools:
+  - native_tool
+---
+
+Instructions stay installed when the connector is removed.
+`
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skillMarkdown), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/mcp/tools" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"tools": []ToolDefinition{{Name: "mcp_tool"}}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	reg := NewRegistry()
+	reg.SetAllowPrivateRemoteMCP(true)
+	reg.SetSkillsDir(skillsDir)
+	if err := reg.LoadDiskSkills(); err != nil {
+		t.Fatalf("load community skill: %v", err)
+	}
+	if _, _, err := reg.RegisterRemoteMCP(ctx, ServerConfig{
+		ID: "community-mcp", Name: "Community MCP", BaseURL: server.URL, Transport: TransportHTTP,
+	}); err != nil {
+		t.Fatalf("register connector: %v", err)
+	}
+	if err := reg.AttachSkillApp("community_skill", "community-mcp", []string{"mcp_tool"}); err != nil {
+		t.Fatalf("attach skill: %v", err)
+	}
+	if err := reg.UnregisterRemoteMCP(ctx, "community-mcp"); err != nil {
+		t.Fatalf("unregister connector: %v", err)
+	}
+
+	skill, err := reg.GetSkill("community_skill")
+	if err != nil || skill.AppID != "" || len(skill.Tools) != 1 || skill.Tools[0] != "native_tool" {
+		t.Fatalf("community skill should remain installed and detached: skill=%+v err=%v", skill, err)
+	}
+
+	restarted := NewRegistry()
+	restarted.SetSkillsDir(skillsDir)
+	if err := restarted.LoadDiskSkills(); err != nil {
+		t.Fatalf("reload detached skill after restart: %v", err)
+	}
+	reloaded, err := restarted.GetSkill("community_skill")
+	if err != nil || reloaded.AppID != "" || len(reloaded.Tools) != 1 || reloaded.Tools[0] != "native_tool" {
+		t.Fatalf("restart should preserve detached skill metadata: skill=%+v err=%v", reloaded, err)
+	}
+}
+
 func TestRemoteMCPWithoutToolsIsNotMarkedConnected(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/mcp/tools" && r.Method == http.MethodGet {
