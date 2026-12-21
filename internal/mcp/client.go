@@ -30,6 +30,8 @@ const (
 	mcpLegacyProtocolVersion  = "2025-11-25"
 	mcpMaxListPages           = 50
 	mcpMaxErrBodyBytes        = 1024
+	mcpTasksExtension         = "io.modelcontextprotocol/tasks"
+	mcpTaskRequestStatePrefix = "mcp-task:"
 )
 
 // TransportType identifies how Cuan talks to the MCP server.
@@ -157,6 +159,7 @@ type Client struct {
 	resolvedEndpoint string
 	initialized      bool
 	protocolVersion  string
+	taskExtension    bool
 	legacyREST       bool
 	nextReqID        atomic.Int64
 
@@ -332,59 +335,10 @@ func (c *Client) usesStandardOAuth() bool {
 }
 
 func (c *Client) executeToolWithOAuth(ctx context.Context, toolName string, args map[string]interface{}, requestState string, inputResponses map[string]interface{}) (*ToolCallResponse, error) {
-	client := mcpSDK.NewClient(&mcpSDK.Implementation{Name: "cuan-mcp-client", Version: "0.1.0"}, &mcpSDK.ClientOptions{
-		MultiRoundTrip: &mcpSDK.MultiRoundTripOptions{Disabled: true},
-	})
-	session, err := client.Connect(ctx, &mcpSDK.StreamableClientTransport{
-		Endpoint:             c.streamableEndpoint(),
-		HTTPClient:           c.httpClient,
-		OAuthHandler:         c.cfg.OAuthHandler,
-		DisableStandaloneSSE: true,
-	}, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer session.Close()
-
-	params := &mcpSDK.CallToolParams{Name: toolName, Arguments: args, RequestState: requestState}
-	if len(inputResponses) > 0 {
-		encoded, marshalErr := json.Marshal(inputResponses)
-		if marshalErr != nil {
-			return nil, fmt.Errorf("encode MCP input responses: %w", marshalErr)
-		}
-		if unmarshalErr := json.Unmarshal(encoded, &params.InputResponses); unmarshalErr != nil {
-			return nil, fmt.Errorf("decode MCP input responses: %w", unmarshalErr)
-		}
-	}
-	result, err := session.CallTool(ctx, params)
-	if err != nil {
-		return nil, err
-	}
-	response := &ToolCallResponse{IsError: result.IsError, ResultType: "complete"}
-	if result.NeedsInput() {
-		response.ResultType = "input_required"
-		response.RequestState = result.RequestState
-		response.InputRequests = make(map[string]any, len(result.InputRequests))
-		for id, request := range result.InputRequests {
-			response.InputRequests[id] = request
-		}
-		response.IsError = true
-	}
-	if structured, ok := result.StructuredContent.(map[string]any); ok {
-		response.StructuredContent = structured
-	}
-	for _, item := range result.Content {
-		encoded, marshalErr := json.Marshal(item)
-		if marshalErr != nil {
-			return nil, fmt.Errorf("encode MCP tool content: %w", marshalErr)
-		}
-		var content ToolContent
-		if unmarshalErr := json.Unmarshal(encoded, &content); unmarshalErr != nil {
-			return nil, fmt.Errorf("decode MCP tool content: %w", unmarshalErr)
-		}
-		response.Content = append(response.Content, content)
-	}
-	return response, nil
+	// Keep OAuth requests on Cuan's JSON-RPC path so extension results retain
+	// fields (such as taskId) that the current Go SDK does not model yet. The
+	// SDK OAuthHandler is still used for token refresh and authorization retry.
+	return c.executeToolStreamable(ctx, toolName, args, requestState, inputResponses)
 }
 
 // GetCachedTools returns previously discovered tools without a network roundtrip.
@@ -463,6 +417,18 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 	if err := c.ensureInitialized(ctx); err != nil {
 		return nil, err
 	}
+	if strings.HasPrefix(requestState, mcpTaskRequestStatePrefix) {
+		taskID := strings.TrimPrefix(requestState, mcpTaskRequestStatePrefix)
+		if taskID == "" {
+			return nil, errors.New("MCP task continuation is missing its task ID")
+		}
+		if len(inputResponses) > 0 {
+			if _, err := c.callJSONRPC(ctx, "tasks/update", map[string]any{"taskId": taskID, "inputResponses": inputResponses}); err != nil {
+				return nil, fmt.Errorf("MCP task input could not be submitted: %w", err)
+			}
+		}
+		return c.pollMCPTask(ctx, taskID, 1000)
+	}
 
 	if args == nil {
 		args = map[string]interface{}{}
@@ -478,7 +444,6 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 	if len(inputResponses) > 0 {
 		params["inputResponses"] = inputResponses
 	}
-
 	c.sessionMu.Lock()
 	hadSession := c.sessionID != ""
 	c.sessionMu.Unlock()
@@ -521,6 +486,33 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 			RequestState:  rawResult.RequestState,
 			InputRequests: rawResult.InputRequests,
 		}, nil
+	}
+	if strings.EqualFold(strings.TrimSpace(rawResult.ResultType), "task") {
+		c.sessionMu.Lock()
+		taskExtension := c.taskExtension
+		c.sessionMu.Unlock()
+		if !taskExtension {
+			return nil, errors.New("MCP server returned a task without advertising the Tasks extension")
+		}
+		var task struct {
+			TaskID         string          `json:"taskId"`
+			Status         string          `json:"status"`
+			PollIntervalMS int64           `json:"pollIntervalMs"`
+			InputRequests  map[string]any  `json:"inputRequests"`
+			Result         json.RawMessage `json:"result"`
+			Error          map[string]any  `json:"error"`
+		}
+		if err := json.Unmarshal(rpcResp.Result, &task); err != nil {
+			return nil, fmt.Errorf("failed to decode MCP task creation response: %w", err)
+		}
+		if strings.TrimSpace(task.TaskID) == "" {
+			return nil, errors.New("MCP server returned a task without a task ID")
+		}
+		result, err := c.consumeMCPTaskState(ctx, task.TaskID, task.Status, task.PollIntervalMS, task.InputRequests, task.Result, task.Error)
+		if err != nil || result != nil || strings.EqualFold(strings.TrimSpace(task.Status), "input_required") {
+			return result, err
+		}
+		return c.pollMCPTask(ctx, task.TaskID, task.PollIntervalMS)
 	}
 	resultType := strings.TrimSpace(rawResult.ResultType)
 	if resultType == "" {
@@ -661,6 +653,9 @@ func isHTTPStatus(err error, code int) bool {
 }
 
 func (c *Client) discoverModernProtocol(ctx context.Context) (bool, error) {
+	c.sessionMu.Lock()
+	c.taskExtension = false
+	c.sessionMu.Unlock()
 	params := map[string]any{
 		"_meta": map[string]any{
 			"io.modelcontextprotocol/protocolVersion":    mcpCurrentProtocolVersion,
@@ -676,12 +671,19 @@ func (c *Client) discoverModernProtocol(ctx context.Context) (bool, error) {
 	}
 	var result struct {
 		SupportedVersions []string `json:"supportedVersions"`
+		Capabilities      struct {
+			Extensions map[string]any `json:"extensions"`
+		} `json:"capabilities"`
 	}
 	if err := json.Unmarshal(response.Result, &result); err != nil {
 		return false, fmt.Errorf("decode server discovery: %w", err)
 	}
 	for _, version := range result.SupportedVersions {
 		if version == mcpCurrentProtocolVersion {
+			_, taskExtension := result.Capabilities.Extensions[mcpTasksExtension]
+			c.sessionMu.Lock()
+			c.taskExtension = taskExtension
+			c.sessionMu.Unlock()
 			return true, nil
 		}
 	}
@@ -692,6 +694,7 @@ func (c *Client) resetSession() {
 	c.sessionMu.Lock()
 	c.sessionID = ""
 	c.protocolVersion = ""
+	c.taskExtension = false
 	c.initialized = false
 	c.sessionMu.Unlock()
 	c.closeSSE()
@@ -712,7 +715,7 @@ func (c *Client) callJSONRPC(ctx context.Context, method string, params interfac
 
 func (c *Client) callJSONRPCVersion(ctx context.Context, method string, params interface{}, version string) (*jsonRPCResponse, error) {
 	if version == mcpCurrentProtocolVersion {
-		params = addModernRequestMetadata(params)
+		params = c.addModernRequestMetadata(params)
 	}
 	reqID := c.nextReqID.Add(1)
 	payload := jsonRPCRequest{
@@ -844,38 +847,66 @@ func (c *Client) doJSONRPCRequestVersion(ctx context.Context, payload jsonRPCReq
 		}
 		c.sseMu.Unlock()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, fmt.Errorf("failed to prepare mcp request: %w", err)
-	}
-
-	if err := c.setHeaders(req); err != nil {
-		return nil, fmt.Errorf("prepare mcp authorization: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	if version != "" {
-		req.Header.Set("MCP-Protocol-Version", version)
-	}
-	if version == mcpCurrentProtocolVersion {
-		req.Header.Set("Mcp-Method", payload.Method)
-		if payload.Method == "tools/call" {
-			if params, ok := payload.Params.(map[string]any); ok {
-				if name, ok := params["name"].(string); ok && name != "" {
-					req.Header.Set("Mcp-Name", name)
+	newRequest := func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return nil, fmt.Errorf("failed to prepare mcp request: %w", err)
+		}
+		if err := c.setHeaders(req); err != nil {
+			return nil, fmt.Errorf("prepare mcp authorization: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if version != "" {
+			req.Header.Set("MCP-Protocol-Version", version)
+		}
+		if version == mcpCurrentProtocolVersion {
+			req.Header.Set("Mcp-Method", payload.Method)
+			if payload.Method == "tools/call" {
+				if params, ok := payload.Params.(map[string]any); ok {
+					if name, ok := params["name"].(string); ok && name != "" {
+						req.Header.Set("Mcp-Name", name)
+					}
+				}
+			}
+			if strings.HasPrefix(payload.Method, "tasks/") {
+				if params, ok := payload.Params.(map[string]any); ok {
+					if taskID, ok := params["taskId"].(string); ok && taskID != "" {
+						req.Header.Set("Mcp-Name", taskID)
+					}
 				}
 			}
 		}
+		c.sessionMu.Lock()
+		sid := c.sessionID
+		c.sessionMu.Unlock()
+		if sid != "" {
+			req.Header.Set("Mcp-Session-Id", sid)
+		}
+		return req, nil
 	}
 
-	c.sessionMu.Lock()
-	sid := c.sessionID
-	c.sessionMu.Unlock()
-	if sid != "" {
-		req.Header.Set("Mcp-Session-Id", sid)
+	req, err := newRequest()
+	if err != nil {
+		return nil, err
 	}
-
-	return c.httpClient.Do(req)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if c.usesStandardOAuth() && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		authErr := c.cfg.OAuthHandler.Authorize(ctx, req, resp)
+		_ = resp.Body.Close()
+		if authErr != nil {
+			return nil, fmt.Errorf("MCP OAuth authorization retry failed: %w", authErr)
+		}
+		retry, err := newRequest()
+		if err != nil {
+			return nil, err
+		}
+		return c.httpClient.Do(retry)
+	}
+	return resp, nil
 }
 
 func (c *Client) currentProtocolVersion() string {
@@ -884,7 +915,7 @@ func (c *Client) currentProtocolVersion() string {
 	return c.protocolVersion
 }
 
-func addModernRequestMetadata(params interface{}) interface{} {
+func (c *Client) addModernRequestMetadata(params interface{}) interface{} {
 	values, ok := params.(map[string]any)
 	if !ok || values == nil {
 		values = map[string]any{}
@@ -894,10 +925,118 @@ func addModernRequestMetadata(params interface{}) interface{} {
 		meta = map[string]any{}
 	}
 	meta["io.modelcontextprotocol/protocolVersion"] = mcpCurrentProtocolVersion
-	meta["io.modelcontextprotocol/clientCapabilities"] = map[string]any{}
+	c.sessionMu.Lock()
+	taskExtension := c.taskExtension
+	c.sessionMu.Unlock()
+	capabilities := map[string]any{}
+	if taskExtension {
+		capabilities["extensions"] = map[string]any{mcpTasksExtension: map[string]any{}}
+	}
+	meta["io.modelcontextprotocol/clientCapabilities"] = capabilities
 	meta["io.modelcontextprotocol/clientInfo"] = map[string]string{"name": "cuan-mcp-client", "version": "0.1.0"}
 	values["_meta"] = meta
 	return values
+}
+
+type mcpTaskPollResponse struct {
+	Status         string          `json:"status"`
+	StatusMessage  string          `json:"statusMessage"`
+	PollIntervalMS int64           `json:"pollIntervalMs"`
+	InputRequests  map[string]any  `json:"inputRequests"`
+	Result         json.RawMessage `json:"result"`
+	Error          map[string]any  `json:"error"`
+}
+
+func (c *Client) pollMCPTask(ctx context.Context, taskID string, pollIntervalMS int64) (*ToolCallResponse, error) {
+	for {
+		if pollIntervalMS <= 0 {
+			pollIntervalMS = 1000
+		}
+		maxIntervalMS := int64((time.Duration(1<<63 - 1)) / time.Millisecond)
+		if pollIntervalMS > maxIntervalMS {
+			c.cancelMCPTask(taskID)
+			return nil, errors.New("MCP task suggested a polling interval that is too large")
+		}
+		timer := time.NewTimer(time.Duration(pollIntervalMS) * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			c.cancelMCPTask(taskID)
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		rpcResp, err := c.callJSONRPC(ctx, "tasks/get", map[string]any{"taskId": taskID})
+		if err != nil {
+			c.cancelMCPTask(taskID)
+			return nil, fmt.Errorf("MCP task status could not be read: %w", err)
+		}
+		var state mcpTaskPollResponse
+		if err := json.Unmarshal(rpcResp.Result, &state); err != nil {
+			c.cancelMCPTask(taskID)
+			return nil, fmt.Errorf("failed to decode MCP task status: %w", err)
+		}
+		result, err := c.consumeMCPTaskState(ctx, taskID, state.Status, state.PollIntervalMS, state.InputRequests, state.Result, state.Error)
+		if err != nil {
+			if strings.EqualFold(strings.TrimSpace(state.Status), "working") || strings.EqualFold(strings.TrimSpace(state.Status), "input_required") {
+				c.cancelMCPTask(taskID)
+			}
+			return nil, err
+		}
+		if result != nil {
+			return result, err
+		}
+		pollIntervalMS = state.PollIntervalMS
+	}
+}
+
+// consumeMCPTaskState returns nil while a task is still working. An input
+// request is returned to Cuan's existing encrypted Inbox continuation flow.
+func (c *Client) consumeMCPTaskState(ctx context.Context, taskID, status string, pollIntervalMS int64, inputRequests map[string]any, rawResult json.RawMessage, rpcError map[string]any) (*ToolCallResponse, error) {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "working":
+		return nil, nil
+	case "input_required":
+		if len(inputRequests) == 0 {
+			return nil, errors.New("MCP task requires input but did not include any input requests")
+		}
+		return &ToolCallResponse{IsError: true, ResultType: "input_required", RequestState: mcpTaskRequestStatePrefix + taskID, InputRequests: inputRequests}, nil
+	case "completed":
+		if len(rawResult) == 0 {
+			return nil, errors.New("MCP task completed without a result")
+		}
+		var result struct {
+			Content           []ToolContent  `json:"content"`
+			StructuredContent map[string]any `json:"structuredContent"`
+			IsErrorCamel      bool           `json:"isError"`
+			IsErrorSnake      bool           `json:"is_error"`
+		}
+		if err := json.Unmarshal(rawResult, &result); err != nil {
+			return nil, fmt.Errorf("failed to decode completed MCP task result: %w", err)
+		}
+		return &ToolCallResponse{Content: result.Content, StructuredContent: result.StructuredContent, IsError: result.IsErrorCamel || result.IsErrorSnake, ResultType: "complete"}, nil
+	case "failed":
+		return nil, fmt.Errorf("MCP task failed: %s", mcpTaskErrorMessage(rpcError))
+	case "cancelled":
+		return nil, errors.New("MCP task was cancelled by its server")
+	default:
+		return nil, fmt.Errorf("MCP server returned unknown task status %q", status)
+	}
+}
+
+func mcpTaskErrorMessage(rpcError map[string]any) string {
+	if message, ok := rpcError["message"].(string); ok && strings.TrimSpace(message) != "" {
+		return strings.TrimSpace(message)
+	}
+	return "the server did not provide an error message"
+}
+
+func (c *Client) cancelMCPTask(taskID string) {
+	if strings.TrimSpace(taskID) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = c.callJSONRPC(ctx, "tasks/cancel", map[string]any{"taskId": taskID})
 }
 
 func parseJSONResponse(r io.Reader) (*jsonRPCResponse, error) {
@@ -1144,7 +1283,24 @@ func (c *Client) setHeaders(req *http.Request) error {
 		}
 	}
 	var token string
-	if hasAuthorization {
+	if c.usesStandardOAuth() {
+		if hasAuthorization {
+			return errors.New("configure OAuth or an Authorization header, not both")
+		}
+		tokenSource, err := c.cfg.OAuthHandler.TokenSource(req.Context())
+		if err != nil {
+			return fmt.Errorf("get MCP OAuth access token: %w", err)
+		}
+		if tokenSource != nil {
+			oauthToken, err := tokenSource.Token()
+			if err != nil {
+				return fmt.Errorf("refresh MCP OAuth access token: %w", err)
+			}
+			if oauthToken != nil {
+				token = oauthToken.AccessToken
+			}
+		}
+	} else if hasAuthorization {
 		if strings.TrimSpace(c.cfg.APIKey) != "" || strings.TrimSpace(c.cfg.Env["MCP_OAUTH_REFRESH_TOKEN"]) != "" {
 			return errors.New("configure either a bearer token or an Authorization header, not both")
 		}

@@ -59,9 +59,21 @@ call without sending passwords or other browser-entered secrets through the
 form response. Provider URLs must use HTTPS; HTTP is allowed only for local
 loopback development.
 
+Tools that implement the [MCP Tasks extension](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks)
+can return a task handle for long-running work. When the server advertises the
+extension, Cuan declares support, polls at the interval suggested by the server,
+and returns the final tool result when the task reaches a terminal state. If the
+task needs owner input, Cuan presents the request in Inbox and resumes that same
+server task after the owner responds. When the calling Cuan execution is
+cancelled, Cuan sends `tasks/cancel`; the provider controls whether its work can
+stop immediately.
+
 ## Limitations
 
 - OAuth is currently available for Streamable HTTP, not the legacy SSE transport.
+- MCP Tasks are currently available for the 2026-07-28 Streamable HTTP protocol.
+  Task polling runs inside the current Cuan tool execution; a Cuan process
+  restart does not resume a task that was still being polled.
 - Provider consent screens, scopes, account selection, and registration rules
   are controlled by that provider.
 - A provider that requires a pre-registered client outside standard MCP

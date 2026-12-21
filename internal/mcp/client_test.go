@@ -10,7 +10,25 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
 )
+
+type fixtureOAuthHandler struct {
+	token          string
+	authorizeCalls int
+}
+
+func (h *fixtureOAuthHandler) TokenSource(context.Context) (oauth2.TokenSource, error) {
+	return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: h.token}), nil
+}
+
+func (h *fixtureOAuthHandler) Authorize(_ context.Context, _ *http.Request, response *http.Response) error {
+	h.authorizeCalls++
+	_ = response.Body.Close()
+	h.token = "fresh-access-token"
+	return nil
+}
 
 func TestMCPClient_DiscoverTools(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -539,6 +557,221 @@ func TestMCPClient_StreamableHTTP_2026StatelessLifecycle(t *testing.T) {
 	}
 	if got := strings.Join(methods, ","); got != "server/discover,tools/list,tools/call" {
 		t.Fatalf("unexpected RPC sequence: %s", got)
+	}
+}
+
+func TestMCPClient_StreamableHTTPTasksPollUntilComplete(t *testing.T) {
+	var getCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage        `json:"id"`
+			Method string                 `json:"method"`
+			Params map[string]interface{} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		if got := r.Header.Get("Mcp-Method"); got != req.Method {
+			t.Errorf("Mcp-Method = %q, request method = %q", got, req.Method)
+		}
+		var result any
+		switch req.Method {
+		case "server/discover":
+			result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{"extensions": map[string]any{mcpTasksExtension: map[string]any{}}}}
+		case "tools/call":
+			meta, _ := req.Params["_meta"].(map[string]any)
+			caps, _ := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any)
+			extensions, _ := caps["extensions"].(map[string]any)
+			if _, ok := extensions[mcpTasksExtension]; !ok {
+				t.Errorf("tools/call did not declare MCP Tasks capability: %#v", meta)
+			}
+			result = map[string]any{"resultType": "task", "taskId": "fixture-task-1", "status": "working", "pollIntervalMs": 1, "ttlMs": 60000}
+		case "tasks/get":
+			if got := r.Header.Get("Mcp-Name"); got != "fixture-task-1" {
+				t.Errorf("task routing header = %q", got)
+			}
+			if req.Params["taskId"] != "fixture-task-1" {
+				t.Errorf("task ID param = %#v", req.Params["taskId"])
+			}
+			getCalls++
+			if getCalls == 1 {
+				result = map[string]any{"resultType": "complete", "status": "working", "pollIntervalMs": 1}
+			} else {
+				result = map[string]any{"resultType": "complete", "status": "completed", "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "export ready"}}, "structuredContent": map[string]any{"url": "https://files.example/export.csv"}}}
+			}
+		default:
+			t.Errorf("unexpected MCP method %q", req.Method)
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer server.Close()
+
+	client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
+	defer client.Close()
+	response, err := client.ExecuteTool(context.Background(), "start_export", map[string]any{"format": "csv"})
+	if err != nil {
+		t.Fatalf("ExecuteTool with MCP Tasks failed: %v", err)
+	}
+	if response == nil || response.ResultType != "complete" || len(response.Content) != 1 || response.Content[0].Text != "export ready" || response.StructuredContent["url"] != "https://files.example/export.csv" {
+		t.Fatalf("unexpected completed MCP task: %+v", response)
+	}
+	if getCalls != 2 {
+		t.Fatalf("MCP task was polled %d times, want 2", getCalls)
+	}
+}
+
+func TestMCPClient_StreamableHTTPTaskInputCanResume(t *testing.T) {
+	var updateCalls, getCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage        `json:"id"`
+			Method string                 `json:"method"`
+			Params map[string]interface{} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "server/discover":
+			result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{"extensions": map[string]any{mcpTasksExtension: map[string]any{}}}}
+		case "tools/call":
+			result = map[string]any{"resultType": "task", "taskId": "fixture-task-input", "status": "input_required", "inputRequests": map[string]any{"confirm": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "form", "requestedSchema": map[string]any{"type": "object"}}}}}
+		case "tasks/update":
+			updateCalls++
+			if req.Params["taskId"] != "fixture-task-input" {
+				t.Errorf("task update ID = %#v", req.Params["taskId"])
+			}
+			responses, _ := req.Params["inputResponses"].(map[string]interface{})
+			if responses["confirm"] == nil {
+				t.Errorf("task update lost response: %#v", req.Params)
+			}
+			result = map[string]any{"resultType": "complete"}
+		case "tasks/get":
+			getCalls++
+			result = map[string]any{"resultType": "complete", "status": "completed", "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "confirmed and done"}}}}
+		default:
+			t.Errorf("unexpected MCP method %q", req.Method)
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer server.Close()
+
+	client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
+	defer client.Close()
+	first, err := client.ExecuteTool(context.Background(), "publish", map[string]any{"draft": "post-1"})
+	if err != nil || first == nil || first.ResultType != "input_required" || first.RequestState != mcpTaskRequestStatePrefix+"fixture-task-input" {
+		t.Fatalf("expected resumable task input, response=%+v error=%v", first, err)
+	}
+	second, err := client.ExecuteToolWithInput(context.Background(), "publish", map[string]any{"draft": "post-1"}, first.RequestState, map[string]any{"confirm": map[string]any{"action": "accept"}})
+	if err != nil || second == nil || second.ResultType != "complete" || second.Content[0].Text != "confirmed and done" {
+		t.Fatalf("task continuation did not finish: response=%+v error=%v", second, err)
+	}
+	if updateCalls != 1 || getCalls != 1 {
+		t.Fatalf("tasks/update calls=%d tasks/get calls=%d, want one each", updateCalls, getCalls)
+	}
+}
+
+func TestMCPClient_StreamableHTTPTasksWorkWithStandardOAuth(t *testing.T) {
+	oauth := &fixtureOAuthHandler{token: "expired-access-token"}
+	var sawTaskCall bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage        `json:"id"`
+			Method string                 `json:"method"`
+			Params map[string]interface{} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer fresh-access-token" {
+			http.Error(w, "fresh OAuth token required", http.StatusUnauthorized)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "server/discover":
+			result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{"extensions": map[string]any{mcpTasksExtension: map[string]any{}}}}
+		case "tools/call":
+			sawTaskCall = true
+			result = map[string]any{"resultType": "task", "taskId": "oauth-task-1", "status": "completed", "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "oauth export complete"}}}}
+		default:
+			t.Errorf("unexpected OAuth MCP request %q", req.Method)
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer server.Close()
+
+	client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp", OAuthHandler: oauth}, server.Client())
+	defer client.Close()
+	response, err := client.ExecuteTool(context.Background(), "start_export", nil)
+	if err != nil {
+		t.Fatalf("OAuth MCP Tasks call failed: %v", err)
+	}
+	if response == nil || response.Content[0].Text != "oauth export complete" || !sawTaskCall {
+		t.Fatalf("unexpected OAuth task result: %+v", response)
+	}
+	if oauth.authorizeCalls != 1 {
+		t.Fatalf("OAuth authorize retries=%d, want 1", oauth.authorizeCalls)
+	}
+}
+
+func TestMCPClient_StreamableHTTPTaskCancellationIsForwarded(t *testing.T) {
+	var cancelCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "server/discover":
+			result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{"extensions": map[string]any{mcpTasksExtension: map[string]any{}}}}
+		case "tools/call":
+			result = map[string]any{"resultType": "task", "taskId": "cancel-task-1", "status": "working", "pollIntervalMs": 60000}
+		case "tasks/cancel":
+			cancelCalls++
+			if req.Params["taskId"] != "cancel-task-1" || r.Header.Get("Mcp-Name") != "cancel-task-1" {
+				t.Errorf("task cancellation routing is incomplete: params=%#v header=%q", req.Params, r.Header.Get("Mcp-Name"))
+			}
+			result = map[string]any{"resultType": "complete"}
+		default:
+			t.Errorf("unexpected MCP method %q", req.Method)
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer server.Close()
+
+	client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := client.ExecuteTool(ctx, "start_job", nil)
+	if err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Fatalf("expected task wait to stop on caller deadline, got %v", err)
+	}
+	if cancelCalls != 1 {
+		t.Fatalf("remote task cancellation calls=%d, want 1", cancelCalls)
 	}
 }
 
