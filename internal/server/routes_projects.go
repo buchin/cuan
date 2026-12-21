@@ -35,6 +35,7 @@ func (s *Server) registerProjectRoutes(pr chi.Router) {
 	pr.Post("/projects/{id}/terminal/send-email", s.handleProjectTerminalSendEmail)
 	pr.Get("/projects/{id}/repo/worktree-patch", s.handleProjectWorktreePatch)
 	pr.Get("/projects/{id}/deployments", s.handleGetProjectDeployments)
+	pr.Get("/projects/{id}/server-metrics", s.handleGetProjectServerMetrics)
 	pr.Post("/projects/{id}/deployments", s.handleTriggerProjectDeployment)
 	pr.Get("/projects/{id}/deployments/{dep_id}", s.handleGetProjectDeploymentDetail)
 	pr.Post("/projects/{id}/deployments/{dep_id}/cancel", s.handleCancelProjectDeployment)

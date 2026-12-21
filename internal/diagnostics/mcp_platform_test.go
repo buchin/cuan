@@ -59,6 +59,7 @@ func TestPlatformMCPToolsList(t *testing.T) {
 		"update_project",
 		"get_project_deployment_config",
 		"update_project_deployment_config",
+		"get_project_server_metrics",
 		"get_project_environment",
 		"update_project_environment",
 		"list_tasks",

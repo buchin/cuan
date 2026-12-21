@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	cuanDB "github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/observability"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -30,6 +31,26 @@ func TestTaskAgentScopedReadsStayInsideBoundProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	serverA, serverB := "srv_alpha", "srv_beta"
+	s.scriptDeployRepo = cuanDB.NewMemoryScriptDeploymentRepository()
+	for _, dep := range []*cuanDB.ScriptDeployment{
+		{ID: "script_alpha", ProjectID: projA.ID, ServerID: &serverA},
+		{ID: "script_beta", ProjectID: projB.ID, ServerID: &serverB},
+	} {
+		if err := s.scriptDeployRepo.CreateDeployment(ctx, dep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	serverMetrics := cuanDB.NewMemoryObservabilityRepository()
+	metricA := &cuanDB.ServerMetric{ID: "metric_alpha", ServerID: &serverA, CPUPercent: 12.5, MemoryUsedMB: 512, MemoryTotalMB: 2048, DiskUsedGB: 10, DiskTotalGB: 40}
+	metricB := &cuanDB.ServerMetric{ID: "metric_beta", ServerID: &serverB, CPUPercent: 92, MemoryUsedMB: 1900, MemoryTotalMB: 2048, DiskUsedGB: 39, DiskTotalGB: 40}
+	if err := serverMetrics.RecordServerMetric(ctx, metricA); err != nil {
+		t.Fatal(err)
+	}
+	if err := serverMetrics.RecordServerMetric(ctx, metricB); err != nil {
+		t.Fatal(err)
+	}
+	s.obsMetricsCollector = observability.NewMetricsCollector(serverMetrics)
 	mkTask := func(projectID, title, instructions string) task.Task {
 		t.Helper()
 		created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
@@ -100,6 +121,18 @@ func TestTaskAgentScopedReadsStayInsideBoundProject(t *testing.T) {
 	}
 	if listResp.Scope != "bound_project" || len(listResp.Tasks) != 2 || listResp.LiveReleaseCommitSHA != liveSHA {
 		t.Fatalf("scoped list lost scope or live SHA: %+v", listResp)
+	}
+
+	metricsPath := base + "/reads/server-metrics?project_id=" + url.QueryEscape(projA.ID)
+	metricsResp := get(metricsPath, token)
+	if metricsResp.Code != http.StatusOK {
+		t.Fatalf("bound project server metrics rejected: %d %s", metricsResp.Code, metricsResp.Body.String())
+	}
+	if !strings.Contains(metricsResp.Body.String(), `"server_id":"srv_alpha"`) || !strings.Contains(metricsResp.Body.String(), `"cpu_percent":12.5`) || strings.Contains(metricsResp.Body.String(), "srv_beta") {
+		t.Fatalf("project server metrics leaked or lost its bound server data: %s", metricsResp.Body.String())
+	}
+	if forbidden := get(base+"/reads/server-metrics?project_id="+url.QueryEscape(projB.ID), token); forbidden.Code != http.StatusForbidden {
+		t.Fatalf("cross-project server metrics should be denied: %d %s", forbidden.Code, forbidden.Body.String())
 	}
 
 	// Cross-project references are denied by ID and by name, and the

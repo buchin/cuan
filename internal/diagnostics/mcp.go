@@ -342,6 +342,17 @@ var nativeMCPTools = []mcpToolDefinition{
 		},
 	},
 	{
+		Name:        "get_project_server_metrics",
+		Description: "Read the latest cached CPU, memory, and disk telemetry for BYOS servers assigned to a project's deployments. This does not initiate SSH or change the server. Task sessions are limited to their bound project.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"project_id": map[string]any{"type": "string", "description": "Project ID or name"},
+			},
+			"required": []string{"project_id"},
+		},
+	},
+	{
 		Name:        "list_tasks",
 		Description: "List tasks across all projects or filtered by project ID and status. Returns compact task summaries with pagination metadata by default; set full=true for complete fields.",
 		InputSchema: map[string]any{
@@ -2049,6 +2060,9 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 				limit = int(l)
 			}
 			toolResult, toolErr = GetCuanClient().ListProjectDeployments(ctx, projectID, limit)
+		case "get_project_server_metrics":
+			projectID, _ := callParams.Arguments["project_id"].(string)
+			toolResult, toolErr = GetCuanClient().GetProjectServerMetrics(ctx, projectID)
 		case "get_project_deployment":
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			deployID, _ := callParams.Arguments["deployment_id"].(string)

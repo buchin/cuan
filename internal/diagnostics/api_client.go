@@ -1335,6 +1335,38 @@ func (c *CuanClient) ListProjectDeployments(ctx context.Context, projectID strin
 	return withoutDeploymentWebhookSecret(res), nil
 }
 
+// GetProjectServerMetrics reads the latest cached telemetry for BYOS servers
+// assigned to a project's deployments. It never initiates an SSH probe.
+func (c *CuanClient) GetProjectServerMetrics(ctx context.Context, projectID string) (map[string]any, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, fmt.Errorf("project_id is required")
+	}
+	if boundTaskSession() {
+		result, err := doTaskSessionReadRequest(ctx, "/reads/server-metrics?project_id="+url.QueryEscape(projectID))
+		if err != nil {
+			return nil, fmt.Errorf("get project server metrics: %w", err)
+		}
+		mapped, _ := result.(map[string]any)
+		return mapped, nil
+	}
+	endpoint := fmt.Sprintf("/api/v1/projects/%s/server-metrics", url.PathEscape(projectID))
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("get project server metrics: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("get project server metrics failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var result map[string]any
+	if err := json.Unmarshal(bodyBytes, &result); err != nil {
+		return nil, fmt.Errorf("unmarshal project server metrics response: %w", err)
+	}
+	return result, nil
+}
+
 // Deployment history is safe to show to agents and CLI callers, but the
 // owner-facing API response also carries the signing secret used by the deploy
 // webhook. Keep that credential out of the generic read surface.
