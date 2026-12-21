@@ -10,7 +10,9 @@ on demand. Profile roles remain on the profile page rather than every navbar.
 ## Where to configure services
 
 - Settings → Integrations: GitHub, Live Chat, and Resend email delivery.
-- Settings → Apps & Skills: connected app capabilities and the skills catalog.
+- Settings → Apps & Skills: connected app capabilities, the skills catalog,
+  and optional remote MCP servers configured by this Cuan installation. See
+  [connecting a remote MCP server](remote-mcp-integration.md).
 - Account → Notifications: personal push preferences and quiet hours. Email
   delivery configuration links to its canonical integration page.
 - General: application health, version/updates, installation, and shortcuts.

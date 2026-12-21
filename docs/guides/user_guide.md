@@ -24,9 +24,14 @@ optional, but you can intervene when needed. Project tasks remain available unde
 
 **Contacts** holds customer conversations, tags, and notes for later recall.
 Use **Settings → Integrations** to configure live chat. **Settings → Agents**
-contains provider accounts. Language, appearance, account, installation, and
-notification preferences are in Settings. English is the initial UI language;
-changing UI language does not rewrite user content.
+contains provider accounts. **Settings → Apps & Skills** also lets an operator
+connect a remote MCP server when a project needs tools that Cuan does not
+provide directly. Each Cuan installation supplies its own server URL and
+sign-in; no specific remote MCP provider or credential is built into the OSS
+core. See [connecting a remote MCP server](remote-mcp-integration.md).
+Language, appearance, account, installation, and notification preferences are
+in Settings. English is the initial UI language; changing UI language does not
+rewrite user content.
 
 ## When work stops
 
