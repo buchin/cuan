@@ -121,7 +121,7 @@ func (s *Server) runWorkspaceRetention(ctx context.Context, cursor int, now time
 				return state, e
 			})
 			if retireErr != nil {
-				log.Printf("[retention] task checkout retained: %s", item.ID)
+				log.Printf("[retention] task checkout retained: %s: %v", item.ID, retireErr)
 			} else if decision.Eligible {
 				log.Printf("[retention] task checkout released: %s", item.ID)
 			}

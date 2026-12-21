@@ -3,12 +3,27 @@ package server
 import (
 	"context"
 	"log"
+	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/task"
 )
+
+func privateVerificationSnapshotPath(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false, nil
+	}
+	return true, nil
+}
 
 // The existing maintenance job reconciles retained native acceptance, including
 // old Done tasks. This never accepts work or changes execution/task history.
@@ -46,7 +61,18 @@ func (s *Server) markAcceptedVerificationSnapshots(ctx context.Context) {
 		if path, err = filepath.Abs(path); err != nil {
 			continue
 		}
+		owned, statErr := privateVerificationSnapshotPath(path)
+		if statErr != nil {
+			log.Printf("[storage] accepted verifier snapshot inspection failed for task %s: %v", d.ID, statErr)
+			continue
+		}
+		if !owned {
+			continue
+		}
 		if err = client.MarkVerificationSnapshotAccepted(ctx, path, d.ID, source, target, d.UpdatedAt); err != nil {
+			if owned, statErr = privateVerificationSnapshotPath(path); statErr == nil && !owned {
+				continue
+			}
 			log.Printf("[storage] retained verifier snapshot for task %s: %v", d.ID, err)
 		}
 	}
