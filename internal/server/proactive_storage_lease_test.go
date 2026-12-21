@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestStorageWatchdogLeaseSerializesProcessesForSameHostPath(t *testing.T) {
@@ -13,7 +14,7 @@ func TestStorageWatchdogLeaseSerializesProcessesForSameHostPath(t *testing.T) {
 	firstRuns := 0
 	secondRuns := 0
 
-	if !first.withStorageWatchdogLease(context.Background(), storagePath, func() {
+	if !first.withStorageWatchdogLeaseFor(context.Background(), storagePath, 20*time.Millisecond, func() {
 		firstRuns++
 		if second.withStorageWatchdogLease(context.Background(), storagePath, func() { secondRuns++ }) {
 			t.Fatal("second process acquired the same host storage lease")
@@ -24,8 +25,12 @@ func TestStorageWatchdogLeaseSerializesProcessesForSameHostPath(t *testing.T) {
 	if firstRuns != 1 || secondRuns != 0 {
 		t.Fatalf("runs while lease held = %d/%d, want 1/0", firstRuns, secondRuns)
 	}
+	if second.withStorageWatchdogLease(context.Background(), storagePath, func() { secondRuns++ }) {
+		t.Fatal("second process acquired the lease before the watchdog cooldown ended")
+	}
+	time.Sleep(30 * time.Millisecond)
 	if !second.withStorageWatchdogLease(context.Background(), storagePath, func() { secondRuns++ }) {
-		t.Fatal("second process could not acquire released storage lease")
+		t.Fatal("second process could not acquire the storage lease after cooldown")
 	}
 	if secondRuns != 1 {
 		t.Fatalf("second process run count = %d, want 1", secondRuns)

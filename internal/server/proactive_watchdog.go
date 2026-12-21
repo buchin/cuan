@@ -218,10 +218,16 @@ func storageWatchdogLeaseKey(host, storagePath string) string {
 	return "cuan:storage-watchdog:" + host + ":" + filepath.Clean(storagePath)
 }
 
+const storageWatchdogLeaseCooldown = 31 * time.Second
+
 // withStorageWatchdogLease keeps the per-host disk scan and maintenance request
-// to one server process while allowing other hosts with their own storage to
-// inspect their local paths independently.
+// to one server process per watchdog interval while allowing other hosts with
+// their own storage to inspect their local paths independently.
 func (s *Server) withStorageWatchdogLease(ctx context.Context, storagePath string, run func()) bool {
+	return s.withStorageWatchdogLeaseFor(ctx, storagePath, storageWatchdogLeaseCooldown, run)
+}
+
+func (s *Server) withStorageWatchdogLeaseFor(ctx context.Context, storagePath string, cooldown time.Duration, run func()) bool {
 	if run == nil {
 		return false
 	}
@@ -233,8 +239,17 @@ func (s *Server) withStorageWatchdogLease(ctx context.Context, storagePath strin
 	if !ok {
 		return false
 	}
-	defer release()
+	keepUntilCooldown := false
+	defer func() {
+		if !keepUntilCooldown {
+			release()
+		}
+	}()
 	run()
+	if cooldown > 0 {
+		keepUntilCooldown = true
+		time.AfterFunc(cooldown, release)
+	}
 	return true
 }
 
