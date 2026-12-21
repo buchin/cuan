@@ -242,6 +242,55 @@ func TestInstallIntegrationPack_Bundle_HTTPAndStdio(t *testing.T) {
 		t.Fatalf("integration pack link did not survive reload: %+v", reloadedSkill)
 	}
 
+	// An operator can connect an MCP server independently, then install a
+	// provider-neutral skill and link it without copying endpoint credentials.
+	linkedBytes, _ := json.Marshal(map[string]any{
+		"id":      "pack_linked_skill",
+		"name":    "Linked Skill",
+		"content": "# Instructions for the connected MCP tools",
+		"mcp_connector": map[string]any{
+			"app_id": "mcp_http_pack",
+		},
+	})
+	linkedReq := httptest.NewRequest(http.MethodPost, "/api/v1/skills/install", bytes.NewReader(linkedBytes))
+	linkedReq.Header.Set("Content-Type", "application/json")
+	linkedW := httptest.NewRecorder()
+	s.router.ServeHTTP(linkedW, linkedReq)
+	if linkedW.Code != http.StatusCreated {
+		t.Fatalf("expected existing connector to be linked, got %d: %s", linkedW.Code, linkedW.Body.String())
+	}
+	linkedSkill, err := s.MCPRegistry().GetSkill("pack_linked_skill")
+	if err != nil || linkedSkill.AppID != "mcp_http_pack" || len(linkedSkill.Tools) != 1 || linkedSkill.Tools[0] != "pack_http_ping" {
+		t.Fatalf("unexpected linked skill state: skill=%+v err=%v", linkedSkill, err)
+	}
+	reloadedRegistry = mcp.NewRegistry()
+	reloadedRegistry.SetSkillsDir(skillsDir)
+	if err := reloadedRegistry.LoadDiskSkills(); err != nil {
+		t.Fatalf("reload linked skill from disk: %v", err)
+	}
+	reloadedSkill, err = reloadedRegistry.GetSkill("pack_linked_skill")
+	if err != nil || reloadedSkill.AppID != "mcp_http_pack" || len(reloadedSkill.Tools) != 1 || reloadedSkill.Tools[0] != "pack_http_ping" {
+		t.Fatalf("existing connector link did not survive reload: skill=%+v err=%v", reloadedSkill, err)
+	}
+	invalidLinkBytes, _ := json.Marshal(map[string]any{
+		"id":      "pack_unconnected_skill",
+		"name":    "Unconnected Skill",
+		"content": "# Must not attach to a disconnected app",
+		"mcp_connector": map[string]any{
+			"app_id": "google_gmail",
+		},
+	})
+	invalidLinkReq := httptest.NewRequest(http.MethodPost, "/api/v1/skills/install", bytes.NewReader(invalidLinkBytes))
+	invalidLinkReq.Header.Set("Content-Type", "application/json")
+	invalidLinkW := httptest.NewRecorder()
+	s.router.ServeHTTP(invalidLinkW, invalidLinkReq)
+	if invalidLinkW.Code != http.StatusBadRequest {
+		t.Fatalf("expected disconnected connector link to be rejected, got %d: %s", invalidLinkW.Code, invalidLinkW.Body.String())
+	}
+	if _, err := s.MCPRegistry().GetSkill("pack_unconnected_skill"); err == nil {
+		t.Fatal("skill must roll back when the selected MCP connector is not connected")
+	}
+
 	// 2. Stdio Integration Pack bundle (SKILL.md + sandboxed stdio MCP connector)
 	stdioBundle := map[string]any{
 		"id":       "pack_stdio_skill",

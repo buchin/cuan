@@ -179,6 +179,7 @@ export const appsSkillsApi = {
     category?: string
     content?: string
     bound_agents?: string[]
+    mcp_connector?: { app_id: string }
   }): Promise<{ status: string; skill: Skill }> {
     return apiFetch<{ status: string; skill: Skill }>(`/api/v1/skills/install`, {
       method: 'POST',

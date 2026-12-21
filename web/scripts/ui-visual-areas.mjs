@@ -142,6 +142,8 @@ const AREA_CAPTURES = {
     'apps-skills-mcp-stdio-390.png',
     'apps-skills-mcp-stdio-1440.png',
     'apps-skills-mcp-stdio-bottom-390.png',
+    'apps-skills-install-with-mcp-390.png',
+    'apps-skills-install-with-mcp-1440.png',
     'apps-skills-workspace-390.png',
     'settings-bottom-390.png',
     'settings-instabox-running-390.png',

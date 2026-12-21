@@ -1126,5 +1126,8 @@
   "MCP sign-in timed out. Try connecting again.": "MCP sign-in timed out. Try connecting again.",
   "MCP connection did not complete.": "MCP connection did not complete.",
   "Sign in and connect": "Sign in and connect",
-  "Waiting for sign-in...": "Waiting for sign-in..."
+  "Waiting for sign-in...": "Waiting for sign-in...",
+  "Use tools from a connected MCP server": "Use tools from a connected MCP server",
+  "Instructions only": "Instructions only",
+  "The skill will use this connector’s tools. Its endpoint and credentials stay with the connector.": "The skill will use this connector’s tools. Its endpoint and credentials stay with the connector."
 }

@@ -113,6 +113,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   const [skillName, setSkillName] = useState('')
   const [skillCategory, setSkillCategory] = useState('productivity')
   const [skillContent, setSkillContent] = useState('')
+  const [skillMCPAppID, setSkillMCPAppID] = useState('')
   const [installingSkill, setInstallingSkill] = useState(false)
   const [uninstallingSkillId, setUninstallingSkillId] = useState<string | null>(null)
   const [uninstalling, setUninstalling] = useState(false)
@@ -462,6 +463,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
     setSkillName('')
     setSkillCategory('productivity')
     setSkillContent('')
+    setSkillMCPAppID('')
     setIsInstallSkillModalOpen(true)
   }
 
@@ -478,6 +480,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
         name: skillName.trim() || undefined,
         category: skillCategory,
         content: installSkillMode === 'content' ? skillContent.trim() : undefined,
+        mcp_connector: skillMCPAppID ? { app_id: skillMCPAppID } : undefined,
       })
       setSkills((prev) => [res.skill, ...prev.filter((s) => s.id !== res.skill.id)])
       setActionFeedback({
@@ -1819,6 +1822,29 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                 </>
               )}
             </div>
+
+            {apps.some((app) => app.is_custom && app.status === 'connected') && (
+              <div className="space-y-1.5 border-t border-border/60 pt-3">
+                <label htmlFor="skill-mcp-app" className="block text-xs font-semibold text-foreground">
+                  {t('Use tools from a connected MCP server')} ({t('Optional')})
+                </label>
+                <select
+                  id="skill-mcp-app"
+                  value={skillMCPAppID}
+                  onChange={(e) => setSkillMCPAppID(e.target.value)}
+                  disabled={installingSkill}
+                  className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
+                >
+                  <option value="">{t('Instructions only')}</option>
+                  {apps.filter((app) => app.is_custom && app.status === 'connected').map((app) => (
+                    <option key={app.id} value={app.id}>{app.name}</option>
+                  ))}
+                </select>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  {t('The skill will use this connector’s tools. Its endpoint and credentials stay with the connector.')}
+                </p>
+              </div>
+            )}
 
             <div className="flex flex-col-reverse sm:flex-row items-center justify-end gap-2 pt-2 border-t border-border/60">
               <button

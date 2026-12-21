@@ -1023,6 +1023,7 @@ func (s *Server) handleUpdateAgentSkills(w http.ResponseWriter, r *http.Request)
 }
 
 type installMCPConnectorRequest struct {
+	AppID       string            `json:"app_id"`
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
 	Description string            `json:"description"`
@@ -1086,6 +1087,27 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if connReq != nil {
+		if existingID := strings.TrimSpace(connReq.AppID); existingID != "" {
+			app, appErr := reg.GetApp(existingID)
+			if appErr != nil || app == nil || !app.IsCustom || app.Status != "connected" {
+				_ = reg.UninstallSkill(r.Context(), skill.ID)
+				respondJSONError(w, http.StatusBadRequest, "selected MCP connector is not connected")
+				return
+			}
+			if attachErr := reg.AttachSkillApp(skill.ID, app.ID, app.Capabilities); attachErr != nil {
+				_ = reg.UninstallSkill(r.Context(), skill.ID)
+				respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to save integration pack metadata: %v", attachErr))
+				return
+			}
+			if updated, getErr := reg.GetSkill(skill.ID); getErr == nil && updated != nil {
+				skill = updated
+			}
+			resp["skill"] = skill
+			resp["app"] = app
+			resp["tools"] = app.Capabilities
+			respondJSON(w, http.StatusCreated, resp)
+			return
+		}
 		connName := strings.TrimSpace(connReq.Name)
 		if connName == "" {
 			connName = skill.Name

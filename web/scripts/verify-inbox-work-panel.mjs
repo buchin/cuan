@@ -652,6 +652,7 @@ try{
   let lastStudioGoalPayload=null
   let lastRemoteMCPPayload=null
   let lastRemoteMCPOAuthPayload=null
+  let lastSkillInstallPayload=null
   let remoteMCPOAuthStatusCalls=0
     const connected={legacy:false,credentials_present:true,state:'verified'}
     let settingsAccounts=[
@@ -668,6 +669,10 @@ try{
     lastRemoteMCPPayload=route.request().postDataJSON()
     data={status:'success',app:{id:'remote-mcp-example',name:lastRemoteMCPPayload.name,description:'Fixture MCP connector',status:'connected',is_custom:true,base_url:lastRemoteMCPPayload.base_url,transport:lastRemoteMCPPayload.transport,capabilities:[]},tools:[]}
    }
+   else if(pathname==='/api/v1/skills/install'&&route.request().method()==='POST'){
+    lastSkillInstallPayload=route.request().postDataJSON()
+    data={status:'success',skill:{id:'fixture-skill',name:'Fixture Skill',description:'Fixture instructions',icon:'sparkles',category:'productivity',enabled:true,tools:['fixture__create'],bound_agents:['agent_cuan'],is_custom:true,app_id:lastSkillInstallPayload.mcp_connector?.app_id}}
+   }
    else if(pathname==='/api/v1/apps/connect-remote/oauth/start'&&route.request().method()==='POST'){
     lastRemoteMCPOAuthPayload=route.request().postDataJSON()
     remoteMCPOAuthStatusCalls=0
@@ -683,7 +688,8 @@ try{
     data={status:'cancelled'}
    }
    else if(pathname==='/api/v1/apps'){
-     data={status:'success',total:7,apps:[
+     data={status:'success',total:8,apps:[
+       {id:'remote-mcp-existing',name:'Connected MCP tools',description:'Fixture community MCP server',icon:'plug',category:'connector',status:'connected',connection_supported:true,is_custom:true,transport:'http',base_url:'https://mcp.example.test/mcp',capabilities:['fixture__create','fixture__list']},
        {id:'google_sheets',name:'Google Sheets',description:'Hubungkan akun Google untuk memakai spreadsheet.',icon:'sheet',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
        {id:'google_drive',name:'Google Drive',description:'Hubungkan Google Drive untuk mencari dan mengelola file.',icon:'drive',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
        {id:'google_tasks',name:'Google Tasks',description:'Hubungkan Google Tasks untuk mengelola daftar tugas dan tindak lanjut.',icon:'tasks',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
@@ -2998,6 +3004,27 @@ try{
     assert.equal(stdioEndpoint.protocol, 'stdio:', 'Local stdio connector must use the encoded local-process endpoint scheme')
     assert.equal(stdioEndpoint.searchParams.get('cmd'), 'npx', 'Local stdio endpoint must persist the selected command')
     assert.deepEqual(stdioEndpoint.searchParams.getAll('arg'), ['-y', '@fixture/example-mcp'], 'Local stdio endpoint must persist every argument')
+    await page.getByTestId('subtab-skills').click()
+    await page.getByTestId('install-skill-btn').click()
+    const installSkillModal = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Pasang Skill Kustom', exact: true }) })
+    await installSkillModal.waitFor({ state: 'visible' })
+    await installSkillModal.locator('#skill-url').fill('https://skills.example.test/research/SKILL.md')
+    const skillConnector = installSkillModal.locator('#skill-mcp-app')
+    await skillConnector.waitFor({ state: 'visible' })
+    await skillConnector.selectOption('remote-mcp-existing')
+    assert.equal(await skillConnector.locator('option').count(), 2, 'Install Skill must offer only instructions-only and connected MCP choices')
+    assert.equal(await installSkillModal.getByText('Skill ini akan memakai tool dari konektor tersebut. Endpoint dan kredensial tetap tersimpan di konektor.', { exact: true }).isVisible(), true, 'Connector attachment must explain endpoint and credential ownership')
+    const skillInstallBox = await installSkillModal.boundingBox()
+    assert.ok(skillInstallBox && skillInstallBox.x >= 0 && skillInstallBox.y >= 0 && skillInstallBox.x + skillInstallBox.width <= width + 1 && skillInstallBox.y + skillInstallBox.height <= width * 2.5,
+      `Skill install dialog must remain reachable at ${width}px viewport (modal=${JSON.stringify(skillInstallBox)})`)
+    await page.screenshot({ path: path.join(output, `apps-skills-install-with-mcp-${width}.png`), fullPage: true })
+    lastSkillInstallPayload = null
+    const installSkillResponse = page.waitForResponse(response => response.url().includes('/api/v1/skills/install') && response.request().method() === 'POST')
+    await installSkillModal.getByTestId('submit-install-skill-btn').click()
+    await installSkillResponse
+    assert.deepEqual(lastSkillInstallPayload?.mcp_connector, { app_id: 'remote-mcp-existing' }, 'Skill install must attach only the existing connector ID, never duplicate its endpoint or credentials')
+    checks.push({width,apps_skills_install_skill_attach_connected_mcp:true})
+    await page.getByTestId('subtab-apps').click()
     checks.push({width,apps_skills_mcp_stdio_configuration:true})
     checks.push({width,apps_skills_google_sheets_oauth_setup_state:true})
     checks.push({width,apps_skills_google_drive_oauth_setup_state:true})
