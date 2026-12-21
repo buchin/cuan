@@ -386,6 +386,93 @@ func (s *DBStore) ListTasks(ctx context.Context, filter TaskFilter) ([]*Task, er
 	return result, nil
 }
 
+const workspaceRetentionCandidateIDs = `
+	SELECT id FROM tasks WHERE status IN ('done', 'cancelled', 'canceled')
+	UNION
+	SELECT t.id FROM project_rooms r JOIN tasks t ON t.source_room_id = r.id
+	WHERE r.resolved_at IS NOT NULL
+`
+
+// WorkspaceRetentionCandidates pages a narrow projection of tasks that can
+// actually be considered for workspace retirement. Active tasks without a
+// resolved source room never enter the hourly retention scan.
+func (s *DBStore) WorkspaceRetentionCandidates(ctx context.Context, offset, limit int) ([]*Task, int, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit < 1 {
+		limit = 10
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+workspaceRetentionCandidateIDs+`) candidates`).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count workspace retention candidates: %w", err)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id,COALESCE(t.project_id,''),t.instructions,t.status,t.updated_at,COALESCE(t.source_room_id::text,'')
+		FROM (`+workspaceRetentionCandidateIDs+`) candidates JOIN tasks t ON t.id=candidates.id
+		ORDER BY t.created_at DESC,t.id DESC LIMIT $1 OFFSET $2`, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list workspace retention candidates: %w", err)
+	}
+	defer rows.Close()
+	items := make([]*Task, 0, min(limit, max(0, total-offset)))
+	for rows.Next() {
+		item := &Task{}
+		if err := rows.Scan(&item.ID, &item.ProjectID, &item.Instructions, &item.Status, &item.UpdatedAt, &item.SourceRoomID); err != nil {
+			return nil, 0, fmt.Errorf("scan workspace retention candidate: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("read workspace retention candidates: %w", err)
+	}
+	return items, total, nil
+}
+
+// IdleWorkspaceTasks returns only old terminal tasks with a project checkout.
+// The cleanup pass needs the task ID and instructions to find both checkout
+// roots; it does not need the rest of the saved task and acceptance payload.
+func (s *DBStore) IdleWorkspaceTasks(ctx context.Context, before time.Time, offset, limit int) ([]*Task, int, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit < 1 {
+		limit = 10
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks
+		WHERE status IN ('done','cancelled','canceled')
+		AND project_id IS NOT NULL AND project_id <> '' AND updated_at <= $1`, before).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count idle workspace tasks: %w", err)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,instructions,status,updated_at
+		FROM tasks
+		WHERE status IN ('done','cancelled','canceled')
+		AND project_id IS NOT NULL AND project_id <> '' AND updated_at <= $1
+		ORDER BY updated_at ASC,id ASC LIMIT $2 OFFSET $3`, before, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list idle workspace tasks: %w", err)
+	}
+	defer rows.Close()
+	items := make([]*Task, 0, min(limit, max(0, total-offset)))
+	for rows.Next() {
+		item := &Task{}
+		if err := rows.Scan(&item.ID, &item.ProjectID, &item.Instructions, &item.Status, &item.UpdatedAt); err != nil {
+			return nil, 0, fmt.Errorf("scan idle workspace task: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("read idle workspace tasks: %w", err)
+	}
+	return items, total, nil
+}
+
 func (s *DBStore) CountTasks(ctx context.Context, filter TaskFilter) (int, error) {
 	var count int
 	err := s.db.QueryRowContext(ctx, `

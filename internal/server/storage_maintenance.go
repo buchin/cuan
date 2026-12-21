@@ -48,6 +48,7 @@ func (s *Server) registerStorageMaintenance() {
 
 func (s *Server) registerStorageMaintenanceHandler(enabled bool, handler scheduler.HandlerFunc) {
 	workspaceCursor := 0
+	idleWorkspaceCursor := 0
 	_ = s.scheduler.Register(&scheduler.Job{ID: storageMaintenanceJob, Name: "Storage maintenance", Description: "Reclaim idle generated caches while preserving active work and saved results", ScheduleType: scheduler.ScheduleInterval, Interval: storageMaintenanceInterval, Timeout: 220 * time.Second, Enabled: enabled, ResetIntervalOnRun: true, Handler: func(ctx context.Context) error {
 		if s.cfg != nil && s.cfg.Environment != "testing" && s.cfg.Environment != "test" {
 			gate, err := admitStorageMaintenance(s.cfg.WorkspacesDir)
@@ -62,7 +63,7 @@ func (s *Server) registerStorageMaintenanceHandler(enabled bool, handler schedul
 		s.markAcceptedVerificationSnapshots(ctx)
 		workspaceCursor = s.runWorkspaceRetention(ctx, workspaceCursor, now)
 		s.pruneIdleStorageArtifacts(now)
-		s.pruneIdleTaskWorkspaceDependencies(ctx, now)
+		_, idleWorkspaceCursor = s.pruneIdleTaskWorkspaceDependenciesPage(ctx, now, idleWorkspaceCursor)
 		return handler(ctx)
 	}})
 	bus := runner.GlobalEventBus
@@ -198,12 +199,38 @@ func pruneProviderAccountArtifacts(accountsRoot string, maxAge time.Duration, ke
 // the build-cache pressure floor. Source, Git metadata, reports, running
 // workspaces, projects, account data, build caches and backups are untouched.
 func (s *Server) pruneIdleTaskWorkspaceDependencies(ctx context.Context, now time.Time) int {
+	removed, _ := s.pruneIdleTaskWorkspaceDependenciesPage(ctx, now, 0)
+	return removed
+}
+
+func (s *Server) pruneIdleTaskWorkspaceDependenciesPage(ctx context.Context, now time.Time, cursor int) (int, int) {
 	if s.taskSvc == nil || s.projectSvc == nil || s.terminalManager == nil {
-		return 0
+		return 0, cursor
 	}
-	rows, err := s.taskSvc.Store().ListTasks(ctx, task.TaskFilter{})
+	var rows []*task.Task
+	var err error
+	var nextCursor = cursor
+	if reader, ok := s.taskSvc.Store().(task.IdleWorkspaceTaskReader); ok {
+		var total int
+		if nextCursor < 0 {
+			nextCursor = 0
+		}
+		rows, total, err = reader.IdleWorkspaceTasks(ctx, now.Add(-24*time.Hour), nextCursor, 10)
+		if err == nil && nextCursor >= total && total > 0 {
+			nextCursor = 0
+			rows, total, err = reader.IdleWorkspaceTasks(ctx, now.Add(-24*time.Hour), nextCursor, 10)
+		}
+		if err != nil {
+			return 0, cursor
+		}
+		if total == 0 {
+			return 0, 0
+		}
+	} else {
+		rows, err = s.taskSvc.Store().ListTasks(ctx, task.TaskFilter{})
+	}
 	if err != nil {
-		return 0
+		return 0, cursor
 	}
 	removed := 0
 	for _, row := range rows {
@@ -256,10 +283,13 @@ func (s *Server) pruneIdleTaskWorkspaceDependencies(ctx context.Context, now tim
 		}
 		lease.Close()
 	}
+	if _, paged := s.taskSvc.Store().(task.IdleWorkspaceTaskReader); paged {
+		nextCursor += len(rows)
+	}
 	if removed > 0 {
 		log.Printf("[storage] released %d idle task workspace dependency tree(s)", removed)
 	}
-	return removed
+	return removed, nextCursor
 }
 
 // releaseTaskWorkspaceDependencies removes only node_modules trees that are

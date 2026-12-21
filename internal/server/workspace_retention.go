@@ -32,7 +32,30 @@ func (s *Server) runWorkspaceRetention(ctx context.Context, cursor int, now time
 	if s.projectSvc == nil || s.taskSvc == nil || s.terminalManager == nil {
 		return cursor
 	}
-	rows, err := s.taskSvc.Store().ListTasks(ctx, task.TaskFilter{})
+	var rows []*task.Task
+	var err error
+	var pageOffset int
+	retentionReader, paged := s.taskSvc.Store().(task.WorkspaceRetentionReader)
+	if paged {
+		pageOffset = cursor
+		if pageOffset < 0 {
+			pageOffset = 0
+		}
+		var total int
+		rows, total, err = retentionReader.WorkspaceRetentionCandidates(ctx, pageOffset, 10)
+		if err == nil && pageOffset >= total && total > 0 {
+			pageOffset = 0
+			rows, total, err = retentionReader.WorkspaceRetentionCandidates(ctx, pageOffset, 10)
+		}
+		if err != nil {
+			return cursor
+		}
+		if total == 0 {
+			return 0
+		}
+	} else {
+		rows, err = s.taskSvc.Store().ListTasks(ctx, task.TaskFilter{})
+	}
 	if err != nil {
 		return cursor
 	}
@@ -76,17 +99,33 @@ func (s *Server) runWorkspaceRetention(ctx context.Context, cursor int, now time
 		item.Status = status
 		items = append(items, item)
 	}
-	if len(items) == 0 {
+	if paged {
+		if len(rows) == 0 {
+			return 0
+		}
+		if len(items) == 0 {
+			return pageOffset + len(rows)
+		}
+	} else if len(items) == 0 {
 		return cursor
 	}
 	count := len(items)
-	if count > 10 {
+	if !paged && count > 10 {
 		count = 10
 	}
 
+	if paged {
+		cursor = pageOffset
+	}
 	for i := 0; i < count; i++ {
-		item := items[cursor%len(items)]
-		cursor++
+		index := i
+		if !paged {
+			index = cursor % len(items)
+		}
+		item := items[index]
+		if !paged {
+			cursor++
+		}
 		if item.Status == "done" && now.Sub(item.UpdatedAt) < period && !resolved(ctx, item.SourceRoomID) {
 			continue
 		}
@@ -130,6 +169,9 @@ func (s *Server) runWorkspaceRetention(ctx context.Context, cursor int, now time
 			s.releaseResolvedTaskCopies(runCtx, item)
 		}
 		cancel()
+	}
+	if paged {
+		return pageOffset + len(rows)
 	}
 	return cursor
 }
