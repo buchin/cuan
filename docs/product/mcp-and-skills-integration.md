@@ -31,6 +31,15 @@ validates the connection and returns the tools it discovered. Remote HTTP(S)
 destinations are checked against Cuan's public network policy; loopback,
 private, and link-local targets are rejected by default.
 
+The operator can make a connector available to all projects or assign it to
+one project. All-projects remains the default for existing and new connectors.
+A project assignment controls where Inbox, task, and project-terminal work can
+discover and execute the connector's tools. Cuan derives that project from the
+server-side room, task, or terminal capability. The endpoint or project name
+sent by an agent is not accepted as proof of project access. Connector URLs and
+encrypted credentials remain owned by the Cuan installation; project scope
+does not create another provider account.
+
 Credentials are encrypted in Cuan's connector store. Custom headers are
 available to HTTP/SSE connectors and to integration packs. They must come from
 the operator's own provider account or deployment. Cuan must never borrow a
@@ -38,9 +47,10 @@ developer's ambient login or put secrets in URLs, command arguments, or logs.
 
 ## Agent permissions
 
-Discovering a tool does not by itself grant it to every agent. Cuan exposes
-connected MCP tools to agents through per-agent connector/skill bindings. Tool
-names are namespaced by connector when needed to avoid collisions.
+Discovering a tool does not by itself grant it to every agent. A tool must be
+available to the current project and permitted by the agent's per-agent
+connector/skill bindings. Tool names are namespaced by connector when needed to
+avoid collisions.
 
 An agent can be granted a connector and each remote tool can be allowed or
 blocked separately in the agent's skill settings. Disabling the connector
@@ -82,6 +92,9 @@ agents receive each connector.
   every discovered tool until an operator narrows them in the agent settings.
 - A provider's server must be reachable from the Cuan host and accept the
   configured MCP transport and authentication.
+- Project assignment controls tool availability. Provider credentials are
+  still held by the Cuan installation and are not separate per-project
+  accounts.
 - Private or local network endpoints are rejected by default for remote
   connections; local-process stdio configuration is a separate host-level
   operator choice.
