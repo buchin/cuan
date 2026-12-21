@@ -196,8 +196,11 @@ func (s *Server) syncIdleProjectsGit(ctx context.Context) {
 
 	// 1. Invariant check: only sync when no runner is actively executing
 	if s.taskSvc != nil {
-		doingTasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusDoing})
-		if err == nil && len(doingTasks) > 0 {
+		if reader, ok := s.taskSvc.Store().(task.TaskStatusReader); ok {
+			if hasDoing, err := reader.HasTasksByStatus(ctx, task.TaskStatusDoing); err != nil || hasDoing {
+				return
+			}
+		} else if doingTasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusDoing}); err == nil && len(doingTasks) > 0 {
 			return
 		}
 	}
@@ -1836,42 +1839,50 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 	}
 
 	// 3. Reconcile done tasks to guarantee completion delivery notifications are published
-	if doneTasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusDone}); err == nil {
+	var doneTaskIDs []string
+	if reader, ok := s.taskSvc.Store().(task.TaskStatusReader); ok {
+		doneTaskIDs, _ = reader.RecentTaskIDsByStatus(ctx, task.TaskStatusDone, 10)
+	} else if doneTasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusDone}); err == nil {
 		if len(doneTasks) > 10 {
 			doneTasks = doneTasks[:10]
 		}
 		for _, dItem := range doneTasks {
-			if dItem == nil || dItem.ID == "" {
-				continue
+			if dItem != nil {
+				doneTaskIDs = append(doneTaskIDs, dItem.ID)
 			}
-			detail, err := s.taskSvc.GetTaskDetail(ctx, dItem.ID)
-			if err != nil || detail == nil {
-				continue
-			}
-			targetRoom := detail.SourceRoomID
-			if targetRoom == "" && s.projectStudioRepo != nil {
-				if recentMap, err := s.projectStudioRepo.ListRecentMessages(ctx, 20); err == nil {
-					taskPattern := "/tasks/" + detail.ID
-					var earliestTime time.Time
-					for rID, msgs := range recentMap {
-						for _, m := range msgs {
-							if strings.Contains(m.Content, taskPattern) {
-								if targetRoom == "" || m.CreatedAt.Before(earliestTime) {
-									targetRoom = rID
-									earliestTime = m.CreatedAt
-								}
+		}
+	}
+	for _, id := range doneTaskIDs {
+		if id == "" {
+			continue
+		}
+		detail, err := s.taskSvc.GetTaskDetail(ctx, id)
+		if err != nil || detail == nil {
+			continue
+		}
+		targetRoom := detail.SourceRoomID
+		if targetRoom == "" && s.projectStudioRepo != nil {
+			if recentMap, err := s.projectStudioRepo.ListRecentMessages(ctx, 20); err == nil {
+				taskPattern := "/tasks/" + detail.ID
+				var earliestTime time.Time
+				for rID, msgs := range recentMap {
+					for _, m := range msgs {
+						if strings.Contains(m.Content, taskPattern) {
+							if targetRoom == "" || m.CreatedAt.Before(earliestTime) {
+								targetRoom = rID
+								earliestTime = m.CreatedAt
 							}
 						}
 					}
 				}
-				if targetRoom != "" {
-					detail.SourceRoomID = targetRoom
-					_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &targetRoom})
-				}
 			}
 			if targetRoom != "" {
-				s.ensureTaskCompletionDelivered(ctx, detail, targetRoom)
+				detail.SourceRoomID = targetRoom
+				_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &targetRoom})
 			}
+		}
+		if targetRoom != "" {
+			s.ensureTaskCompletionDelivered(ctx, detail, targetRoom)
 		}
 	}
 }

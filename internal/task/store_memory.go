@@ -57,6 +57,46 @@ func (m *MemoryStore) CountWorkerTasks(ctx context.Context) (queued, running int
 	return queued, running, nil
 }
 
+func (m *MemoryStore) HasTasksByStatus(ctx context.Context, status string) (bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, t := range m.tasks {
+		if t.Status == status {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *MemoryStore) RecentTaskIDsByStatus(ctx context.Context, status string, limit int) ([]string, error) {
+	if limit <= 0 {
+		return []string{}, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := make([]*Task, 0, limit)
+	for _, t := range m.tasks {
+		if t.Status != status {
+			continue
+		}
+		items = append(items, t)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].ID > items[j].ID
+		}
+		return items[i].CreatedAt.After(items[j].CreatedAt)
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	ids := make([]string, len(items))
+	for i, t := range items {
+		ids[i] = t.ID
+	}
+	return ids, nil
+}
+
 func (m *MemoryStore) CreateTask(ctx context.Context, t *Task) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

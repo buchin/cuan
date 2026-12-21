@@ -48,3 +48,9 @@ type Store interface {
 type WorkerTaskCounter interface {
 	CountWorkerTasks(ctx context.Context) (queued, running int, err error)
 }
+
+// TaskStatusReader exposes cheap status-only reads for periodic watchdog work.
+type TaskStatusReader interface {
+	HasTasksByStatus(ctx context.Context, status string) (bool, error)
+	RecentTaskIDsByStatus(ctx context.Context, status string, limit int) ([]string, error)
+}

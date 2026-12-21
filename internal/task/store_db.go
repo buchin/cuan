@@ -32,6 +32,35 @@ func (s *DBStore) CountWorkerTasks(ctx context.Context) (queued, running int, er
 	return queued, running, nil
 }
 
+func (s *DBStore) HasTasksByStatus(ctx context.Context, status string) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE status=$1)`, status).Scan(&exists)
+	return exists, err
+}
+
+func (s *DBStore) RecentTaskIDsByStatus(ctx context.Context, status string, limit int) ([]string, error) {
+	if limit <= 0 {
+		return []string{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM tasks WHERE status=$1 ORDER BY created_at DESC LIMIT $2`, status, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list recent task ids: %w", err)
+	}
+	defer rows.Close()
+	ids := make([]string, 0, limit)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan recent task id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read recent task ids: %w", err)
+	}
+	return ids, nil
+}
+
 func (s *DBStore) CreateTask(ctx context.Context, t *Task) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
