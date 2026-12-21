@@ -202,7 +202,7 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "inspect_system_health",
-		Description: "Inspect host health diagnostics (disk free df, memory free free, load average, uptime).",
+		Description: "Inspect disk, memory, load average, and uptime on the host running this MCP server. The result is scoped to that host and does not describe a connected project's remote or production server unless this MCP server runs there.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

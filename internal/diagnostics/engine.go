@@ -436,6 +436,7 @@ func InspectSystemHealth(ctx context.Context, targetPath string) (*SystemHealthR
 	}
 
 	res := &SystemHealthResult{
+		Scope:     "mcp_server_host",
 		Healthy:   true,
 		CheckedAt: time.Now().UTC(),
 	}

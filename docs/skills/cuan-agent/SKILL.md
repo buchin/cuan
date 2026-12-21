@@ -128,7 +128,8 @@ Configured in `~/.gemini/antigravity-cli/mcp_config.json`:
 - `list_projects`, `get_project`: Project repositories
 - `get_project_deployment_config`, `update_project_deployment_config`: Declarative project deployment configuration (auto_deploy, deploy_branch, deploy_script)
 - `inspect_git_status`, `inspect_git_log`, `inspect_git_diff`, `inspect_git_branches`: Read-only git tools
-- `inspect_system_health`, `inspect_database_schema`, `inspect_database_query`, `inspect_app_logs`: Platform diagnostics
+- `inspect_system_health`: disk, memory, load, and uptime for the host running this MCP server (`scope: mcp_server_host`); it does not inspect a connected project's remote or production server unless the MCP server runs there
+- `inspect_database_schema`, `inspect_database_query`, `inspect_app_logs`: Platform diagnostics
 
 ## Project environments
 

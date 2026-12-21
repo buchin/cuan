@@ -74,8 +74,10 @@ type MemoryHealth struct {
 	UsedMB      uint64  `json:"used_mb"`
 }
 
-// SystemHealthResult represents comprehensive host health metrics.
+// SystemHealthResult represents health metrics from the host running this MCP
+// server. It is not evidence about a connected project's remote host.
 type SystemHealthResult struct {
+	Scope         string       `json:"scope"`
 	Healthy       bool         `json:"healthy"`
 	Disk          DiskHealth   `json:"disk"`
 	Memory        MemoryHealth `json:"memory"`

@@ -204,6 +204,9 @@ func TestInspectSystemHealth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InspectSystemHealth failed: %v", err)
 	}
+	if res.Scope != "mcp_server_host" {
+		t.Fatalf("health scope = %q, want mcp_server_host", res.Scope)
+	}
 
 	if res.Disk.TotalBytes == 0 {
 		t.Errorf("expected disk total bytes > 0")
