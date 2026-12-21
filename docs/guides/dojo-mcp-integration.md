@@ -1,0 +1,72 @@
+# Menghubungkan Dojo MCP ke Cuan
+
+Panduan ini adalah resep opsional untuk instalasi Dojo yang menyediakan MCP.
+Cuan tetap memakai konektor MCP generik: setiap operator mengisi host Dojo dan
+token milik instalasinya sendiri. Tidak ada endpoint atau token Dojo bawaan di
+Cuan.
+
+## Prasyarat
+
+- Dojo berjalan pada host yang dapat dijangkau dari server Cuan.
+- Server Dojo telah mengaktifkan endpoint HTTP MCP `/mcp/dojo` dan
+  `DOJO_MCP_TOKEN` (atau `MCP_INTERNAL_TOKEN`) pada konfigurasi server.
+- Operator memiliki token untuk endpoint tersebut. Jangan menaruh token di URL,
+  percakapan, atau instruksi agent.
+
+Endpoint memakai autentikasi `Authorization: Bearer`. Permintaan tanpa token
+yang cocok ditolak. Untuk instalasi self-hosted, gunakan hostname Dojo milik
+operator, misalnya `https://dojo.example.com/mcp/dojo`.
+
+## Sambungkan
+
+1. Di Cuan, buka **Settings → Apps & Skills → Connect Remote MCP Server**.
+2. Beri nama konektor, misalnya **Dojo**.
+3. Isi Base URL dengan `https://<host-dojo-anda>/mcp/dojo`.
+4. Pilih **Available in → dojo** agar tool hanya tersedia untuk pekerjaan
+   project Dojo.
+5. Pilih **Token or custom headers**, lalu masukkan token Dojo sebagai bearer
+   token. Cuan menyimpan kredensial secara terenkripsi.
+6. Sambungkan dan periksa daftar tool hasil discovery sebelum memberi akses ke
+   agent.
+
+Jika koneksi ditolak, periksa hostname yang dapat dijangkau dari host Cuan,
+endpoint `/mcp/dojo`, dan kecocokan token di server Dojo. Jangan mengaktifkan
+akses ke jaringan privat Cuan secara global hanya untuk melewati kegagalan
+koneksi; atur jaringan agar host Dojo dapat dijangkau secara aman.
+
+## Mulai dengan akses baca
+
+Server Dojo saat ini mengekspos tool berikut:
+
+| Tool | Dampak |
+| --- | --- |
+| `check_stripe_status` | Baca status langganan, invoice, dan log pembayaran Stripe. |
+| `check_user_access` | Baca keanggotaan, produk aktif, kedaluwarsa, dan riwayat order. |
+| `find_pending_orders` | Cari order yang menunggu verifikasi pembayaran. |
+| `grant_user_access` | Membuat atau memperbarui akses anggota. |
+| `mark_order_paid` | Menandai order sebagai lunas dan memicu aktivasi produk. |
+| `sync_user_subscriptions` | Menulis ulang cache langganan dan akses produk anggota. |
+
+Di **Settings → Apps & Skills**, buka izin agent untuk konektor Dojo dan
+izinkan tiga tool baca saja terlebih dahulu. Biarkan tiga tool yang mengubah
+data tetap diblokir sampai agent memang perlu menjalankannya dan operator telah
+meninjau tugasnya. Anotasi MCP `readOnly` membantu menjelaskan tool, tetapi
+Cuan tetap mengandalkan allowlist eksplisit untuk memberi izin.
+
+Project scope membatasi lokasi kerja yang dapat menemukan konektor; allowlist
+per-agent membatasi tool yang dapat dipanggil. Keduanya tetap perlu diatur.
+Sesudah perubahan izin, uji satu operasi baca pada project Dojo dan pastikan
+konektor tidak muncul pada project lain.
+
+## Batas kepercayaan
+
+Bearer token ini memberi akses ke MCP Dojo sebagai satu identitas server; ia
+bukan token terpisah per agent atau per project. Hanya operator Cuan yang
+dipercaya boleh mengatur konektor tersebut. Agent yang diberi akses dapat
+menggunakan tool sesuai allowlist, dan akses tulis dapat mengubah data anggota
+atau pembayaran. Gunakan akun/server terpisah yang lebih sempit bila Dojo
+menyediakannya.
+
+Untuk penggunaan MCP secara umum, lihat [Connecting a remote MCP
+server](remote-mcp-integration.md). Untuk batas izin dan kepemilikan konektor,
+lihat [MCP servers and skills](../product/mcp-and-skills-integration.md).

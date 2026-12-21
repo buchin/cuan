@@ -47,6 +47,10 @@ callback and public client metadata are tied to `CUAN_PUBLIC_APP_URL`; each
 self-hosted installation therefore registers itself with the provider rather
 than sharing a central Cuan client identity.
 
+For an optional first-party example, see [Connecting Dojo's MCP
+server](dojo-mcp-integration.md). It uses the same generic connector and keeps
+the Dojo endpoint and bearer token under each operator's control.
+
 ## Private MCP servers on self-hosted installations
 
 Remote MCP connectors cannot reach loopback, private, or link-local network
