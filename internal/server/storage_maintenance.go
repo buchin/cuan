@@ -59,6 +59,13 @@ func (s *Server) registerStorageMaintenanceHandler(enabled bool, handler schedul
 				defer gate.Close()
 			}
 		}
+		storagePath := "/"
+		if s.cfg != nil && s.cfg.WorkspacesDir != "" {
+			storagePath = s.cfg.WorkspacesDir
+		}
+		if s.recoverTaskWorkspaceStorage(getSystemResources(storagePath)) {
+			log.Printf("[storage] critically low disk space; ran age- and task-state-bounded workspace GC")
+		}
 		now := time.Now()
 		s.markAcceptedVerificationSnapshots(ctx)
 		workspaceCursor = s.runWorkspaceRetention(ctx, workspaceCursor, now)

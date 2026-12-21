@@ -81,4 +81,73 @@ func TestAgentWorkspaceGCPrunesOnlyStaleTerminalTasks(t *testing.T) {
 	}
 }
 
+func TestCriticalStorageRecoveryRunsBoundedWorkspaceGC(t *testing.T) {
+	base := t.TempDir()
+	store := task.NewMemoryStore()
+	svc := task.NewService(store, nil)
+	ctx := context.Background()
+
+	createTask := func(title, status string) *task.Task {
+		t.Helper()
+		created, err := svc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+			ProjectID: "proj", Title: title, Instructions: "x", Status: task.TaskStatusQueued,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status == task.TaskStatusDone {
+			review := task.TaskStatusReview
+			if _, err := svc.UpdateTask(ctx, created.ID, "owner", task.UpdateTaskRequest{Status: &review}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.UpdateTask(ctx, created.ID, "owner", task.UpdateTaskRequest{
+				Status:       &status,
+				CompleteNote: stringPtr("verified"),
+				DoDChecklist: &[]task.DoDItem{{ID: "d1", Text: "works", Completed: true}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		} else if status != task.TaskStatusQueued {
+			if _, err := svc.UpdateTask(ctx, created.ID, "owner", task.UpdateTaskRequest{Status: &status}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return created
+	}
+	doneTask := createTask("done", task.TaskStatusDone)
+	activeTask := createTask("active", task.TaskStatusDoing)
+
+	old := time.Now().Add(-72 * time.Hour)
+	makeOldWorkspace := func(taskID string) string {
+		t.Helper()
+		path := filepath.Join(base, taskID)
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	doneWorkspace := makeOldWorkspace(doneTask.ID)
+	activeWorkspace := makeOldWorkspace(activeTask.ID)
+
+	s := &Server{cfg: &config.Config{ProjectsDir: filepath.Join(base, "projects"), WorkspacesDir: base}, taskSvc: svc}
+	critical := ServerTelemetry{DiskTotalBytes: 10 << 30, DiskFreeBytes: (2 << 30) - 1}
+	if !s.recoverTaskWorkspaceStorage(critical) {
+		t.Fatal("critical storage should run workspace GC immediately")
+	}
+	if _, err := os.Stat(doneWorkspace); !os.IsNotExist(err) {
+		t.Fatalf("stale terminal workspace should be pruned during recovery (err=%v)", err)
+	}
+	if _, err := os.Stat(activeWorkspace); err != nil {
+		t.Fatalf("active task workspace must be retained during recovery: %v", err)
+	}
+
+	healthy := ServerTelemetry{DiskTotalBytes: 10 << 30, DiskFreeBytes: 3 << 30}
+	if s.recoverTaskWorkspaceStorage(healthy) {
+		t.Fatal("healthy storage should leave workspace GC to its regular schedule")
+	}
+}
+
 func stringPtr(s string) *string { return &s }

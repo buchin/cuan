@@ -24,6 +24,18 @@ func diskUsedPercent(path string) (float64, bool) {
 	return used, true
 }
 
+// recoverTaskWorkspaceStorage runs the existing age- and task-state-bounded
+// workspace GC when admission is blocked by critically low disk space. The
+// hourly scheduler remains the normal path; this recovery path avoids making
+// queued work wait for that next sweep.
+func (s *Server) recoverTaskWorkspaceStorage(resources ServerTelemetry) bool {
+	if s == nil || s.cfg == nil || !taskStorageCritical(resources) {
+		return false
+	}
+	s.runTaskWorkspaceGC()
+	return true
+}
+
 // runTaskWorkspaceGC prunes stale task workspaces, reconstructed workspaces,
 // release workspaces, and merged cuan/* branch refs.
 func (s *Server) runTaskWorkspaceGC() {
