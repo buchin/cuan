@@ -62,6 +62,46 @@ func TestStorageMaintenanceUsesExistingSchedulerAndCompletedEventBus(t *testing.
 	}
 }
 
+func TestStorageMaintenancePressureShortensRequestCooldownNearAdmissionFloor(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		resources ServerTelemetry
+		interval  time.Duration
+	}{
+		{
+			name:      "normal pressure keeps standard interval",
+			resources: ServerTelemetry{DiskTotalBytes: 80 << 30, DiskFreeBytes: storageMaintenancePressureThreshold},
+			interval:  storageMaintenanceInterval,
+		},
+		{
+			name:      "low free space retries sooner",
+			resources: ServerTelemetry{DiskTotalBytes: 80 << 30, DiskFreeBytes: storageMaintenancePressureThreshold - 1},
+			interval:  storageMaintenancePressureInterval,
+		},
+		{
+			name:      "unknown capacity keeps standard interval",
+			resources: ServerTelemetry{DiskFreeBytes: 1 << 30},
+			interval:  storageMaintenanceInterval,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewServer(&config.Config{Environment: "testing"}, nil)
+			defer s.terminalManager.CloseAll()
+			s.registerStorageMaintenanceHandler(true, func(context.Context) error { return nil })
+			if err := s.scheduler.Trigger(context.Background(), storageMaintenanceJob); err != nil {
+				t.Fatal(err)
+			}
+			afterRun, _ := s.scheduler.GetJob(storageMaintenanceJob)
+			s.requestStorageMaintenanceForPressure(tc.resources)
+			requested, _ := s.scheduler.GetJob(storageMaintenanceJob)
+			want := afterRun.LastRunAt.Add(tc.interval)
+			if !requested.NextRunAt.Equal(want) {
+				t.Fatalf("next maintenance run = %s, want %s", requested.NextRunAt, want)
+			}
+		})
+	}
+}
+
 func TestPruneIdleStorageArtifacts_PreservesRecentAndKeepNewest(t *testing.T) {
 	root := t.TempDir()
 	now := time.Now()

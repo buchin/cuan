@@ -158,7 +158,7 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 			if taskStorageCritical(telemetry) && s.scheduler != nil {
 				_ = s.scheduler.Request(storageMaintenanceJob, 10*time.Second)
 			} else {
-				s.requestStorageMaintenance()
+				s.requestStorageMaintenanceForPressure(telemetry)
 			}
 			s.checkProactiveStorageAlert(ctx, telemetry)
 		}
@@ -206,6 +206,23 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 	// 5. Deployment Lane Queue Drain:
 	// Memproses antrean deployment yang tertunda (queued) saat idle dan memulihkan build yang macet.
 	s.drainQueuedProjectDeployments(ctx)
+}
+
+const storageMaintenancePressureThreshold = 4 * 1024 * 1024 * 1024
+const storageMaintenancePressureInterval = 5 * time.Minute
+
+// requestStorageMaintenanceForPressure shortens the existing maintenance
+// cadence only when the host is close to its task-admission floor. It still
+// coalesces requests through the single registered worker.
+func (s *Server) requestStorageMaintenanceForPressure(resources ServerTelemetry) {
+	if s.scheduler == nil {
+		return
+	}
+	interval := storageMaintenanceInterval
+	if resources.DiskTotalBytes > 0 && resources.DiskFreeBytes < storageMaintenancePressureThreshold {
+		interval = storageMaintenancePressureInterval
+	}
+	_ = s.scheduler.RequestAfterLastRun(storageMaintenanceJob, 10*time.Second, interval)
 }
 
 func storageWatchdogLeaseKey(host, storagePath string) string {
