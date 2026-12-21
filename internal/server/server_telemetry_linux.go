@@ -36,10 +36,7 @@ func getSystemResources(checkPath string) ServerTelemetry {
 		if t.DiskTotalBytes > 0 {
 			t.DiskUsedPercent = float64(t.DiskUsedBytes) / float64(t.DiskTotalBytes) * 100.0
 		}
-		// Warn if disk >= 80% used or free space < 2 GiB
-		if t.DiskUsedPercent >= 80.0 || t.DiskFreeBytes < (2*1024*1024*1024) {
-			t.DiskWarning = true
-		}
+		t.DiskWarning, t.DiskCritical = classifyServerDiskCapacity(t.DiskUsedPercent, t.DiskFreeBytes)
 	}
 
 	// Memory & Load via /proc/meminfo and Sysinfo

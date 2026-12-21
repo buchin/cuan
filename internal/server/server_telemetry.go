@@ -5,7 +5,15 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/buchin/cuan/internal/diagnostics"
 )
+
+func classifyServerDiskCapacity(usedPercent float64, freeBytes uint64) (warning, critical bool) {
+	critical = freeBytes < diagnostics.DiskCriticalFreeBytes
+	warning = usedPercent >= 80.0 || critical
+	return warning, critical
+}
 
 // ServerTelemetry contains host and infrastructure health metrics injected
 // into the Scrum Master context snapshot to detect resource blockers early.
@@ -17,6 +25,7 @@ type ServerTelemetry struct {
 	DiskUsedPercent   float64    `json:"disk_used_percent"`
 	DiskPath          string     `json:"disk_path"`
 	DiskWarning       bool       `json:"disk_warning"`
+	DiskCritical      bool       `json:"disk_critical"`
 	MemoryTotalBytes  uint64     `json:"memory_total_bytes"`
 	MemoryAvailBytes  uint64     `json:"memory_avail_bytes"`
 	MemoryUsedBytes   uint64     `json:"memory_used_bytes"`
@@ -36,8 +45,10 @@ func (t ServerTelemetry) Summary() string {
 
 	// Disk
 	diskStatus := "HEALTHY"
-	if t.DiskWarning {
+	if t.DiskCritical {
 		diskStatus = "CRITICAL / LOW SPACE"
+	} else if t.DiskWarning {
+		diskStatus = "HIGH USAGE"
 	}
 	path := t.DiskPath
 	if path == "" {
@@ -67,10 +78,14 @@ func (t ServerTelemetry) Summary() string {
 			formatUptime(t.UptimeSeconds), t.LoadAverages[0], t.LoadAverages[1], t.LoadAverages[2])
 	}
 
-	// Critical warning banner
 	if t.DiskWarning {
-		fmt.Fprintf(&b, "⚠️ INFRASTRUCTURE WARNING: Host disk space is at %.1f%% used (%s free). Builds, task runners, and agent workspaces risk unexpected crashes or failure. Flag infrastructure constraints proactively to the user.\n",
-			t.DiskUsedPercent, formatBytes(t.DiskFreeBytes))
+		if t.DiskCritical {
+			fmt.Fprintf(&b, "⚠️ CRITICAL STORAGE: Host disk has %s free (%.1f%% used). Builds and agent work may fail; prioritize safe storage recovery and tell the user about the capacity limit.\n",
+				formatBytes(t.DiskFreeBytes), t.DiskUsedPercent)
+		} else {
+			fmt.Fprintf(&b, "⚠️ HIGH DISK USAGE: Host disk is %.1f%% used with %s free. Percentage alone does not block task admission; keep monitoring growth and preserve active work.\n",
+				t.DiskUsedPercent, formatBytes(t.DiskFreeBytes))
+		}
 	}
 
 	return b.String()

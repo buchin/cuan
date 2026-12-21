@@ -70,15 +70,46 @@ func TestServerTelemetry_Summary(t *testing.T) {
 
 	// Now test warning condition
 	telem.DiskUsedPercent = 85.5
-	telem.DiskFreeBytes = 1 * 1024 * 1024 * 1024 // 1 GiB
+	telem.DiskFreeBytes = 5 * 1024 * 1024 * 1024 // 5 GiB
 	telem.DiskWarning = true
 
 	warnSummary := telem.Summary()
-	if !strings.Contains(warnSummary, "[CRITICAL / LOW SPACE]") {
-		t.Fatalf("expected critical tag in summary, got: %s", warnSummary)
+	if !strings.Contains(warnSummary, "[HIGH USAGE]") {
+		t.Fatalf("expected high usage tag in summary, got: %s", warnSummary)
 	}
-	if !strings.Contains(warnSummary, "⚠️ INFRASTRUCTURE WARNING: Host disk space is at 85.5% used") {
+	if !strings.Contains(warnSummary, "⚠️ HIGH DISK USAGE: Host disk is 85.5% used with 5.0 GiB free") {
 		t.Fatalf("expected warning banner, got: %s", warnSummary)
+	}
+	if strings.Contains(warnSummary, "CRITICAL STORAGE") {
+		t.Fatalf("high usage with several GiB free must not claim critical storage: %s", warnSummary)
+	}
+
+	telem.DiskFreeBytes = 1 * 1024 * 1024 * 1024
+	telem.DiskCritical = true
+	criticalSummary := telem.Summary()
+	if !strings.Contains(criticalSummary, "[CRITICAL / LOW SPACE]") || !strings.Contains(criticalSummary, "⚠️ CRITICAL STORAGE") {
+		t.Fatalf("expected critical banner below the free-space floor, got: %s", criticalSummary)
+	}
+}
+
+func TestClassifyServerDiskCapacity(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		used     float64
+		free     uint64
+		warning  bool
+		critical bool
+	}{
+		{name: "healthy", used: 70, free: 10 << 30},
+		{name: "high usage with workable space", used: 90.7, free: 7 << 30, warning: true},
+		{name: "critical free space", used: 55, free: (2 << 30) - 1, warning: true, critical: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			warning, critical := classifyServerDiskCapacity(tt.used, tt.free)
+			if warning != tt.warning || critical != tt.critical {
+				t.Fatalf("classifyServerDiskCapacity(%v, %d) = (%v, %v), want (%v, %v)", tt.used, tt.free, warning, critical, tt.warning, tt.critical)
+			}
+		})
 	}
 }
 

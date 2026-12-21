@@ -457,10 +457,8 @@ func InspectSystemHealth(ctx context.Context, targetPath string) (*SystemHealthR
 	if res.Disk.TotalBytes > 0 {
 		res.Disk.UsedPercent = float64(res.Disk.UsedBytes) / float64(res.Disk.TotalBytes) * 100.0
 	}
-	res.Disk.Status = "HEALTHY"
-	if res.Disk.UsedPercent >= 85.0 || res.Disk.FreeBytes < (2*1024*1024*1024) {
-		res.Disk.Warning = true
-		res.Disk.Status = "CRITICAL / LOW SPACE"
+	res.Disk.Warning, res.Disk.Critical, res.Disk.Status = classifyDiskHealth(res.Disk.UsedPercent, res.Disk.FreeBytes)
+	if res.Disk.Warning {
 		res.Healthy = false
 	}
 
@@ -475,6 +473,20 @@ func InspectSystemHealth(ctx context.Context, targetPath string) (*SystemHealthR
 	collectSystemLoad(res)
 
 	return res, nil
+}
+
+func classifyDiskHealth(usedPercent float64, freeBytes uint64) (warning, critical bool, status string) {
+	critical = freeBytes < DiskCriticalFreeBytes
+	warning = critical || usedPercent >= 85.0
+	switch {
+	case critical:
+		status = "CRITICAL / LOW SPACE"
+	case warning:
+		status = "HIGH USAGE"
+	default:
+		status = "HEALTHY"
+	}
+	return warning, critical, status
 }
 
 func inspectMemoryLinux(m *MemoryHealth) {

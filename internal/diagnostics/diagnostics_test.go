@@ -219,6 +219,28 @@ func TestInspectSystemHealth(t *testing.T) {
 	}
 }
 
+func TestClassifyDiskHealthSeparatesUsageFromCriticalFreeSpace(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		used       float64
+		free       uint64
+		warning    bool
+		critical   bool
+		wantStatus string
+	}{
+		{name: "healthy", used: 70, free: 8 << 30, wantStatus: "HEALTHY"},
+		{name: "high percentage with usable free space", used: 90.7, free: 7 << 30, warning: true, wantStatus: "HIGH USAGE"},
+		{name: "critical free space despite lower percentage", used: 55, free: (2 << 30) - 1, warning: true, critical: true, wantStatus: "CRITICAL / LOW SPACE"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			warning, critical, status := classifyDiskHealth(tt.used, tt.free)
+			if warning != tt.warning || critical != tt.critical || status != tt.wantStatus {
+				t.Fatalf("classifyDiskHealth(%v, %d) = (%v, %v, %q), want (%v, %v, %q)", tt.used, tt.free, warning, critical, status, tt.warning, tt.critical, tt.wantStatus)
+			}
+		})
+	}
+}
+
 func TestInspectTypecheck(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()

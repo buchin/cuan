@@ -2,6 +2,8 @@ package diagnostics
 
 import "time"
 
+const DiskCriticalFreeBytes uint64 = 2 << 30
+
 // GitCommitEntry represents a single commit in the git log.
 type GitCommitEntry struct {
 	SHA     string `json:"sha"`
@@ -58,7 +60,8 @@ type DiskHealth struct {
 	UsedPercent float64 `json:"used_percent"`
 	Path        string  `json:"path"`
 	Warning     bool    `json:"warning"`
-	Status      string  `json:"status"` // "HEALTHY" or "CRITICAL / LOW SPACE"
+	Critical    bool    `json:"critical"`
+	Status      string  `json:"status"` // HEALTHY, HIGH USAGE, or CRITICAL / LOW SPACE
 }
 
 // MemoryHealth represents host memory usage.

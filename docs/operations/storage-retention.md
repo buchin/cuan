@@ -150,6 +150,10 @@ exit-code-2 attempts have no final agent report, but their retained terminal log
 do not prove the exact provider exit cause; disk pressure remains a hypothesis
 for those failures, separate from the verified full-disk deployment incident.
 
+Host health summaries distinguish `HIGH USAGE` from `CRITICAL / LOW SPACE`:
+percentage warnings remain visible, while the critical label means less than
+2 GiB is available. Task admission uses that same 2 GiB absolute floor.
+
 ### Accepted verifier source copies
 
 The existing storage job records acceptance for the current successful native
