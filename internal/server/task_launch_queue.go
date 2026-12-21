@@ -624,7 +624,11 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 		return finish("stopped", "The native release scope could not be validated.")
 	}
 	recoverySource := automaticRecoverySource(detail, job.RequestID)
-	if detail.SourceRoomID != "" && detail.SourceMessageID != "" {
+	// Inbox-created tasks use the source message as their stable task ID. A
+	// regular task may also carry a room/message reference for context, but that
+	// alone does not mean an Inbox request authorized its execution.
+	inboxDerived := isInboxDerivedTask(detail)
+	if inboxDerived {
 		trigger, authorized, authErr := s.authorizeSavedTaskLaunch(ctx, job, detail)
 		if authErr != nil {
 			return finish("queued", "Conversation storage is temporarily unavailable.")
@@ -856,6 +860,10 @@ func (s *Server) kickTaskLaunches() {
 // would produce a launch the executor can never authorize.
 var errLaunchAuthorizationUnavailable = errors.New("the request that authorized this Inbox task is unavailable; no launch was created")
 
+func isInboxDerivedTask(detail *task.TaskDetailResponse) bool {
+	return detail != nil && detail.SourceRoomID != "" && detail.SourceMessageID != "" && detail.ID == "msg_"+detail.SourceMessageID
+}
+
 func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, reqID string, ownerID string, agentID string, revision string) (*task.TaskLaunch, error) {
 	if s.taskSvc == nil {
 		return nil, errors.New("task service unavailable")
@@ -924,25 +932,40 @@ func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, r
 		roomID = db.GenerateUUID()
 	}
 
-	if reqID == "" && detail.SourceRoomID != "" && detail.SourceMessageID != "" {
-		if reader, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
-			if requests, rErr := reader.ListInboxRequests(ctx, detail.SourceRoomID); rErr == nil {
-				for _, q := range requests {
-					if q.State == "cancelled" || q.State == "canceled" || q.State == "cancelling" {
-						continue
-					}
-					if matchMessageID(q.MessageID, detail.SourceMessageID) {
-						reqID = q.RequestID
-						if (ownerID == "" || ownerID == "owner") && q.OwnerID != "" {
-							ownerID = q.OwnerID
-						}
-						if q.RoomID != "" {
-							roomID = q.RoomID
-						}
-						break
-					}
-				}
+	requestID := strings.TrimSpace(reqID)
+	sourceRequestID := ""
+	inboxDerived := isInboxDerivedTask(detail)
+	// Keep the fresh launch idempotency key separate from the Inbox request that
+	// originally authorized this task. Direct run_task calls carry a new request
+	// id, but that must never replace the source approval used during recovery.
+	if inboxDerived {
+		reader, ok := s.projectStudioRepo.(db.InboxRequestRepository)
+		if !ok {
+			return nil, errLaunchAuthorizationUnavailable
+		}
+		requests, rErr := reader.ListInboxRequests(ctx, detail.SourceRoomID)
+		if rErr != nil {
+			return nil, fmt.Errorf("read original Inbox authorization: %w", rErr)
+		}
+		for _, q := range requests {
+			if q.State == "cancelled" || q.State == "canceled" || q.State == "cancelling" || !matchMessageID(q.MessageID, detail.SourceMessageID) {
+				continue
 			}
+			if q.RequestID == "" || q.OwnerID == "" || (ownerID != "" && ownerID != "owner" && ownerID != q.OwnerID) {
+				return nil, errLaunchAuthorizationUnavailable
+			}
+			sourceRequestID = q.RequestID
+			ownerID = q.OwnerID
+			if q.RoomID != "" {
+				roomID = q.RoomID
+			}
+			break
+		}
+		if sourceRequestID == "" {
+			return nil, errLaunchAuthorizationUnavailable
+		}
+		if requestID == "" {
+			requestID = sourceRequestID
 		}
 	}
 	// An Inbox-derived task must be launched under the request that authorized it.
@@ -954,13 +977,12 @@ func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, r
 	//
 	// Refusing to create the launch is the honest outcome: it surfaces the missing
 	// authorization immediately instead of after a failed execution.
-	if reqID == "" && detail.SourceRoomID != "" && detail.SourceMessageID != "" {
-		return nil, errLaunchAuthorizationUnavailable
+	if requestID == "" {
+		requestID = db.GenerateUUID()
 	}
-	if reqID == "" {
-		reqID = db.GenerateUUID()
+	if sourceRequestID == "" {
+		sourceRequestID = requestID
 	}
-	sourceReqID := reqID
 
 	now := time.Now().UTC()
 	// Launches prepared from queue/runtime state have no fresh owner turn. The
@@ -970,10 +992,10 @@ func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, r
 	candidate := &task.TaskLaunch{
 		TaskID:               taskID,
 		ProjectID:            projID,
-		RequestID:            reqID,
+		RequestID:            requestID,
 		OwnerID:              ownerID,
 		RoomID:               roomID,
-		SourceRequestID:      sourceReqID,
+		SourceRequestID:      sourceRequestID,
 		AgentID:              cleanAgent,
 		Revision:             revision,
 		InstructionsHash:     task.LaunchInstructionsHash(detail.Instructions),

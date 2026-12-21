@@ -25,11 +25,10 @@ func TestLaunchCandidateRefusesUnauthorizedInboxTask(t *testing.T) {
 		t.Fatalf("create room: %v", err)
 	}
 	// A task that claims an Inbox origin whose authorizing message does not exist.
-	created, err := s.taskSvc.CreateTask(ctx, ownerID, task.CreateTaskRequest{
-		ProjectID:       "default",
-		Title:           "Orphaned origin",
-		SourceRoomID:    room,
-		SourceMessageID: "99999999-9999-4999-8999-999999999999",
+	created, err := s.taskSvc.CreateTaskFromMessage(ctx, ownerID, "99999999-9999-4999-8999-999999999999", task.CreateTaskRequest{
+		ProjectID:    "default",
+		Title:        "Orphaned origin",
+		SourceRoomID: room,
 	})
 	if err != nil {
 		t.Fatalf("create task: %v", err)
@@ -91,11 +90,10 @@ func TestLaunchCandidateUsesTheAuthorizingRequest(t *testing.T) {
 	if _, _, err := repo.AcceptInboxRequest(ctx, request, msg); err != nil {
 		t.Fatalf("accept request: %v", err)
 	}
-	created, err := s.taskSvc.CreateTask(ctx, ownerID, task.CreateTaskRequest{
-		ProjectID:       "default",
-		Title:           "Authorized work",
-		SourceRoomID:    room,
-		SourceMessageID: msgID,
+	created, err := s.taskSvc.CreateTaskFromMessage(ctx, ownerID, msgID, task.CreateTaskRequest{
+		ProjectID:    "default",
+		Title:        "Authorized work",
+		SourceRoomID: room,
 	})
 	if err != nil {
 		t.Fatalf("create task: %v", err)
@@ -106,5 +104,48 @@ func TestLaunchCandidateUsesTheAuthorizingRequest(t *testing.T) {
 	}
 	if candidate.RequestID != request.RequestID || candidate.SourceRequestID != request.RequestID {
 		t.Fatalf("launch must reuse the authorizing request: got %q / %q", candidate.RequestID, candidate.SourceRequestID)
+	}
+}
+
+func TestLaunchCandidateKeepsFreshRequestSeparateFromInboxAuthorization(t *testing.T) {
+	s, _, _, _, _, _, _ := setupFailoverFixture(t)
+	ctx := context.Background()
+	ownerID, err := s.authSvc.OwnerID(ctx)
+	if err != nil || ownerID == "" {
+		t.Fatalf("owner unavailable: %v", err)
+	}
+	room := "55555555-5555-4555-8555-555555555555"
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: room, ProjectID: "default", Title: "Authorized room"}); err != nil {
+		t.Fatalf("create room: %v", err)
+	}
+	msgID := "44444444-4444-4444-8444-444444444444"
+	msg := &db.ProjectMessage{ID: msgID, RoomID: room, AuthorType: "user", AuthorID: "operator_user", AuthorName: "Owner", Content: "Do it"}
+	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err != nil {
+		t.Fatalf("create message: %v", err)
+	}
+	repo, ok := s.projectStudioRepo.(db.InboxRequestRepository)
+	if !ok {
+		t.Fatal("inbox repository unavailable")
+	}
+	approvedRequestID := "33333333-3333-4333-8333-333333333333"
+	request := db.InboxRequest{OwnerID: ownerID, AgentID: "agent_cuan", RoomID: room, RequestID: approvedRequestID, MessageID: msgID, ReplyID: "22222222-2222-4222-8222-222222222222", State: "queued"}
+	if _, _, err := repo.AcceptInboxRequest(ctx, request, msg); err != nil {
+		t.Fatalf("accept request: %v", err)
+	}
+	created, err := s.taskSvc.CreateTaskFromMessage(ctx, ownerID, msgID, task.CreateTaskRequest{
+		ProjectID:    "default",
+		Title:        "Authorized work with a new launch",
+		SourceRoomID: room,
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	freshRequestID := "11111111-1111-4111-8111-111111111111"
+	candidate, err := s.ensureTaskLaunchCandidate(ctx, created.ID, freshRequestID, ownerID, "agent_cuan", "Continue the approved work")
+	if err != nil || candidate == nil {
+		t.Fatalf("candidate unavailable: %v", err)
+	}
+	if candidate.RequestID != freshRequestID || candidate.SourceRequestID != approvedRequestID {
+		t.Fatalf("fresh launch id and original authorization were conflated: request=%q source=%q", candidate.RequestID, candidate.SourceRequestID)
 	}
 }

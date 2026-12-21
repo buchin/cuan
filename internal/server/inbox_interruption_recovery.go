@@ -87,12 +87,12 @@ func inboxDelegationLineage(d *task.TaskDetailResponse) bool {
 }
 
 // ownerLaunchedLaunch returns the recorded launch that authorized
-// owner-launched work with no Inbox message (a scheduled routine, a direct
-// owner run). The launch must name the same room, project and instruction
+// owner-launched work (a scheduled routine or a direct owner run) whose task ID
+// is not bound to an Inbox request. The launch must name the same room, project and instruction
 // scope; the caller additionally binds it to the expected owner. Anything else
 // falls through to a fresh owner decision; recovery never invents consent.
 func (s *Server) ownerLaunchedLaunch(ctx context.Context, d *task.TaskDetailResponse) *task.TaskLaunch {
-	if d == nil || d.SourceMessageID != "" || d.SourceRoomID == "" || s.taskSvc == nil {
+	if d == nil || isInboxDerivedTask(d) || d.SourceRoomID == "" || s.taskSvc == nil {
 		return nil
 	}
 	launch, err := s.taskSvc.LatestLaunch(ctx, d.ID)

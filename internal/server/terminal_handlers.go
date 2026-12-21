@@ -3063,22 +3063,70 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 					return
 				}
 			}
+			var directLaunch *task.TaskLaunch
+			// Direct owner launches used to create only a queued attempt. The
+			// interruption watchdog later needs the durable launch to revalidate
+			// the owner, room and approved scope before resuming that same task.
+			// Reserve it through the normal claim contract before publishing the
+			// attempt, so both paths share the same ownership and deduplication.
+			if runnerID == "cuan-runner" && (detail.ProjectID != "" || len(detail.ProjectIDs) > 0) {
+				candidate, launchErr := s.ensureTaskLaunchCandidate(r.Context(), taskID, payload.RequestID, ownerID, agentID, revision)
+				if launchErr != nil {
+					if errors.Is(launchErr, errLaunchAuthorizationUnavailable) {
+						respondJSONError(w, http.StatusConflict, "The original task authorization could not be verified. No execution was started.")
+					} else {
+						respondJSONError(w, http.StatusServiceUnavailable, "The task authorization could not be recorded. No execution was started.")
+					}
+					return
+				}
+				if payload.RequestID == "" {
+					payload.RequestID = candidate.RequestID
+				}
+				saved, saveErr := s.taskSvc.SaveLaunch(r.Context(), *candidate)
+				if saveErr != nil {
+					status := http.StatusServiceUnavailable
+					if errors.Is(saveErr, task.ErrRequestConflict) || errors.Is(saveErr, task.ErrInvalidTaskInput) {
+						status = http.StatusConflict
+					}
+					respondJSONError(w, status, "The task authorization could not be recorded. No execution was started.")
+					return
+				}
+				directLaunch, launchErr = s.taskSvc.ClaimLaunch(r.Context(), time.Now().UTC(), "direct-run-agent:"+saved.ID, saved.ID)
+				if launchErr != nil || directLaunch == nil {
+					respondJSONError(w, http.StatusConflict, "The task launch is already being handled. Check the existing task run before trying again.")
+					return
+				}
+			}
 			attempt, err = s.taskSvc.CreateAttempt(r.Context(), taskID, "owner", task.CreateAttemptRequest{RunnerID: runnerID, AgentName: agentID, RequestID: payload.RequestID, RequestHash: requestHash, ExpectedPredecessorID: payload.RecoverySourceAttemptID, InitializeQueuedTask: runnerID == "cuan-runner", PreserveQueuedReport: revision != "", QueuedRevision: revision, OwnerAuthorized: payload.OwnerAuthorized})
 			if errors.Is(err, task.ErrTaskActive) {
+				if directLaunch != nil {
+					_ = s.taskSvc.FinishLaunch(context.Background(), directLaunch.ID, directLaunch.LeaseToken, "stopped", time.Now().UTC(), "Another attempt became active before this launch started.")
+				}
 				respondJSONError(w, 409, task.ActiveAttemptLaunchError)
 				return
 			}
 			if errors.Is(err, task.ErrRequestConflict) && payload.RecoverySourceAttemptID != "" {
+				if directLaunch != nil {
+					_ = s.taskSvc.FinishLaunch(context.Background(), directLaunch.ID, directLaunch.LeaseToken, "stopped", time.Now().UTC(), "Recovery source changed before the direct launch started.")
+				}
 				respondJSON(w, 409, map[string]string{"code": "recovery_superseded", "error": supersededRecoveryLaunchReason})
 				return
 			}
 			if err != nil {
+				if directLaunch != nil {
+					_ = s.taskSvc.FinishLaunch(context.Background(), directLaunch.ID, directLaunch.LeaseToken, "stopped", time.Now().UTC(), "The direct launch could not create its task attempt.")
+				}
 				if errors.Is(err, task.ErrInvalidTaskInput) {
 					respondJSONError(w, 400, err.Error())
 					return
 				}
 				respondJSONError(w, 503, "Could not save the attempt. Execution has not started.")
 				return
+			}
+			if directLaunch != nil {
+				if finishErr := s.taskSvc.FinishLaunch(r.Context(), directLaunch.ID, directLaunch.LeaseToken, "started", time.Now().UTC(), ""); finishErr != nil {
+					log.Printf("direct task launch finish task=%s launch=%s err=%v", taskID, directLaunch.ID, finishErr)
+				}
 			}
 			var updateSummary *string
 			var updateCompleteNote *string

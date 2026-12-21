@@ -26,9 +26,12 @@ func TestCuanRunnerDispatcherCutover_AttemptQueuedAndClaimed(t *testing.T) {
 	ctx := context.Background()
 	taskID := "task-cuan-runner-cutover-test"
 	_ = srv.taskSvc.Store().CreateTask(ctx, &task.Task{
-		ID:           taskID,
-		Title:        "Cutover Task for cuan-runner",
-		Instructions: "Verify dispatcher cutover to cuan-runner daemon",
+		ID:              taskID,
+		ProjectID:       "default",
+		SourceRoomID:    "11111111-1111-4111-8111-111111111111",
+		SourceMessageID: "33333333-3333-4333-8333-333333333333",
+		Title:           "Cutover Task for cuan-runner",
+		Instructions:    "Verify dispatcher cutover to cuan-runner daemon",
 	})
 	_ = srv.agentRepo.CreateAgent(ctx, &cuanDB.Agent{
 		ID:      "worker-runner",
@@ -40,7 +43,8 @@ func TestCuanRunnerDispatcherCutover_AttemptQueuedAndClaimed(t *testing.T) {
 
 	// 1. Dispatch task launch via POST /api/v1/tasks/{id}/run-agent (default without specifying local_terminal)
 	runURL := ts.URL + "/api/v1/tasks/" + taskID + "/run-agent"
-	reqPayload := `{"agent_id":"worker-runner","revision":"Check the corrected result in the worker"}`
+	requestID := "22222222-2222-4222-8222-222222222222"
+	reqPayload := `{"request_id":"` + requestID + `","agent_id":"worker-runner","revision":"Check the corrected result in the worker"}`
 	req, err := http.NewRequestWithContext(ctx, "POST", runURL, bytes.NewReader([]byte(reqPayload)))
 	if err != nil {
 		t.Fatalf("failed to create run-agent request: %v", err)
@@ -72,6 +76,13 @@ func TestCuanRunnerDispatcherCutover_AttemptQueuedAndClaimed(t *testing.T) {
 	if runResp["runner_id"] != "cuan-runner" {
 		t.Errorf("expected runner_id 'cuan-runner', got '%v'", runResp["runner_id"])
 	}
+	launch, err := srv.taskSvc.LatestLaunch(ctx, taskID)
+	if err != nil || launch == nil {
+		t.Fatalf("direct owner dispatch did not persist a recovery launch: %v", err)
+	}
+	if launch.RequestID != requestID || launch.SourceRequestID != requestID || launch.ProjectID != "default" || launch.OwnerID == "" {
+		t.Fatalf("persisted launch lost its owner or scope binding: %+v", launch)
+	}
 	attemptID, ok := runResp["attempt_id"].(string)
 	if !ok || attemptID == "" {
 		t.Fatalf("expected non-empty attempt_id in response")
@@ -81,6 +92,9 @@ func TestCuanRunnerDispatcherCutover_AttemptQueuedAndClaimed(t *testing.T) {
 	detail, err := srv.taskSvc.GetTaskDetail(ctx, taskID)
 	if err != nil {
 		t.Fatalf("GetTaskDetail failed: %v", err)
+	}
+	if bound := srv.ownerLaunchedLaunch(ctx, detail); bound == nil || bound.RoomID != detail.SourceRoomID || bound.OwnerID != launch.OwnerID {
+		t.Fatalf("direct launch is not usable by owner interruption recovery: %+v", bound)
 	}
 	if detail.Status != task.TaskStatusQueued {
 		t.Errorf("expected task status '%s', got '%s'", task.TaskStatusQueued, detail.Status)

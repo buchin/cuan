@@ -15,6 +15,7 @@ import (
 
 type claimBeforeEnqueueReturnsStore struct {
 	task.Store
+	task.LaunchStore
 	claim func(context.Context) error
 }
 
@@ -125,7 +126,7 @@ func queuedStartEndpointContract(t *testing.T, database *sql.DB, outcome string)
 		s.runnerSvc = runner.NewService(runner.NewDBStore(database), base)
 	}
 	item := workspaceTask(t, call)
-	s.taskSvc = task.NewService(claimBeforeEnqueueReturnsStore{Store: base, claim: func(ctx context.Context) error {
+	s.taskSvc = task.NewService(claimBeforeEnqueueReturnsStore{Store: base, LaunchStore: base.(task.LaunchStore), claim: func(ctx context.Context) error {
 		queued, err := base.GetTask(ctx, item.ID)
 		if err != nil || queued.Status != task.TaskStatusQueued || queued.AssignedAgent != "agent_lifecycle" {
 			t.Fatalf("queue exposed before metadata commit: %+v %v", queued, err)
