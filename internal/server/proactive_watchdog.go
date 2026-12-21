@@ -150,17 +150,19 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 	if s.cfg != nil && s.cfg.WorkspacesDir != "" {
 		storagePath = s.cfg.WorkspacesDir
 	}
-	telemetry := s.getServerTelemetry(ctx, storagePath)
-	if telemetry.DiskWarning || telemetry.DiskUsedPercent > 85.0 {
-		log.Printf("[Watchdog] Proactive maintenance triggered: disk space at %.1f%% used (%s free)",
-			telemetry.DiskUsedPercent, formatBytes(telemetry.DiskFreeBytes))
-		if taskStorageCritical(telemetry) && s.scheduler != nil {
-			_ = s.scheduler.Request(storageMaintenanceJob, 10*time.Second)
-		} else {
-			s.requestStorageMaintenance()
+	s.withStorageWatchdogLease(ctx, storagePath, func() {
+		telemetry := s.getServerTelemetry(ctx, storagePath)
+		if telemetry.DiskWarning || telemetry.DiskUsedPercent > 85.0 {
+			log.Printf("[Watchdog] Proactive maintenance requested: disk space at %.1f%% used (%s free)",
+				telemetry.DiskUsedPercent, formatBytes(telemetry.DiskFreeBytes))
+			if taskStorageCritical(telemetry) && s.scheduler != nil {
+				_ = s.scheduler.Request(storageMaintenanceJob, 10*time.Second)
+			} else {
+				s.requestStorageMaintenance()
+			}
+			s.checkProactiveStorageAlert(ctx, telemetry)
 		}
-		s.checkProactiveStorageAlert(ctx, telemetry)
-	}
+	})
 
 	// 1b. Service Health: memory pressure, cgroup throttling and database
 	// responsiveness. This is the signal that predicted the outage, when
@@ -204,6 +206,36 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 	// 5. Deployment Lane Queue Drain:
 	// Memproses antrean deployment yang tertunda (queued) saat idle dan memulihkan build yang macet.
 	s.drainQueuedProjectDeployments(ctx)
+}
+
+func storageWatchdogLeaseKey(host, storagePath string) string {
+	if storagePath == "" {
+		storagePath = "/"
+	}
+	if absolute, err := filepath.Abs(storagePath); err == nil {
+		storagePath = absolute
+	}
+	return "cuan:storage-watchdog:" + host + ":" + filepath.Clean(storagePath)
+}
+
+// withStorageWatchdogLease keeps the per-host disk scan and maintenance request
+// to one server process while allowing other hosts with their own storage to
+// inspect their local paths independently.
+func (s *Server) withStorageWatchdogLease(ctx context.Context, storagePath string, run func()) bool {
+	if run == nil {
+		return false
+	}
+	host, err := os.Hostname()
+	if err != nil || strings.TrimSpace(host) == "" {
+		host = "unknown-host"
+	}
+	release, ok := s.acquireWatchdogLease(ctx, storageWatchdogLeaseKey(host, storagePath))
+	if !ok {
+		return false
+	}
+	defer release()
+	run()
+	return true
 }
 
 // syncIdleProjectsGit checks origin/dev (or default branch) periodically when no
