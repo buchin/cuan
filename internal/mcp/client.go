@@ -20,6 +20,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	mcpAuth "github.com/modelcontextprotocol/go-sdk/auth"
+	mcpSDK "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
@@ -40,20 +43,22 @@ const (
 
 // ServerConfig defines an external MCP server connection (e.g. tebar.app or local stdio).
 type ServerConfig struct {
-	ID                  string            `json:"id"`
-	Name                string            `json:"name"`
-	Description         string            `json:"description,omitempty"`
-	BaseURL             string            `json:"base_url"`
-	Transport           TransportType     `json:"transport"`
-	Command             string            `json:"command,omitempty"`
-	Args                []string          `json:"args,omitempty"`
-	Env                 map[string]string `json:"env,omitempty"`
-	WorkingDir          string            `json:"working_dir,omitempty"`
-	APIKey              string            `json:"api_key,omitempty"`
-	Headers             map[string]string `json:"headers,omitempty"`
-	Enabled             bool              `json:"enabled"`
-	Timeout             time.Duration     `json:"timeout,omitempty"`
-	AllowPrivateNetwork bool              `json:"allow_private_network,omitempty"`
+	ID                       string                                            `json:"id"`
+	Name                     string                                            `json:"name"`
+	Description              string                                            `json:"description,omitempty"`
+	BaseURL                  string                                            `json:"base_url"`
+	Transport                TransportType                                     `json:"transport"`
+	Command                  string                                            `json:"command,omitempty"`
+	Args                     []string                                          `json:"args,omitempty"`
+	Env                      map[string]string                                 `json:"env,omitempty"`
+	WorkingDir               string                                            `json:"working_dir,omitempty"`
+	APIKey                   string                                            `json:"api_key,omitempty"`
+	Headers                  map[string]string                                 `json:"headers,omitempty"`
+	OAuthHandler             mcpAuth.OAuthHandler                              `json:"-"`
+	PersistOAuthRefreshToken func(connectorID, previous, rotated string) error `json:"-"`
+	Enabled                  bool                                              `json:"enabled"`
+	Timeout                  time.Duration                                     `json:"timeout,omitempty"`
+	AllowPrivateNetwork      bool                                              `json:"allow_private_network,omitempty"`
 }
 
 // ToolDefinition describes a capability exposed by the remote MCP server.
@@ -167,11 +172,9 @@ type Client struct {
 
 // NewClient instantiates a client for the designated MCP server.
 func NewClient(cfg ServerConfig, client ...*http.Client) *Client {
-	hc := &http.Client{Timeout: 30 * time.Second}
+	hc := NewOAuthHTTPClient(cfg.AllowPrivateNetwork)
 	if len(client) > 0 && client[0] != nil {
 		hc = client[0]
-	} else if !cfg.AllowPrivateNetwork {
-		hc.Transport = newSafeMCPTransport()
 	}
 	if cfg.Timeout > 0 {
 		hc.Timeout = cfg.Timeout
@@ -188,11 +191,27 @@ func NewClient(cfg ServerConfig, client ...*http.Client) *Client {
 	}
 }
 
+// NewOAuthHTTPClient returns the transport policy used for MCP OAuth discovery,
+// registration, token exchange and refresh requests.
+func NewOAuthHTTPClient(allowPrivateNetwork bool) *http.Client {
+	client := &http.Client{Timeout: 30 * time.Second}
+	if !allowPrivateNetwork {
+		client.Transport = newSafeMCPTransport()
+	}
+	return client
+}
+
 // DiscoverTools queries the MCP server to fetch all registered capabilities.
 // It uses standard MCP Streamable HTTP (initialize + notifications/initialized + tools/list)
 // and safely falls back to legacy REST (/mcp/tools) only when the configured BaseURL
 // does not already point to an explicit /mcp endpoint.
 func (c *Client) DiscoverTools(ctx context.Context) ([]ToolDefinition, error) {
+	if c.usesStandardOAuth() {
+		if c.cfg.Transport != TransportHTTP {
+			return nil, errors.New("standard MCP OAuth is supported only with Streamable HTTP transport")
+		}
+		return c.discoverToolsWithOAuth(ctx)
+	}
 	c.sessionMu.Lock()
 	useLegacy := c.legacyREST
 	c.sessionMu.Unlock()
@@ -218,10 +237,53 @@ func (c *Client) DiscoverTools(ctx context.Context) ([]ToolDefinition, error) {
 	return tools, nil
 }
 
+// discoverToolsWithOAuth uses the official MCP Go SDK for the standard
+// Streamable HTTP authorization flow while keeping Cuan's safe HTTP transport.
+func (c *Client) discoverToolsWithOAuth(ctx context.Context) ([]ToolDefinition, error) {
+	client := mcpSDK.NewClient(&mcpSDK.Implementation{Name: "cuan-mcp-client", Version: "0.1.0"}, nil)
+	session, err := client.Connect(ctx, &mcpSDK.StreamableClientTransport{
+		Endpoint:             c.streamableEndpoint(),
+		HTTPClient:           c.httpClient,
+		OAuthHandler:         c.cfg.OAuthHandler,
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer session.Close()
+
+	var tools []ToolDefinition
+	cursor := ""
+	for page := 0; page < mcpMaxListPages; page++ {
+		result, listErr := session.ListTools(ctx, &mcpSDK.ListToolsParams{Cursor: cursor})
+		if listErr != nil {
+			return nil, listErr
+		}
+		for _, tool := range result.Tools {
+			if tool == nil || strings.TrimSpace(tool.Name) == "" {
+				continue
+			}
+			schema, _ := tool.InputSchema.(map[string]any)
+			tools = append(tools, ToolDefinition{Name: tool.Name, Description: tool.Description, InputSchema: schema})
+		}
+		if result.NextCursor == "" {
+			return tools, nil
+		}
+		cursor = result.NextCursor
+	}
+	return nil, errors.New("MCP server returned too many tools/list pages")
+}
+
 // ExecuteTool invokes a specific capability on the external MCP server.
 func (c *Client) ExecuteTool(ctx context.Context, toolName string, args map[string]interface{}) (*ToolCallResponse, error) {
 	if toolName == "" {
 		return nil, errors.New("tool name is required")
+	}
+	if c.usesStandardOAuth() {
+		if c.cfg.Transport != TransportHTTP {
+			return nil, errors.New("standard MCP OAuth is supported only with Streamable HTTP transport")
+		}
+		return c.executeToolWithOAuth(ctx, toolName, args)
 	}
 
 	c.sessionMu.Lock()
@@ -247,6 +309,45 @@ func (c *Client) ExecuteTool(ctx context.Context, toolName string, args map[stri
 	}
 
 	return resp, nil
+}
+
+func (c *Client) usesStandardOAuth() bool {
+	return c.cfg.OAuthHandler != nil && strings.TrimSpace(c.cfg.Env["MCP_OAUTH_REFRESH_TOKEN"]) == ""
+}
+
+func (c *Client) executeToolWithOAuth(ctx context.Context, toolName string, args map[string]interface{}) (*ToolCallResponse, error) {
+	client := mcpSDK.NewClient(&mcpSDK.Implementation{Name: "cuan-mcp-client", Version: "0.1.0"}, nil)
+	session, err := client.Connect(ctx, &mcpSDK.StreamableClientTransport{
+		Endpoint:             c.streamableEndpoint(),
+		HTTPClient:           c.httpClient,
+		OAuthHandler:         c.cfg.OAuthHandler,
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer session.Close()
+
+	result, err := session.CallTool(ctx, &mcpSDK.CallToolParams{Name: toolName, Arguments: args})
+	if err != nil {
+		return nil, err
+	}
+	response := &ToolCallResponse{IsError: result.IsError}
+	if structured, ok := result.StructuredContent.(map[string]any); ok {
+		response.StructuredContent = structured
+	}
+	for _, item := range result.Content {
+		encoded, marshalErr := json.Marshal(item)
+		if marshalErr != nil {
+			return nil, fmt.Errorf("encode MCP tool content: %w", marshalErr)
+		}
+		var content ToolContent
+		if unmarshalErr := json.Unmarshal(encoded, &content); unmarshalErr != nil {
+			return nil, fmt.Errorf("decode MCP tool content: %w", unmarshalErr)
+		}
+		response.Content = append(response.Content, content)
+	}
+	return response, nil
 }
 
 // GetCachedTools returns previously discovered tools without a network roundtrip.
@@ -1070,7 +1171,7 @@ func (c *Client) bearerToken(ctx context.Context) (string, error) {
 	clientID := strings.TrimSpace(c.cfg.Env["MCP_OAUTH_CLIENT_ID"])
 	clientSecret := strings.TrimSpace(c.cfg.Env["MCP_OAUTH_CLIENT_SECRET"])
 	tokenURL := strings.TrimSpace(c.cfg.Env["MCP_OAUTH_TOKEN_URL"])
-	if clientID == "" || clientSecret == "" || tokenURL == "" {
+	if clientID == "" || tokenURL == "" {
 		return "", errors.New("OAuth refresh configuration is incomplete")
 	}
 	u, err := url.Parse(tokenURL)
@@ -1088,7 +1189,9 @@ func (c *Client) bearerToken(ctx context.Context) (string, error) {
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {refresh},
 		"client_id":     {clientID},
-		"client_secret": {clientSecret},
+	}
+	if clientSecret != "" {
+		form.Set("client_secret", clientSecret)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), strings.NewReader(form.Encode()))
 	if err != nil {
@@ -1105,15 +1208,24 @@ func (c *Client) bearerToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("OAuth token endpoint returned status %d", response.StatusCode)
 	}
 	var result struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"`
-		TokenType   string `json:"token_type"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
+		TokenType    string `json:"token_type"`
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result); err != nil {
 		return "", fmt.Errorf("decode OAuth token response: %w", err)
 	}
 	if result.AccessToken == "" || result.ExpiresIn <= 0 || !strings.EqualFold(result.TokenType, "Bearer") {
 		return "", errors.New("OAuth token response is incomplete")
+	}
+	if rotated := strings.TrimSpace(result.RefreshToken); rotated != "" && rotated != refresh {
+		if c.cfg.PersistOAuthRefreshToken != nil {
+			if err := c.cfg.PersistOAuthRefreshToken(c.cfg.ID, refresh, rotated); err != nil {
+				return "", fmt.Errorf("persist rotated OAuth refresh token: %w", err)
+			}
+		}
+		c.cfg.Env["MCP_OAUTH_REFRESH_TOKEN"] = rotated
 	}
 	c.oauthToken = result.AccessToken
 	c.oauthExpiresAt = time.Now().Add(time.Duration(result.ExpiresIn) * time.Second)

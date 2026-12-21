@@ -731,6 +731,7 @@ func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*Ap
 	if cfg.ID == "" {
 		cfg.ID = r.uniqueRemoteMCPIDLocked(cfg.Name)
 	}
+	client.cfg.ID = cfg.ID
 	if prevClient, ok := r.remoteClients[cfg.ID]; ok && prevClient != nil && prevClient != client {
 		prevClient.Close()
 	}

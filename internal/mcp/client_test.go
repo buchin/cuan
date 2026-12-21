@@ -201,6 +201,51 @@ func TestMCPClientRefreshesOAuthBearerForRemoteMCP(t *testing.T) {
 	}
 }
 
+func TestMCPClientRefreshesPublicOAuthClientAndPersistsRotatedToken(t *testing.T) {
+	var calls int
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse token form: %v", err)
+		}
+		if r.Form.Get("client_id") != "public-client" || r.Form.Get("client_secret") != "" || r.Form.Get("refresh_token") != "refresh-old" {
+			t.Errorf("unexpected public OAuth refresh form: %#v", r.Form)
+		}
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"access-new","refresh_token":"refresh-new","token_type":"Bearer","expires_in":3600}`))
+	}))
+	defer server.Close()
+
+	var persistedID, persistedPrevious, persistedRotated string
+	c := NewClient(ServerConfig{
+		ID: "mcp_fixture",
+		Env: map[string]string{
+			"MCP_OAUTH_CLIENT_ID":     "public-client",
+			"MCP_OAUTH_REFRESH_TOKEN": "refresh-old",
+			"MCP_OAUTH_TOKEN_URL":     server.URL,
+		},
+		PersistOAuthRefreshToken: func(id, previous, rotated string) error {
+			persistedID, persistedPrevious, persistedRotated = id, previous, rotated
+			return nil
+		},
+	}, server.Client())
+	defer c.Close()
+
+	got, err := c.bearerToken(context.Background())
+	if err != nil {
+		t.Fatalf("refresh public OAuth client: %v", err)
+	}
+	if got != "access-new" {
+		t.Fatalf("access token = %q", got)
+	}
+	if calls != 1 || persistedID != "mcp_fixture" || persistedPrevious != "refresh-old" || persistedRotated != "refresh-new" {
+		t.Fatalf("refresh calls=%d persisted=(%q,%q,%q)", calls, persistedID, persistedPrevious, persistedRotated)
+	}
+	if got := c.cfg.Env["MCP_OAUTH_REFRESH_TOKEN"]; got != "refresh-new" {
+		t.Fatalf("in-memory refresh token = %q", got)
+	}
+}
+
 func TestMCPClientRejectsUnsafeOAuthTokenURL(t *testing.T) {
 	c := NewClient(ServerConfig{Env: map[string]string{
 		"MCP_OAUTH_CLIENT_ID":     "client-fixture",

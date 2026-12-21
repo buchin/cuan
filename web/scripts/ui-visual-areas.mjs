@@ -135,6 +135,8 @@ const AREA_CAPTURES = {
     'apps-skills-1440.png',
     'apps-skills-mcp-connection-390.png',
     'apps-skills-mcp-connection-1440.png',
+    'apps-skills-mcp-oauth-connection-390.png',
+    'apps-skills-mcp-oauth-connection-1440.png',
     'apps-skills-workspace-390.png',
     'settings-bottom-390.png',
     'settings-instabox-running-390.png',

@@ -148,8 +148,11 @@ type Server struct {
 	agentSessionStore             agent.SessionStore
 	mcpRegistry                   *mcp.Registry
 	mcpSyncMu                     sync.Mutex
+	mcpRestoreMu                  sync.Mutex
 	syncedRemoteMCP               map[string]syncedRemoteMCPRecord
 	remoteMCPRepo                 cuanDB.RemoteMCPConnectorRepository
+	remoteMCPOAuthMu              sync.Mutex
+	remoteMCPOAuthFlows           map[string]*remoteMCPOAuthFlow
 	agentSkillPermRepo            cuanDB.AgentSkillPermissionRepository
 	scheduler                     *scheduler.Scheduler
 	taskManager                   *scheduler.TaskManager
@@ -946,6 +949,8 @@ func (s *Server) routes() {
 		r.Get("/integrations/github/oauth/callback", s.handleGitHubOAuthCallback)
 		r.Get("/integrations/google-sheets/oauth/callback", s.handleGoogleSheetsOAuthCallback)
 		r.Get("/integrations/google-workspace/oauth/callback", s.handleGoogleWorkspaceOAuthCallback)
+		r.Get("/apps/connect-remote/oauth/callback", s.handleRemoteMCPOAuthCallback)
+		r.Get("/apps/connect-remote/oauth/client-metadata", s.handleRemoteMCPOAuthClientMetadata)
 		r.Get("/auth-status", s.handleGetHarnessAuthStatus)
 		r.Post("/auth-init", s.handleInitHarnessAuth)
 		r.Post("/auth-code", s.handleSubmitHarnessAuthCode)
@@ -988,6 +993,9 @@ func (s *Server) routes() {
 			pr.Get("/integrations/github/pulls", s.handleGitHubPullRequests)
 			pr.Post("/integrations/github/pulls/close", s.handleGitHubPullRequestClose)
 			pr.Get("/integrations/github/open-issues", s.handleGitHubIssuesList)
+			pr.Post("/apps/connect-remote/oauth/start", s.handleStartRemoteMCPOAuth)
+			pr.Get("/apps/connect-remote/oauth/status/{flowID}", s.handleRemoteMCPOAuthStatus)
+			pr.Post("/apps/connect-remote/oauth/cancel/{flowID}", s.handleCancelRemoteMCPOAuth)
 			pr.Get("/profile", s.handleProfile)
 			pr.Patch("/profile", s.handleProfile)
 			pr.Get("/notifications", s.handleNotifications)

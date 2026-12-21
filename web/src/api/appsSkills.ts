@@ -212,6 +212,42 @@ export const appsSkillsApi = {
     })
   },
 
+  /** Start a provider-neutral browser authorization flow for a remote MCP server. */
+  async startRemoteMCPOAuth(req: {
+    id?: string
+    name: string
+    base_url: string
+    transport?: string
+    description?: string
+  }): Promise<{ status: string; flow_id: string }> {
+    return apiFetch<{ status: string; flow_id: string }>(`/api/v1/apps/connect-remote/oauth/start`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  async getRemoteMCPOAuthStatus(flowID: string): Promise<{
+    status: 'starting' | 'authorizing' | 'connected' | 'failed' | 'cancelled'
+    message?: string
+    authorization_url?: string
+    app?: App
+    tools?: any[]
+  }> {
+    return apiFetch<{
+      status: 'starting' | 'authorizing' | 'connected' | 'failed' | 'cancelled'
+      message?: string
+      authorization_url?: string
+      app?: App
+      tools?: any[]
+    }>(`/api/v1/apps/connect-remote/oauth/status/${encodeURIComponent(flowID)}`)
+  },
+
+  async cancelRemoteMCPOAuth(flowID: string): Promise<{ status: string }> {
+    return apiFetch<{ status: string }>(`/api/v1/apps/connect-remote/oauth/cancel/${encodeURIComponent(flowID)}`, {
+      method: 'POST',
+    })
+  },
+
   /**
    * Unregister a custom remote MCP server / app.
    */

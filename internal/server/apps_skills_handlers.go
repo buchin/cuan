@@ -278,6 +278,68 @@ func (s *Server) persistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, app
 	})
 }
 
+func (s *Server) persistRemoteMCPRefreshToken(ctx context.Context, id, previous, rotated string) error {
+	if s.remoteMCPRepo == nil {
+		return errors.New("remote MCP credential storage is unavailable")
+	}
+	conn, err := s.remoteMCPRepo.GetRemoteMCPConnector(ctx, id)
+	if err != nil {
+		return fmt.Errorf("load remote MCP connector for OAuth token rotation: %w", err)
+	}
+	if conn == nil {
+		return errors.New("remote MCP connector for OAuth token rotation was not found")
+	}
+	secret, err := s.remoteMCPSecret()
+	if err != nil {
+		return err
+	}
+	plain, err := crypto.DecryptStringAES256GCM(conn.APIKeyEncrypted, secret)
+	if err != nil {
+		return fmt.Errorf("decrypt remote MCP credentials for OAuth token rotation: %w", err)
+	}
+	var payload remoteMCPSecretPayload
+	if err := json.Unmarshal([]byte(plain), &payload); err != nil {
+		return errors.New("remote MCP OAuth credential payload is invalid")
+	}
+	current := strings.TrimSpace(payload.Env["MCP_OAUTH_REFRESH_TOKEN"])
+	if current == rotated {
+		return nil
+	}
+	if current != previous {
+		return errors.New("remote MCP OAuth credentials changed during token rotation")
+	}
+	if payload.Env == nil {
+		payload.Env = make(map[string]string)
+	}
+	payload.Env["MCP_OAUTH_REFRESH_TOKEN"] = rotated
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	conn.APIKeyEncrypted, err = crypto.EncryptStringAES256GCM(string(encoded), secret)
+	if err != nil {
+		return err
+	}
+	if err := s.remoteMCPRepo.UpsertRemoteMCPConnector(ctx, conn); err != nil {
+		return err
+	}
+	if saved, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(ctx, id); getErr == nil && saved != nil {
+		s.recordSyncedRemoteMCP(saved, "connected")
+	}
+	return nil
+}
+
+func (s *Server) attachRemoteMCPOAuthPersistence(cfg *mcp.ServerConfig) {
+	if cfg == nil || s.remoteMCPRepo == nil {
+		return
+	}
+	cfg.PersistOAuthRefreshToken = func(connectorID, previous, rotated string) error {
+		persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return s.persistRemoteMCPRefreshToken(persistCtx, connectorID, previous, rotated)
+	}
+}
+
 func (s *Server) syncKnownAgentsToRegistry(ctx context.Context) {
 	if s == nil || s.agentRepo == nil {
 		return
@@ -406,6 +468,8 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 	if s == nil {
 		return
 	}
+	s.mcpRestoreMu.Lock()
+	defer s.mcpRestoreMu.Unlock()
 	s.syncKnownAgentsToRegistry(ctx)
 	s.loadPersistedAgentSkillPermissions(ctx)
 	if s.remoteMCPRepo == nil {
@@ -418,7 +482,6 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 	}
 
 	s.mcpSyncMu.Lock()
-	defer s.mcpSyncMu.Unlock()
 	if s.syncedRemoteMCP == nil {
 		s.syncedRemoteMCP = make(map[string]syncedRemoteMCPRecord)
 	}
@@ -456,13 +519,13 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 			delete(s.syncedRemoteMCP, id)
 		}
 	}
+	s.mcpSyncMu.Unlock()
 
 	if len(toRestore) == 0 {
 		return
 	}
 
 	var wg sync.WaitGroup
-	var mu sync.Mutex
 	for _, c := range toRestore {
 		c := c
 		wg.Add(1)
@@ -484,6 +547,7 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 				Enabled:     c.Enabled,
 				Timeout:     5 * time.Second,
 			}
+			s.attachRemoteMCPOAuthPersistence(&cfg)
 			app, _, restoreErr := reg.RestoreRemoteMCP(connCtx, cfg)
 			status := "connected"
 			if restoreErr != nil {
@@ -492,19 +556,23 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 			} else if app != nil {
 				status = app.Status
 			}
-			mu.Lock()
+			latest := c
+			if saved, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(ctx, c.ID); getErr == nil && saved != nil {
+				latest = saved
+			}
+			s.mcpSyncMu.Lock()
 			s.syncedRemoteMCP[c.ID] = syncedRemoteMCPRecord{
-				UpdatedAt:       c.UpdatedAt,
-				Name:            c.Name,
-				Description:     c.Description,
-				BaseURL:         c.BaseURL,
-				Transport:       c.Transport,
-				APIKeyEncrypted: c.APIKeyEncrypted,
-				Enabled:         c.Enabled,
+				UpdatedAt:       latest.UpdatedAt,
+				Name:            latest.Name,
+				Description:     latest.Description,
+				BaseURL:         latest.BaseURL,
+				Transport:       latest.Transport,
+				APIKeyEncrypted: latest.APIKeyEncrypted,
+				Enabled:         latest.Enabled,
 				LastStatus:      status,
 				LastAttemptAt:   time.Now(),
 			}
-			mu.Unlock()
+			s.mcpSyncMu.Unlock()
 		}()
 	}
 	wg.Wait()
@@ -607,6 +675,7 @@ func (s *Server) upsertAndPersistRemoteMCP(ctx context.Context, cfg mcp.ServerCo
 			}
 		}
 	}
+	s.attachRemoteMCPOAuthPersistence(&cfg)
 
 	app, tools, err := reg.RegisterRemoteMCP(ctx, cfg)
 	if err != nil {

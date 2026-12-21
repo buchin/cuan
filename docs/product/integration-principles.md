@@ -12,6 +12,15 @@ streaming, permissions, scale, or a more reliable browser authorization flow.
 An integration may use a CLI for sign-in and an API for its application features.
 Record the choice and its practical limitations in the integration guide.
 
+For remote MCP integrations, implement the shared MCP transport and
+authorization standards in Cuan, then let each Cuan installation configure the
+server URL and its own credentials. Do not bake a particular MCP provider or
+deployment URL into the OSS core. Hosted Cuan conveniences must remain optional;
+self-hosted instances must be able to configure their own public callback URL
+and client registration when the provider requires them.
+The remote MCP sign-in setup is documented in the
+[remote MCP integration guide](../guides/remote-mcp-integration.md).
+
 ## User experience
 
 - Start with one clear contextual action, such as Sign in with GitHub or Connect

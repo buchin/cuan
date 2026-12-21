@@ -640,6 +640,8 @@ try{
   let assistantName=agents[0].name
   let lastStudioGoalPayload=null
   let lastRemoteMCPPayload=null
+  let lastRemoteMCPOAuthPayload=null
+  let remoteMCPOAuthStatusCalls=0
     const connected={legacy:false,credentials_present:true,state:'verified'}
     let settingsAccounts=[
       {...connected,id:'acct_codex',label:'Codex Personal',provider:'codex',auth_mode:'subscription',email:'codex@example.test',account_identifier:'workspace-fixture',quota_remaining_percent:37},
@@ -654,6 +656,20 @@ try{
    if(pathname==='/api/v1/apps/connect-remote'&&route.request().method()==='POST'){
     lastRemoteMCPPayload=route.request().postDataJSON()
     data={status:'success',app:{id:'remote-mcp-example',name:lastRemoteMCPPayload.name,description:'Fixture MCP connector',status:'connected',is_custom:true,base_url:lastRemoteMCPPayload.base_url,transport:lastRemoteMCPPayload.transport,capabilities:[]},tools:[]}
+   }
+   else if(pathname==='/api/v1/apps/connect-remote/oauth/start'&&route.request().method()==='POST'){
+    lastRemoteMCPOAuthPayload=route.request().postDataJSON()
+    remoteMCPOAuthStatusCalls=0
+    data={status:'starting',flow_id:'fixture-oauth-flow'}
+   }
+   else if(pathname==='/api/v1/apps/connect-remote/oauth/status/fixture-oauth-flow'&&route.request().method()==='GET'){
+    remoteMCPOAuthStatusCalls+=1
+    data=remoteMCPOAuthStatusCalls===1
+      ? {status:'authorizing',authorization_url:'https://auth.example.test/authorize?state=fixture'}
+      : {status:'connected',app:{id:'remote-mcp-oauth-example',name:lastRemoteMCPOAuthPayload?.name,description:'Fixture MCP connector',status:'connected',is_custom:true,base_url:lastRemoteMCPOAuthPayload?.base_url,transport:lastRemoteMCPOAuthPayload?.transport,capabilities:[]},tools:[]}
+   }
+   else if(pathname==='/api/v1/apps/connect-remote/oauth/cancel/fixture-oauth-flow'&&route.request().method()==='POST'){
+    data={status:'cancelled'}
    }
    else if(pathname==='/api/v1/apps'){
      data={status:'success',total:7,apps:[
@@ -2857,6 +2873,29 @@ try{
     await mcpModal.waitFor({ state: 'detached' })
     assert.deepEqual(lastRemoteMCPPayload?.headers, {'X-API-Key':'fixture-secret-value','X-Tenant-ID':'fixture-tenant-value'}, 'Connector request must submit every custom authentication header')
     checks.push({width,apps_skills_mcp_custom_header_form:true})
+    await page.getByRole('button', { name: 'Tambah Konektor MCP', exact: true }).click()
+    const oauthMCPModal = page.getByTestId('remote-mcp-modal')
+    await oauthMCPModal.waitFor({ state: 'visible' })
+    await oauthMCPModal.locator('#remote-mcp-name').fill('OAuth connector')
+    await oauthMCPModal.locator('#remote-mcp-url').fill('https://oauth-mcp.example.test/mcp')
+    await oauthMCPModal.locator('#remote-mcp-auth-mode').selectOption('oauth')
+    await oauthMCPModal.getByText('Cuan akan membuka halaman masuk penyedia. Akses disimpan dengan aman di instalasi Cuan ini.', { exact: true }).waitFor({ state: 'visible' })
+    assert.equal(await oauthMCPModal.locator('#remote-mcp-transport option[value="sse"]').isDisabled(), true, 'OAuth sign-in must keep the standard Streamable HTTP transport selected')
+    assert.equal(await oauthMCPModal.locator('#remote-mcp-apikey').count(), 0, 'OAuth sign-in must not ask users to paste a token')
+    await oauthMCPModal.getByTestId('submit-remote-mcp-btn').waitFor({ state: 'visible' })
+    const oauthModalBox = await oauthMCPModal.boundingBox()
+    assert.ok(oauthModalBox && oauthModalBox.x >= 0 && oauthModalBox.y >= 0 && oauthModalBox.x + oauthModalBox.width <= width + 1,
+      `MCP OAuth dialog must fit inside the ${width}px viewport (modal=${JSON.stringify(oauthModalBox)})`)
+    await page.screenshot({ path: path.join(output, `apps-skills-mcp-oauth-connection-${width}.png`), fullPage: true })
+    const signInPopupPromise = page.waitForEvent('popup')
+    await oauthMCPModal.getByTestId('submit-remote-mcp-btn').click()
+    const signInPopup = await signInPopupPromise
+    await oauthMCPModal.waitFor({ state: 'detached' })
+    assert.deepEqual(lastRemoteMCPOAuthPayload, {
+      name: 'OAuth connector', base_url: 'https://oauth-mcp.example.test/mcp', transport: 'http',
+    }, 'OAuth flow must submit only the generic MCP server configuration')
+    await signInPopup.close().catch(() => undefined)
+    checks.push({width,apps_skills_mcp_oauth_sign_in:true})
     checks.push({width,apps_skills_google_sheets_oauth_setup_state:true})
     checks.push({width,apps_skills_google_drive_oauth_setup_state:true})
     checks.push({width,apps_skills_google_tasks_oauth_setup_state:true})

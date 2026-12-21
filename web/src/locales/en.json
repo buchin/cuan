@@ -1087,5 +1087,16 @@
   "Leave blank to keep existing header": "Leave blank to keep existing header",
   "Header value": "Header value",
   "Bearer token (Optional)": "Bearer token (Optional)",
-  "Enter token without the Bearer prefix": "Enter token without the Bearer prefix"
+  "Enter token without the Bearer prefix": "Enter token without the Bearer prefix",
+  "Sign-in method": "Sign-in method",
+  "Token or custom headers": "Token or custom headers",
+  "Sign in with the provider": "Sign in with the provider",
+  "Cuan will open the provider sign-in page. Access is saved securely for this Cuan installation.": "Cuan will open the provider sign-in page. Access is saved securely for this Cuan installation.",
+  "Allow the sign-in window to open, then try again.": "Allow the sign-in window to open, then try again.",
+  "The sign-in window was closed. Start the connection again.": "The sign-in window was closed. Start the connection again.",
+  "MCP sign-in did not complete.": "MCP sign-in did not complete.",
+  "MCP sign-in timed out. Try connecting again.": "MCP sign-in timed out. Try connecting again.",
+  "MCP connection did not complete.": "MCP connection did not complete.",
+  "Sign in and connect": "Sign in and connect",
+  "Waiting for sign-in...": "Waiting for sign-in..."
 }

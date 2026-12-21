@@ -1,0 +1,54 @@
+# Connecting a remote MCP server
+
+Cuan can discover and run tools from a remote MCP server. Each Cuan installation
+owns its server URL and sign-in credentials. No provider URL, client credential,
+or hosted Cuan callback is built into the open-source application.
+
+## Set the public Cuan URL
+
+Browser sign-in needs a callback that the MCP provider can reach. Set
+`CUAN_PUBLIC_APP_URL` to the public origin people use to open this Cuan instance:
+
+```dotenv
+CUAN_PUBLIC_APP_URL=https://cuan.example.com
+```
+
+Use the origin only: include the scheme and host, with no path, query, fragment,
+or trailing slash. Production requires HTTPS. For local development,
+`http://localhost:8080` is allowed.
+
+Docker Compose passes this setting into the app container. The starter value is
+`http://localhost:8080`; replace it with the public HTTPS URL for a hosted
+installation. Staging Compose uses port 8081 locally. After changing the
+environment file, recreate or restart the app service so it receives the value.
+
+## Connect in Cuan
+
+1. Open **Settings → Apps & Skills → Connect Remote MCP Server**.
+2. Enter a name and the MCP server URL that the Cuan server can reach.
+3. Choose **Sign in with the provider**. Cuan uses Streamable HTTP for OAuth.
+4. Complete the provider's consent page, then return to Cuan while it discovers
+   and saves the server's tools.
+
+Cuan supports the MCP authorization-code flow with PKCE and public client
+registration through Client ID Metadata Documents or Dynamic Client
+Registration. The provider must issue a refresh token for Cuan to keep the
+connection active. If it does not, Cuan reports that sign-in could not be kept
+connected. Use **Token or custom headers** for servers that require a manual
+credential or do not support the standard MCP OAuth flow.
+
+Refresh credentials are encrypted in Cuan's connector storage. The OAuth
+callback and public client metadata are tied to `CUAN_PUBLIC_APP_URL`; each
+self-hosted installation therefore registers itself with the provider rather
+than sharing a central Cuan client identity.
+
+## Limitations
+
+- OAuth is currently available for Streamable HTTP, not the legacy SSE transport.
+- Provider consent screens, scopes, account selection, and registration rules
+  are controlled by that provider.
+- A provider that requires a pre-registered client outside standard MCP
+  registration may need a provider-specific setup before it can connect.
+- Changing the public URL after registering a provider client can invalidate
+  its redirect URI. Update the provider registration to match the new callback.
+

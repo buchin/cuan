@@ -509,6 +509,43 @@ func TestRemoteMCP_PersistenceAndStartupRecovery(t *testing.T) {
 	}
 }
 
+func TestRemoteMCPOAuthRefreshRotationIsPersistedEncrypted(t *testing.T) {
+	s := setupTestServerForAppsSkills(t)
+	s.remoteMCPRepo = cuanDB.NewMemoryRemoteMCPConnectorRepository()
+	cfg := mcp.ServerConfig{
+		ID:        "mcp_oauth",
+		Name:      "Generic MCP",
+		BaseURL:   "https://mcp.example.test",
+		Transport: mcp.TransportHTTP,
+		Env: map[string]string{
+			"MCP_OAUTH_CLIENT_ID":     "public-client",
+			"MCP_OAUTH_REFRESH_TOKEN": "refresh-old",
+			"MCP_OAUTH_TOKEN_URL":     "https://auth.example.test/token",
+		},
+	}
+	app := &mcp.App{ID: cfg.ID, Name: cfg.Name, BaseURL: cfg.BaseURL, Transport: string(cfg.Transport)}
+	if err := s.persistRemoteMCP(context.Background(), cfg, app); err != nil {
+		t.Fatalf("persist connector: %v", err)
+	}
+	if err := s.persistRemoteMCPRefreshToken(context.Background(), cfg.ID, "refresh-old", "refresh-new"); err != nil {
+		t.Fatalf("persist rotated token: %v", err)
+	}
+	saved, err := s.remoteMCPRepo.GetRemoteMCPConnector(context.Background(), cfg.ID)
+	if err != nil {
+		t.Fatalf("read saved connector: %v", err)
+	}
+	if strings.Contains(saved.APIKeyEncrypted, "refresh-new") {
+		t.Fatalf("rotated refresh token leaked in stored ciphertext: %q", saved.APIKeyEncrypted)
+	}
+	_, env, _ := s.decryptRemoteMCPConfigSecrets(cfg.ID, saved.APIKeyEncrypted)
+	if got := env["MCP_OAUTH_REFRESH_TOKEN"]; got != "refresh-new" {
+		t.Fatalf("saved refresh token = %q, want rotated token", got)
+	}
+	if err := s.persistRemoteMCPRefreshToken(context.Background(), cfg.ID, "refresh-old", "stale-token"); err == nil {
+		t.Fatal("stale concurrent token rotation unexpectedly overwrote the saved credential")
+	}
+}
+
 func TestRemoteMCP_AgentRuntimeEndpoints_EditReconnect_And_SecretGuard(t *testing.T) {
 	var lastAuth atomic.Value
 	remoteMock := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
