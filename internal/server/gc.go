@@ -81,7 +81,11 @@ func (s *Server) runTaskWorkspaceGC() {
 		defer cancel()
 		if projects, pErr := s.projectSvc.List(ctx); pErr == nil {
 			for _, p := range projects {
-				if p == nil || strings.TrimSpace(p.LocalPath) == "" {
+				// Managed workspaces without a repository URL can contain an empty
+				// git init, but have no project branches to prune. Passing them to
+				// branch GC asks `git branch --merged HEAD` to resolve an unborn HEAD
+				// on every sweep and produces the same avoidable error indefinitely.
+				if p == nil || strings.TrimSpace(p.LocalPath) == "" || strings.TrimSpace(p.RepoURL) == "" {
 					continue
 				}
 				if bPruned, bErr := gc.PruneMergedCuanBranches(ctx, p.LocalPath, p.DefaultBranch); bErr != nil {
