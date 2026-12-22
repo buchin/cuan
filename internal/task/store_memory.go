@@ -123,6 +123,14 @@ func (m *MemoryStore) TaskStatusReferences(ctx context.Context, status, instruct
 }
 
 func (m *MemoryStore) TaskNotificationReferences(ctx context.Context) ([]TaskNotificationReference, error) {
+	return m.taskNotificationReferences(ctx, nil, false)
+}
+
+func (m *MemoryStore) TaskNotificationCandidates(ctx context.Context, retainedTaskIDs []string) ([]TaskNotificationReference, error) {
+	return m.taskNotificationReferences(ctx, retainedTaskIDs, true)
+}
+
+func (m *MemoryStore) taskNotificationReferences(ctx context.Context, retainedTaskIDs []string, candidatesOnly bool) ([]TaskNotificationReference, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	refs := make([]TaskNotificationReference, 0, len(m.tasks))
@@ -134,6 +142,18 @@ func (m *MemoryStore) TaskNotificationReferences(ctx context.Context) ([]TaskNot
 		}
 	}
 	for _, t := range m.tasks {
+		if candidatesOnly && t.Status != "done" && t.Status != "review" && t.Status != "blocked" {
+			keep := false
+			for _, id := range retainedTaskIDs {
+				if id == t.ID {
+					keep = true
+					break
+				}
+			}
+			if !keep {
+				continue
+			}
+		}
 		ref := TaskNotificationReference{
 			ID:           t.ID,
 			ProjectID:    t.ProjectID,

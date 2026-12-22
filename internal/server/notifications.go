@@ -131,16 +131,23 @@ func (s *Server) notificationSnapshot(ctx context.Context, owner string) ([]owne
 		return nil, nil, err
 	}
 	retainedIDs := make([]string, 0, len(retained.Items))
+	retainedTaskIDs := make([]string, 0)
 	known := map[string]bool{}
 	for _, item := range retained.Items {
 		retainedIDs = append(retainedIDs, item.ID)
 		known[item.ID] = true
+		if strings.HasPrefix(item.ID, "task:") {
+			parts := strings.SplitN(item.ID, ":", 4)
+			if len(parts) == 4 && parts[1] != "" {
+				retainedTaskIDs = append(retainedTaskIDs, parts[1])
+			}
+		}
 	}
 	items := []ownerNotification{}
 	states := map[string]notificationTaskState{}
 	if s.taskSvc != nil {
 		started := time.Now()
-		tasks, err := s.taskSvc.ListNotificationReferences(ctx)
+		tasks, err := s.taskSvc.ListNotificationCandidates(ctx, retainedTaskIDs)
 		taskReferenceDuration = time.Since(started)
 		if err != nil {
 			return nil, nil, err

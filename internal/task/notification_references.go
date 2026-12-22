@@ -6,8 +6,40 @@ import "context"
 // notification refreshes. Older stores keep working through the existing list
 // path until they implement TaskNotificationReferenceReader.
 func (s *Service) ListNotificationReferences(ctx context.Context) ([]TaskNotificationReference, error) {
+	return s.listNotificationReferences(ctx, nil, false)
+}
+
+// ListNotificationCandidates keeps notification refresh proportional to tasks
+// that can currently notify the owner plus tasks represented in retained items.
+func (s *Service) ListNotificationCandidates(ctx context.Context, retainedTaskIDs []string) ([]TaskNotificationReference, error) {
+	return s.listNotificationReferences(ctx, retainedTaskIDs, true)
+}
+
+func (s *Service) listNotificationReferences(ctx context.Context, retainedTaskIDs []string, candidatesOnly bool) ([]TaskNotificationReference, error) {
 	var refs []TaskNotificationReference
-	if reader, ok := s.store.(TaskNotificationReferenceReader); ok {
+	if candidatesOnly {
+		if reader, ok := s.store.(TaskNotificationCandidateReader); ok {
+			items, err := reader.TaskNotificationCandidates(ctx, retainedTaskIDs)
+			if err != nil {
+				return nil, err
+			}
+			refs = items
+		} else if reader, ok := s.store.(TaskNotificationReferenceReader); ok {
+			items, err := reader.TaskNotificationReferences(ctx)
+			if err != nil {
+				return nil, err
+			}
+			refs = filterNotificationCandidates(items, retainedTaskIDs)
+		} else {
+			items, err := s.ListTasks(ctx, TaskFilter{})
+			if err != nil {
+				return nil, err
+			}
+			refs = referencesFromTasks(items)
+			refs = filterNotificationCandidates(refs, retainedTaskIDs)
+			return refs, nil
+		}
+	} else if reader, ok := s.store.(TaskNotificationReferenceReader); ok {
 		items, err := reader.TaskNotificationReferences(ctx)
 		if err != nil {
 			return nil, err
@@ -18,18 +50,7 @@ func (s *Service) ListNotificationReferences(ctx context.Context) ([]TaskNotific
 		if err != nil {
 			return nil, err
 		}
-		refs = make([]TaskNotificationReference, 0, len(items))
-		for _, item := range items {
-			attemptID := ""
-			if item.LatestAttempt != nil {
-				attemptID = item.LatestAttempt.ID
-			}
-			refs = append(refs, TaskNotificationReference{
-				ID: item.ID, ProjectID: item.ProjectID, ProjectName: item.ProjectName,
-				Title: item.Title, Summary: item.Summary, Status: item.Status,
-				SourceRoomID: item.SourceRoomID, LatestAttemptID: attemptID, UpdatedAt: item.UpdatedAt,
-			})
-		}
+		refs = referencesFromTasks(items)
 		return refs, nil
 	}
 
@@ -52,4 +73,37 @@ func (s *Service) ListNotificationReferences(ctx context.Context) ([]TaskNotific
 		refs[i].ProjectName = name
 	}
 	return refs, nil
+}
+
+func referencesFromTasks(items []*TaskItemResponse) []TaskNotificationReference {
+	refs := make([]TaskNotificationReference, 0, len(items))
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		attemptID := ""
+		if item.LatestAttempt != nil {
+			attemptID = item.LatestAttempt.ID
+		}
+		refs = append(refs, TaskNotificationReference{
+			ID: item.ID, ProjectID: item.ProjectID, ProjectName: item.ProjectName,
+			Title: item.Title, Summary: item.Summary, Status: item.Status,
+			SourceRoomID: item.SourceRoomID, LatestAttemptID: attemptID, UpdatedAt: item.UpdatedAt,
+		})
+	}
+	return refs
+}
+
+func filterNotificationCandidates(refs []TaskNotificationReference, retainedTaskIDs []string) []TaskNotificationReference {
+	retained := make(map[string]bool, len(retainedTaskIDs))
+	for _, id := range retainedTaskIDs {
+		retained[id] = true
+	}
+	candidates := make([]TaskNotificationReference, 0, len(refs))
+	for _, ref := range refs {
+		if ref.Status == "done" || ref.Status == "review" || ref.Status == "blocked" || retained[ref.ID] {
+			candidates = append(candidates, ref)
+		}
+	}
+	return candidates
 }

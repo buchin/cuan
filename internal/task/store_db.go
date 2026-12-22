@@ -89,14 +89,27 @@ func (s *DBStore) TaskStatusReferences(ctx context.Context, status, instructions
 }
 
 func (s *DBStore) TaskNotificationReferences(ctx context.Context) ([]TaskNotificationReference, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return s.taskNotificationReferences(ctx, nil, false)
+}
+
+func (s *DBStore) TaskNotificationCandidates(ctx context.Context, retainedTaskIDs []string) ([]TaskNotificationReference, error) {
+	return s.taskNotificationReferences(ctx, retainedTaskIDs, true)
+}
+
+func (s *DBStore) taskNotificationReferences(ctx context.Context, retainedTaskIDs []string, candidatesOnly bool) ([]TaskNotificationReference, error) {
+	query := `
 		SELECT t.id, COALESCE(t.project_id,''), t.title, COALESCE(t.summary,''),
 		       t.status, COALESCE(t.source_room_id::text,''), t.updated_at,
 		       COALESCE((SELECT a.id FROM task_attempts a WHERE a.task_id=t.id
 	                 ORDER BY a.created_at DESC, a.id DESC LIMIT 1),'')
-		FROM tasks t
-		ORDER BY t.created_at DESC, t.id DESC
-	`)
+		FROM tasks t`
+	args := []any{}
+	if candidatesOnly {
+		query += ` WHERE t.status IN ('done','review','blocked') OR t.id=ANY($1::text[])`
+		args = append(args, retainedTaskIDs)
+	}
+	query += ` ORDER BY t.created_at DESC, t.id DESC`
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list task notification references: %w", err)
 	}

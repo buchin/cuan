@@ -91,6 +91,12 @@ type TaskNotificationReferenceReader interface {
 	TaskNotificationReferences(ctx context.Context) ([]TaskNotificationReference, error)
 }
 
+// TaskNotificationCandidateReader reads only tasks that can create a current
+// notification or are still referenced by the owner's retained notifications.
+type TaskNotificationCandidateReader interface {
+	TaskNotificationCandidates(ctx context.Context, retainedTaskIDs []string) ([]TaskNotificationReference, error)
+}
+
 // TaskRefreshState is the compact change token used by clients polling a full
 // task detail view. It avoids rereading and retransmitting all attempts and
 // activity messages when nothing changed.
