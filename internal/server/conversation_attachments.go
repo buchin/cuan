@@ -594,6 +594,17 @@ func (s *Server) inboxAttachmentIDs(ctx context.Context, q db.InboxRequest) []st
 			}
 		}
 	}
+	if allowed[q.MessageID] {
+		for i := range messages {
+			message := &messages[i]
+			if message.ID != q.MessageID || message.AuthorType != "user" || message.AuthorID != "operator_user" {
+				continue
+			}
+			if ids, ok := s.inboxApprovedPlanAttachmentIDs(q.OwnerID, message, messages); ok {
+				return ids
+			}
+		}
+	}
 	selected := []db.ProjectMessage{}
 	for _, m := range messages {
 		if m.AuthorType != "user" || m.CreatedAt.After(q.CreatedAt) {
@@ -637,6 +648,52 @@ func (s *Server) inboxAttachmentIDs(ctx context.Context, q db.InboxRequest) []st
 	}
 	return ids
 }
+
+// Approved executable plans carry their exact file scope in the Owner receipt.
+// Recover proposal-envelope files for older receipts and avoid leaking files
+// from unrelated turns or earlier approved tasks in the same room.
+func (s *Server) inboxApprovedPlanAttachmentIDs(owner string, decision *db.ProjectMessage, messages []db.ProjectMessage) ([]string, bool) {
+	if owner == "" || decision == nil || decision.AuthorType != "user" || decision.AuthorID != "operator_user" {
+		return nil, false
+	}
+	approval := decodeApprovedInboxPlan(decision.Content)
+	if approval == nil || approval.MessageID == "" || approval.Plan.Continuation != nil {
+		return nil, false
+	}
+	var proposal *db.ProjectMessage
+	for i := range messages {
+		candidate := &messages[i]
+		if candidate.ID == approval.MessageID && candidate.RoomID == decision.RoomID && candidate.AuthorType == "agent" && !candidate.CreatedAt.After(decision.CreatedAt) && parseInboxApprovalPlan(candidate.Content) != nil {
+			proposal = candidate
+			break
+		}
+	}
+	if proposal == nil {
+		return []string{}, true
+	}
+
+	approvedPlan := approval.Plan
+	includeApprovalProposalAttachments(&approvedPlan, proposal)
+	_, receiptIDs := decodeAttachmentMessage(decision.Content)
+	ids := append(receiptIDs, approvedPlan.AttachmentIDs...)
+	result := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || seen[id] || len(result) >= maxInboxAttachmentReferences {
+			continue
+		}
+		if err := validateInboxApprovalAttachments(owner, proposal, []string{id}, messages); err != nil {
+			continue
+		}
+		if _, _, err := loadInboxAttachment(owner, id); err != nil {
+			continue
+		}
+		seen[id] = true
+		result = append(result, id)
+	}
+	return result, true
+}
+
 func (s *Server) inboxAttachmentPaths(ctx context.Context, q db.InboxRequest) []string {
 	paths := []string{}
 	for _, id := range s.inboxAttachmentIDs(ctx, q) {

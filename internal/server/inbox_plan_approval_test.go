@@ -100,6 +100,8 @@ func TestApprovedPlanCarriesOnlyExplicitConversationAttachmentsIntoTask(t *testi
 		return attachment
 	}
 	shared := writeAttachment("approved-reference.txt", "approved image notes")
+	direct := writeAttachment("attached-to-proposal.txt", "visible in the approval card")
+	legacyDirect := writeAttachment("legacy-proposal-file.txt", "visible in the older approval card")
 	unlisted := writeAttachment("unlisted.txt", "must not reach the approved task")
 	now := time.Now().UTC()
 	filesMessage := &db.ProjectMessage{
@@ -111,7 +113,7 @@ func TestApprovedPlanCarriesOnlyExplicitConversationAttachmentsIntoTask(t *testi
 		t.Fatal(err)
 	}
 
-	createProposal := func(title string, ids []string) db.InboxRequest {
+	createProposal := func(title string, ids []string, directIDs ...string) db.InboxRequest {
 		t.Helper()
 		proposalID := db.GenerateUUID()
 		plan := inboxApprovalPlan{
@@ -133,7 +135,7 @@ func TestApprovedPlanCarriesOnlyExplicitConversationAttachmentsIntoTask(t *testi
 			t.Fatal(err)
 		}
 		q.State = "completed"
-		content := "Here is the plan.\n```cuan-approval\n" + string(raw) + "\n```"
+		content := encodeAttachmentMessage("Here is the plan.\n```cuan-approval\n"+string(raw)+"\n```", directIDs)
 		if err := store.FinishInboxRequest(ctx, q, &db.ProjectMessage{
 			ID: q.ReplyID, RoomID: room, AuthorType: "agent", AuthorID: q.AgentID, Content: content, CreatedAt: q.CreatedAt.Add(time.Second),
 		}); err != nil {
@@ -147,15 +149,15 @@ func TestApprovedPlanCarriesOnlyExplicitConversationAttachmentsIntoTask(t *testi
 		t.Fatal("plan approved a file that was not referenced in the conversation")
 	}
 
-	proposal := createProposal("Use the selected attachment", []string{shared.ID})
+	proposal := createProposal("Use the selected attachment", []string{shared.ID}, direct.ID)
 	approved, err := s.persistedInboxPlan(ctx, room, ownerID, proposal.AgentID, proposal.ReplyID)
-	if err != nil || approved == nil || len(approved.Plan.AttachmentIDs) != 1 || approved.Plan.AttachmentIDs[0] != shared.ID {
+	if err != nil || approved == nil || len(approved.Plan.AttachmentIDs) != 2 || approved.Plan.AttachmentIDs[0] != shared.ID || approved.Plan.AttachmentIDs[1] != direct.ID {
 		t.Fatalf("valid same-conversation attachment was not retained: plan=%+v err=%v", approved, err)
 	}
 
 	decision := inboxPlanDecisionContent(approved, "Approved: "+approved.Plan.Title)
 	_, decisionIDs := decodeAttachmentMessage(decision)
-	if len(decisionIDs) != 1 || decisionIDs[0] != shared.ID {
+	if len(decisionIDs) != 2 || decisionIDs[0] != shared.ID || decisionIDs[1] != direct.ID {
 		t.Fatalf("Owner decision did not bind the selected attachment: %v", decisionIDs)
 	}
 	decisionRequest := db.InboxRequest{
@@ -169,8 +171,8 @@ func TestApprovedPlanCarriesOnlyExplicitConversationAttachmentsIntoTask(t *testi
 		t.Fatal(err)
 	}
 	paths := s.inboxAttachmentPaths(ctx, decisionRequest)
-	if len(paths) != 1 || !strings.HasSuffix(paths[0], filepath.Join(shared.ID, "content.txt")) {
-		t.Fatalf("approved task prompt did not receive only the selected file: %v", paths)
+	if len(paths) != 2 || !strings.HasSuffix(paths[0], filepath.Join(shared.ID, "content.txt")) || !strings.HasSuffix(paths[1], filepath.Join(direct.ID, "content.txt")) {
+		t.Fatalf("approved task prompt did not receive only the selected files: %v", paths)
 	}
 	created, err := s.taskSvc.CreateTaskFromMessage(ctx, ownerID, decisionRequest.MessageID, task.CreateTaskRequest{
 		Title: approved.Plan.Title, Instructions: approved.Plan.Description, ProjectID: "p1", SourceRoomID: room,
@@ -183,8 +185,30 @@ func TestApprovedPlanCarriesOnlyExplicitConversationAttachmentsIntoTask(t *testi
 		t.Fatal(err)
 	}
 	source := s.taskAgentSourceAttachments(ctx, detail)
-	if len(source) != 1 || source[0].ID != shared.ID {
+	if len(source) != 2 || source[0].ID != shared.ID || source[1].ID != direct.ID {
 		t.Fatalf("bound task did not receive the approved source attachment: %#v", source)
+	}
+
+	legacyProposal := createProposal("Older approval with a direct file", nil, legacyDirect.ID)
+	legacyPlan := inboxApprovalPlan{Title: "Older approval with a direct file", Description: "Use the file attached to this exact proposal.", ProjectID: "p1", ExecutionCategory: task.ExecutionCategoryOps}
+	legacyDecision, err := json.Marshal(attachmentMessage{Text: "Approved", Approval: &approvedInboxPlan{MessageID: legacyProposal.ReplyID, Plan: legacyPlan}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRequest := db.InboxRequest{
+		OwnerID: ownerID, AgentID: legacyProposal.AgentID, RoomID: room,
+		RequestID: delegationMessageID("approve-plan:" + room + ":" + legacyProposal.ReplyID),
+		MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), State: "queued",
+		CreatedAt: now.Add(5 * time.Second), Deadline: now.Add(2 * time.Hour),
+	}
+	if _, _, err := store.AcceptInboxRequest(ctx, legacyRequest, &db.ProjectMessage{
+		ID: legacyRequest.MessageID, RoomID: room, AuthorType: "user", AuthorID: "operator_user", Content: attachmentEnvelope + string(legacyDecision), CreatedAt: legacyRequest.CreatedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legacyPaths := s.inboxAttachmentPaths(ctx, legacyRequest)
+	if len(legacyPaths) != 1 || !strings.HasSuffix(legacyPaths[0], filepath.Join(legacyDirect.ID, "content.txt")) {
+		t.Fatalf("older approval did not recover only its proposal file: %v", legacyPaths)
 	}
 }
 
