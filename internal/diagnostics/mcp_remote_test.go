@@ -147,9 +147,10 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mcp/remote-context":
 			_ = json.NewEncoder(w).Encode(mcp.RemoteMCPContext{
-				Resources: []map[string]any{{"uri": "cuan-remote-mcp://resource-1", "name": "Current notes", "mimeType": "text/plain"}},
-				Prompts:   []map[string]any{{"name": "cuan_remote_mcp.connector.summarize", "description": "Summarize a topic", "arguments": []map[string]any{{"name": "topic", "required": true}}}},
-				Warnings:  []mcp.RemoteMCPContextWarning{{ConnectorID: "mcp_calendar", ConnectorName: "Calendar", Capability: "resources", Message: "The connected server could not provide this MCP capability."}},
+				Resources:         []map[string]any{{"uri": "cuan-remote-mcp://resource-1", "name": "Current notes", "mimeType": "text/plain"}},
+				ResourceTemplates: []map[string]any{{"uriTemplate": "cuan-remote-mcp://6e6f746573/notes://projects/{id}{?language}", "name": "Project notes"}},
+				Prompts:           []map[string]any{{"name": "cuan_remote_mcp.connector.summarize", "description": "Summarize a topic", "arguments": []map[string]any{{"name": "topic", "required": true}}}},
+				Warnings:          []mcp.RemoteMCPContextWarning{{ConnectorID: "mcp_calendar", ConnectorName: "Calendar", Capability: "resources", Message: "The connected server could not provide this MCP capability."}},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/mcp/remote-context/resources/read":
 			var req struct {
@@ -189,6 +190,8 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"inspect_connector_tools","arguments":{"connector":"tebar"}}}`,
 		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"inspect_connector_tools","arguments":{"connector":"Dojo"}}}`,
 		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"inspect_connector_tools","arguments":{"connector":"Offline"}}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"resources/templates/list"}`,
+		`{"jsonrpc":"2.0","id":13,"method":"resources/read","params":{"uri":"cuan-remote-mcp://6e6f746573/notes://projects/7?language=id"}}`,
 	}, "\n") + "\n"
 
 	var out, errOut bytes.Buffer
@@ -197,8 +200,8 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 9 {
-		t.Fatalf("expected 9 JSON-RPC responses, got %d: %s", len(lines), out.String())
+	if len(lines) != 11 {
+		t.Fatalf("expected 11 JSON-RPC responses, got %d: %s", len(lines), out.String())
 	}
 	if !strings.Contains(lines[0], "tebar_send_broadcast") || !strings.Contains(lines[0], "outputSchema") || !strings.Contains(lines[0], "idempotentHint") || !strings.Contains(lines[0], "Send broadcast") {
 		t.Fatalf("expected tools/list to preserve standard MCP tool metadata, got %s", lines[0])
@@ -219,6 +222,10 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 	if !strings.Contains(lines[0], "cuanWarnings") || !strings.Contains(lines[8], "discovery_unavailable") ||
 		!strings.Contains(lines[8], "offline-http") || strings.Contains(lines[7], "offline-http") {
 		t.Fatalf("connector outage was hidden or reported against an unrelated connector: %s / %s", lines[7], lines[8])
+	}
+	if !strings.Contains(lines[9], "resourceTemplates") || !strings.Contains(lines[9], "notes://projects/{id}{?language}") ||
+		!strings.Contains(lines[10], "notes://projects/7?language=id") || !strings.Contains(lines[10], "remote notes") {
+		t.Fatalf("expected template discovery and expanded resource read, got %s / %s", lines[9], lines[10])
 	}
 
 	remoteToolListFails = true

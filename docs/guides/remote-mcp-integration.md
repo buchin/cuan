@@ -32,8 +32,8 @@ environment file, recreate or restart the app service so it receives the value.
    installation.
 4. Choose **Sign in with the provider**. Cuan uses Streamable HTTP for OAuth.
 5. Complete the provider's consent page, then return to Cuan while it discovers
-   and saves the server's tools. MCP resources and prompts are discovered when
-   an agent starts a session and are read or expanded on demand.
+   and saves the server's tools. MCP resources, resource templates, and prompts
+   are available for agents to discover and use on demand.
 
 Cuan supports the MCP authorization-code flow with PKCE and public client
 registration through Client ID Metadata Documents or Dynamic Client
@@ -95,12 +95,12 @@ schema, and annotations. Annotations are untrusted hints from the server; Cuan
 never uses them to grant permission or treat an operation as safe.
 
 Remote resources and prompts follow the MCP server's standard `resources/list`,
-`resources/read`, `prompts/list`, and `prompts/get` methods. Cuan namespaces
-resource URIs and prompt names by connector so multiple servers can expose the
-same URI or name. Each read or prompt expansion checks the connector's current
-connection, project scope, and agent permission again. Disabling a connector
-for an agent removes its resources and prompts from that agent's sessions and
-blocks later reads.
+`resources/templates/list`, `resources/read`, `prompts/list`, and `prompts/get`
+methods. Cuan namespaces resource URIs, templates, and prompt names by connector.
+An MCP client can fill in a template and pass the resulting URI to
+`resources/read`. Each read or prompt expansion checks the connector's current
+connection, project scope, and agent permission. Disabling a connector for an
+agent removes its context from that agent's sessions and blocks later reads.
 
 Connector access controls resources and prompts as a whole. The per-tool
 allowlist in **Settings → Apps & Skills** applies to tool calls; it does not

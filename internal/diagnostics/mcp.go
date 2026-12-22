@@ -465,10 +465,10 @@ var nativeMCPTools = []mcpToolDefinition{
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"id":        map[string]any{"type": "string"},
-							"text":      map[string]any{"type": "string"},
-							"completed": map[string]any{"type": "boolean"},
-							"evidence":  map[string]any{"type": "string"},
+							"id":             map[string]any{"type": "string"},
+							"text":           map[string]any{"type": "string"},
+							"completed":      map[string]any{"type": "boolean"},
+							"evidence":       map[string]any{"type": "string"},
 							"not_applicable": map[string]any{"type": "boolean"},
 						},
 						"required": []string{"text", "completed", "evidence"},
@@ -1369,7 +1369,8 @@ func RunPublicWebMCP(in io.Reader, out io.Writer, errOut io.Writer) int {
 }
 
 func handlePublicWebMCPRequest(ctx context.Context, req jsonRPCRequest, out io.Writer) {
-	if req.Method == "resources/list" || req.Method == "resources/read" || req.Method == "prompts/list" || req.Method == "prompts/get" {
+	switch req.Method {
+	case "resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get":
 		sendResponse(out, jsonRPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCError{Code: -32601, Message: "MCP context is unavailable in public web chat mode"}})
 		return
 	}
@@ -1599,9 +1600,13 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 		}
 		resp.Result = result
 
-	case "resources/list":
+	case "resources/list", "resources/templates/list":
+		resultKey := "resources"
+		if req.Method == "resources/templates/list" {
+			resultKey = "resourceTemplates"
+		}
 		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {
-			resp.Result = map[string]any{"resources": []any{}}
+			resp.Result = map[string]any{resultKey: []any{}}
 			break
 		}
 		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
@@ -1611,7 +1616,14 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			resp.Error = &jsonRPCError{Code: -32000, Message: "Could not list connected MCP resources: " + err.Error()}
 			break
 		}
-		resp.Result = map[string]any{"resources": remoteContext.Resources}
+		items := remoteContext.Resources
+		if req.Method == "resources/templates/list" {
+			items = remoteContext.ResourceTemplates
+		}
+		if items == nil {
+			items = []map[string]any{}
+		}
+		resp.Result = map[string]any{resultKey: items}
 		if len(remoteContext.Warnings) > 0 {
 			resp.Result.(map[string]any)["_meta"] = map[string]any{"cuanWarnings": remoteContext.Warnings}
 		}

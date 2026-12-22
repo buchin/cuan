@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -17,12 +18,13 @@ const remotePromptPrefix = "cuan_remote_mcp."
 const remoteMCPContextConcurrency = 8
 const remoteMCPContextConnectorTimeout = 5 * time.Second
 
-// RemoteMCPContext groups standard MCP resources and prompts from the remote
+// RemoteMCPContext groups MCP resources, resource templates and prompts from the remote
 // connectors currently available to an agent in a project.
 type RemoteMCPContext struct {
-	Resources []map[string]any          `json:"resources"`
-	Prompts   []map[string]any          `json:"prompts"`
-	Warnings  []RemoteMCPContextWarning `json:"warnings,omitempty"`
+	Resources         []map[string]any          `json:"resources"`
+	ResourceTemplates []map[string]any          `json:"resourceTemplates"`
+	Prompts           []map[string]any          `json:"prompts"`
+	Warnings          []RemoteMCPContextWarning `json:"warnings,omitempty"`
 }
 
 // RemoteMCPContextWarning reports a failed optional capability without
@@ -69,12 +71,12 @@ func (r *Registry) remoteMCPContextConnectors(agentID, projectID string) []remot
 	return connectors
 }
 
-// ListRemoteMCPContextForAgentInProject lists resources and prompts only from
+// ListRemoteMCPContextForAgentInProject lists context only from
 // connectors enabled for the agent and visible to the current project. MCP
 // servers that do not implement one of these optional features are skipped.
 func (r *Registry) ListRemoteMCPContextForAgentInProject(ctx context.Context, agentID, projectID string) RemoteMCPContext {
 	connectors := r.remoteMCPContextConnectors(agentID, projectID)
-	result := RemoteMCPContext{Resources: []map[string]any{}, Prompts: []map[string]any{}}
+	result := RemoteMCPContext{Resources: []map[string]any{}, ResourceTemplates: []map[string]any{}, Prompts: []map[string]any{}}
 	perConnector := make([]RemoteMCPContext, len(connectors))
 	sem := make(chan struct{}, remoteMCPContextConcurrency)
 	var wg sync.WaitGroup
@@ -96,11 +98,15 @@ func (r *Registry) ListRemoteMCPContextForAgentInProject(ctx context.Context, ag
 	wg.Wait()
 	for _, connectorContext := range perConnector {
 		result.Resources = append(result.Resources, connectorContext.Resources...)
+		result.ResourceTemplates = append(result.ResourceTemplates, connectorContext.ResourceTemplates...)
 		result.Prompts = append(result.Prompts, connectorContext.Prompts...)
 		result.Warnings = append(result.Warnings, connectorContext.Warnings...)
 	}
 	sort.Slice(result.Resources, func(i, j int) bool {
 		return fmt.Sprint(result.Resources[i]["uri"]) < fmt.Sprint(result.Resources[j]["uri"])
+	})
+	sort.Slice(result.ResourceTemplates, func(i, j int) bool {
+		return fmt.Sprint(result.ResourceTemplates[i]["uriTemplate"]) < fmt.Sprint(result.ResourceTemplates[j]["uriTemplate"])
 	})
 	sort.Slice(result.Prompts, func(i, j int) bool {
 		return fmt.Sprint(result.Prompts[i]["name"]) < fmt.Sprint(result.Prompts[j]["name"])
@@ -115,15 +121,20 @@ func (r *Registry) ListRemoteMCPContextForAgentInProject(ctx context.Context, ag
 }
 
 func listRemoteMCPConnectorContext(ctx context.Context, connector remoteMCPContextConnector) RemoteMCPContext {
-	result := RemoteMCPContext{Resources: []map[string]any{}, Prompts: []map[string]any{}}
+	var result RemoteMCPContext
 	var resources []map[string]any
+	var templates []map[string]any
 	var prompts []map[string]any
-	var resourceErr, promptErr error
+	var resourceErr, templateErr, promptErr error
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		resources, resourceErr = connector.client.ListResources(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		templates, templateErr = connector.client.ListResourceTemplates(ctx)
 	}()
 	go func() {
 		defer wg.Done()
@@ -148,6 +159,23 @@ func listRemoteMCPConnectorContext(ctx context.Context, connector remoteMCPConte
 		}
 	} else if !isUnsupportedRemoteMethod(resourceErr) && !errors.Is(resourceErr, context.Canceled) {
 		result.Warnings = append(result.Warnings, remoteMCPContextWarning(connector, "resources", resourceErr))
+	}
+	if templateErr == nil {
+		for _, template := range templates {
+			remoteTemplate, _ := template["uriTemplate"].(string)
+			if strings.TrimSpace(remoteTemplate) == "" {
+				continue
+			}
+			copy := cloneJSONMap(template)
+			copy["uriTemplate"] = encodeRemoteResourceTemplate(connector.app.ID, remoteTemplate)
+			meta, _ := copy["_meta"].(map[string]any)
+			meta = cloneJSONMap(meta)
+			meta["cuanRemoteMCP"] = map[string]any{"connectorId": connector.app.ID, "connectorName": connector.app.Name, "remoteUriTemplate": remoteTemplate}
+			copy["_meta"] = meta
+			result.ResourceTemplates = append(result.ResourceTemplates, copy)
+		}
+	} else if !isUnsupportedRemoteMethod(templateErr) && !errors.Is(templateErr, context.Canceled) {
+		result.Warnings = append(result.Warnings, remoteMCPContextWarning(connector, "resourceTemplates", templateErr))
 	}
 	if promptErr == nil {
 		for _, prompt := range prompts {
@@ -202,7 +230,21 @@ func (r *Registry) ReadRemoteMCPResourceForAgentInProject(ctx context.Context, a
 	if err != nil {
 		return nil, err
 	}
-	return connector.client.ReadResource(ctx, remoteURI)
+	result, err := connector.client.ReadResource(ctx, remoteURI)
+	if err != nil {
+		return nil, err
+	}
+	contents, _ := result["contents"].([]any)
+	for _, entry := range contents {
+		content, _ := entry.(map[string]any)
+		contentURI, _ := content["uri"].(string)
+		if contentURI == remoteURI {
+			content["uri"] = strings.TrimSpace(uri)
+		} else if strings.TrimSpace(contentURI) != "" {
+			content["uri"] = encodeRemoteResourceURI(connectorID, contentURI)
+		}
+	}
+	return result, nil
 }
 
 // GetRemoteMCPPromptForAgentInProject expands a namespaced prompt from a
@@ -244,8 +286,25 @@ func encodeRemoteResourceURI(connectorID, remoteURI string) string {
 	return remoteResourceScheme + "://" + encoded
 }
 
+// Keep the URI template expressions visible so an MCP client can expand them.
+// The connector identifier occupies the fixed authority, outside the template.
+func encodeRemoteResourceTemplate(connectorID, template string) string {
+	return remoteResourceScheme + "://" + hex.EncodeToString([]byte(connectorID)) + "/" + template
+}
+
 func decodeRemoteResourceURI(uri string) (string, string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(uri))
+	uri = strings.TrimSpace(uri)
+	if namespaced, ok := strings.CutPrefix(uri, remoteResourceScheme+"://"); ok {
+		if authority, remoteURI, ok := strings.Cut(namespaced, "/"); ok {
+			connectorID, err := hex.DecodeString(authority)
+			parsed, parseErr := url.Parse(remoteURI)
+			if err != nil || strings.TrimSpace(string(connectorID)) == "" || parseErr != nil || !parsed.IsAbs() || strings.ContainsAny(remoteURI, "{}") {
+				return "", "", errors.New("invalid expanded Cuan remote MCP resource URI")
+			}
+			return string(connectorID), remoteURI, nil
+		}
+	}
+	parsed, err := url.Parse(uri)
 	if err != nil || parsed.Scheme != remoteResourceScheme || parsed.Host == "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return "", "", errors.New("invalid Cuan remote MCP resource URI")
 	}

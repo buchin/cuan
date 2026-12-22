@@ -136,7 +136,7 @@ func (e *remoteRPCError) Error() string {
 
 func isUnsupportedRemoteMethod(err error) bool {
 	var rpcErr *remoteRPCError
-	return errors.As(err, &rpcErr) && rpcErr.Code == -32601
+	return !errors.Is(err, errIncompleteMCPList) && errors.As(err, &rpcErr) && rpcErr.Code == -32601
 }
 
 type jsonRPCResponse struct {
@@ -310,6 +310,34 @@ func (c *Client) ListResources(ctx context.Context) ([]map[string]any, error) {
 			return nil, "", fmt.Errorf("decode MCP resources: %w", err)
 		}
 		return result.Resources, result.NextCursor, nil
+	})
+}
+
+// ListResourceTemplates discovers parameterized resources on the connector.
+func (c *Client) ListResourceTemplates(ctx context.Context) ([]map[string]any, error) {
+	if err := c.ensureInitialized(ctx); err != nil {
+		return nil, err
+	}
+	c.sessionMu.Lock()
+	legacy := c.legacyREST
+	c.sessionMu.Unlock()
+	if legacy {
+		return nil, &remoteRPCError{Code: -32601, Message: "MCP resource templates are unavailable over legacy REST"}
+	}
+	const method = "resources/templates/list"
+	return collectMCPList(method, func(cursor string) ([]map[string]any, string, error) {
+		response, err := c.callJSONRPC(ctx, method, mcpListParams(cursor))
+		if err != nil {
+			return nil, "", fmt.Errorf("MCP resource template discovery failed: %w", err)
+		}
+		var result struct {
+			ResourceTemplates []map[string]any `json:"resourceTemplates"`
+			NextCursor        string           `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(response.Result, &result); err != nil {
+			return nil, "", fmt.Errorf("decode MCP resource templates: %w", err)
+		}
+		return result.ResourceTemplates, result.NextCursor, nil
 	})
 }
 

@@ -781,7 +781,7 @@ func (s *Server) handleListRemoteMCPTools(w http.ResponseWriter, r *http.Request
 	respondJSON(w, http.StatusOK, reg.DiscoverRemoteMCPToolsForAgentInProject(agentID, projectID))
 }
 
-// handleListRemoteMCPContext exposes MCP resources and prompts from the
+// handleListRemoteMCPContext exposes MCP resources, templates and prompts from the
 // connectors available to the current agent and project.
 func (s *Server) handleListRemoteMCPContext(w http.ResponseWriter, r *http.Request) {
 	s.syncMCPRegistryState(r.Context())
@@ -790,7 +790,7 @@ func (s *Server) handleListRemoteMCPContext(w http.ResponseWriter, r *http.Reque
 		agentID = strings.TrimSpace(r.Header.Get("X-Cuan-Agent-ID"))
 	}
 	context := s.MCPRegistry().ListRemoteMCPContextForAgentInProject(r.Context(), agentID, s.remoteMCPProjectScope(r))
-	respondJSON(w, http.StatusOK, map[string]any{"status": "success", "resources": context.Resources, "prompts": context.Prompts, "warnings": context.Warnings})
+	respondJSON(w, http.StatusOK, map[string]any{"status": "success", "resources": context.Resources, "resourceTemplates": context.ResourceTemplates, "prompts": context.Prompts, "warnings": context.Warnings})
 }
 
 // handleReadRemoteMCPResource reads one Cuan-namespaced remote MCP resource.

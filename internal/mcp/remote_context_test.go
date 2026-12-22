@@ -44,6 +44,7 @@ func TestRemoteMCPContextIsNamespacedAndRechecksAgentProjectAccess(t *testing.T)
 	var promptArgs map[string]any
 	resourceDiscoveryFails := false
 	promptCapabilityUnsupported := false
+	var templateContinuationFails atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID     json.RawMessage        `json:"id"`
@@ -66,6 +67,21 @@ func TestRemoteMCPContextIsNamespacedAndRechecksAgentProjectAccess(t *testing.T)
 				return
 			}
 			result = map[string]any{"resources": []map[string]any{{"uri": "notion://workspace/page-1", "name": "Project notes", "mimeType": "text/markdown"}}}
+		case "resources/templates/list":
+			switch req.Params["cursor"] {
+			case nil:
+				result = map[string]any{"resourceTemplates": []map[string]any{{"uriTemplate": "notion://workspace/pages/{id}{?lang}{#anchor}", "name": "A page", "mimeType": "text/markdown"}}, "nextCursor": "more templates"}
+			case "more templates":
+				if templateContinuationFails.Load() {
+					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "method stopped responding"}})
+					return
+				}
+				result = map[string]any{"resourceTemplates": []map[string]any{{"uriTemplate": "notion://workspace/sections/{id}", "name": "A section"}}}
+			default:
+				t.Errorf("unexpected template cursor: %v", req.Params["cursor"])
+				http.Error(w, "unexpected cursor", http.StatusBadRequest)
+				return
+			}
 		case "resources/read":
 			readURI, _ = req.Params["uri"].(string)
 			result = map[string]any{"contents": []map[string]any{{"uri": readURI, "mimeType": "text/markdown", "text": "the project notes"}}}
@@ -107,6 +123,24 @@ func TestRemoteMCPContextIsNamespacedAndRechecksAgentProjectAccess(t *testing.T)
 	if err != nil || readURI != "notion://workspace/page-1" || resource["contents"].([]any)[0].(map[string]any)["text"] != "the project notes" {
 		t.Fatalf("resource read failed: URI=%q result=%+v error=%v", readURI, resource, err)
 	}
+	if len(remoteContext.ResourceTemplates) != 2 {
+		t.Fatalf("expected both pages of resource templates: %+v", remoteContext.ResourceTemplates)
+	}
+	template, _ := remoteContext.ResourceTemplates[0]["uriTemplate"].(string)
+	if !strings.HasPrefix(template, remoteResourceScheme+"://") || !strings.HasSuffix(template, "notion://workspace/pages/{id}{?lang}{#anchor}") {
+		t.Fatalf("template expressions did not survive namespacing: %q", template)
+	}
+	expanded := strings.NewReplacer("{id}", "doc%2F7", "{?lang}", "?lang=id", "{#anchor}", "#summary").Replace(template)
+	resource, err = registry.ReadRemoteMCPResourceForAgentInProject(context.Background(), "agent_cuan", "project-1", expanded)
+	if err != nil || readURI != "notion://workspace/pages/doc%2F7?lang=id#summary" || resource["contents"].([]any)[0].(map[string]any)["uri"] != expanded {
+		t.Fatalf("expanded template did not round trip: URI=%q result=%+v error=%v", readURI, resource, err)
+	}
+	if _, err := registry.ReadRemoteMCPResourceForAgentInProject(context.Background(), "agent_cuan", "project-1", template); err == nil {
+		t.Fatal("unexpanded template accepted as a resource URI")
+	}
+	if _, err := registry.ReadRemoteMCPResourceForAgentInProject(context.Background(), "agent_cuan", "project-2", expanded); err == nil {
+		t.Fatal("expanded template crossed project scope")
+	}
 	if len(remoteContext.Prompts) != 1 || remoteContext.Prompts[0]["name"] == "draft_update" {
 		t.Fatalf("prompt name was not namespaced: %+v", remoteContext.Prompts)
 	}
@@ -116,24 +150,32 @@ func TestRemoteMCPContextIsNamespacedAndRechecksAgentProjectAccess(t *testing.T)
 	}
 
 	wrongProject := registry.ListRemoteMCPContextForAgentInProject(context.Background(), "agent_cuan", "project-2")
-	if len(wrongProject.Resources) != 0 || len(wrongProject.Prompts) != 0 {
+	if len(wrongProject.Resources) != 0 || len(wrongProject.ResourceTemplates) != 0 || len(wrongProject.Prompts) != 0 {
 		t.Fatalf("connector crossed project scope: %+v", wrongProject)
 	}
 	if err := registry.ToggleAgentSkill("agent_cc", "skill_mcp_notes", false); err != nil {
 		t.Fatalf("disable connector for agent: %v", err)
 	}
 	deniedContext := registry.ListRemoteMCPContextForAgentInProject(context.Background(), "agent_cc", "project-1")
-	if len(deniedContext.Resources) != 0 || len(deniedContext.Prompts) != 0 {
+	if len(deniedContext.Resources) != 0 || len(deniedContext.ResourceTemplates) != 0 || len(deniedContext.Prompts) != 0 {
 		t.Fatalf("disabled connector remained listed: %+v", deniedContext)
 	}
 	if _, err := registry.ReadRemoteMCPResourceForAgentInProject(context.Background(), "agent_cc", "project-1", remoteContext.Resources[0]["uri"].(string)); err == nil {
 		t.Fatal("disabled agent unexpectedly read a remote resource")
+	}
+	if _, err := registry.ReadRemoteMCPResourceForAgentInProject(context.Background(), "agent_cc", "project-1", expanded); err == nil {
+		t.Fatal("disabled agent unexpectedly read an expanded resource template")
 	}
 	resourceDiscoveryFails = true
 	promptCapabilityUnsupported = true
 	partialContext := registry.ListRemoteMCPContextForAgentInProject(context.Background(), "agent_cuan", "project-1")
 	if len(partialContext.Resources) != 0 || len(partialContext.Warnings) != 1 || partialContext.Warnings[0].Capability != "resources" {
 		t.Fatalf("real discovery failure was hidden or unsupported prompt capability was reported as failure: %+v", partialContext)
+	}
+	templateContinuationFails.Store(true)
+	partialContext = registry.ListRemoteMCPContextForAgentInProject(context.Background(), "agent_cuan", "project-1")
+	if len(partialContext.ResourceTemplates) != 0 || len(partialContext.Warnings) != 2 || partialContext.Warnings[0].Capability != "resourceTemplates" {
+		t.Fatalf("incomplete template discovery was reported as an unsupported method: %+v", partialContext)
 	}
 }
 
@@ -174,6 +216,8 @@ func TestRemoteMCPContextDiscoversConnectorsConcurrently(t *testing.T) {
 			result = map[string]any{"resources": []map[string]any{{"uri": "fixture://shared", "name": "Shared fixture"}}}
 		case "prompts/list":
 			result = map[string]any{"prompts": []map[string]any{}}
+		case "resources/templates/list":
+			result = map[string]any{"resourceTemplates": []map[string]any{}}
 		default:
 			t.Errorf("unexpected method %q", req.Method)
 			http.Error(w, "unexpected method", http.StatusBadRequest)
