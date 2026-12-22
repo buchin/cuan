@@ -1007,14 +1007,14 @@ func (r *Registry) DiscoverRemoteMCPToolsForAgentInProject(agentID, projectID st
 				exposed = idCandidate
 			}
 			usedBaseURL[exposed] = app.BaseURL
-			tools = append(tools, ToolDefinition{
-				Name:        exposed,
-				Description: formatRemoteToolDescription(app, capName, exposed, def.Description),
-				InputSchema: def.InputSchema,
-				AppID:       app.ID,
-				AppName:     app.Name,
-				RemoteName:  capName,
-			})
+			// Preserve the provider definition, including output schemas and
+			// annotations. Authorization above uses only Cuan's permissions.
+			def.Name = exposed
+			def.Description = formatRemoteToolDescription(app, capName, exposed, def.Description)
+			def.AppID = app.ID
+			def.AppName = app.Name
+			def.RemoteName = capName
+			tools = append(tools, def)
 		}
 	}
 	sort.Slice(tools, func(i, j int) bool {

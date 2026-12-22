@@ -145,8 +145,13 @@ func TestCrossProcessMCPSync_ChatSettingsTaskAndTerminal(t *testing.T) {
 	tools := []map[string]any{
 		{
 			"name":        "tebar_list_accounts",
+			"title":       "List social accounts",
 			"description": "List Tebar accounts",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			"outputSchema": map[string]any{"type": "object", "properties": map[string]any{
+				"accounts": map[string]any{"type": "array"},
+			}},
+			"annotations": map[string]any{"readOnlyHint": true},
 		},
 	}
 	var failCall bool
@@ -198,6 +203,14 @@ func TestCrossProcessMCPSync_ChatSettingsTaskAndTerminal(t *testing.T) {
 	httpSrv.Router().ServeHTTP(w, req)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "tebar_list_accounts") {
 		t.Fatalf("expected HTTP server to sync chat-added MCP tools, got %d: %s", w.Code, w.Body.String())
+	}
+	var discovery mcp.RemoteMCPToolDiscovery
+	if err := json.Unmarshal(w.Body.Bytes(), &discovery); err != nil {
+		t.Fatal(err)
+	}
+	if len(discovery.Tools) != 1 || discovery.Tools[0].Title != "List social accounts" ||
+		discovery.Tools[0].OutputSchema["type"] != "object" || discovery.Tools[0].Annotations["readOnlyHint"] != true {
+		t.Fatalf("connector metadata did not survive project discovery: %+v", discovery.Tools)
 	}
 
 	// 2. Edit MCP via CHAT (`edit_mcp`) when remote server adds a second tool, preserving description
@@ -291,6 +304,16 @@ func TestCrossProcessMCPSync_ChatSettingsTaskAndTerminal(t *testing.T) {
 		}
 	}
 	t.Setenv("CUAN_TASK_CAPABILITY_FILE", capFile)
+	listed, err := runStdioMCPJSONRPC(diagnostics.RunMCP, "tools/list", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listJSON, err := json.Marshal(listed)
+	if err != nil || !strings.Contains(string(listJSON), "List social accounts") ||
+		!strings.Contains(string(listJSON), `"outputSchema":{"properties":{"accounts":{"type":"array"}},"type":"object"}`) ||
+		!strings.Contains(string(listJSON), `"readOnlyHint":true`) {
+		t.Fatalf("bound worker tools/list lost connector metadata: %v", err)
+	}
 	failCall = true
 	errResp, err := runStdioMCPJSONRPC(diagnostics.RunMCP, "tools/call", map[string]any{"name": "tebar_list_accounts", "arguments": map[string]any{}})
 	if err != nil {
