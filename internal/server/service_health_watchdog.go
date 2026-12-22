@@ -66,10 +66,14 @@ type servicePressureSnapshot struct {
 	// the outage signature. Reporting memory.current alone produced a false
 	// "memori layanan 1.9 GiB mendekati batas 1.9 GiB" on an idle API.
 	CgroupAnon       uint64
+	CgroupFile       uint64
+	CgroupKernel     uint64
 	CgroupHighLimit  uint64 // 0 when unlimited
 	CgroupMaxLimit   uint64 // 0 when unlimited
 	CgroupHighEvents uint64
 	CgroupOOMKills   uint64
+	CgroupTopProcess string
+	CgroupTopRSS     uint64
 
 	GoHeapAlloc  uint64
 	GoHeapSys    uint64
@@ -248,6 +252,12 @@ func serviceHealthMessage(reason string, snap servicePressureSnapshot) string {
 			b.WriteString(fmt.Sprintf(" dari batas %s", formatBytes(snap.CgroupHighLimit)))
 		}
 		b.WriteString("\n")
+		if snap.CgroupAnon > 0 || snap.CgroupFile > 0 || snap.CgroupKernel > 0 {
+			b.WriteString(fmt.Sprintf("- Rincian cgroup: anonim %s, cache file %s, kernel %s\n", formatBytes(snap.CgroupAnon), formatBytes(snap.CgroupFile), formatBytes(snap.CgroupKernel)))
+		}
+		if snap.CgroupTopProcess != "" && snap.CgroupTopRSS > 0 {
+			b.WriteString(fmt.Sprintf("- Proses terbesar: %s (%s RSS)\n", snap.CgroupTopProcess, formatBytes(snap.CgroupTopRSS)))
+		}
 		b.WriteString(fmt.Sprintf("- Pekerja agent & build: %s\n", formatBytes(snap.AgentsCurrent)))
 	}
 	if snap.GoHeapAlloc > 0 || snap.GoHeapSys > 0 {
@@ -493,6 +503,9 @@ func (s *Server) sampleServiceHealth(ctx context.Context) (servicePressureSnapsh
 			snap.CgroupCurrent = current
 		}
 		snap.CgroupAnon = readCgroupStat(filepath.Join(dir, "memory.stat"), "anon")
+		snap.CgroupFile = readCgroupStat(filepath.Join(dir, "memory.stat"), "file")
+		snap.CgroupKernel = readCgroupStat(filepath.Join(dir, "memory.stat"), "kernel")
+		snap.CgroupTopProcess, snap.CgroupTopRSS = largestCgroupProcess(filepath.Join(dir, "cgroup.procs"), "/proc")
 		if high, ok := readCgroupUint(filepath.Join(dir, "memory.high")); ok {
 			snap.CgroupHighLimit = high
 		}
@@ -522,6 +535,48 @@ func (s *Server) sampleServiceHealth(ctx context.Context) (servicePressureSnapsh
 		cancel()
 	}
 	return snap, latency, dbErr
+}
+
+// largestCgroupProcess identifies the process with the largest resident set in
+// a cgroup. The watchdog may run in the Inbox worker, so runtime.MemStats only
+// describes that worker; this reads the service's member processes directly.
+func largestCgroupProcess(cgroupProcsPath, procRoot string) (name string, rss uint64) {
+	data, err := os.ReadFile(cgroupProcsPath)
+	if err != nil {
+		return "", 0
+	}
+	for _, rawPID := range strings.Fields(string(data)) {
+		if _, err := strconv.ParseUint(rawPID, 10, 32); err != nil {
+			continue
+		}
+		status, err := os.ReadFile(filepath.Join(procRoot, rawPID, "status"))
+		if err != nil {
+			continue
+		}
+		processName := ""
+		var processRSS uint64
+		scanner := bufio.NewScanner(strings.NewReader(string(status)))
+		for scanner.Scan() {
+			fields := strings.Fields(scanner.Text())
+			if len(fields) < 2 {
+				continue
+			}
+			switch fields[0] {
+			case "Name:":
+				processName = fields[1]
+			case "VmRSS:":
+				if len(fields) >= 3 && fields[2] == "kB" {
+					if kib, parseErr := strconv.ParseUint(fields[1], 10, 64); parseErr == nil {
+						processRSS = kib * 1024
+					}
+				}
+			}
+		}
+		if processName != "" && processRSS > rss {
+			name, rss = processName, processRSS
+		}
+	}
+	return name, rss
 }
 
 // serviceCgroupDir resolves /proc/self/cgroup to the service's cgroup directory.

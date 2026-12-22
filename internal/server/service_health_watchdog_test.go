@@ -291,6 +291,52 @@ func TestReadCgroupEventsParsesCounters(t *testing.T) {
 	}
 }
 
+func TestLargestCgroupProcessUsesRSSFromTheServiceCgroup(t *testing.T) {
+	root := t.TempDir()
+	cgroupDir := filepath.Join(root, "cgroup")
+	procDir := filepath.Join(root, "proc")
+	if err := os.MkdirAll(cgroupDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cgroupDir, "cgroup.procs"), []byte("101\ninvalid\n202\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for pid, status := range map[string]string{
+		"101": "Name:\tcuan-worker\nVmRSS:\t65536 kB\n",
+		"202": "Name:\tcuan-server\nVmRSS:\t1835008 kB\n",
+	} {
+		pidDir := filepath.Join(procDir, pid)
+		if err := os.MkdirAll(pidDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pidDir, "status"), []byte(status), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	name, rss := largestCgroupProcess(filepath.Join(cgroupDir, "cgroup.procs"), procDir)
+	if name != "cuan-server" || rss != 1835008*1024 {
+		t.Fatalf("expected largest service process RSS, got name=%q rss=%d", name, rss)
+	}
+}
+
+func TestServiceHealthMessageIncludesMemoryBreakdownAndLargestProcess(t *testing.T) {
+	message := serviceHealthMessage("pressure", servicePressureSnapshot{
+		Valid:            true,
+		CgroupCurrent:    2 * 1024 * 1024 * 1024,
+		CgroupAnon:       1800 * 1024 * 1024,
+		CgroupFile:       150 * 1024 * 1024,
+		CgroupKernel:     50 * 1024 * 1024,
+		CgroupTopProcess: "cuan-server",
+		CgroupTopRSS:     1700 * 1024 * 1024,
+	})
+	for _, expected := range []string{"Rincian cgroup", "anonim", "cache file", "kernel", "Proses terbesar: cuan-server"} {
+		if !strings.Contains(message, expected) {
+			t.Fatalf("expected alert to include %q, got %q", expected, message)
+		}
+	}
+}
+
 // The health alert room is itself an Inbox conversation. It must close when
 // the host recovers, otherwise a single memory spike leaves a chat that can
 // never be done.
