@@ -2425,7 +2425,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		if s.respondExistingTaskLaunch(w, r.Context(), taskID, ownerID) {
 			return
 		}
-		respondJSONError(w, 409, "A session is starting for this task. Open the existing session.")
+		respondJSON(w, 409, map[string]string{"error": taskSessionStartingLaunchError, "code": taskLaunchBusyCode})
 		return
 	}
 	defer s.taskLaunches.Delete(taskID)
@@ -2433,7 +2433,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		respondJSONError(w, 503, "Could not verify the previous execution. No replacement was started.")
 		return
 	} else if active {
-		respondJSONError(w, 409, "This work still has an active process. No replacement was started.")
+		respondJSON(w, 409, map[string]string{"error": taskActiveExecutionLaunchError, "code": taskExecutionActiveCode})
 		return
 	}
 	if history := s.terminalManager.GetTaskHistory(taskID); len(history) > 0 && history[len(history)-1].Status == "running" {

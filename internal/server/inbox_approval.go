@@ -14,7 +14,7 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
-const inboxApprovalInstruction = "When a concrete plan is ready, or when the user inquires about solving a project issue/defect ('harusnya gmn', 'solusinya gmn') and you need the user's approval before starting work, present its outcome, scope, limits and acceptance criteria in plain language, then end the reply with exactly one cuan-approval fenced JSON block, for example:\n```cuan-approval\n{\"title\":\"Navigation audit\",\"description\":\"Read-only navigation audit. Report findings; do not modify or deploy.\",\"project_id\":\"registered project ID\",\"execution_category\":\"readonly\",\"required_stages\":[],\"allow_push\":false,\"allow_deploy\":false,\"read_only_repository\":true}\n```\nFor an executable plan include description (the exact scope, limits and acceptance criteria, up to 6000 characters), and either project_id or project_name in the same JSON. Also include execution_category: \"code\" when modifying files, source code, or schema; \"ops\" for server/database operations, publishing, or commands; or \"readonly\" when only reading, researching, or inspecting. For publication or non-development actions, also include \"approve_label\" (e.g. \"Setuju & Posting\") and \"action_note\" (a concise 1-sentence note explaining what clicking approve will execute). Also include required_stages, the acceptance stages this exact plan must reach: \"implement\" when the work must change something, \"verify\" when the result needs independent evidence, and \"publish\" for code changes intended to ship on a project with auto-deploy (the default for bugfixes, UI updates, and features unless the user explicitly asks not to deploy/push). Use an empty array when the plan only reads, researches or produces a standalone artifact. Omit required_stages entirely only when you genuinely cannot tell, which keeps the previous behaviour. Only set allow_push=false or allow_deploy=false when the user explicitly asks to withhold push or deployment; never set them to false merely because the user did not mention push or deploy. Do not include authorization_message_id, action, task_id or revision: user approval is recorded separately after this proposal. The application displays that description and a button to approve that exact plan. Never include git push or live production deploy steps in the developer execution description or checklist for managed-release code tasks because the native release pipeline handles branch push and deployment after review. Never hide extra scope in the description. To delegate Inbox resolution, describe which conversations will be resolved and set resolve_room_ids to their full UUIDs. Only an Owner-approved plan can grant that operation. The title is at most 200 characters. This marker creates a proposal and approval notification; it does not authorize or run anything until the user approves. Do not use it for greetings, casual chit-chat, already approved work or a completed result. Do not combine it with cuan-delegate or cuan-task blocks."
+const inboxApprovalInstruction = "When a concrete plan is ready, or when the user inquires about solving a project issue/defect ('harusnya gmn', 'solusinya gmn') and you need the user's approval before starting work, present its outcome, scope, limits and acceptance criteria in plain language, then end the reply with exactly one cuan-approval fenced JSON block, for example:\n```cuan-approval\n{\"title\":\"Navigation audit\",\"description\":\"Read-only navigation audit. Report findings; do not modify or deploy.\",\"project_id\":\"registered project ID\",\"execution_category\":\"readonly\",\"required_stages\":[],\"allow_push\":false,\"allow_deploy\":false,\"read_only_repository\":true}\n```\nFor an executable plan include description (the exact scope, limits and acceptance criteria, up to 6000 characters), and either project_id or project_name in the same JSON. Also include execution_category: \"code\" when modifying files, source code, or schema; \"ops\" for server/database operations, publishing, or commands; or \"readonly\" when only reading, researching, or inspecting. For publication or non-development actions, also include \"approve_label\" (e.g. \"Setuju & Posting\") and \"action_note\" (a concise 1-sentence note explaining what clicking approve will execute). Also include required_stages, the acceptance stages this exact plan must reach: \"implement\" when the work must change something, \"verify\" when the result needs independent evidence, and \"publish\" for code changes intended to ship on a project with auto-deploy (the default for bugfixes, UI updates, and features unless the user explicitly asks not to deploy/push). Use an empty array when the plan only reads, researches or produces a standalone artifact. Omit required_stages entirely only when you genuinely cannot tell, which keeps the previous behaviour. If approved work must use files already shared in this conversation, include their exact IDs in optional \"attachment_ids\". Include only necessary IDs visible in the conversation history; never guess IDs or copy files from another conversation. The server checks that each file is still available to this Owner in this conversation and carries only those selected files into the approved task. Only set allow_push=false or allow_deploy=false when the user explicitly asks to withhold push or deployment; never set them to false merely because the user did not mention push or deploy. Do not include authorization_message_id, action, task_id or revision: user approval is recorded separately after this proposal. The application displays that description and a button to approve that exact plan. Never include git push or live production deploy steps in the developer execution description or checklist for managed-release code tasks because the native release pipeline handles branch push and deployment after review. Never hide extra scope in the description. To delegate Inbox resolution, describe which conversations will be resolved and set resolve_room_ids to their full UUIDs. Only an Owner-approved plan can grant that operation. The title is at most 200 characters. This marker creates a proposal and approval notification; it does not authorize or run anything until the user approves. Do not use it for greetings, casual chit-chat, already approved work or a completed result. Do not combine it with cuan-delegate or cuan-task blocks."
 
 func decodeInboxApprovalMessage(author, content string) (string, *inboxApprovalPlan) {
 	if author != "agent" {
@@ -86,6 +86,7 @@ type inboxApprovalPlan struct {
 	AllowPush          *bool                  `json:"allow_push,omitempty"`
 	AllowDeploy        *bool                  `json:"allow_deploy,omitempty"`
 	ReadOnlyRepository *bool                  `json:"read_only_repository,omitempty"`
+	AttachmentIDs      []string               `json:"attachment_ids,omitempty"`
 	Continuation       *inboxContinuationPlan `json:"continuation,omitempty"`
 }
 type approvedInboxPlan struct {
@@ -228,6 +229,9 @@ func (s *Server) persistedInboxPlan(ctx context.Context, room, owner, agent, id 
 			return nil, errors.New("Choose a completed plan from this conversation")
 		}
 	}
+	if err := validateInboxApprovalAttachments(owner, target, p.AttachmentIDs, messages); err != nil {
+		return nil, err
+	}
 	// Replaying an accepted decision reads its existing receipt. Current
 	// task state guards fresh approvals, not delivery retries after work
 	// already advanced. Match the saved owner envelope and exact plan;
@@ -256,6 +260,37 @@ func (s *Server) persistedInboxPlan(ctx context.Context, room, owner, agent, id 
 		}
 	}
 	return &approvedInboxPlan{MessageID: id, Plan: *p, AlreadyApproved: alreadyApproved}, nil
+}
+
+func validateInboxApprovalAttachments(owner string, target *db.ProjectMessage, ids []string, messages []db.ProjectMessage) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if target == nil || owner == "" || len(ids) > maxInboxAttachmentReferences {
+		return errors.New("The approved plan's conversation files could not be verified")
+	}
+	available := make(map[string]bool)
+	for _, message := range messages {
+		if message.ID != target.ID && !message.CreatedAt.Before(target.CreatedAt) {
+			continue
+		}
+		_, refs := decodeAttachmentMessage(message.Content)
+		for _, ref := range refs {
+			available[ref] = true
+		}
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !db.IsValidUUID(id) || seen[id] || !available[id] {
+			return errors.New("The approved plan refers to a file that is not available in this conversation")
+		}
+		attachment, _, err := loadInboxAttachment(owner, id)
+		if err != nil || attachment.ID != id {
+			return errors.New("The approved plan refers to a file that is not available to this Owner")
+		}
+		seen[id] = true
+	}
+	return nil
 }
 func decodeInboxPlanDecision(content string) *approvedInboxPlan {
 	if !strings.HasPrefix(content, attachmentEnvelope) {
@@ -314,6 +349,15 @@ func approvedPlanDelegationPayload(plan *approvedInboxPlan, authorization string
 		d = inboxDelegation{TaskID: c.TaskID, ProjectID: plan.Plan.ProjectID, Revision: c.Revision, AuthorizationID: authorization}
 	}
 	return d
+}
+
+func inboxPlanDecisionContent(plan *approvedInboxPlan, text string) string {
+	var ids []string
+	if plan != nil && plan.Action != "defer" {
+		ids = append(ids, plan.Plan.AttachmentIDs...)
+	}
+	raw, _ := json.Marshal(attachmentMessage{Text: text, Approval: plan, IDs: ids})
+	return attachmentEnvelope + string(raw)
 }
 
 func approvedPlanDelegation(plan *approvedInboxPlan, authorization string) string {

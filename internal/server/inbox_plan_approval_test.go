@@ -76,6 +76,118 @@ func TestInboxSavedApprovalRecoversTaskStorageWithoutAnotherTurn(t *testing.T) {
 	}
 }
 
+func TestApprovedPlanCarriesOnlyExplicitConversationAttachmentsIntoTask(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	store := s.projectStudioRepo.(db.InboxRequestRepository)
+	writeAttachment := func(name, body string) conversationAttachment {
+		t.Helper()
+		attachment := conversationAttachment{ID: db.GenerateUUID(), Name: name, Type: "text/plain", Size: int64(len(body))}
+		dir, err := attachmentDirectory(ownerID, attachment.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		if err := os.WriteFile(filepath.Join(dir, "content.txt"), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(attachment)
+		if err := os.WriteFile(filepath.Join(dir, "metadata.json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return attachment
+	}
+	shared := writeAttachment("approved-reference.txt", "approved image notes")
+	unlisted := writeAttachment("unlisted.txt", "must not reach the approved task")
+	now := time.Now().UTC()
+	filesMessage := &db.ProjectMessage{
+		ID: db.GenerateUUID(), RoomID: room, AuthorType: "agent", AuthorID: "agent_lifecycle",
+		Content:   encodeAttachmentMessage("Files from the previous work session", []string{shared.ID}),
+		CreatedAt: now,
+	}
+	if err := s.projectStudioRepo.CreateMessage(ctx, filesMessage); err != nil {
+		t.Fatal(err)
+	}
+
+	createProposal := func(title string, ids []string) db.InboxRequest {
+		t.Helper()
+		proposalID := db.GenerateUUID()
+		plan := inboxApprovalPlan{
+			Title: title, Description: "Use only the selected conversation file and complete the approved work.",
+			ProjectID: "p1", ExecutionCategory: task.ExecutionCategoryOps, AttachmentIDs: ids,
+		}
+		raw, err := json.Marshal(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := db.InboxRequest{
+			OwnerID: ownerID, AgentID: "agent_lifecycle", RoomID: room,
+			RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: proposalID,
+			State: "queued", CreatedAt: now.Add(time.Second), Deadline: now.Add(time.Hour),
+		}
+		if _, _, err := store.AcceptInboxRequest(ctx, q, &db.ProjectMessage{
+			ID: q.MessageID, RoomID: room, AuthorType: "user", AuthorID: "operator_user", Content: "Prepare the approved work.", CreatedAt: q.CreatedAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		q.State = "completed"
+		content := "Here is the plan.\n```cuan-approval\n" + string(raw) + "\n```"
+		if err := store.FinishInboxRequest(ctx, q, &db.ProjectMessage{
+			ID: q.ReplyID, RoomID: room, AuthorType: "agent", AuthorID: q.AgentID, Content: content, CreatedAt: q.CreatedAt.Add(time.Second),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+
+	invalid := createProposal("Invalid attachment reference", []string{unlisted.ID})
+	if _, err := s.persistedInboxPlan(ctx, room, ownerID, invalid.AgentID, invalid.ReplyID); err == nil {
+		t.Fatal("plan approved a file that was not referenced in the conversation")
+	}
+
+	proposal := createProposal("Use the selected attachment", []string{shared.ID})
+	approved, err := s.persistedInboxPlan(ctx, room, ownerID, proposal.AgentID, proposal.ReplyID)
+	if err != nil || approved == nil || len(approved.Plan.AttachmentIDs) != 1 || approved.Plan.AttachmentIDs[0] != shared.ID {
+		t.Fatalf("valid same-conversation attachment was not retained: plan=%+v err=%v", approved, err)
+	}
+
+	decision := inboxPlanDecisionContent(approved, "Approved: "+approved.Plan.Title)
+	_, decisionIDs := decodeAttachmentMessage(decision)
+	if len(decisionIDs) != 1 || decisionIDs[0] != shared.ID {
+		t.Fatalf("Owner decision did not bind the selected attachment: %v", decisionIDs)
+	}
+	decisionRequest := db.InboxRequest{
+		OwnerID: ownerID, AgentID: proposal.AgentID, RoomID: room,
+		RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(),
+		State: "queued", CreatedAt: now.Add(3 * time.Second), Deadline: now.Add(2 * time.Hour),
+	}
+	if _, _, err := store.AcceptInboxRequest(ctx, decisionRequest, &db.ProjectMessage{
+		ID: decisionRequest.MessageID, RoomID: room, AuthorType: "user", AuthorID: "operator_user", Content: decision, CreatedAt: decisionRequest.CreatedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	paths := s.inboxAttachmentPaths(ctx, decisionRequest)
+	if len(paths) != 1 || !strings.HasSuffix(paths[0], filepath.Join(shared.ID, "content.txt")) {
+		t.Fatalf("approved task prompt did not receive only the selected file: %v", paths)
+	}
+	created, err := s.taskSvc.CreateTaskFromMessage(ctx, ownerID, decisionRequest.MessageID, task.CreateTaskRequest{
+		Title: approved.Plan.Title, Instructions: approved.Plan.Description, ProjectID: "p1", SourceRoomID: room,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := s.taskAgentSourceAttachments(ctx, detail)
+	if len(source) != 1 || source[0].ID != shared.ID {
+		t.Fatalf("bound task did not receive the approved source attachment: %#v", source)
+	}
+}
+
 func TestInboxPlanApprovalStartsPersistedScopeOnceWithoutRewriting(t *testing.T) {
 	runInboxPlanApproval(t, false)
 }

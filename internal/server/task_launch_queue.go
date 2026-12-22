@@ -433,8 +433,31 @@ const supersededRecoveryLaunchReason = "A newer execution replaced this recovery
 
 const staleInspectionLaunchReason = task.InspectionPredecessorPreparationError
 
+const (
+	taskLaunchBusyCode               = "task_launch_busy"
+	taskExecutionActiveCode          = "task_execution_active"
+	taskSessionStartingLaunchError   = "A session is starting for this task. Open the existing session."
+	taskActiveExecutionLaunchError   = "This work still has an active process. No replacement was started."
+	unconfirmedLaunchResponseReason  = "Execution confirmation is temporarily unavailable; the saved request is being checked again."
+	maxUnconfirmedLaunchResponsePass = 4
+)
+
+func isConcurrentTaskLaunchResponse(code, reason string) bool {
+	if code == taskLaunchBusyCode || code == taskExecutionActiveCode {
+		return true
+	}
+	return reason == task.ConcurrentTaskLaunchError || reason == task.ActiveAttemptLaunchError || reason == taskSessionStartingLaunchError || reason == taskActiveExecutionLaunchError
+}
+
+func unconfirmedTaskLaunchResponse(checks int) (string, string) {
+	if checks < maxUnconfirmedLaunchResponsePass {
+		return "queued", unconfirmedLaunchResponseReason
+	}
+	return "stopped", "Execution could not be confirmed after automatic checks. Check the saved attempt before trying again."
+}
+
 func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch, background bool, state, reason string) string {
-	if state == "stopped" && (reason == task.ActiveAttemptLaunchError || reason == task.ConcurrentTaskLaunchError) {
+	if state == "stopped" && isConcurrentTaskLaunchResponse("", reason) {
 		// Another request may win attempt or launch admission after this
 		// dispatcher reads the task. Neither conflict proves the approved work
 		// failed: preserve its durable intent and retry after the competing
@@ -513,7 +536,7 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 	if state == "queued" && (strings.Contains(reason, "Another task is actively running") || strings.Contains(reason, "waiting for the active project task") || strings.Contains(reason, "waiting for its project lane")) {
 		nextAvailable = time.Now().UTC()
 	}
-	if state == "queued" && reason == task.ConcurrentTaskLaunchError {
+	if state == "queued" && (reason == task.ConcurrentTaskLaunchError || reason == taskSessionStartingLaunchError || reason == unconfirmedLaunchResponseReason) {
 		// A competing launch claim is a short-lived admission race. Keep the
 		// existing approval queued and let the next dispatcher reconcile the
 		// winner before trying again; stopping here caused a false Inbox error
@@ -542,7 +565,7 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 				text = "The release is saved and will continue when its execution requirements are available." + link
 			}
 		}
-		if strings.Contains(reason, "project") || strings.Contains(reason, "task") || strings.Contains(reason, "active") {
+		if strings.Contains(reason, "Another task is actively running") || strings.Contains(reason, "waiting for the active project task") || strings.Contains(reason, "waiting for its project lane") {
 			if isID {
 				text = "Pekerjaan masuk dalam antrean menunggu tugas yang sedang aktif selesai. Saya akan memulainya secara otomatis dan mengabarkan progresnya di sini." + link
 			} else {
@@ -851,6 +874,13 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 		Code  string `json:"code"`
 	}
 	json.Unmarshal(response.body.Bytes(), &problem)
+	if isConcurrentTaskLaunchResponse(problem.Code, problem.Error) {
+		reason := problem.Error
+		if reason == "" {
+			reason = unconfirmedLaunchResponseReason
+		}
+		return finish("queued", reason)
+	}
 	if targetAgent != db.AgentIDCuan && (problem.Code == "provider_capacity" || problem.Code == "provider_unavailable" || problem.Code == "provider_vision_unsupported") {
 		needsVision := s.taskExecutionRequiresVision(ctx, job.OwnerID, detail, "", job.Revision)
 		if altAgent := s.findHealthyTaskAgentFailover(ctx, job.OwnerID, targetAgent, detail, needsVision); altAgent != nil {
@@ -886,7 +916,9 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 		return finish("queued", problem.Error)
 	}
 	if problem.Error == "" {
-		problem.Error = "Execution could not be confirmed. Check the saved attempt before continuing."
+		log.Printf("[TaskLaunch] inconclusive runner response task=%s launch=%s status=%d body_bytes=%d check=%d", job.TaskID, job.ID, response.code, response.body.Len(), job.Checks)
+		state, reason := unconfirmedTaskLaunchResponse(job.Checks)
+		return finish(state, reason)
 	}
 	return finish("stopped", problem.Error)
 }

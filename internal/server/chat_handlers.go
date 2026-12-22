@@ -506,8 +506,7 @@ func (s *Server) handleInternalSendConversationMessage(w http.ResponseWriter, r 
 			plan.Action = "defer"
 			decisionText = "Not now: " + plan.Plan.Title
 		}
-		raw, _ := json.Marshal(attachmentMessage{Text: decisionText, Approval: plan})
-		text = attachmentEnvelope + string(raw)
+		text = inboxPlanDecisionContent(plan, decisionText)
 	}
 	now := time.Now().UTC()
 	q := db.InboxRequest{RoomID: resolved.RoomID, RequestID: payload.RequestID, PayloadHash: fmt.Sprintf("%x", sha256.Sum256([]byte(text))), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), OwnerID: ownerID, AgentID: resolved.TargetAgentID, State: "queued", CreatedAt: now, Deadline: now.Add(24 * time.Hour)}

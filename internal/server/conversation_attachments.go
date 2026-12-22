@@ -28,6 +28,7 @@ import (
 )
 
 const attachmentLimit = 10 << 20
+const maxInboxAttachmentReferences = 15
 const attachmentEnvelope = "CUAN_MESSAGE_V1\n"
 
 type conversationAttachment struct {
@@ -626,7 +627,7 @@ func (s *Server) inboxAttachmentIDs(ctx context.Context, q db.InboxRequest) []st
 	for i := len(selected) - 1; i >= 0; i-- {
 		_, refs := decodeAttachmentMessage(selected[i].Content)
 		for _, id := range refs {
-			if !seen[id] && len(ids) < 15 {
+			if !seen[id] && len(ids) < maxInboxAttachmentReferences {
 				if _, _, e := loadInboxAttachment(q.OwnerID, id); e == nil {
 					ids = append(ids, id)
 					seen[id] = true
