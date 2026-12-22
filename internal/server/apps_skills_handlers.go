@@ -439,6 +439,7 @@ func (s *Server) decryptRemoteMCPConfigSecrets(id, encrypted string) (string, ma
 
 type syncedRemoteMCPRecord struct {
 	UpdatedAt       time.Time
+	ProjectID       string
 	Name            string
 	Description     string
 	BaseURL         string
@@ -460,6 +461,7 @@ func (s *Server) recordSyncedRemoteMCP(c *cuanDB.RemoteMCPConnector, status stri
 	}
 	s.syncedRemoteMCP[c.ID] = syncedRemoteMCPRecord{
 		UpdatedAt:       c.UpdatedAt,
+		ProjectID:       c.ProjectID,
 		Name:            c.Name,
 		Description:     c.Description,
 		BaseURL:         c.BaseURL,
@@ -489,6 +491,9 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 	}
 	s.mcpRestoreMu.Lock()
 	defer s.mcpRestoreMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	s.syncKnownAgentsToRegistry(ctx)
 	s.loadPersistedAgentSkillPermissions(ctx)
 	if s.remoteMCPRepo == nil {
@@ -518,6 +523,7 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 		_, inRegErr := reg.GetApp(c.ID)
 		unchanged := hasPrev && inRegErr == nil &&
 			prev.UpdatedAt.Equal(c.UpdatedAt) &&
+			prev.ProjectID == c.ProjectID &&
 			prev.Enabled == c.Enabled &&
 			prev.BaseURL == c.BaseURL &&
 			prev.Transport == c.Transport &&
@@ -551,7 +557,10 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			apiKey, envMap, headers := s.decryptRemoteMCPConfigSecrets(c.ID, c.APIKeyEncrypted)
-			connCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			// The registry is shared across requests. A caller that times out
+			// waiting for tools should not turn restoration into a connector
+			// failure and start the retry cooldown for everyone.
+			connCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 
 			cfg := mcp.ServerConfig{
@@ -576,23 +585,9 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 			} else if app != nil {
 				status = app.Status
 			}
-			latest := c
-			if saved, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(ctx, c.ID); getErr == nil && saved != nil {
-				latest = saved
-			}
-			s.mcpSyncMu.Lock()
-			s.syncedRemoteMCP[c.ID] = syncedRemoteMCPRecord{
-				UpdatedAt:       latest.UpdatedAt,
-				Name:            latest.Name,
-				Description:     latest.Description,
-				BaseURL:         latest.BaseURL,
-				Transport:       latest.Transport,
-				APIKeyEncrypted: latest.APIKeyEncrypted,
-				Enabled:         latest.Enabled,
-				LastStatus:      status,
-				LastAttemptAt:   time.Now(),
-			}
-			s.mcpSyncMu.Unlock()
+			// A settings edit during discovery belongs to the next sync. Only
+			// record the configuration actually passed to the registry.
+			s.recordSyncedRemoteMCP(c, status)
 		}()
 	}
 	wg.Wait()

@@ -8,17 +8,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/diagnostics"
+	"github.com/buchin/cuan/internal/mcp"
 	"github.com/buchin/cuan/internal/task"
 )
 
-func newStatefulFakeRemoteMCPServer(t *testing.T, toolsPtr *[]map[string]any, failCall *bool) *httptest.Server {
+func newStatefulFakeRemoteMCPServer(t *testing.T, toolsPtr *[]map[string]any, failCall *bool, beforeList ...func()) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -45,6 +48,9 @@ func newStatefulFakeRemoteMCPServer(t *testing.T, toolsPtr *[]map[string]any, fa
 				},
 			})
 		case "tools/list":
+			for _, hook := range beforeList {
+				hook()
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
@@ -75,7 +81,67 @@ func newStatefulFakeRemoteMCPServer(t *testing.T, toolsPtr *[]map[string]any, fa
 	}))
 }
 
+func TestRemoteMCPSyncRecordsRestoredScopeAfterCallerCancels(t *testing.T) {
+	tools := []map[string]any{{"name": "check_access", "inputSchema": map[string]any{"type": "object"}}}
+	started, release := make(chan struct{}), make(chan struct{})
+	var once, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	remote := newStatefulFakeRemoteMCPServer(t, &tools, nil, func() {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+	})
+	defer remote.Close()
+	defer unblock()
+
+	s, _ := setupTestDeployServer(t)
+	s.mcpRegistry = mcp.NewRegistry()
+	s.remoteMCPRepo = db.NewMemoryRemoteMCPConnectorRepository()
+	s.MCPRegistry().SetAllowPrivateRemoteMCP(true)
+	conn := &db.RemoteMCPConnector{ID: "mcp_fixture", ProjectID: "project-a", Name: "Fixture", BaseURL: remote.URL, Transport: "http", Enabled: true}
+	if err := s.remoteMCPRepo.UpsertRemoteMCPConnector(context.Background(), conn); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		s.syncMCPRegistryState(ctx)
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("discovery did not start")
+	}
+	cancel()
+	conn.ProjectID = "project-b"
+	if err := s.remoteMCPRepo.UpsertRemoteMCPConnector(context.Background(), conn); err != nil {
+		t.Fatal(err)
+	}
+	unblock()
+	select {
+	case <-finished:
+	case <-time.After(6 * time.Second):
+		t.Fatal("shared discovery did not finish")
+	}
+	synced := s.syncedRemoteMCP[conn.ID]
+	if synced.ProjectID != "project-a" || synced.LastStatus != "connected" {
+		t.Fatalf("expected the completed restoration to record its own scope and connection status, got %q %q", synced.ProjectID, synced.LastStatus)
+	}
+
+	s.syncMCPRegistryState(context.Background())
+	if oldTools := s.MCPRegistry().ListRemoteMCPToolsForAgentInProject("agent_cuan", "project-a"); len(oldTools) != 0 {
+		t.Fatal("old project still exposes tools after the saved scope changed")
+	}
+	if newTools := s.MCPRegistry().ListRemoteMCPToolsForAgentInProject("agent_cuan", "project-b"); len(newTools) != 1 {
+		t.Fatalf("new project should expose the reloaded tool, got %d", len(newTools))
+	}
+}
+
 func TestCrossProcessMCPSync_ChatSettingsTaskAndTerminal(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	tools := []map[string]any{
 		{
 			"name":        "tebar_list_accounts",
