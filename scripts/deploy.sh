@@ -329,7 +329,7 @@ if [[ "$prepare_in_agent_slice" == 1 ]]; then
     --unit="cuan-release-payload-${release_sha}" --slice=cuan-agents.slice \
     --working-directory="$PWD" \
     --setenv="HOME=$HOME" --setenv="PATH=$PATH" --setenv="GOCACHE=$GOCACHE" \
-    --setenv="GOMODCACHE=$GOMODCACHE" --setenv="GOPATH=$GOPATH" \
+    --setenv="GOMODCACHE=$GOMODCACHE" --setenv="GOPATH=$GOPATH" --setenv="TMPDIR=${TMPDIR:-/tmp}" \
     -- bash scripts/prepare-release-payload.sh "$release_dir" "$release_sha" "$release_linker_flags"
 else
   bash scripts/prepare-release-payload.sh "$release_dir" "$release_sha" "$release_linker_flags"

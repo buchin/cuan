@@ -6,6 +6,13 @@ release_dir=${1:?release directory required}
 release_sha=${2:?release SHA required}
 release_linker_flags=${3-}
 
+# A Go compiler can leave several gigabytes in /tmp while building. Reclaim
+# only stale, unreferenced Go temp trees before tests and compilation when the
+# filesystem is under pressure; the pruner preserves active and unknown data.
+go_temp_root="${TMPDIR:-/tmp}"
+echo "==> Checking stale Go build temporary directories under $go_temp_root..."
+python3 scripts/prune-go-build-temp.py --root "$go_temp_root" --min-free-gib 8 --apply
+
 bash scripts/compile-release-binaries.sh "$release_dir" "$release_linker_flags"
 ln -sf cuan-server "$release_dir/bin/cuan"
 cp -aL web/dist "$release_dir/web/"

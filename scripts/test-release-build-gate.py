@@ -271,10 +271,13 @@ exec "$@"
 
         head_sha = self._get_head_sha()
         orig_path = os.environ.get("PATH", "")
+        go_temp_root = self.base / "go-build-temp"
+        go_temp_root.mkdir(exist_ok=True)
         env = {
             **os.environ,
             "PATH": f"{self.tools}:{orig_path}",
             "HOME": str(self.home),
+            "TMPDIR": str(go_temp_root),
             "BUILD_TRACK_DIR": str(self.track_dir),
             "STUB_DIR": str(cfg_dir),
             "CUAN_NATIVE_RELEASE_SYNC_SHA": head_sha,
@@ -301,6 +304,8 @@ exec "$@"
         shutil.rmtree(self.repo / "web" / "dist")
         result = self._run_deploy({}, {}, {})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Checking stale Go build temporary directories", result.stdout)
+        self.assertIn(str(self.base / "go-build-temp"), result.stdout)
         events = (self.track_dir / "frontend-events.txt").read_text().splitlines()
         self.assertEqual(events, ["ci --prefix web --no-audit --no-fund", "run build --prefix web", "test --prefix web"])
         self.assertEqual((self._get_release_dir() / "web/dist/assets/current-source").read_text().strip(), "current-source")
@@ -388,6 +393,7 @@ exec "$@"
         self.assertIn("--slice=cuan-agents.slice", scope)
         self.assertIn(f"--unit=cuan-release-payload-{self._get_head_sha()}", scope)
         self.assertIn("--setenv=GOCACHE=", scope)
+        self.assertIn(f"--setenv=TMPDIR={self.base / 'go-build-temp'}", scope)
 
         self.assertEqual((self.track_dir / "events.txt").read_text().splitlines(), ["start server", "end server", "start migrate", "end migrate", "start runner", "end runner"])
 
