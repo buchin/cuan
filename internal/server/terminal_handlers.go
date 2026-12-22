@@ -3141,6 +3141,35 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 					respondJSONError(w, status, "The task authorization could not be recorded. No execution was started.")
 					return
 				}
+				// An explicit direct run can resume a blocked task. Persisting a
+				// launch alone is insufficient: ClaimLaunch deliberately skips
+				// blocked tasks and eventually reconciles their launch as stranded.
+				// Requeue only after the launch has been saved and only while this
+				// exact request still owns a live queued/claimed launch. The task
+				// service's status update also refuses to override an active attempt.
+				if saved.State == "queued" || saved.State == "claimed" {
+					current, statusErr := s.taskSvc.GetTaskDetail(r.Context(), taskID)
+					if statusErr != nil {
+						respondJSONError(w, http.StatusServiceUnavailable, "The task status could not be verified. No execution was started.")
+						return
+					}
+					if current.Status == task.TaskStatusBlocked {
+						queued := task.TaskStatusQueued
+						expected := current.UpdatedAt
+						_, statusErr = s.taskSvc.UpdateTask(r.Context(), taskID, "runner", task.UpdateTaskRequest{Status: &queued, ExpectedUpdatedAt: &expected})
+						if statusErr != nil {
+							latest, latestErr := s.taskSvc.GetTaskDetail(r.Context(), taskID)
+							if latestErr != nil || latest.Status == task.TaskStatusBlocked {
+								respondJSONError(w, http.StatusServiceUnavailable, "The blocked task could not be queued. No execution was started.")
+								return
+							}
+							if latest.Status == task.TaskStatusDone || latest.Status == task.TaskStatusFailed || latest.Status == task.TaskStatusCancelled || latest.Status == "canceled" {
+								respondJSONError(w, http.StatusConflict, "The task is no longer eligible for execution. No execution was started.")
+								return
+							}
+						}
+					}
+				}
 				directLaunch, launchErr = s.taskSvc.ClaimLaunch(r.Context(), time.Now().UTC(), "direct-run-agent:"+saved.ID, saved.ID)
 				if launchErr != nil || directLaunch == nil {
 					if s.respondExistingTaskLaunch(w, r.Context(), taskID, ownerID) {

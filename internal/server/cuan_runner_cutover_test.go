@@ -151,6 +151,63 @@ func TestCuanRunnerDispatcherCutover_AttemptQueuedAndClaimed(t *testing.T) {
 	}
 }
 
+func TestRunTaskAgentDirectLaunchRequeuesBlockedTask(t *testing.T) {
+	srv, token := setupTestChatServer(t)
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+
+	ctx := context.Background()
+	taskID := "task-direct-run-blocked"
+	requestID := cuanDB.GenerateUUID()
+	if err := srv.taskSvc.Store().CreateTask(ctx, &task.Task{
+		ID:           taskID,
+		ProjectID:    "default",
+		Title:        "Resume explicitly requested blocked work",
+		Instructions: "Resume the existing task within its saved scope.",
+		Status:       task.TaskStatusBlocked,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.agentRepo.CreateAgent(ctx, &cuanDB.Agent{
+		ID:      "agent_direct_retry",
+		Name:    "Direct Retry Agent",
+		Harness: "agy",
+		Enabled: true,
+		Status:  cuanDB.AgentStatusActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/tasks/"+taskID+"/run-agent", strings.NewReader(`{"request_id":"`+requestID+`","agent_id":"agent_direct_retry"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		t.Fatalf("blocked direct run was not admitted: status=%d body=%v", resp.StatusCode, body)
+	}
+
+	detail, err := srv.taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Status != task.TaskStatusQueued || detail.LatestAttempt == nil || detail.LatestAttempt.Status != task.AttemptStatusQueued {
+		t.Fatalf("explicit run did not requeue and reserve an attempt: status=%s latest=%+v", detail.Status, detail.LatestAttempt)
+	}
+	launch, err := srv.taskSvc.LatestLaunch(ctx, taskID)
+	if err != nil || launch == nil || launch.State != "started" {
+		t.Fatalf("explicit run did not retain a started durable launch: launch=%+v err=%v", launch, err)
+	}
+}
+
 func TestTaskLaunchQueue_CutoverToCuanRunner(t *testing.T) {
 	srv, _ := setupTestChatServer(t)
 	ctx := context.Background()
