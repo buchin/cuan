@@ -620,7 +620,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               data-testid="add-remote-mcp-btn"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>{t('Connect Remote MCP')}</span>
+              <span>{t('Add MCP server')}</span>
             </button>
           </div>
 
@@ -1201,7 +1201,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                 <h3 className="text-sm font-bold text-foreground">
                   {editingRemoteMCPId
                     ? t('Edit & Reconnect MCP Server')
-                    : t('Connect MCP Server')}
+                    : t('Add MCP server')}
                 </h3>
               </div>
               <button

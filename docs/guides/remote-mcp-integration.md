@@ -24,7 +24,7 @@ environment file, recreate or restart the app service so it receives the value.
 
 ## Connect in Cuan
 
-1. Open **Settings → Apps & Skills → Connect Remote MCP Server**.
+1. Open **Settings → Apps & Skills → Add MCP server**.
 2. Enter a name and the MCP server URL that the Cuan server can reach.
 3. Choose whether the connector is available to **All projects** or one
    selected project. Project scope controls where Cuan offers and executes its

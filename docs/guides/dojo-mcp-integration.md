@@ -19,7 +19,7 @@ operator, misalnya `https://dojo.example.com/mcp/dojo`.
 
 ## Sambungkan
 
-1. Di Cuan, buka **Settings → Apps & Skills → Connect Remote MCP Server**.
+1. Di Cuan, buka **Settings → Apps & Skills → Tambah server MCP**.
 2. Beri nama konektor, misalnya **Dojo**.
 3. Isi Base URL dengan `https://<host-dojo-anda>/mcp/dojo`.
 4. Pilih **Available in → dojo** agar tool hanya tersedia untuk pekerjaan

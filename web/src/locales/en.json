@@ -993,6 +993,7 @@
   "Dibatalkan": "Canceled",
   "Deployment manual": "Manual deployment",
   "Edit & Reconnect MCP Server": "Edit & Reconnect MCP Server",
+  "Add MCP server": "Add MCP server",
   "Connect MCP Server": "Connect MCP Server",
   "Connect your MCP server. Open advanced connection settings if it needs sign-in, a token, custom headers, or a local process.": "Connect your MCP server. Open advanced connection settings if it needs sign-in, a token, custom headers, or a local process.",
   "Advanced connection settings": "Advanced connection settings",

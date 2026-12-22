@@ -78,8 +78,7 @@ test('Dynamic Skills & Remote MCP: Indonesian Localization Completeness', () => 
   const idLocale = JSON.parse(fs.readFileSync(idLocalePath, 'utf8'))
 
   const requiredKeys = [
-    'Connect Remote MCP',
-    'Connect Remote MCP Server',
+    'Add MCP server',
     'Connector Name',
     'Base URL',
     'Transport Protocol',
