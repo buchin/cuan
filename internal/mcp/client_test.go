@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,6 +91,120 @@ func TestMCPClient_DiscoverTools(t *testing.T) {
 	cached := client.GetCachedTools()
 	if len(cached) != 2 {
 		t.Errorf("expected 2 cached tools, got %d", len(cached))
+	}
+}
+
+func TestMCPClientDiscoversOnlyCompleteToolCatalogs(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		pageCount int
+		wantError string
+		oauth     bool
+	}{
+		{name: "complete at page limit", pageCount: mcpMaxListPages},
+		{name: "complete with standard OAuth", pageCount: 2, oauth: true},
+		{name: "more pages than allowed", pageCount: mcpMaxListPages, wantError: "too many tools/list pages"},
+		{name: "repeated cursor", pageCount: 2, wantError: "repeated cursor"},
+		{name: "missing continuation page", pageCount: 2, wantError: "incomplete MCP list"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests, legacyCalls atomic.Int32
+			pageCursor := func(page int) string { return fmt.Sprintf("next +/ page %d", page) }
+			tool := func(name string) []map[string]any {
+				return []map[string]any{{"name": name, "inputSchema": map[string]any{"type": "object"}}}
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.oauth && r.Header.Get("Authorization") != "Bearer fixture-access-token" {
+					http.Error(w, "missing OAuth token", http.StatusUnauthorized)
+					return
+				}
+				if r.URL.Path == "/mcp/tools" {
+					legacyCalls.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"tools":[{"name":"legacy-only"}]}`))
+					return
+				}
+				var req struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+					Params struct {
+						Cursor          string `json:"cursor"`
+						ProtocolVersion string `json:"protocolVersion"`
+					} `json:"params"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Errorf("decode request: %v", err)
+					return
+				}
+				var result any
+				switch req.Method {
+				case "server/discover":
+					result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{}}
+				case "initialize":
+					result = map[string]any{"protocolVersion": req.Params.ProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "fixture", "version": "1.0"}}
+				case "notifications/initialized":
+					w.WriteHeader(http.StatusAccepted)
+					return
+				case "tools/list":
+					page := int(requests.Add(1)) - 1 // First discovery seeds the cache.
+					if page == 0 {
+						result = map[string]any{"tools": tool("saved-tool")}
+						break
+					}
+					if page > 1 && req.Params.Cursor != pageCursor(page-1) {
+						t.Errorf("page %d cursor changed: %q", page, req.Params.Cursor)
+					}
+					payload := map[string]any{"tools": tool(fmt.Sprintf("tool-%d", page))}
+					if page < tc.pageCount || tc.wantError != "" {
+						payload["nextCursor"] = pageCursor(page)
+					}
+					if page == 2 {
+						switch tc.name {
+						case "repeated cursor":
+							payload["nextCursor"] = pageCursor(1)
+						case "missing continuation page":
+							http.NotFound(w, r)
+							return
+						}
+					}
+					result = payload
+				default:
+					t.Errorf("unexpected MCP request %q", req.Method)
+					http.Error(w, "unexpected method", http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+			}))
+			defer server.Close()
+			cfg := ServerConfig{BaseURL: server.URL, Transport: TransportHTTP}
+			if tc.oauth {
+				cfg.OAuthHandler = &fixtureOAuthHandler{token: "fixture-access-token"}
+			}
+			client := NewClient(cfg, server.Client())
+			defer client.Close()
+
+			if tools, err := client.DiscoverTools(context.Background()); err != nil || len(tools) != 1 || tools[0].Name != "saved-tool" {
+				t.Fatalf("seed the catalog: tools=%v err=%v", tools, err)
+			}
+			tools, err := client.DiscoverTools(context.Background())
+			cached := client.GetCachedTools()
+			if tc.wantError == "" {
+				if err != nil || len(tools) != tc.pageCount || len(cached) != tc.pageCount || cached[len(cached)-1].Name != fmt.Sprintf("tool-%d", tc.pageCount) {
+					t.Fatalf("complete catalog not published: tools=%d cached=%d err=%v", len(tools), len(cached), err)
+				}
+			} else {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || len(tools) != 0 {
+					t.Fatalf("incomplete catalog reported as usable: tools=%d err=%v", len(tools), err)
+				}
+				if len(cached) != 1 || cached[0].Name != "saved-tool" {
+					t.Fatalf("incomplete discovery replaced the cached catalog: %v", cached)
+				}
+			}
+			if got := int(requests.Load()) - 1; got != tc.pageCount || legacyCalls.Load() != 0 {
+				t.Fatalf("unexpected list requests: pages=%d legacy=%d", got, legacyCalls.Load())
+			}
+		})
 	}
 }
 

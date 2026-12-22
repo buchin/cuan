@@ -35,6 +35,8 @@ const (
 	mcpTaskRequestStatePrefix = "mcp-task:"
 )
 
+var errIncompleteMCPList = errors.New("incomplete MCP list")
+
 // TransportType identifies how Cuan talks to the MCP server.
 type TransportType string
 
@@ -242,6 +244,17 @@ func NewOAuthHTTPClient(allowPrivateNetwork bool) *http.Client {
 // and safely falls back to legacy REST (/mcp/tools) only when the configured BaseURL
 // does not already point to an explicit /mcp endpoint.
 func (c *Client) DiscoverTools(ctx context.Context) ([]ToolDefinition, error) {
+	tools, err := c.discoverTools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.toolsMu.Lock()
+	c.tools = tools
+	c.toolsMu.Unlock()
+	return tools, nil
+}
+
+func (c *Client) discoverTools(ctx context.Context) ([]ToolDefinition, error) {
 	if c.usesStandardOAuth() {
 		if c.cfg.Transport != TransportHTTP {
 			return nil, errors.New("standard MCP OAuth is supported only with Streamable HTTP transport")
@@ -258,7 +271,7 @@ func (c *Client) DiscoverTools(ctx context.Context) ([]ToolDefinition, error) {
 
 	tools, err := c.discoverToolsStreamable(ctx)
 	if err != nil {
-		if c.cfg.Transport == TransportHTTP && c.shouldFallbackToLegacy(err) {
+		if c.cfg.Transport == TransportHTTP && !errors.Is(err, errIncompleteMCPList) && c.shouldFallbackToLegacy(err) {
 			legacyTools, legacyErr := c.discoverToolsLegacy(ctx)
 			if legacyErr == nil {
 				c.sessionMu.Lock()
@@ -284,31 +297,20 @@ func (c *Client) ListResources(ctx context.Context) ([]map[string]any, error) {
 	if legacy {
 		return nil, errors.New("MCP resources are not supported by the legacy REST transport")
 	}
-	var all []map[string]any
-	var cursor string
-	for page := 0; page < mcpMaxListPages; page++ {
-		params := map[string]any{}
-		if cursor != "" {
-			params["cursor"] = cursor
-		}
-		response, err := c.callJSONRPC(ctx, "resources/list", params)
+	return collectMCPList("resources/list", func(cursor string) ([]map[string]any, string, error) {
+		response, err := c.callJSONRPC(ctx, "resources/list", mcpListParams(cursor))
 		if err != nil {
-			return nil, fmt.Errorf("MCP resource discovery failed: %w", err)
+			return nil, "", fmt.Errorf("MCP resource discovery failed: %w", err)
 		}
 		var result struct {
 			Resources  []map[string]any `json:"resources"`
 			NextCursor string           `json:"nextCursor"`
 		}
 		if err := json.Unmarshal(response.Result, &result); err != nil {
-			return nil, fmt.Errorf("decode MCP resources: %w", err)
+			return nil, "", fmt.Errorf("decode MCP resources: %w", err)
 		}
-		all = append(all, result.Resources...)
-		if result.NextCursor == "" {
-			return all, nil
-		}
-		cursor = result.NextCursor
-	}
-	return nil, errors.New("MCP server returned too many resources/list pages")
+		return result.Resources, result.NextCursor, nil
+	})
 }
 
 // ReadResource reads one resource from the remote MCP server.
@@ -348,31 +350,20 @@ func (c *Client) ListPrompts(ctx context.Context) ([]map[string]any, error) {
 	if legacy {
 		return nil, errors.New("MCP prompts are not supported by the legacy REST transport")
 	}
-	var all []map[string]any
-	var cursor string
-	for page := 0; page < mcpMaxListPages; page++ {
-		params := map[string]any{}
-		if cursor != "" {
-			params["cursor"] = cursor
-		}
-		response, err := c.callJSONRPC(ctx, "prompts/list", params)
+	return collectMCPList("prompts/list", func(cursor string) ([]map[string]any, string, error) {
+		response, err := c.callJSONRPC(ctx, "prompts/list", mcpListParams(cursor))
 		if err != nil {
-			return nil, fmt.Errorf("MCP prompt discovery failed: %w", err)
+			return nil, "", fmt.Errorf("MCP prompt discovery failed: %w", err)
 		}
 		var result struct {
 			Prompts    []map[string]any `json:"prompts"`
 			NextCursor string           `json:"nextCursor"`
 		}
 		if err := json.Unmarshal(response.Result, &result); err != nil {
-			return nil, fmt.Errorf("decode MCP prompts: %w", err)
+			return nil, "", fmt.Errorf("decode MCP prompts: %w", err)
 		}
-		all = append(all, result.Prompts...)
-		if result.NextCursor == "" {
-			return all, nil
-		}
-		cursor = result.NextCursor
-	}
-	return nil, errors.New("MCP server returned too many prompts/list pages")
+		return result.Prompts, result.NextCursor, nil
+	})
 }
 
 // GetPrompt expands one remote MCP prompt template using the supplied arguments.
@@ -419,13 +410,12 @@ func (c *Client) discoverToolsWithOAuth(ctx context.Context) ([]ToolDefinition, 
 	}
 	defer session.Close()
 
-	var tools []ToolDefinition
-	cursor := ""
-	for page := 0; page < mcpMaxListPages; page++ {
+	return collectMCPList("tools/list", func(cursor string) ([]ToolDefinition, string, error) {
 		result, listErr := session.ListTools(ctx, &mcpSDK.ListToolsParams{Cursor: cursor})
 		if listErr != nil {
-			return nil, listErr
+			return nil, "", listErr
 		}
+		tools := make([]ToolDefinition, 0, len(result.Tools))
 		for _, tool := range result.Tools {
 			if tool == nil || strings.TrimSpace(tool.Name) == "" {
 				continue
@@ -441,12 +431,41 @@ func (c *Client) discoverToolsWithOAuth(ctx context.Context) ([]ToolDefinition, 
 				Annotations:  sdkToolAnnotations(tool.Annotations),
 			})
 		}
-		if result.NextCursor == "" {
-			return tools, nil
-		}
-		cursor = result.NextCursor
+		return tools, result.NextCursor, nil
+	})
+}
+
+func mcpListParams(cursor string) map[string]any {
+	if cursor == "" {
+		return map[string]any{}
 	}
-	return nil, errors.New("MCP server returned too many tools/list pages")
+	return map[string]any{"cursor": cursor}
+}
+
+// An incomplete list cannot replace a previously discovered catalog.
+func collectMCPList[T any](method string, listPage func(cursor string) ([]T, string, error)) ([]T, error) {
+	seen := make(map[string]bool)
+	var all []T
+	cursor := ""
+	for page := 0; page < mcpMaxListPages; page++ {
+		items, next, err := listPage(cursor)
+		if err != nil {
+			if cursor != "" {
+				return nil, fmt.Errorf("%w for %s: %w", errIncompleteMCPList, method, err)
+			}
+			return nil, err
+		}
+		if next == "" {
+			return append(all, items...), nil
+		}
+		if seen[next] {
+			return nil, fmt.Errorf("MCP server returned a repeated cursor for %s", method)
+		}
+		seen[next] = true
+		cursor = next
+		all = append(all, items...)
+	}
+	return nil, fmt.Errorf("MCP server returned too many %s pages", method)
 }
 
 func sdkToolAnnotations(annotations *mcpSDK.ToolAnnotations) map[string]any {
@@ -541,20 +560,10 @@ func (c *Client) discoverToolsStreamable(ctx context.Context) ([]ToolDefinition,
 		return nil, err
 	}
 
-	var allTools []ToolDefinition
-	var cursor string
-
-	for page := 0; page < mcpMaxListPages; page++ {
-		var params interface{}
-		if cursor != "" {
-			params = map[string]string{"cursor": cursor}
-		} else {
-			params = map[string]interface{}{}
-		}
-
-		rpcResp, err := c.callJSONRPC(ctx, "tools/list", params)
+	allTools, err := collectMCPList("tools/list", func(cursor string) ([]ToolDefinition, string, error) {
+		rpcResp, err := c.callJSONRPC(ctx, "tools/list", mcpListParams(cursor))
 		if err != nil {
-			return nil, fmt.Errorf("tool discovery failed: %w", err)
+			return nil, "", fmt.Errorf("tool discovery failed: %w", err)
 		}
 
 		var result struct {
@@ -571,9 +580,10 @@ func (c *Client) discoverToolsStreamable(ctx context.Context) ([]ToolDefinition,
 			NextCursor string `json:"nextCursor,omitempty"`
 		}
 		if err := json.Unmarshal(rpcResp.Result, &result); err != nil {
-			return nil, fmt.Errorf("failed to decode mcp tools: %w", err)
+			return nil, "", fmt.Errorf("failed to decode mcp tools: %w", err)
 		}
 
+		tools := make([]ToolDefinition, 0, len(result.Tools))
 		for _, t := range result.Tools {
 			schema := t.InputSchemaCamel
 			if schema == nil {
@@ -583,7 +593,7 @@ func (c *Client) discoverToolsStreamable(ctx context.Context) ([]ToolDefinition,
 			if outputSchema == nil {
 				outputSchema = t.OutputSchemaSnake
 			}
-			allTools = append(allTools, ToolDefinition{
+			tools = append(tools, ToolDefinition{
 				Name:         t.Name,
 				Title:        t.Title,
 				Description:  t.Description,
@@ -593,19 +603,15 @@ func (c *Client) discoverToolsStreamable(ctx context.Context) ([]ToolDefinition,
 			})
 		}
 
-		if result.NextCursor == "" {
-			break
-		}
-		cursor = result.NextCursor
+		return tools, result.NextCursor, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	if allTools == nil {
 		allTools = make([]ToolDefinition, 0)
 	}
-
-	c.toolsMu.Lock()
-	c.tools = allTools
-	c.toolsMu.Unlock()
 
 	return allTools, nil
 }
@@ -903,14 +909,14 @@ func (c *Client) Close() {
 	c.resetSession()
 }
 
-func (c *Client) callJSONRPC(ctx context.Context, method string, params interface{}) (*jsonRPCResponse, error) {
+func (c *Client) callJSONRPC(ctx context.Context, method string, params map[string]any) (*jsonRPCResponse, error) {
 	c.sessionMu.Lock()
 	version := c.protocolVersion
 	c.sessionMu.Unlock()
 	return c.callJSONRPCVersion(ctx, method, params, version)
 }
 
-func (c *Client) callJSONRPCVersion(ctx context.Context, method string, params interface{}, version string) (*jsonRPCResponse, error) {
+func (c *Client) callJSONRPCVersion(ctx context.Context, method string, params map[string]any, version string) (*jsonRPCResponse, error) {
 	if version == mcpCurrentProtocolVersion {
 		params = c.addModernRequestMetadata(ctx, params)
 	}
@@ -1121,12 +1127,11 @@ func (c *Client) clientCapabilities(ctx context.Context) map[string]any {
 	return capabilities
 }
 
-func (c *Client) addModernRequestMetadata(ctx context.Context, params interface{}) interface{} {
-	values, ok := params.(map[string]any)
-	if !ok || values == nil {
-		values = map[string]any{}
+func (c *Client) addModernRequestMetadata(ctx context.Context, params map[string]any) map[string]any {
+	if params == nil {
+		params = map[string]any{}
 	}
-	meta, _ := values["_meta"].(map[string]any)
+	meta, _ := params["_meta"].(map[string]any)
 	if meta == nil {
 		meta = map[string]any{}
 	}
@@ -1140,8 +1145,8 @@ func (c *Client) addModernRequestMetadata(ctx context.Context, params interface{
 	}
 	meta["io.modelcontextprotocol/clientCapabilities"] = capabilities
 	meta["io.modelcontextprotocol/clientInfo"] = map[string]string{"name": "cuan-mcp-client", "version": "0.1.0"}
-	values["_meta"] = meta
-	return values
+	params["_meta"] = meta
+	return params
 }
 
 type mcpTaskPollResponse struct {
@@ -1436,10 +1441,6 @@ func (c *Client) discoverToolsLegacy(ctx context.Context) ([]ToolDefinition, err
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return nil, fmt.Errorf("failed to decode mcp tools: %w", err)
 	}
-
-	c.toolsMu.Lock()
-	c.tools = payload.Tools
-	c.toolsMu.Unlock()
 
 	return payload.Tools, nil
 }
