@@ -693,15 +693,7 @@ func (s *Server) handleTaskAgentRemoteMCPTools(w http.ResponseWriter, r *http.Re
 		respondJSONError(w, http.StatusNotFound, "task project is unavailable")
 		return
 	}
-	tools := s.MCPRegistry().ListRemoteMCPToolsForAgentInProject(s.taskAgentGrantEffectiveID(g), detail.ProjectID)
-	if tools == nil {
-		tools = []mcp.ToolDefinition{}
-	}
-	respondJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"tools":  tools,
-		"total":  len(tools),
-	})
+	respondJSON(w, http.StatusOK, s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(s.taskAgentGrantEffectiveID(g), detail.ProjectID))
 }
 
 func (s *Server) handleTaskAgentRemoteMCPContext(w http.ResponseWriter, r *http.Request) {

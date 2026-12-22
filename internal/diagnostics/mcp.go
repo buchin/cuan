@@ -1195,12 +1195,12 @@ func inspectConnectorTools(ctx context.Context, args map[string]any) (any, error
 		return nil, errors.New("provide only an exact connector name or app ID")
 	}
 
-	var tools []mcp.ToolDefinition
+	var discovery mcp.RemoteMCPToolDiscovery
 	var err error
 	if boundTaskSession() {
-		tools, err = listTaskSessionRemoteMCPTools(ctx)
+		discovery, err = discoverTaskSessionRemoteMCPTools(ctx)
 	} else if client := GetCuanClient(); client != nil && client.IsConfigured() {
-		tools, err = client.ListRemoteMCPToolsForAgentInProject(ctx, activeMCPAgentID(), inboxChatSessionProjectID())
+		discovery, err = client.DiscoverRemoteMCPToolsForAgentInProject(ctx, activeMCPAgentID(), inboxChatSessionProjectID())
 	} else {
 		return nil, errors.New("connect this session to Cuan before checking remote tools")
 	}
@@ -1216,7 +1216,7 @@ func inspectConnectorTools(ctx context.Context, args map[string]any) (any, error
 	const limit = 60
 	matches := []availableTool{}
 	total := 0
-	for _, tool := range tools {
+	for _, tool := range discovery.Tools {
 		if !strings.EqualFold(name, tool.AppID) && !strings.EqualFold(name, tool.AppName) {
 			continue
 		}
@@ -1229,7 +1229,20 @@ func inspectConnectorTools(ctx context.Context, args map[string]any) (any, error
 	if total == 0 {
 		status = "no_available_tools"
 	}
-	return map[string]any{"connector": name, "status": status, "tools": matches, "total": total}, nil
+	result := map[string]any{"connector": name, "status": status, "tools": matches, "total": total}
+	var warnings []mcp.RemoteMCPContextWarning
+	for _, warning := range discovery.Warnings {
+		if strings.EqualFold(name, warning.ConnectorID) || strings.EqualFold(name, warning.ConnectorName) {
+			warnings = append(warnings, warning)
+		}
+	}
+	if len(warnings) != 0 {
+		result["warnings"] = warnings
+		if total == 0 {
+			result["status"] = "discovery_unavailable"
+		}
+	}
+	return result, nil
 }
 
 func appendRemoteMCPTools(tools []mcpToolDefinition, remoteTools []mcp.ToolDefinition) []mcpToolDefinition {
@@ -1528,7 +1541,7 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 
 	case "tools/list":
 		tools := make([]mcpToolDefinition, len(nativeMCPTools))
-		var discoveryWarnings []map[string]any
+		var discoveryWarnings []any
 		copy(tools, nativeMCPTools)
 		if projectTerminalID() != "" {
 			tools = append(tools, projectTerminalPushDefinition)
@@ -1557,21 +1570,27 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			}
 			tools = append(filtered, taskSessionMCPTools...)
 			listCtx, listCancel := context.WithTimeout(parent, 3*time.Second)
-			remoteTools, err := listTaskSessionRemoteMCPTools(listCtx)
+			discovery, err := discoverTaskSessionRemoteMCPTools(listCtx)
 			listCancel()
-			if err == nil && len(remoteTools) > 0 {
-				tools = appendRemoteMCPTools(tools, remoteTools)
-			} else if err != nil {
+			if err != nil {
 				discoveryWarnings = append(discoveryWarnings, remoteMCPToolDiscoveryWarning())
+			} else {
+				tools = appendRemoteMCPTools(tools, discovery.Tools)
+				for _, warning := range discovery.Warnings {
+					discoveryWarnings = append(discoveryWarnings, warning)
+				}
 			}
 		} else if client := GetCuanClient(); client != nil && client.IsConfigured() {
 			listCtx, listCancel := context.WithTimeout(parent, 3*time.Second)
-			remoteTools, err := client.ListRemoteMCPToolsForAgentInProject(listCtx, activeMCPAgentID(), inboxChatSessionProjectID())
+			discovery, err := client.DiscoverRemoteMCPToolsForAgentInProject(listCtx, activeMCPAgentID(), inboxChatSessionProjectID())
 			listCancel()
-			if err == nil && len(remoteTools) > 0 {
-				tools = appendRemoteMCPTools(tools, remoteTools)
-			} else if err != nil {
+			if err != nil {
 				discoveryWarnings = append(discoveryWarnings, remoteMCPToolDiscoveryWarning())
+			} else {
+				tools = appendRemoteMCPTools(tools, discovery.Tools)
+				for _, warning := range discovery.Warnings {
+					discoveryWarnings = append(discoveryWarnings, warning)
+				}
 			}
 		}
 		result := map[string]any{"tools": tools}

@@ -778,15 +778,7 @@ func (s *Server) handleListRemoteMCPTools(w http.ResponseWriter, r *http.Request
 	}
 	reg := s.MCPRegistry()
 	projectID := s.remoteMCPProjectScope(r)
-	tools := reg.ListRemoteMCPToolsForAgentInProject(agentID, projectID)
-	if tools == nil {
-		tools = []mcp.ToolDefinition{}
-	}
-	respondJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"tools":  tools,
-		"total":  len(tools),
-	})
+	respondJSON(w, http.StatusOK, reg.DiscoverRemoteMCPToolsForAgentInProject(agentID, projectID))
 }
 
 // handleListRemoteMCPContext exposes MCP resources and prompts from the

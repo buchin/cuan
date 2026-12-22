@@ -1696,6 +1696,11 @@ func (c *CuanClient) ListRemoteMCPToolsForAgent(ctx context.Context, agentID str
 }
 
 func (c *CuanClient) ListRemoteMCPToolsForAgentInProject(ctx context.Context, agentID, projectID string) ([]mcp.ToolDefinition, error) {
+	result, err := c.DiscoverRemoteMCPToolsForAgentInProject(ctx, agentID, projectID)
+	return result.Tools, err
+}
+
+func (c *CuanClient) DiscoverRemoteMCPToolsForAgentInProject(ctx context.Context, agentID, projectID string) (mcp.RemoteMCPToolDiscovery, error) {
 	endpoint := "/api/v1/mcp/remote-tools"
 	query := url.Values{}
 	if normAgent := mcp.NormalizeSkillAgentID(agentID); normAgent != "" {
@@ -1709,20 +1714,18 @@ func (c *CuanClient) ListRemoteMCPToolsForAgentInProject(ctx context.Context, ag
 	}
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, fmt.Errorf("list remote mcp tools: %w", err)
+		return mcp.RemoteMCPToolDiscovery{}, fmt.Errorf("list remote mcp tools: %w", err)
 	}
 	defer resp.Body.Close()
 	bodyBytes, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("list remote mcp tools failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+		return mcp.RemoteMCPToolDiscovery{}, fmt.Errorf("list remote mcp tools failed (status %d): %s", resp.StatusCode, string(bodyBytes))
 	}
-	var payload struct {
-		Tools []mcp.ToolDefinition `json:"tools"`
-	}
+	var payload mcp.RemoteMCPToolDiscovery
 	if err := json.Unmarshal(bodyBytes, &payload); err != nil {
-		return nil, fmt.Errorf("unmarshal remote mcp tools: %w", err)
+		return mcp.RemoteMCPToolDiscovery{}, fmt.Errorf("unmarshal remote mcp tools: %w", err)
 	}
-	return payload.Tools, nil
+	return payload, nil
 }
 
 func (c *CuanClient) ListRemoteMCPContextForAgentInProject(ctx context.Context, agentID, projectID string) (mcp.RemoteMCPContext, error) {

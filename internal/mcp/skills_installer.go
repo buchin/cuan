@@ -969,13 +969,17 @@ func (r *Registry) ListRemoteMCPToolsForAgent(agentID string) []ToolDefinition {
 // assigned to projectID. Empty project context intentionally exposes only global
 // connectors so background turns cannot inherit an unrelated project's tools.
 func (r *Registry) ListRemoteMCPToolsForAgentInProject(agentID, projectID string) []ToolDefinition {
+	return r.DiscoverRemoteMCPToolsForAgentInProject(agentID, projectID).Tools
+}
+
+func (r *Registry) DiscoverRemoteMCPToolsForAgentInProject(agentID, projectID string) RemoteMCPToolDiscovery {
 	normAgent := NormalizeSkillAgentID(agentID)
 	projectID = strings.TrimSpace(projectID)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
 	usedBaseURL := make(map[string]string)
-	var tools []ToolDefinition
+	tools := []ToolDefinition{}
 	for _, app := range r.sortedConnectedCustomAppsLocked() {
 		if app.ProjectID != "" && app.ProjectID != projectID {
 			continue
@@ -1016,7 +1020,26 @@ func (r *Registry) ListRemoteMCPToolsForAgentInProject(agentID, projectID string
 	sort.Slice(tools, func(i, j int) bool {
 		return tools[i].Name < tools[j].Name
 	})
-	return tools
+	result := RemoteMCPToolDiscovery{Status: "success", Tools: tools, Total: len(tools)}
+	for _, app := range r.apps {
+		if app == nil || app.Status != "error" || (!app.IsCustom && !IsGoogleWorkspaceAppID(app.ID)) ||
+			(app.ProjectID != "" && app.ProjectID != projectID) {
+			continue
+		}
+		// Discovery errors disable the companion skill globally. Check its
+		// agent binding to describe the outage only to eligible sessions.
+		if normAgent != "" && !r.agentSkills[normAgent][GoogleWorkspaceSkillID(app.ID)] {
+			continue
+		}
+		result.Warnings = append(result.Warnings, RemoteMCPContextWarning{
+			ConnectorID: app.ID, ConnectorName: app.Name, Capability: "tools",
+			Message: "This connector could not load its tools. Check the connection in Settings and retry.",
+		})
+	}
+	sort.Slice(result.Warnings, func(i, j int) bool {
+		return result.Warnings[i].ConnectorID < result.Warnings[j].ConnectorID
+	})
+	return result
 }
 
 func (r *Registry) isAppAllowedLocked(normAgent, appID string) bool {

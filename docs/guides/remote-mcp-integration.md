@@ -117,8 +117,9 @@ If a tool is missing from an agent session, call `inspect_connector_tools`
 with the connector's exact name or app ID. It lists only tools available in
 that session. `no_available_tools` means discovery completed without tools
 visible for that connector. Check its connection, project scope, and agent
-permissions in Settings. A discovery error means Cuan could not verify which
-tools are available.
+permissions in Settings. `discovery_unavailable` means that a connector in the
+session's scope failed to load its tools. An error for the entire discovery call
+means Cuan could not verify which tools are available from any connector.
 
 - OAuth is currently available for Streamable HTTP, not the legacy SSE transport.
 - MCP Tasks are currently available for the 2026-07-28 Streamable HTTP protocol.

@@ -119,7 +119,8 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"status": "success",
+				"status":   "success",
+				"warnings": []mcp.RemoteMCPContextWarning{{ConnectorID: "offline-http", ConnectorName: "Offline", Capability: "tools", Message: "The configured connector could not load its tools."}},
 				"tools": []mcp.ToolDefinition{
 					{
 						Name:         "tebar_send_broadcast",
@@ -187,6 +188,7 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 		`{"jsonrpc":"2.0","id":6,"method":"prompts/get","params":{"name":"cuan_remote_mcp.connector.summarize","arguments":{"topic":"launch"}}}`,
 		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"inspect_connector_tools","arguments":{"connector":"tebar"}}}`,
 		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"inspect_connector_tools","arguments":{"connector":"Dojo"}}}`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"inspect_connector_tools","arguments":{"connector":"Offline"}}}`,
 	}, "\n") + "\n"
 
 	var out, errOut bytes.Buffer
@@ -195,8 +197,8 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 8 {
-		t.Fatalf("expected 8 JSON-RPC responses, got %d: %s", len(lines), out.String())
+	if len(lines) != 9 {
+		t.Fatalf("expected 9 JSON-RPC responses, got %d: %s", len(lines), out.String())
 	}
 	if !strings.Contains(lines[0], "tebar_send_broadcast") || !strings.Contains(lines[0], "outputSchema") || !strings.Contains(lines[0], "idempotentHint") || !strings.Contains(lines[0], "Send broadcast") {
 		t.Fatalf("expected tools/list to preserve standard MCP tool metadata, got %s", lines[0])
@@ -213,6 +215,10 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 	if !strings.Contains(lines[6], "tebar_send_broadcast") || !strings.Contains(lines[6], "tebar-http") ||
 		!strings.Contains(lines[7], "no_available_tools") || strings.Contains(lines[7], "tebar_send_broadcast") {
 		t.Fatalf("unexpected scoped connector inventory: %s / %s", lines[6], lines[7])
+	}
+	if !strings.Contains(lines[0], "cuanWarnings") || !strings.Contains(lines[8], "discovery_unavailable") ||
+		!strings.Contains(lines[8], "offline-http") || strings.Contains(lines[7], "offline-http") {
+		t.Fatalf("connector outage was hidden or reported against an unrelated connector: %s / %s", lines[7], lines[8])
 	}
 
 	remoteToolListFails = true

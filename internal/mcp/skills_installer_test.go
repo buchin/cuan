@@ -238,6 +238,29 @@ func TestRemoteMCPProjectScope(t *testing.T) {
 	if _, err := reg.ExecuteRemoteMCPToolForAgentInProject(context.Background(), "agent_cuan", "dojo-2", otherTools[0].Name, nil); err != nil {
 		t.Fatalf("tool call in second assigned project failed: %v", err)
 	}
+
+	offline := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "internal provider detail", http.StatusServiceUnavailable)
+	}))
+	defer offline.Close()
+	if _, _, err := reg.RestoreRemoteMCP(context.Background(), ServerConfig{
+		ID: "project-dojo", ProjectID: "dojo-1", Name: "Project Tools", BaseURL: offline.URL, Transport: TransportHTTP, Enabled: true,
+	}); err == nil {
+		t.Fatal("fixture provider unexpectedly restored")
+	}
+	failed := reg.DiscoverRemoteMCPToolsForAgentInProject("agent_cuan", "dojo-1")
+	if len(failed.Tools) != 0 || len(failed.Warnings) != 1 || failed.Warnings[0].ConnectorID != "project-dojo" ||
+		strings.Contains(failed.Warnings[0].Message, "internal provider detail") {
+		t.Fatalf("expected a scoped warning without provider detail: %+v", failed)
+	}
+	healthy := reg.DiscoverRemoteMCPToolsForAgentInProject("agent_cuan", "dojo-2")
+	if len(healthy.Tools) != 1 || len(healthy.Warnings) != 0 {
+		t.Fatalf("unrelated project should still expose only its own tool: %+v", healthy)
+	}
+	denied := reg.DiscoverRemoteMCPToolsForAgentInProject("unbound-agent", "dojo-1")
+	if len(denied.Tools) != 0 || len(denied.Warnings) != 0 {
+		t.Fatalf("agent without a binding learned about the connector: %+v", denied)
+	}
 }
 
 func TestUnregisterRemoteMCPDetachesCommunitySkills(t *testing.T) {

@@ -34,6 +34,15 @@ type RemoteMCPContextWarning struct {
 	Message       string `json:"message"`
 }
 
+// RemoteMCPToolDiscovery carries the tools and scoped availability warnings
+// from the same registry snapshot.
+type RemoteMCPToolDiscovery struct {
+	Status   string                    `json:"status"`
+	Tools    []ToolDefinition          `json:"tools"`
+	Total    int                       `json:"total"`
+	Warnings []RemoteMCPContextWarning `json:"warnings,omitempty"`
+}
+
 type remoteMCPContextConnector struct {
 	app    *App
 	client *Client
