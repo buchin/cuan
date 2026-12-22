@@ -891,6 +891,7 @@ func (s *Server) routes() {
 	s.router.Use(s.projectTerminalCapabilityMiddleware)
 	s.router.Get("/api/v1/task-agent/{id}", s.handleTaskAgent)
 	s.router.Post("/api/v1/task-agent/{id}", s.handleTaskAgent)
+	s.router.Get("/api/v1/task-agent/{id}/attachments/{attachmentID}", s.handleTaskAgentSourceAttachment)
 	s.router.Post("/api/v1/task-agent/{id}/push", s.handleTaskAgent)
 	s.router.Post("/api/v1/task-agent/{id}/publish", s.handleTaskAgent)
 	s.router.Get("/api/v1/task-agent/{id}/github/pulls", s.handleTaskAgentGitHubPulls)

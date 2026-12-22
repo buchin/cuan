@@ -73,6 +73,61 @@ func TestTaskPushUsesBoundCapabilityEndpoint(t *testing.T) {
 	}
 }
 
+func TestTaskAttachmentDownloadsOnlyThroughBoundCapabilityAndDoesNotOverwrite(t *testing.T) {
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
+	const attachmentID = "67fade7a-e81d-4cb8-aaa5-5a7228f083d8"
+	requests := 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Method != http.MethodGet || r.URL.Path != "/bound/attachments/"+attachmentID || r.Header.Get("Authorization") != "Bearer attachment-capability" {
+			t.Errorf("attachment escaped bound capability: method=%q path=%q", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte("source attachment bytes"))
+	}))
+	defer api.Close()
+	capabilityPath := filepath.Join(t.TempDir(), "capability.json")
+	raw, _ := json.Marshal(Capability{API: api.URL + "/bound", Token: "attachment-capability", TaskID: "bound"})
+	if err := os.WriteFile(capabilityPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", capabilityPath)
+
+	workspace := t.TempDir()
+	oldDirectory, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(workspace); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(oldDirectory) })
+
+	var out, errOut bytes.Buffer
+	args := []string{"attachment", "--output", "source.txt", attachmentID}
+	if Run(args, &out, &errOut) != 0 {
+		t.Fatal(errOut.String())
+	}
+	got, err := os.ReadFile(filepath.Join(workspace, "source.txt"))
+	if err != nil || string(got) != "source attachment bytes" {
+		t.Fatalf("downloaded attachment=%q err=%v", got, err)
+	}
+	info, err := os.Stat(filepath.Join(workspace, "source.txt"))
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("downloaded attachment is not private")
+	}
+	if Run(args, &out, &errOut) == 0 {
+		t.Fatal("existing workspace file was overwritten")
+	}
+	if requests != 2 {
+		t.Fatalf("expected two bound download requests, got %d", requests)
+	}
+	if Run([]string{"attachment", "--output", "../outside.txt", attachmentID}, &out, &errOut) != 2 {
+		t.Fatal("attachment path escaped the task workspace")
+	}
+}
+
 func TestTaskToolAcceptsRunnerInlineCapability(t *testing.T) {
 	called := false
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

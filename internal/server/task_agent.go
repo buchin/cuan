@@ -521,20 +521,22 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		view := *latest
 		view.Instructions = project.TaskPromptInstructions(latest.Instructions)
+		sourceAttachments := s.taskAgentSourceAttachments(r.Context(), latest)
 		liveReleaseSHA := ""
 		if s.cfg != nil {
 			liveReleaseSHA = strings.TrimSpace(s.cfg.CommitSHA)
 		}
 		respondJSON(w, 200, struct {
 			*task.TaskDetailResponse
-			GitHubConnection         map[string]any      `json:"github_connection"`
-			PublicationConfiguration string              `json:"publication_configuration"`
-			DeliveredArtifacts       []map[string]string `json:"delivered_artifacts,omitempty"`
+			GitHubConnection         map[string]any             `json:"github_connection"`
+			PublicationConfiguration string                     `json:"publication_configuration"`
+			DeliveredArtifacts       []map[string]string        `json:"delivered_artifacts,omitempty"`
+			SourceAttachments        []taskAgentInputAttachment `json:"source_attachments,omitempty"`
 			// The running server's own release identity, so a bound worker
 			// can prove which release is live without Owner credentials or
 			// guessing from its checkout HEAD.
 			LiveReleaseCommitSHA string `json:"live_release_commit_sha,omitempty"`
-		}{&view, s.boundTaskGitHubConnection(r.Context(), latest), s.publicationConfigurationForTask(r.Context(), latest), s.taskDeliveredContext(r.Context(), latest), liveReleaseSHA})
+		}{&view, s.boundTaskGitHubConnection(r.Context(), latest), s.publicationConfigurationForTask(r.Context(), latest), s.taskDeliveredContext(r.Context(), latest), sourceAttachments, liveReleaseSHA})
 		return
 	}
 	var report struct {

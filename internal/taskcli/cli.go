@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -28,7 +29,7 @@ func Run(args []string, out, errOut io.Writer) int {
 		return runStopHook(os.Stdin, out)
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintln(out, "Usage: cuan-server task get | report-template | push | report [--title TEXT] [--priority low|normal|high|urgent] [--summary TEXT] [--deliverable TEXT ...] [--complete-note TEXT] [--progress TEXT] [--state progress|review|blocked|done] [--result-kind answer|implementation] [--report-file FILE] [--dod-item TEXT --dod-evidence TEXT ...] [--artifact RELATIVE_PATH ...]\nUses CUAN_TASK_CAPABILITY_FILE or CUAN_TASK_CAPABILITY_JSON; reports affect only the current task/session. Human instructions cannot be changed. Done requests verified implementation completion; it does not bypass independent review. Review requires summary and verification evidence; workflow changes after process exit.")
+		fmt.Fprintln(out, "Usage: cuan-server task get | attachment --output FILE <attachment-id> | report-template | push | report [--title TEXT] [--priority low|normal|high|urgent] [--summary TEXT] [--deliverable TEXT ...] [--complete-note TEXT] [--progress TEXT] [--state progress|review|blocked|done] [--result-kind answer|implementation] [--report-file FILE] [--dod-item TEXT --dod-evidence TEXT ...] [--artifact RELATIVE_PATH ...]\nUses CUAN_TASK_CAPABILITY_FILE or CUAN_TASK_CAPABILITY_JSON; reports affect only the current task/session. Human instructions cannot be changed. Done requests verified implementation completion; it does not bypass independent review. Review requires summary and verification evidence; workflow changes after process exit.")
 		fmt.Fprintln(out, `Optional --report-file JSON example:
 {"state":"review","summary":"Actual result","deliverables":["optional concrete output item requested by user"],"complete_note":"Verification and limitations","dod_checklist":[{"text":"Verified requirement","completed":true,"evidence":"Observed output or check result"}],"commit_sha":"optional commit","test_summary":"Actual checks"}
 Use task report-template for current criterion IDs/text/order, or task get when more task context is needed. If the task has saved criteria, review/done require every original criterion with unchanged ID, text and order and current observed evidence. Use completed:false with a factual gap for unmet criteria, or state blocked for a blocker. Correct rejected reports within the same attempt. Only tasks without a saved checklist may use --state review --summary TEXT --complete-note TEXT alone. Final results require an explicit state; progress checkpoints do not finish the session.`)
@@ -37,7 +38,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		return 0
 	}
 	command := args[0]
-	if command != "get" && command != "report" && command != "push" && command != "report-template" && command != "create-repo" && command != "inspect-repo" {
+	if command != "get" && command != "attachment" && command != "report" && command != "push" && command != "report-template" && command != "create-repo" && command != "inspect-repo" {
 		fmt.Fprintln(errOut, "Unknown task command; use task --help")
 		return 2
 	}
@@ -59,6 +60,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	repoName := fs.String("name", "", "Repository name for task create-repo (defaults to project name)")
 	repoDesc := fs.String("description", "", "Repository description for task create-repo")
 	repoPrivate := fs.Bool("private", true, "Create repository as private (for task create-repo)")
+	attachmentOutput := fs.String("output", "", "Workspace-relative destination for a task source attachment")
 	var artifacts []string
 	fs.Func("artifact", "Output file relative to WORKSPACE_DIR, or session:PATH under CUAN_TASK_ARTIFACTS_DIR, to deliver privately in Inbox (repeatable)", func(path string) error { artifacts = append(artifacts, path); return nil })
 	var deliverables []string
@@ -72,12 +74,21 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		}
 		return 2
 	}
-	if fs.NArg() != 0 {
+	if command == "attachment" {
+		if fs.NArg() != 1 || strings.TrimSpace(*attachmentOutput) == "" || fs.NFlag() != 1 {
+			fmt.Fprintln(errOut, "Usage: task attachment --output <workspace-relative-path> <attachment-id>")
+			return 2
+		}
+	} else if fs.NArg() != 0 {
 		fmt.Fprintln(errOut, "Unexpected arguments; use task --help")
 		return 2
 	}
 	if command == "report-template" && fs.NFlag() != 0 {
 		fmt.Fprintln(errOut, "task report-template does not accept report flags; fill the printed JSON with actual findings")
+		return 2
+	}
+	if command != "attachment" && *attachmentOutput != "" {
+		fmt.Fprintln(errOut, "--output is only available for task attachment")
 		return 2
 	}
 	if command != "report" && (len(artifacts) > 0 || len(deliverables) > 0) {
@@ -215,6 +226,9 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 			return 2
 		}
 		body = bytes.NewReader(encoded)
+	} else if command == "attachment" {
+		method = "GET"
+		endpoint = strings.TrimRight(c.API, "/") + "/attachments/" + url.PathEscape(fs.Arg(0))
 	}
 	req, e := http.NewRequest(method, endpoint, body)
 	if e != nil {
@@ -234,7 +248,11 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		return 1
 	}
 	defer resp.Body.Close()
-	data, e := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	responseLimit := int64(1024 * 1024)
+	if command == "attachment" {
+		responseLimit = (10 << 20) + 1
+	}
+	data, e := io.ReadAll(io.LimitReader(resp.Body, responseLimit))
 	if e != nil {
 		fmt.Fprintln(errOut, "Could not read task response")
 		return 1
@@ -242,6 +260,41 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		fmt.Fprintf(errOut, "Task API %d: %s\n", resp.StatusCode, bytes.TrimSpace(data))
 		return 1
+	}
+	if command == "attachment" {
+		if int64(len(data)) > 10<<20 {
+			fmt.Fprintln(errOut, "Task attachment exceeds the supported download size")
+			return 1
+		}
+		destination := filepath.Clean(*attachmentOutput)
+		if destination == "." || !filepath.IsLocal(destination) {
+			fmt.Fprintln(errOut, "Choose a workspace-relative file path for the attachment")
+			return 2
+		}
+		root, rootErr := os.OpenRoot(".")
+		if rootErr != nil {
+			fmt.Fprintln(errOut, "Cannot open the task workspace")
+			return 1
+		}
+		defer root.Close()
+		file, openErr := root.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if openErr != nil {
+			fmt.Fprintln(errOut, "Cannot save task attachment; choose a new workspace file path")
+			return 1
+		}
+		if n, writeErr := file.Write(data); writeErr != nil || n != len(data) {
+			file.Close()
+			_ = root.Remove(destination)
+			fmt.Fprintln(errOut, "Could not save task attachment")
+			return 1
+		}
+		if closeErr := file.Close(); closeErr != nil {
+			_ = root.Remove(destination)
+			fmt.Fprintln(errOut, "Could not finish saving task attachment")
+			return 1
+		}
+		fmt.Fprintf(out, "Saved task attachment to %s\n", destination)
+		return 0
 	}
 	if command == "report-template" {
 		data, e = PrepareReportTemplate(data, c)
