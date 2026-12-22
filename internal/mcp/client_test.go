@@ -979,6 +979,7 @@ func TestMCPClientDoesNotTreatMCPApprovalAsSuccessfulExecution(t *testing.T) {
 			var req struct {
 				ID     json.RawMessage `json:"id"`
 				Method string          `json:"method"`
+				Params map[string]any  `json:"params"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Errorf("decode request: %v", err)
@@ -989,7 +990,16 @@ func TestMCPClientDoesNotTreatMCPApprovalAsSuccessfulExecution(t *testing.T) {
 				return
 			}
 			result := map[string]any{}
-			if req.Method == "tools/call" {
+			switch req.Method {
+			case "server/discover":
+				result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{}}
+			case "tools/call":
+				meta, _ := req.Params["_meta"].(map[string]any)
+				caps, _ := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any)
+				elicitation, _ := caps["elicitation"].(map[string]any)
+				if _, ok := elicitation["form"]; !ok {
+					t.Errorf("tools/call did not declare MCP form elicitation capability: %#v", meta)
+				}
 				result = map[string]any{
 					"resultType":   "input_required",
 					"requestState": "opaque-fixture",
@@ -997,6 +1007,8 @@ func TestMCPClientDoesNotTreatMCPApprovalAsSuccessfulExecution(t *testing.T) {
 						"approval_choice": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "form"}},
 					},
 				}
+			default:
+				t.Errorf("unexpected MCP method %q", req.Method)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
@@ -1004,7 +1016,7 @@ func TestMCPClientDoesNotTreatMCPApprovalAsSuccessfulExecution(t *testing.T) {
 		defer server.Close()
 
 		client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
-		resp, err := client.ExecuteTool(context.Background(), "send_email", map[string]any{"to": "outside@example.com"})
+		resp, err := client.ExecuteTool(WithFormElicitation(context.Background(), true), "send_email", map[string]any{"to": "outside@example.com"})
 		if err != nil {
 			t.Fatalf("ExecuteTool returned transport error: %v", err)
 		}
@@ -1054,21 +1066,23 @@ func TestMCPClientDoesNotTreatMCPApprovalAsSuccessfulExecution(t *testing.T) {
 		defer server.Close()
 
 		client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
-		first, err := client.ExecuteTool(context.Background(), "send_email", map[string]any{"to": "outside@example.com"})
+		ctx := WithFormElicitation(context.Background(), true)
+		first, err := client.ExecuteTool(ctx, "send_email", map[string]any{"to": "outside@example.com"})
 		if err != nil || first == nil || first.ResultType != "input_required" {
 			t.Fatalf("first call should request input, resp=%+v err=%v", first, err)
 		}
-		second, err := client.ExecuteToolWithInput(context.Background(), "send_email", map[string]any{"to": "outside@example.com"}, first.RequestState, map[string]any{"confirm": map[string]any{"action": "accept"}})
+		second, err := client.ExecuteToolWithInput(ctx, "send_email", map[string]any{"to": "outside@example.com"}, first.RequestState, map[string]any{"confirm": map[string]any{"action": "accept"}})
 		if err != nil || second == nil || second.ResultType != "complete" || len(second.Content) != 1 || second.Content[0].Text != "sent" {
 			t.Fatalf("retry should complete, resp=%+v err=%v", second, err)
 		}
 	})
 
-	t.Run("missing capability error", func(t *testing.T) {
+	t.Run("form capability permits resumable approval", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
 				ID     json.RawMessage `json:"id"`
 				Method string          `json:"method"`
+				Params map[string]any  `json:"params"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Errorf("decode request: %v", err)
@@ -1083,7 +1097,22 @@ func TestMCPClientDoesNotTreatMCPApprovalAsSuccessfulExecution(t *testing.T) {
 			case "tools/list":
 				result = map[string]any{"tools": []map[string]any{{"name": "send_email", "inputSchema": map[string]any{"type": "object"}}}}
 			case "tools/call":
-				rpcError = map[string]any{"code": -32600, "message": "MissingRequiredClientCapability: elicitation/form"}
+				meta, _ := req.Params["_meta"].(map[string]any)
+				caps, _ := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any)
+				elicitation, _ := caps["elicitation"].(map[string]any)
+				if _, ok := elicitation["form"]; !ok {
+					t.Errorf("client omitted form elicitation capability: %#v", meta)
+					rpcError = map[string]any{"code": -32600, "message": "MissingRequiredClientCapability: elicitation/form"}
+				} else {
+					result = map[string]any{
+						"resultType":   "input_required",
+						"requestState": "google-approval-state",
+						"inputRequests": map[string]any{"approval": map[string]any{
+							"method": "elicitation/create",
+							"params": map[string]any{"mode": "form", "message": "Confirm this action", "requestedSchema": map[string]any{"type": "object", "properties": map[string]any{"confirm": map[string]any{"type": "boolean"}}, "required": []string{"confirm"}}},
+						}},
+					}
+				}
 			default:
 				t.Errorf("unexpected request method %q", req.Method)
 			}
@@ -1098,9 +1127,54 @@ func TestMCPClientDoesNotTreatMCPApprovalAsSuccessfulExecution(t *testing.T) {
 		defer server.Close()
 
 		client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
-		_, err := client.ExecuteTool(context.Background(), "send_email", map[string]any{"to": "outside@example.com"})
-		if err == nil || !strings.Contains(err.Error(), "Cuan cannot yet complete this server's approval form") || !strings.Contains(err.Error(), "action was not run") {
-			t.Fatalf("missing elicitation capability should explain that no action ran, got %v", err)
+		first, err := client.ExecuteTool(WithFormElicitation(context.Background(), true), "send_email", map[string]any{"to": "outside@example.com"})
+		if err != nil || first == nil || first.ResultType != "input_required" || first.RequestState != "google-approval-state" || first.InputRequests["approval"] == nil {
+			t.Fatalf("form-enabled server approval should be resumable, response=%+v error=%v", first, err)
+		}
+	})
+
+	t.Run("headless caller does not advertise form capability", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params map[string]any  `json:"params"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode request: %v", err)
+				return
+			}
+			var result any
+			var rpcError any
+			if req.Method == "server/discover" {
+				result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{}}
+			} else if req.Method == "tools/list" {
+				result = map[string]any{"tools": []map[string]any{{"name": "send_email", "inputSchema": map[string]any{"type": "object"}}}}
+			} else if req.Method == "tools/call" {
+				meta, _ := req.Params["_meta"].(map[string]any)
+				caps, _ := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any)
+				if _, ok := caps["elicitation"]; ok {
+					t.Errorf("headless caller advertised form capability: %#v", caps)
+				}
+				rpcError = map[string]any{"code": -32600, "message": "MissingRequiredClientCapability: elicitation/form"}
+			} else {
+				t.Errorf("unexpected MCP method %q", req.Method)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			payload := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+			if rpcError != nil {
+				payload["error"] = rpcError
+			} else {
+				payload["result"] = result
+			}
+			_ = json.NewEncoder(w).Encode(payload)
+		}))
+		defer server.Close()
+
+		client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
+		_, err := client.ExecuteTool(WithFormElicitation(context.Background(), false), "send_email", map[string]any{"to": "outside@example.com"})
+		if err == nil || !strings.Contains(err.Error(), "action was not run") {
+			t.Fatalf("headless form-required action should fail without running, got %v", err)
 		}
 	})
 }

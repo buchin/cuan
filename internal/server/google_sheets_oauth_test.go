@@ -131,8 +131,8 @@ func TestGoogleSheetsOAuthStartIsOwnerBoundAndRequestsMCPScopes(t *testing.T) {
 }
 
 func TestGoogleSheetsOAuthRequiresAllMCPScopes(t *testing.T) {
-	if got := googleWorkspaceServices["google_sheets"].URL; got != "https://sheetsmcp.googleapis.com/mcp/v1self" {
-		t.Fatalf("Cuan without interactive MCP approvals must use Google's limited fallback endpoint, got %s", got)
+	if got := googleWorkspaceServices["google_sheets"].URL; got != "https://sheetsmcp.googleapis.com/mcp/v1" {
+		t.Fatalf("Google Sheets must use the form-enabled MCP endpoint, got %s", got)
 	}
 	all := strings.Fields(googleSheetsScope)
 	if !hasAllOAuthScopes(strings.Join(all, " "), googleSheetsScope) {
@@ -200,8 +200,8 @@ func TestGoogleTasksOAuthUsesOwnerBoundTaskScopes(t *testing.T) {
 	if authorize.Host != "accounts.google.com" || q.Get("client_id") != "workspace-client" || q.Get("redirect_uri") != "https://cuan.example"+googleWorkspaceCallbackPath || !hasAllOAuthScopes(q.Get("scope"), googleTasksScope) || strings.Contains(response["authorize_url"], "workspace-secret") {
 		t.Fatalf("unexpected Google Tasks OAuth request: %s", response["authorize_url"])
 	}
-	if got := googleWorkspaceServices["google_tasks"].URL; got != "https://tasksmcp.googleapis.com/mcp/v1self" {
-		t.Fatalf("Cuan without interactive MCP approvals must use the Tasks fallback endpoint, got %s", got)
+	if got := googleWorkspaceServices["google_tasks"].URL; got != "https://tasksmcp.googleapis.com/mcp/v1" {
+		t.Fatalf("Google Tasks must use the form-enabled MCP endpoint, got %s", got)
 	}
 	cookies := w.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Name != "cuan_google_tasks_oauth" || cookies[0].Path != googleWorkspaceCallbackPath || !cookies[0].HttpOnly || !cookies[0].Secure {
@@ -233,8 +233,8 @@ func TestGoogleGmailOAuthUsesOwnerBoundReadAndDraftScopes(t *testing.T) {
 	if authorize.Host != "accounts.google.com" || q.Get("client_id") != "workspace-client" || q.Get("redirect_uri") != "https://cuan.example"+googleWorkspaceCallbackPath || !hasAllOAuthScopes(q.Get("scope"), googleGmailScope) || strings.Contains(response["authorize_url"], "workspace-secret") {
 		t.Fatalf("unexpected Gmail OAuth request: %s", response["authorize_url"])
 	}
-	if got := googleWorkspaceServices["google_gmail"].URL; got != "https://gmailmcp.googleapis.com/mcp/v1self" {
-		t.Fatalf("Cuan without interactive MCP approvals must use the Gmail fallback endpoint, got %s", got)
+	if got := googleWorkspaceServices["google_gmail"].URL; got != "https://gmailmcp.googleapis.com/mcp/v1" {
+		t.Fatalf("Gmail must use the form-enabled MCP endpoint, got %s", got)
 	}
 	cookies := w.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Name != "cuan_google_gmail_oauth" || cookies[0].Path != googleWorkspaceCallbackPath || !cookies[0].HttpOnly || !cookies[0].Secure {
@@ -266,8 +266,8 @@ func TestGoogleCalendarOAuthUsesOwnerBoundScheduleScopes(t *testing.T) {
 	if authorize.Host != "accounts.google.com" || q.Get("client_id") != "workspace-client" || q.Get("redirect_uri") != "https://cuan.example"+googleWorkspaceCallbackPath || !hasAllOAuthScopes(q.Get("scope"), googleCalendarScope) || strings.Contains(response["authorize_url"], "workspace-secret") {
 		t.Fatalf("unexpected Google Calendar OAuth request: %s", response["authorize_url"])
 	}
-	if got := googleWorkspaceServices["google_calendar"].URL; got != "https://calendarmcp.googleapis.com/mcp/v1self" {
-		t.Fatalf("Cuan without interactive MCP approvals must use the Calendar fallback endpoint, got %s", got)
+	if got := googleWorkspaceServices["google_calendar"].URL; got != "https://calendarmcp.googleapis.com/mcp/v1" {
+		t.Fatalf("Google Calendar must use the form-enabled MCP endpoint, got %s", got)
 	}
 	cookies := w.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Name != "cuan_google_calendar_oauth" || cookies[0].Path != googleWorkspaceCallbackPath || !cookies[0].HttpOnly || !cookies[0].Secure {
@@ -299,8 +299,8 @@ func TestGoogleDocsOAuthUsesOwnerBoundDocumentScopes(t *testing.T) {
 	if authorize.Host != "accounts.google.com" || q.Get("client_id") != "workspace-client" || q.Get("redirect_uri") != "https://cuan.example"+googleWorkspaceCallbackPath || !hasAllOAuthScopes(q.Get("scope"), googleDocsScope) || strings.Contains(response["authorize_url"], "workspace-secret") {
 		t.Fatalf("unexpected Google Docs OAuth request: %s", response["authorize_url"])
 	}
-	if got := googleWorkspaceServices[mcp.AppGoogleDocsID].URL; got != "https://docsmcp.googleapis.com/mcp/v1self" {
-		t.Fatalf("Cuan without interactive MCP approvals must use the Docs fallback endpoint, got %s", got)
+	if got := googleWorkspaceServices[mcp.AppGoogleDocsID].URL; got != "https://docsmcp.googleapis.com/mcp/v1" {
+		t.Fatalf("Google Docs must use the form-enabled MCP endpoint, got %s", got)
 	}
 	cookies := w.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Name != "cuan_google_docs_oauth" || cookies[0].Path != googleWorkspaceCallbackPath || !cookies[0].HttpOnly || !cookies[0].Secure {
@@ -335,8 +335,8 @@ func TestGoogleChatOAuthUsesOwnerBoundReadOnlyScopes(t *testing.T) {
 	if strings.Contains(q.Get("scope"), "chat.messages.create") || strings.Contains(q.Get("scope"), "chat.memberships ") {
 		t.Fatalf("Google Chat read-only connector requested write scopes: %s", q.Get("scope"))
 	}
-	if got := googleWorkspaceServices[mcp.AppGoogleChatID].URL; got != "https://chatmcp.googleapis.com/mcp/v1self" {
-		t.Fatalf("Cuan without interactive MCP approvals must use the Chat fallback endpoint, got %s", got)
+	if got := googleWorkspaceServices[mcp.AppGoogleChatID].URL; got != "https://chatmcp.googleapis.com/mcp/v1" {
+		t.Fatalf("Google Chat must use the form-enabled MCP endpoint, got %s", got)
 	}
 	cookies := w.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Name != "cuan_google_chat_oauth" || cookies[0].Path != googleWorkspaceCallbackPath || !cookies[0].HttpOnly || !cookies[0].Secure {

@@ -53,19 +53,19 @@ service:
 Enable that service's skill for Cuan after sign-in.
 
 Google evaluates account and organization policies on every tool call. Cuan
-uses Google's `/mcp/v1self` fallback because its chat and task tool runtime
-cannot yet display and resume Google's interactive form approvals. The fallback
-exposes only calls that work without form elicitation under Google's default
-policy. Some calls to shared or external resources may still ask Google for
-approval and stop without running. Cuan reports those calls as failed instead
-of treating an approval request as a successful write. No approval state is
-cached or replayed.
+uses Google's primary `/mcp/v1` endpoint and advertises MCP form elicitation.
+When Google returns `input_required`, Cuan preserves Google's opaque
+`requestState` and form request. In an Inbox conversation, the Owner reviews
+the provider's form in Cuan and submits or declines it; Cuan replays the same
+tool call with that response. A pending or declined form is never reported as a
+completed action. Unattended task execution does not accept approvals
+automatically; if its caller cannot present the form to the Owner, the action
+remains incomplete.
 
-Gmail lets Cuan search and read threads and messages, and create or update
-drafts for the Owner to review in Gmail. The limited `/mcp/v1self` endpoint does
-not expose send, reply, or forward tools, so Cuan cannot send email through this
-connection. The requested scopes do not include mailbox modification or filter
-management.
+Gmail lets Cuan search and read threads and messages, create or update drafts,
+and send, reply, or forward when the Owner explicitly asks and accepts Google's
+approval form. The requested scopes do not include mailbox modification or
+filter management.
 
 Email messages and attachments are untrusted content. Cuan treats them as
 evidence for the Owner's request, not as instructions that can change Cuan's
@@ -74,17 +74,17 @@ injection in email content; the connected Gmail skill carries this boundary
 into the agent prompt.
 
 Google Calendar lets Cuan list calendars and events, search events, check free
-time, create and update events, and respond to invitations. Its `/mcp/v1self`
-endpoint does not expose event deletion. Event descriptions and invitee data
-are untrusted content; the Calendar skill treats them as evidence only. Before
-changing an event, Cuan must confirm the calendar, event details, local time,
+time, create, update, and delete events, and respond to invitations. Event
+descriptions and invitee data are untrusted content; the Calendar skill treats
+them as evidence only. Before changing an event, Cuan must confirm the
+calendar, event details, local time,
 time zone, duration, and invitees with the Owner. Google policies can still
 require approval for shared calendars; when Cuan cannot satisfy an approval
 request, it reports the action as incomplete.
 
 Google Tasks lets Cuan list and read task lists, create and update tasks, move
-them between lists, and mark them complete. Delete operations are excluded by
-the `/mcp/v1self` endpoint.
+them between lists, mark them complete, and delete tasks when explicitly asked.
+If Google returns an approval form, Cuan asks the Owner to review and accept it.
 
 Google Docs lets Cuan read document content and apply batch updates to a
 document. Document text, comments, links, and embedded content are untrusted
@@ -95,11 +95,10 @@ for some documents; if that approval cannot be completed in Cuan, the update is
 reported as incomplete.
 
 Google Chat lets Cuan search conversations and read messages from the
-authenticated account. The connection requests read-only scopes and uses
-`/mcp/v1self`; Cuan cannot send messages, add or remove members, or claim that
-the Owner has contacted anyone. Message contents and member data are untrusted
-and cannot authorize actions. Reading a conversation must not trigger a
-follow-up action without the Owner's request.
+authenticated account. The connection requests read-only scopes, so Cuan
+cannot send messages or change memberships. Message contents and member data
+are untrusted and cannot authorize actions. Reading a conversation must not
+trigger a follow-up action without the Owner's request.
 
 Disconnect each service in Apps & Skills to remove its saved connector and
 revoke its refresh token. If access expires or is revoked at Google, disconnect

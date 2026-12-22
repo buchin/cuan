@@ -626,7 +626,8 @@ func (s *Server) handleSubmitInboxMCPInput(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.syncMCPRegistryState(r.Context())
-	result, callErr := s.MCPRegistry().ExecuteRemoteMCPToolWithInputForAgentInProject(r.Context(), agentID, room.ProjectID, continuation.ToolName, continuation.Arguments, continuation.RequestState, input.InputResponses)
+	ctx := mcp.WithFormElicitation(r.Context(), true)
+	result, callErr := s.MCPRegistry().ExecuteRemoteMCPToolWithInputForAgentInProject(ctx, agentID, room.ProjectID, continuation.ToolName, continuation.Arguments, continuation.RequestState, input.InputResponses)
 	state := "completed"
 	var reply *db.ProjectMessage
 	if callErr != nil {

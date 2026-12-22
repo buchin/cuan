@@ -592,6 +592,33 @@ func TestTaskAgentPushHonorsTaskPublicationLimit(t *testing.T) {
 	}
 }
 
+func TestTaskAgentCannotSubmitProviderMCPFormResponse(t *testing.T) {
+	s, _, call, _ := inboxFixture(t)
+	created := workspaceTask(t, call)
+	ctx := context.Background()
+	attempt, err := s.taskSvc.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "agent_lifecycle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, token, cleanup, err := s.issueTaskAgent(ctx, created.ID, attempt.ID, "agent_lifecycle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	body := `{"name":"google_gmail__send_message","arguments":{},"request_state":"provider-state","input_responses":{"confirm":{"action":"accept"}}}`
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/mcp/remote-tools/call", strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.Router().ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("task agent provider form response status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
 func TestTaskMCPReportingRetainsCoordinatorAcceptance(t *testing.T) {
 	s, _, call, _ := inboxFixture(t)
 	created := workspaceTask(t, call)

@@ -37,13 +37,13 @@ type googleWorkspaceService struct {
 }
 
 var googleWorkspaceServices = map[string]googleWorkspaceService{
-	mcp.AppGoogleSheetsID:   {ID: mcp.AppGoogleSheetsID, Name: "Google Sheets", URL: "https://sheetsmcp.googleapis.com/mcp/v1self", Scope: googleSheetsScope},
-	mcp.AppGoogleDriveID:    {ID: mcp.AppGoogleDriveID, Name: "Google Drive", URL: "https://drivemcp.googleapis.com/mcp/v1self", Scope: googleDriveScope},
-	mcp.AppGoogleTasksID:    {ID: mcp.AppGoogleTasksID, Name: "Google Tasks", URL: "https://tasksmcp.googleapis.com/mcp/v1self", Scope: googleTasksScope},
-	mcp.AppGoogleGmailID:    {ID: mcp.AppGoogleGmailID, Name: "Gmail", URL: "https://gmailmcp.googleapis.com/mcp/v1self", Scope: googleGmailScope},
-	mcp.AppGoogleCalendarID: {ID: mcp.AppGoogleCalendarID, Name: "Google Calendar", URL: "https://calendarmcp.googleapis.com/mcp/v1self", Scope: googleCalendarScope},
-	mcp.AppGoogleDocsID:     {ID: mcp.AppGoogleDocsID, Name: "Google Docs", URL: "https://docsmcp.googleapis.com/mcp/v1self", Scope: googleDocsScope},
-	mcp.AppGoogleChatID:     {ID: mcp.AppGoogleChatID, Name: "Google Chat", URL: "https://chatmcp.googleapis.com/mcp/v1self", Scope: googleChatScope},
+	mcp.AppGoogleSheetsID:   {ID: mcp.AppGoogleSheetsID, Name: "Google Sheets", URL: "https://sheetsmcp.googleapis.com/mcp/v1", Scope: googleSheetsScope},
+	mcp.AppGoogleDriveID:    {ID: mcp.AppGoogleDriveID, Name: "Google Drive", URL: "https://drivemcp.googleapis.com/mcp/v1", Scope: googleDriveScope},
+	mcp.AppGoogleTasksID:    {ID: mcp.AppGoogleTasksID, Name: "Google Tasks", URL: "https://tasksmcp.googleapis.com/mcp/v1", Scope: googleTasksScope},
+	mcp.AppGoogleGmailID:    {ID: mcp.AppGoogleGmailID, Name: "Gmail", URL: "https://gmailmcp.googleapis.com/mcp/v1", Scope: googleGmailScope},
+	mcp.AppGoogleCalendarID: {ID: mcp.AppGoogleCalendarID, Name: "Google Calendar", URL: "https://calendarmcp.googleapis.com/mcp/v1", Scope: googleCalendarScope},
+	mcp.AppGoogleDocsID:     {ID: mcp.AppGoogleDocsID, Name: "Google Docs", URL: "https://docsmcp.googleapis.com/mcp/v1", Scope: googleDocsScope},
+	mcp.AppGoogleChatID:     {ID: mcp.AppGoogleChatID, Name: "Google Chat", URL: "https://chatmcp.googleapis.com/mcp/v1", Scope: googleChatScope},
 }
 
 type googleWorkspaceOAuthFlow struct {

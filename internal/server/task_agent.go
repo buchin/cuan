@@ -794,13 +794,18 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 		respondJSONError(w, http.StatusBadRequest, "tool name is required")
 		return
 	}
+	if strings.TrimSpace(req.RequestState) != "" || len(req.InputResponses) > 0 {
+		respondJSONError(w, http.StatusForbidden, "Provider form responses must be submitted through the Owner-reviewed Inbox form")
+		return
+	}
 	s.syncMCPRegistryState(r.Context())
 	detail, err := s.taskSvc.GetTaskDetail(r.Context(), g.TaskID)
 	if err != nil || detail == nil {
 		respondJSONError(w, http.StatusNotFound, "task project is unavailable")
 		return
 	}
-	resp, err := s.MCPRegistry().ExecuteRemoteMCPToolWithInputForAgentInProject(r.Context(), s.taskAgentGrantEffectiveID(g), detail.ProjectID, toolName, req.Arguments, req.RequestState, req.InputResponses)
+	ctx := mcp.WithFormElicitation(r.Context(), false)
+	resp, err := s.MCPRegistry().ExecuteRemoteMCPToolWithInputForAgentInProject(ctx, s.taskAgentGrantEffectiveID(g), detail.ProjectID, toolName, req.Arguments, "", nil)
 	if err != nil {
 		if errors.Is(err, mcp.ErrPermissionDenied) {
 			respondJSONError(w, http.StatusForbidden, err.Error())

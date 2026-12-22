@@ -197,6 +197,15 @@ type Client struct {
 	stdioHomeDir string
 }
 
+type formElicitationCapabilityContextKey struct{}
+
+// WithFormElicitation marks an MCP call as interactive with a user who can
+// review and answer provider forms. Form elicitation stays disabled unless
+// the caller opts in.
+func WithFormElicitation(ctx context.Context, enabled bool) context.Context {
+	return context.WithValue(ctx, formElicitationCapabilityContextKey{}, enabled)
+}
+
 // NewClient instantiates a client for the designated MCP server.
 func NewClient(cfg ServerConfig, client ...*http.Client) *Client {
 	hc := NewOAuthHTTPClient(cfg.AllowPrivateNetwork)
@@ -649,7 +658,7 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 	}
 	if err != nil {
 		if isMCPApprovalRequired(err) {
-			return nil, errors.New("this MCP action needs user confirmation, but Cuan cannot yet complete this server's approval form; the action was not run")
+			return nil, errors.New("this MCP action needs user confirmation, but the server did not return a resumable form request; the action was not run")
 		}
 		return nil, fmt.Errorf("mcp tool execution request failed: %w", err)
 	}
@@ -762,7 +771,7 @@ func (c *Client) ensureInitialized(ctx context.Context) error {
 
 	initParams := map[string]interface{}{
 		"protocolVersion": mcpLegacyProtocolVersion,
-		"capabilities":    map[string]interface{}{},
+		"capabilities":    c.clientCapabilities(ctx),
 		"clientInfo": map[string]string{
 			"name":    "cuan-mcp-client",
 			"version": "0.1.0",
@@ -847,7 +856,7 @@ func (c *Client) discoverModernProtocol(ctx context.Context) (bool, error) {
 	params := map[string]any{
 		"_meta": map[string]any{
 			"io.modelcontextprotocol/protocolVersion":    mcpCurrentProtocolVersion,
-			"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+			"io.modelcontextprotocol/clientCapabilities": c.clientCapabilities(ctx),
 			"io.modelcontextprotocol/clientInfo": map[string]string{
 				"name": "cuan-mcp-client", "version": "0.1.0",
 			},
@@ -903,7 +912,7 @@ func (c *Client) callJSONRPC(ctx context.Context, method string, params interfac
 
 func (c *Client) callJSONRPCVersion(ctx context.Context, method string, params interface{}, version string) (*jsonRPCResponse, error) {
 	if version == mcpCurrentProtocolVersion {
-		params = c.addModernRequestMetadata(params)
+		params = c.addModernRequestMetadata(ctx, params)
 	}
 	reqID := c.nextReqID.Add(1)
 	payload := jsonRPCRequest{
@@ -1103,7 +1112,16 @@ func (c *Client) currentProtocolVersion() string {
 	return c.protocolVersion
 }
 
-func (c *Client) addModernRequestMetadata(params interface{}) interface{} {
+func (c *Client) clientCapabilities(ctx context.Context) map[string]any {
+	capabilities := map[string]any{}
+	enabled, _ := ctx.Value(formElicitationCapabilityContextKey{}).(bool)
+	if enabled {
+		capabilities["elicitation"] = map[string]any{"form": map[string]any{}}
+	}
+	return capabilities
+}
+
+func (c *Client) addModernRequestMetadata(ctx context.Context, params interface{}) interface{} {
 	values, ok := params.(map[string]any)
 	if !ok || values == nil {
 		values = map[string]any{}
@@ -1116,7 +1134,7 @@ func (c *Client) addModernRequestMetadata(params interface{}) interface{} {
 	c.sessionMu.Lock()
 	taskExtension := c.taskExtension
 	c.sessionMu.Unlock()
-	capabilities := map[string]any{}
+	capabilities := c.clientCapabilities(ctx)
 	if taskExtension {
 		capabilities["extensions"] = map[string]any{mcpTasksExtension: map[string]any{}}
 	}

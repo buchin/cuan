@@ -892,10 +892,17 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 		agentID = strings.TrimSpace(r.Header.Get("X-Cuan-Agent-ID"))
 	}
 	projectID := s.remoteMCPProjectScope(r)
+	ctx := r.Context()
+	_, projectTerminalCall := r.Context().Value(remoteMCPProjectScopeKey{}).(string)
+	if !projectTerminalCall {
+		// Owner API calls can surface input_required to the Owner. Project
+		// terminal capabilities are used by unattended agents and cannot approve.
+		ctx = mcp.WithFormElicitation(ctx, true)
+	}
 
-	s.syncMCPRegistryState(r.Context())
+	s.syncMCPRegistryState(ctx)
 	reg := s.MCPRegistry()
-	resp, err := reg.ExecuteRemoteMCPToolWithInputForAgentInProject(r.Context(), agentID, projectID, toolName, req.Arguments, req.RequestState, req.InputResponses)
+	resp, err := reg.ExecuteRemoteMCPToolWithInputForAgentInProject(ctx, agentID, projectID, toolName, req.Arguments, req.RequestState, req.InputResponses)
 	if err != nil {
 		if errors.Is(err, mcp.ErrPermissionDenied) {
 			respondJSONError(w, http.StatusForbidden, err.Error())
