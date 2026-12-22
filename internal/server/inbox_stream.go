@@ -132,6 +132,8 @@ func (s *Server) handleInboxStream(w http.ResponseWriter, r *http.Request) {
 	defer end.Stop()
 	for {
 		select {
+		case <-s.streamDrainSignal():
+			return
 		case <-r.Context().Done():
 			return
 		case <-end.C:

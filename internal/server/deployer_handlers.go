@@ -409,6 +409,8 @@ func (s *Server) handleGetDeploymentLogs(w http.ResponseWriter, r *http.Request)
 
 	for {
 		select {
+		case <-s.streamDrainSignal():
+			return
 		case <-r.Context().Done():
 			return
 		case entry, ok := <-subCh:

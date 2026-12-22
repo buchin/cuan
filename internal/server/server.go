@@ -122,6 +122,8 @@ type Server struct {
 	codexDeviceMu                 sync.Mutex
 	codexDeviceJobs               map[string]*codexDeviceJob
 	roomEventBroker               *RoomEventBroker
+	streamDrainCh                 chan struct{}
+	streamDrainOnce               sync.Once
 	systemNoticesMu               sync.Mutex
 	systemNotices                 map[string][]SystemNoticeEvent
 	terminalManager               *terminal.Manager
@@ -627,6 +629,7 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		campaignRunner:         campaignRunner,
 		campaignAggregator:     campaignAggregator,
 		roomEventBroker:        roomBroker,
+		streamDrainCh:          make(chan struct{}),
 		inboxSlots:             make(chan struct{}, 4),
 		terminalManager:        termMgr,
 		terminalHandler:        termHandler,
@@ -864,6 +867,7 @@ func (s *Server) ReconcileStaleRunners(ctx context.Context) error {
 // PrepareGracefulShutdown broadcasts restart notifications to active terminal sessions
 // and flushes/closes active session runners cleanly before server exit.
 func (s *Server) PrepareGracefulShutdown(_ time.Duration) {
+	s.drainEventStreams()
 	s.remoteTerminalWatch.Close()
 	if s.taskManager != nil {
 		s.taskManager.Stop()
@@ -881,6 +885,20 @@ func (s *Server) PrepareGracefulShutdown(_ time.Duration) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	_ = s.terminalManager.CloseAll()
+}
+
+func (s *Server) streamDrainSignal() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.streamDrainCh
+}
+
+func (s *Server) drainEventStreams() {
+	if s == nil || s.streamDrainCh == nil {
+		return
+	}
+	s.streamDrainOnce.Do(func() { close(s.streamDrainCh) })
 }
 
 func (s *Server) Router() http.Handler {

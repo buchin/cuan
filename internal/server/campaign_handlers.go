@@ -368,6 +368,8 @@ func (s *Server) handleCampaignEventsSSE(w http.ResponseWriter, r *http.Request)
 
 	for {
 		select {
+		case <-s.streamDrainSignal():
+			return
 		case <-r.Context().Done():
 			// Client disconnected gracefully; deferred unsubscribe will clean up channel and map
 			return

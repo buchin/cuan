@@ -626,6 +626,8 @@ func (s *Server) handleStreamRoomEvents(w http.ResponseWriter, r *http.Request) 
 
 	for {
 		select {
+		case <-s.streamDrainSignal():
+			return
 		case <-r.Context().Done():
 			// Client disconnected gracefully; deferred unsubscribe will clean up channel
 			return
