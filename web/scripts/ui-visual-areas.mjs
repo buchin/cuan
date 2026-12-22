@@ -45,8 +45,6 @@ const FULL_CAPTURE_NAMES = [
   'mobile-navigation-active-studio.png',
   'mobile-navigation-hover.png',
   'mobile-390-bottom-nav-symmetrical.png',
-  'audit-task-peek-390.png',
-  'audit-task-peek-1440.png',
 ]
 
 // Curated evidence per area. Single lists stay below the native receipt
@@ -387,10 +385,21 @@ export function captureNamesForAreas(areas) {
   // genuinely requested/derived. Scope never grows to unrelated areas, and
   // Mermaid artefacts never appear unless diagrams was selected.
   const bounded = FULL_CAPTURE_NAMES.filter((name) => names.includes(name))
+  if (areas.includes('session')) {
+    for (const name of ['audit-task-peek-390.png', 'audit-task-peek-1440.png']) {
+      if (!bounded.includes(name)) bounded.push(name)
+    }
+  }
   if (areas.includes('diagrams')) {
     for (const name of AREA_CAPTURES.diagrams) {
       if (!bounded.includes(name)) bounded.push(name)
     }
+  }
+  // Keep the task detail evidence and drop one transient hover state when
+  // diagrams, inbox, session and navigation compete for the receipt budget.
+  if (bounded.length > VISUAL_RECEIPT_BUDGET) {
+    const navigationHover = bounded.indexOf('desktop-navigation-hover.png')
+    if (navigationHover >= 0) bounded.splice(navigationHover, 1)
   }
   return bounded
 }
