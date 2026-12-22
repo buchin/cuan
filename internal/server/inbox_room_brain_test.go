@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
@@ -134,6 +135,39 @@ func TestCuanRoomContinuityDoesNotOutbidCost(t *testing.T) {
 	}
 	if strings.HasPrefix(routes[0].accountID, "byok_") {
 		t.Fatalf("@cuan ranked the metered key first because it answered the previous turn: %+v", routes)
+	}
+}
+
+func TestCuanQualityCooldownDoesNotPutOpenRouterAheadOfIncludedBrains(t *testing.T) {
+	s, _, _, agyParent, agyBackup, _, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+	configureOpenCodeBrainForTest(t, s)
+	opencode, err := agent.EnsureBYOKProviderAccount(owner, agent.HarnessOpenCode, "OpenRouter", "openrouter/free")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, account := range []*agent.ProviderAccount{agyParent, agyBackup} {
+		if err := agent.RecordProviderModelQualityFailure(owner, account.ID, "", 10*time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		if id == opencode.ID {
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "openrouter/free", Remaining: 100}}}
+		}
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3-flash", Remaining: 80}}}
+	}
+
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", Enabled: true}
+	routes := s.providerRoutes(context.Background(), owner, facade, "", false)
+	if len(routes) < 2 {
+		t.Fatalf("expected included and OpenRouter routes, got %+v", routes)
+	}
+	if routes[0].accountID == opencode.ID || routes[0].costPriority != 0 {
+		t.Fatalf("quality cooldown moved the free OpenRouter route ahead of included capacity: %+v", routes[:2])
 	}
 }
 

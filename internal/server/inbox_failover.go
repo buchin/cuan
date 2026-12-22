@@ -86,6 +86,7 @@ type inboxAccountRoute struct {
 	remaining                        float64
 	primary                          bool
 	fallback                         bool
+	costPriority                     int
 	priority                         int
 	qualityDeprioritized             bool
 	automatic                        bool
@@ -94,12 +95,29 @@ type inboxAccountRoute struct {
 	sticky bool
 }
 
-func inboxRouteOrderPriority(route inboxAccountRoute) int {
-	priority := route.priority
-	if route.qualityDeprioritized {
-		priority++
+func inboxRouteLess(left, right inboxAccountRoute) bool {
+	// Cost is an invariant across all routing preferences: a quality cooldown
+	// may choose a healthier model inside the same cost class, but must never
+	// move a free API-key model ahead of capacity already included in a plan.
+	if left.costPriority != right.costPriority {
+		return left.costPriority < right.costPriority
 	}
-	return priority
+	if left.qualityDeprioritized != right.qualityDeprioritized {
+		return !left.qualityDeprioritized
+	}
+	if left.priority != right.priority {
+		return left.priority < right.priority
+	}
+	if left.sticky != right.sticky {
+		return left.sticky
+	}
+	if left.fallback != right.fallback {
+		return !left.fallback
+	}
+	if left.remaining != right.remaining {
+		return left.remaining > right.remaining
+	}
+	return left.primary && !right.primary
 }
 
 // filterVisionCapableRoutes keeps only routes that can read an image. Each route
@@ -388,14 +406,20 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			if iFailed != jFailed {
 				return !iFailed && jFailed
 			}
-			iPriority, jPriority := inboxRouteOrderPriority(routes[i]), inboxRouteOrderPriority(routes[j])
-			if iPriority != jPriority {
-				return iPriority < jPriority
+			if routes[i].costPriority != routes[j].costPriority {
+				return routes[i].costPriority < routes[j].costPriority
 			}
 			if routes[i].qualityDeprioritized != routes[j].qualityDeprioritized {
 				return !routes[i].qualityDeprioritized
 			}
-			return !triedAccounts[routes[i].accountID] && triedAccounts[routes[j].accountID]
+			if routes[i].priority != routes[j].priority {
+				return routes[i].priority < routes[j].priority
+			}
+			iTried, jTried := triedAccounts[routes[i].accountID], triedAccounts[routes[j].accountID]
+			if iTried != jTried {
+				return !iTried
+			}
+			return inboxRouteLess(routes[i], routes[j])
 		})
 		route := routes[0]
 		routes = routes[1:]
@@ -1292,6 +1316,7 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			accountID := ""
 			provider := ""
 			priority := 0
+			costPriority := 0
 			qualityDeprioritized := false
 			if profile != nil {
 				if isCuanFacade && !profile.AllowsAutomaticModel(id) {
@@ -1299,6 +1324,10 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 				}
 				accountID = profile.ID
 				provider = profile.Provider
+				costPriority = profile.ModelRoutePriority(normID, preferFree)
+				if costPriority == 2 {
+					costPriority = 3
+				}
 				if isCuanFacade {
 					priority = inboxRoutePriority(profile, id, preferFree)
 				} else if strings.HasPrefix(accountID, "byok_") {
@@ -1311,6 +1340,7 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 				home:                 profileHome,
 				model:                normID,
 				provider:             provider,
+				costPriority:         costPriority,
 				priority:             priority,
 				automatic:            isCuanFacade,
 				remaining:            remaining,
@@ -1570,33 +1600,15 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	// room, so ranking on quota alone let it overtake the subscription the owner
 	// had already paid for. Cost even outranks a preferred model, because a
 	// subscription serving a permitted fallback model still costs nothing while
-	// the key bills every request. Within one cost class a preferred model beats
-	// its fallback, then remaining quota orders the rest, and the primary account
-	// breaks ties.
+	// the key bills every request. Inside a cost class, a healthy model beats a
+	// quality-cooled model; route preference, continuity, fallback status, and
+	// remaining quota order the rest.
 	//
 	// Room continuity sits inside the cost class too: the route that answered the
 	// previous turn leaps two brains trading places every minute, which made a
 	// follow-up land on a brain that never saw the earlier answer. Continuity
 	// must never outbid cost, so it is checked after the class, not before it.
-	sort.SliceStable(routes, func(i, j int) bool {
-		left, right := inboxRouteOrderPriority(routes[i]), inboxRouteOrderPriority(routes[j])
-		if left != right {
-			return left < right
-		}
-		if routes[i].qualityDeprioritized != routes[j].qualityDeprioritized {
-			return !routes[i].qualityDeprioritized
-		}
-		if routes[i].sticky != routes[j].sticky {
-			return routes[i].sticky
-		}
-		if routes[i].fallback != routes[j].fallback {
-			return !routes[i].fallback
-		}
-		if routes[i].remaining != routes[j].remaining {
-			return routes[i].remaining > routes[j].remaining
-		}
-		return routes[i].primary && !routes[j].primary
-	})
+	sort.SliceStable(routes, func(i, j int) bool { return inboxRouteLess(routes[i], routes[j]) })
 
 	return routes
 }

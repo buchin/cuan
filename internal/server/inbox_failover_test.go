@@ -1259,7 +1259,7 @@ func TestAccountQuotaWindowFollowsTheDeadlineNotTheStickyFlag(t *testing.T) {
 	}
 }
 
-func TestReplyContractFailureDemotesOnlyItsRouteAndKeepsFallbackRank(t *testing.T) {
+func TestReplyContractFailureDemotesRouteWithoutCrossingCostClass(t *testing.T) {
 	if !isReplyContractFailure("The coordinator response could not be validated.") {
 		t.Fatal("coordinator contract failure was not recognized")
 	}
@@ -1267,16 +1267,17 @@ func TestReplyContractFailureDemotesOnlyItsRouteAndKeepsFallbackRank(t *testing.
 		t.Fatal("retry reconciliation failure must not poison the model route")
 	}
 
-	healthyIncluded := inboxAccountRoute{priority: 1}
-	qualityCooledFree := inboxAccountRoute{priority: 0, qualityDeprioritized: true}
-	permittedMetered := inboxAccountRoute{priority: 3}
-	if inboxRouteOrderPriority(healthyIncluded) != inboxRouteOrderPriority(qualityCooledFree) {
-		t.Fatal("a quality cooldown should demote a preferred free route into the included fallback tier")
+	qualityCooledIncluded := inboxAccountRoute{costPriority: 0, priority: 0, qualityDeprioritized: true}
+	healthyIncludedFallback := inboxAccountRoute{costPriority: 0, priority: 1}
+	freeOpenRouter := inboxAccountRoute{costPriority: 1, priority: 1}
+	permittedMetered := inboxAccountRoute{costPriority: 3, priority: 3}
+	if !inboxRouteLess(healthyIncludedFallback, qualityCooledIncluded) {
+		t.Fatal("a healthy route should outrank a quality-cooled route within the included cost class")
 	}
-	if inboxRouteOrderPriority(qualityCooledFree) >= inboxRouteOrderPriority(permittedMetered) {
-		t.Fatal("a quality cooldown must not move an included/free route behind metered capacity")
+	if !inboxRouteLess(qualityCooledIncluded, freeOpenRouter) {
+		t.Fatal("a quality cooldown must not move included capacity behind a free API-key route")
 	}
-	if inboxRouteOrderPriority(qualityCooledFree) <= inboxRouteOrderPriority(inboxAccountRoute{priority: 0}) {
-		t.Fatal("a quality-cooled route should follow an otherwise equivalent healthy route")
+	if !inboxRouteLess(freeOpenRouter, permittedMetered) {
+		t.Fatal("a free route should remain ahead of metered API capacity")
 	}
 }
