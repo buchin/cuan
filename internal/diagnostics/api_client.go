@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1395,22 +1396,35 @@ func (c *CuanClient) ListProjectDeployments(ctx context.Context, projectID strin
 	return withoutDeploymentWebhookSecret(res), nil
 }
 
-// GetProjectServerMetrics reads the latest cached telemetry for BYOS servers
+// GetProjectServerMetrics reads recent cached telemetry for BYOS servers
 // assigned to a project's deployments. It never initiates an SSH probe.
-func (c *CuanClient) GetProjectServerMetrics(ctx context.Context, projectID string) (map[string]any, error) {
+func (c *CuanClient) GetProjectServerMetrics(ctx context.Context, projectID string, limit int) (map[string]any, error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return nil, fmt.Errorf("project_id is required")
 	}
+	if limit < 1 || limit > 30 {
+		return nil, fmt.Errorf("limit must be an integer from 1 to 30")
+	}
+	query := url.Values{"limit": {strconv.Itoa(limit)}}
 	if boundTaskSession() {
-		result, err := doTaskSessionReadRequest(ctx, "/reads/server-metrics?project_id="+url.QueryEscape(projectID))
+		query.Set("project_id", projectID)
+		result, err := doTaskSessionReadRequest(ctx, "/reads/server-metrics?"+query.Encode())
 		if err != nil {
 			return nil, fmt.Errorf("get project server metrics: %w", err)
 		}
 		mapped, _ := result.(map[string]any)
 		return mapped, nil
 	}
-	endpoint := fmt.Sprintf("/api/v1/projects/%s/server-metrics", url.PathEscape(projectID))
+	proj, err := c.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	resolved, _ := proj["id"].(string)
+	if resolved == "" {
+		return proj, nil
+	}
+	endpoint := fmt.Sprintf("/api/v1/projects/%s/server-metrics?%s", url.PathEscape(resolved), query.Encode())
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("get project server metrics: %w", err)

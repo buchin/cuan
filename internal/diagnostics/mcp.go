@@ -344,11 +344,12 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "get_project_server_metrics",
-		Description: "Read the latest cached CPU, memory, and disk telemetry for BYOS servers assigned to a project's deployments. This does not initiate SSH or change the server. Task sessions are limited to their bound project.",
+		Description: "Read recent cached CPU, memory, and disk samples for servers assigned to a project's deployments. This does not initiate SSH or collect a new sample. Task sessions are limited to their bound project.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"project_id": map[string]any{"type": "string", "description": "Project ID or name"},
+				"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 30, "description": "Number of recent samples per server, newest first. Defaults to 1."},
 			},
 			"required": []string{"project_id"},
 		},
@@ -2095,7 +2096,16 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			toolResult, toolErr = GetCuanClient().ListProjectDeployments(ctx, projectID, limit)
 		case "get_project_server_metrics":
 			projectID, _ := callParams.Arguments["project_id"].(string)
-			toolResult, toolErr = GetCuanClient().GetProjectServerMetrics(ctx, projectID)
+			limit := 1
+			if raw, present := callParams.Arguments["limit"]; present {
+				n, ok := raw.(float64)
+				if !ok || n < 1 || n > 30 || n != float64(int(n)) {
+					toolErr = fmt.Errorf("limit must be an integer from 1 to 30")
+					break
+				}
+				limit = int(n)
+			}
+			toolResult, toolErr = GetCuanClient().GetProjectServerMetrics(ctx, projectID, limit)
 		case "get_project_deployment":
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			deployID, _ := callParams.Arguments["deployment_id"].(string)

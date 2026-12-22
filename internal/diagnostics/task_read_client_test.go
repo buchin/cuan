@@ -164,11 +164,11 @@ func TestBoundTaskSessionReadsUseScopedCapabilityEndpoints(t *testing.T) {
 	if paths[len(paths)-1] != "/api/v1/task-agent/task-123/reads/deployments/dep_1" {
 		t.Fatalf("deployment detail hit wrong path: %v", paths)
 	}
-	serverMetrics, err := globalCuanClient.GetProjectServerMetrics(ctx, "proj_a")
+	serverMetrics, err := globalCuanClient.GetProjectServerMetrics(ctx, "proj_a", 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if serverMetrics["scope"] != "bound_project" || paths[len(paths)-1] != "/api/v1/task-agent/task-123/reads/server-metrics" || !strings.Contains(queries[len(queries)-1], "project_id=proj_a") {
+	if serverMetrics["scope"] != "bound_project" || paths[len(paths)-1] != "/api/v1/task-agent/task-123/reads/server-metrics" || !strings.Contains(queries[len(queries)-1], "project_id=proj_a") || !strings.Contains(queries[len(queries)-1], "limit=3") {
 		t.Fatalf("server metrics did not use the bound project read endpoint: result=%+v paths=%v queries=%v", serverMetrics, paths, queries)
 	}
 	deployConfig, err := GetProjectDeploymentConfig(ctx, "proj_a")

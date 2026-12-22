@@ -127,7 +127,7 @@ Configured in `~/.gemini/antigravity-cli/mcp_config.json`:
 - `list_inbox_conversations`, `get_inbox_messages`: Conversation inspection
 - `list_projects`, `get_project`: Project repositories
 - `get_project_deployment_config`, `update_project_deployment_config`: Declarative project deployment configuration (auto_deploy, deploy_branch, deploy_script)
-- `get_project_server_metrics`: Read latest cached telemetry only from BYOS servers assigned to the requested project's deployments; task sessions are bound to their project
+- `get_project_server_metrics`: Read cached telemetry from servers assigned to the project's deployments. Use `limit` (1–30 per server) for recent samples, newest first. Check sample timestamps and distinguish `no_assigned_servers` from `no_cached_samples`. A cached sample cannot prove conditions outside its observation time. Task sessions are bound to their project.
 - `inspect_git_status`, `inspect_git_log`, `inspect_git_diff`, `inspect_git_branches`: Read-only git tools
 - `inspect_system_health`: disk, memory, load, and uptime for the host running this MCP server (`scope: mcp_server_host`); it does not inspect a connected project's remote or production server unless the MCP server runs there
 - `inspect_database_schema`, `inspect_database_query`, `inspect_app_logs`: Platform diagnostics
