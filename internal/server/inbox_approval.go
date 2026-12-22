@@ -16,25 +16,25 @@ import (
 
 const inboxApprovalInstruction = "When a concrete plan is ready, or when the user inquires about solving a project issue/defect ('harusnya gmn', 'solusinya gmn') and you need the user's approval before starting work, present its outcome, scope, limits and acceptance criteria in plain language, then end the reply with exactly one cuan-approval fenced JSON block, for example:\n```cuan-approval\n{\"title\":\"Navigation audit\",\"description\":\"Read-only navigation audit. Report findings; do not modify or deploy.\",\"project_id\":\"registered project ID\",\"execution_category\":\"readonly\",\"required_stages\":[],\"allow_push\":false,\"allow_deploy\":false,\"read_only_repository\":true}\n```\nFor an executable plan include description (the exact scope, limits and acceptance criteria, up to 6000 characters), and either project_id or project_name in the same JSON. Also include execution_category: \"code\" when modifying files, source code, or schema; \"ops\" for server/database operations, publishing, or commands; or \"readonly\" when only reading, researching, or inspecting. For publication or non-development actions, also include \"approve_label\" (e.g. \"Setuju & Posting\") and \"action_note\" (a concise 1-sentence note explaining what clicking approve will execute). Also include required_stages, the acceptance stages this exact plan must reach: \"implement\" when the work must change something, \"verify\" when the result needs independent evidence, and \"publish\" for code changes intended to ship on a project with auto-deploy (the default for bugfixes, UI updates, and features unless the user explicitly asks not to deploy/push). Use an empty array when the plan only reads, researches or produces a standalone artifact. Omit required_stages entirely only when you genuinely cannot tell, which keeps the previous behaviour. Only set allow_push=false or allow_deploy=false when the user explicitly asks to withhold push or deployment; never set them to false merely because the user did not mention push or deploy. Do not include authorization_message_id, action, task_id or revision: user approval is recorded separately after this proposal. The application displays that description and a button to approve that exact plan. Never include git push or live production deploy steps in the developer execution description or checklist for managed-release code tasks because the native release pipeline handles branch push and deployment after review. Never hide extra scope in the description. To delegate Inbox resolution, describe which conversations will be resolved and set resolve_room_ids to their full UUIDs. Only an Owner-approved plan can grant that operation. The title is at most 200 characters. This marker creates a proposal and approval notification; it does not authorize or run anything until the user approves. Do not use it for greetings, casual chit-chat, already approved work or a completed result. Do not combine it with cuan-delegate or cuan-task blocks."
 
-func splitInboxApproval(author, content string) (string, string) {
+func decodeInboxApprovalMessage(author, content string) (string, *inboxApprovalPlan) {
 	if author != "agent" {
-		return content, ""
+		return content, nil
 	}
 	const marker = "```cuan-approval\n"
 	unwrapped, _ := decodeAttachmentMessage(content)
 	text := strings.TrimSpace(strings.ReplaceAll(unwrapped, "\r\n", "\n"))
 	index := strings.LastIndex(text, marker)
 	if index < 0 || strings.Count(text, marker) != 1 || strings.Contains(text, "```cuan-delegate") || strings.Contains(text, "```cuan-task") {
-		return content, ""
+		return content, nil
 	}
 	tail := text[index+len(marker):]
 	endFence := strings.Index(tail, "```")
 	if endFence < 0 {
-		return content, ""
+		return content, nil
 	}
 	raw := []byte(strings.TrimSpace(tail[:endFence]))
 	if len(raw) > 32000 {
-		return content, ""
+		return content, nil
 	}
 	// Some native providers echo delegation bookkeeping into a proposal. Accept
 	// this one known non-executable field, but discard it: it can never authorize
@@ -46,17 +46,25 @@ func splitInboxApproval(author, content string) (string, string) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&value) != nil || json.Valid(raw) == false {
-		return content, ""
+		return content, nil
 	}
 	if len(value.AuthorizationMessageID) > 200 {
-		return content, ""
+		return content, nil
 	}
 	value.Title = strings.TrimSpace(value.Title)
 	if value.Title == "" || len([]rune(value.Title)) > 200 {
-		return content, ""
+		return content, nil
 	}
 	prose := strings.TrimSpace(text[:index] + "\n" + strings.TrimSpace(tail[endFence+3:]))
-	return prose, value.Title
+	return prose, &value.inboxApprovalPlan
+}
+
+func splitInboxApproval(author, content string) (string, string) {
+	prose, plan := decodeInboxApprovalMessage(author, content)
+	if plan == nil {
+		return prose, ""
+	}
+	return prose, plan.Title
 }
 
 // The exact structured description is rendered beside the approval action.
@@ -93,26 +101,11 @@ func (p inboxApprovalPlan) coordinatorResolution() bool {
 }
 
 func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
-	unwrapped, _ := decodeAttachmentMessage(content)
-	_, title := splitInboxApproval("agent", unwrapped)
-	if title == "" {
+	_, decoded := decodeInboxApprovalMessage("agent", content)
+	if decoded == nil {
 		return nil
 	}
-	text := strings.TrimSpace(strings.ReplaceAll(unwrapped, "\r\n", "\n"))
-	start := strings.LastIndex(text, "```cuan-approval\n")
-	if start < 0 {
-		return nil
-	}
-	tail := text[start+len("```cuan-approval\n"):]
-	endFence := strings.Index(tail, "```")
-	if endFence < 0 {
-		return nil
-	}
-	raw := []byte(strings.TrimSpace(tail[:endFence]))
-	var p inboxApprovalPlan
-	if json.Unmarshal(raw, &p) != nil {
-		return nil
-	}
+	p := *decoded
 	if strings.TrimSpace(p.Description) == "" || len([]rune(p.Description)) > 6000 || len([]rune(p.ProjectName)) > 100 {
 		return nil
 	}

@@ -278,7 +278,12 @@ func (s *Server) notificationChatCandidatesMemory(ctx context.Context, owner str
 					if plan != nil && plan.Continuation != nil {
 						continue
 					}
-					_, title := splitInboxApproval(m.AuthorType, m.Content)
+					title := ""
+					if plan != nil {
+						title = plan.Title
+					} else {
+						_, title = splitInboxApproval(m.AuthorType, m.Content)
+					}
 					if title != "" {
 						items = append(items, proposalNotification(room.ID, m.ID, title, notificationContext(room.Title, ""), decisions[m.ID], m.CreatedAt))
 					}
@@ -679,7 +684,12 @@ func (s *Server) DispatchAgentUpdatePush(ctx context.Context, roomID, messageID,
 			// never an end-user approval decision. Do NOT notify as "Butuh Persetujuan".
 			return
 		}
-		_, approvalTitle := splitInboxApproval("agent", content)
+		approvalTitle := ""
+		if plan != nil {
+			approvalTitle = plan.Title
+		} else {
+			_, approvalTitle = splitInboxApproval("agent", content)
+		}
 		if approvalTitle != "" {
 			cleanTitle := humanizeTaskTitle(approvalTitle)
 			if cleanTitle != "" {
@@ -951,10 +961,15 @@ func (s *Server) notificationChatCandidatesSQL(ctx context.Context, owner string
 			if plan != nil && plan.Continuation != nil {
 				continue
 			}
-			_, title := splitInboxApproval("agent", content)
-			if title != "" {
-				items = append(items, proposalNotification(room, id, title, context, "", at))
+			if plan != nil {
+				items = append(items, proposalNotification(room, id, plan.Title, context, "", at))
 				approvalRooms[room] = true
+			} else {
+				_, title := splitInboxApproval("agent", content)
+				if title != "" {
+					items = append(items, proposalNotification(room, id, title, context, "", at))
+					approvalRooms[room] = true
+				}
 			}
 		case "customer":
 			visitorName := strings.TrimSpace(context)
