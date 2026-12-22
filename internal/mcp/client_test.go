@@ -745,6 +745,64 @@ func TestMCPClient_StreamableHTTPTasksPollUntilComplete(t *testing.T) {
 	}
 }
 
+func TestMCPClient_StreamableHTTPTaskRetriesTransientStatusRead(t *testing.T) {
+	var getCalls, cancelCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "server/discover":
+			result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{"extensions": map[string]any{mcpTasksExtension: map[string]any{}}}}
+		case "tools/call":
+			result = map[string]any{"resultType": "task", "taskId": "recoverable-task-1", "status": "working", "pollIntervalMs": 1}
+		case "tasks/get":
+			getCalls++
+			if getCalls == 1 {
+				http.Error(w, "temporary provider outage", http.StatusServiceUnavailable)
+				return
+			}
+			if getCalls == 2 {
+				result = map[string]any{"resultType": "complete", "status": "working", "pollIntervalMs": 1}
+			} else {
+				result = map[string]any{"resultType": "complete", "status": "completed", "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "job finished"}}}}
+			}
+		case "tasks/cancel":
+			cancelCalls++
+			result = map[string]any{"resultType": "complete"}
+		default:
+			t.Errorf("unexpected MCP method %q", req.Method)
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer server.Close()
+
+	client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
+	defer client.Close()
+	response, err := client.ExecuteTool(context.Background(), "start_job", nil)
+	if err != nil {
+		t.Fatalf("task did not recover from a temporary status-read failure: %v", err)
+	}
+	if response == nil || response.ResultType != "complete" || len(response.Content) != 1 || response.Content[0].Text != "job finished" {
+		t.Fatalf("unexpected completed task response: %+v", response)
+	}
+	if getCalls != 3 {
+		t.Fatalf("tasks/get calls=%d, want transient failure followed by two successful polls", getCalls)
+	}
+	if cancelCalls != 0 {
+		t.Fatalf("temporary read failure cancelled the running provider task %d times", cancelCalls)
+	}
+}
+
 func TestMCPClient_StreamableHTTPTaskInputCanResume(t *testing.T) {
 	var updateCalls, getCalls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

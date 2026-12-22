@@ -1164,7 +1164,37 @@ type mcpTaskPollResponse struct {
 	Error          map[string]any  `json:"error"`
 }
 
+func retryableMCPTaskReadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var statusErr *httpStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.StatusCode == http.StatusRequestTimeout ||
+			statusErr.StatusCode == http.StatusTooEarly ||
+			statusErr.StatusCode == http.StatusTooManyRequests ||
+			(statusErr.StatusCode >= http.StatusInternalServerError && statusErr.StatusCode <= 599)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	return false
+}
+
+func mcpTaskReadRetryDelay(attempt int) time.Duration {
+	delay := 250 * time.Millisecond
+	for i := 0; i < attempt && delay < 5*time.Second; i++ {
+		delay *= 2
+	}
+	if delay > 5*time.Second {
+		return 5 * time.Second
+	}
+	return delay
+}
+
 func (c *Client) pollMCPTask(ctx context.Context, taskID string, pollIntervalMS int64) (*ToolCallResponse, error) {
+	readRetryAttempt := 0
 	for {
 		if pollIntervalMS <= 0 {
 			pollIntervalMS = 1000
@@ -1184,9 +1214,21 @@ func (c *Client) pollMCPTask(ctx context.Context, taskID string, pollIntervalMS 
 		}
 		rpcResp, err := c.callJSONRPC(ctx, "tasks/get", map[string]any{"taskId": taskID})
 		if err != nil {
-			c.cancelMCPTask(taskID)
-			return nil, fmt.Errorf("MCP task status could not be read: %w", err)
+			if ctx.Err() != nil || !retryableMCPTaskReadError(err) {
+				return nil, fmt.Errorf("MCP task status could not be read; the provider task may still be running: %w", err)
+			}
+			retryTimer := time.NewTimer(mcpTaskReadRetryDelay(readRetryAttempt))
+			select {
+			case <-ctx.Done():
+				retryTimer.Stop()
+				c.cancelMCPTask(taskID)
+				return nil, ctx.Err()
+			case <-retryTimer.C:
+			}
+			readRetryAttempt++
+			continue
 		}
+		readRetryAttempt = 0
 		var state mcpTaskPollResponse
 		if err := json.Unmarshal(rpcResp.Result, &state); err != nil {
 			c.cancelMCPTask(taskID)

@@ -88,7 +88,10 @@ and returns the final tool result when the task reaches a terminal state. If the
 task needs owner input, Cuan presents the request in Inbox and resumes that same
 server task after the owner responds. When the calling Cuan execution is
 cancelled, Cuan sends `tasks/cancel`; the provider controls whether its work can
-stop immediately.
+stop immediately. Temporary network failures and HTTP 408, 425, 429, or 5xx
+responses while reading task status use bounded backoff and retry without
+cancelling the provider task. If status remains unreadable, Cuan reports that
+the provider task may still be running rather than claiming it stopped.
 
 Remote tool definitions preserve standard MCP title, input schema, output
 schema, and annotations. Annotations are untrusted hints from the server; Cuan
@@ -128,7 +131,7 @@ means Cuan could not verify which tools are available from any connector.
   `1s` through `24h` to fit the installation's workload. The same bound applies
   to the HTTP request and provider polling. Missing or invalid values use the
   30-minute default. A Cuan process restart does not resume a task that was
-  still being polled.
+  still being polled; durable provider-task continuation remains unsupported.
 - Resources and prompts require an MCP transport. Legacy REST tool adapters do
   not expose those capabilities.
 - Provider consent screens, scopes, account selection, and registration rules
