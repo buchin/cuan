@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Build and package release artifacts in one isolated memory cgroup.
+set -euo pipefail
+
+release_dir=${1:?release directory required}
+release_sha=${2:?release SHA required}
+release_linker_flags=${3-}
+
+bash scripts/compile-release-binaries.sh "$release_dir" "$release_linker_flags"
+ln -sf cuan-server "$release_dir/bin/cuan"
+cp -aL web/dist "$release_dir/web/"
+cp -a migrations "$release_dir/"
+cp README.md "$release_dir/"
+
+# Optional runtime installers travel with the verified release; they are not
+# executed during ordinary deployment or bundled into provider profiles.
+mkdir -p "$release_dir/runtime-tools"
+cp scripts/setup-chat-browser-runtime.py scripts/setup-verification-php-runtime.py "$release_dir/runtime-tools/"
+
+# Cryptographic commit-parent graph for activation, independent of a stale host
+# repository cache. Only commit objects are packed; no source blobs or secrets.
+git --no-replace-objects rev-list HEAD | git --no-replace-objects pack-objects --stdout > "$release_dir/source-commits.pack"
+python3 - "$release_dir" "$release_sha" <<'PY'
+import hashlib,json,pathlib,sys
+root=pathlib.Path(sys.argv[1])
+(root/'REVISION').write_text(sys.argv[2].strip()+'\n')
+checks={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*') if p.is_file() and not p.is_symlink() and p.name!='release.json'}
+(root/'release.json').write_text(json.dumps({'sha':sys.argv[2],'sha256':checks,'features':{'project_workspace_revisions':1,'task_execution_worktrees':1,'inbox_worker':1}})+'\n')
+PY

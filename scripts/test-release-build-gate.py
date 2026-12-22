@@ -66,6 +66,7 @@ class ReleaseBuildGateTests(unittest.TestCase):
 
         shutil.copy(DEPLOY_SCRIPT, self.repo / "scripts" / "deploy.sh")
         shutil.copy(ROOT / "scripts" / "compile-release-binaries.sh", self.repo / "scripts" / "compile-release-binaries.sh")
+        shutil.copy(ROOT / "scripts" / "prepare-release-payload.sh", self.repo / "scripts" / "prepare-release-payload.sh")
         shutil.copy(ROOT / "scripts" / "release-repository.py", self.repo / "scripts" / "release-repository.py")
         installer = ROOT / 'scripts' / 'install-runtime-cache-maintenance.py'
         shutil.copy(installer, self.repo / 'scripts' / installer.name)
@@ -385,7 +386,7 @@ exec "$@"
 
         scope = (self.track_dir / "build-scope.txt").read_text()
         self.assertIn("--slice=cuan-agents.slice", scope)
-        self.assertIn(f"--unit=cuan-release-build-{self._get_head_sha()}", scope)
+        self.assertIn(f"--unit=cuan-release-payload-{self._get_head_sha()}", scope)
         self.assertIn("--setenv=GOCACHE=", scope)
 
         self.assertEqual((self.track_dir / "events.txt").read_text().splitlines(), ["start server", "end server", "start migrate", "end migrate", "start runner", "end runner"])

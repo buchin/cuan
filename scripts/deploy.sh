@@ -302,17 +302,17 @@ if [[ -x "$go_build_gate_dir/go" && -f "$go_build_gate_dir/build.lock" ]]; then
 fi
 # Each concurrent go build creates its own temporary dependency graph. Serial
 # builds reuse Go's completed cache entries and stop at the first failure. The
-# deployment coordinator itself runs under cuan.service, so move only these
-# compilers into the bounded agent/build slice; otherwise compiler RSS is
-# charged against the API's much smaller cgroup budget.
-build_in_agent_slice=0
+# deployment coordinator itself runs under cuan.service, so prepare the whole
+# release payload in the bounded agent/build slice. This keeps compiler RSS and
+# release source/artifact page cache outside the API's smaller cgroup budget.
+prepare_in_agent_slice=0
 if [[ "${CUAN_RELEASE_BUILD_SCOPE:-auto}" == "required" ]]; then
-  build_in_agent_slice=1
+  prepare_in_agent_slice=1
 elif [[ "${CUAN_RELEASE_BUILD_SCOPE:-auto}" == "auto" ]] && grep -qE '(^|/)cuan\.service($|/)' /proc/self/cgroup 2>/dev/null; then
-  build_in_agent_slice=1
+  prepare_in_agent_slice=1
 fi
 
-if [[ "$build_in_agent_slice" == 1 ]]; then
+if [[ "$prepare_in_agent_slice" == 1 ]]; then
   if ! command -v systemd-run >/dev/null 2>&1; then
     echo "ERROR: Go release builds must run in cuan-agents.slice, but systemd-run is unavailable." >&2
     exit 1
@@ -326,32 +326,14 @@ if [[ "$build_in_agent_slice" == 1 ]]; then
     build_runner=(sudo -n systemd-run --uid="$(id -u)" --gid="$(id -g)")
   fi
   "${build_runner[@]}" --scope --quiet --collect \
-    --unit="cuan-release-build-${release_sha}" --slice=cuan-agents.slice \
+    --unit="cuan-release-payload-${release_sha}" --slice=cuan-agents.slice \
     --working-directory="$PWD" \
-    --setenv="PATH=$PATH" --setenv="GOCACHE=$GOCACHE" \
+    --setenv="HOME=$HOME" --setenv="PATH=$PATH" --setenv="GOCACHE=$GOCACHE" \
     --setenv="GOMODCACHE=$GOMODCACHE" --setenv="GOPATH=$GOPATH" \
-    -- bash scripts/compile-release-binaries.sh "$release_dir" "$release_linker_flags"
+    -- bash scripts/prepare-release-payload.sh "$release_dir" "$release_sha" "$release_linker_flags"
 else
-  bash scripts/compile-release-binaries.sh "$release_dir" "$release_linker_flags"
+  bash scripts/prepare-release-payload.sh "$release_dir" "$release_sha" "$release_linker_flags"
 fi
-ln -sf cuan-server "$release_dir/bin/cuan"
-cp -aL web/dist "$release_dir/web/"
-cp -a migrations "$release_dir/"
-cp README.md "$release_dir/"
-# Optional runtime installers travel with the verified release; they are not
-# executed during ordinary deployment or bundled into provider profiles.
-mkdir -p "$release_dir/runtime-tools"
-cp scripts/setup-chat-browser-runtime.py scripts/setup-verification-php-runtime.py "$release_dir/runtime-tools/"
-# Cryptographic commit-parent graph for activation, independent of a stale host
-# repository cache. Only commit objects are packed; no source blobs or secrets.
-git --no-replace-objects rev-list HEAD | git --no-replace-objects pack-objects --stdout > "$release_dir/source-commits.pack"
-python3 - "$release_dir" "$release_sha" <<'PY'
-import hashlib,json,pathlib,sys
-root=pathlib.Path(sys.argv[1])
-(root/'REVISION').write_text(sys.argv[2].strip()+'\n')
-checks={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*') if p.is_file() and not p.is_symlink() and p.name!='release.json'}
-(root/'release.json').write_text(json.dumps({'sha':sys.argv[2],'sha256':checks,'features':{'project_workspace_revisions':1,'task_execution_worktrees':1,'inbox_worker':1}})+'\n')
-PY
 
 maintenance_tool_names=()
 while IFS= read -r line || [[ -n "$line" ]]; do
