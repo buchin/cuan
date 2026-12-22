@@ -1318,10 +1318,22 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 	// push must never become two builds. The decision is serialized per project
 	// and holds through the lane check and the insert, so whichever arrives
 	// second reuses the deployment the first one recorded.
-	if isAutomaticDeployTrigger(triggerSource) && s.projectDeploymentRepo != nil {
+	var start func()
+	if s.projectDeploymentRepo != nil {
 		unlock := s.lockDeployEnqueue(proj.ID)
-		defer unlock()
-		if existing, err := s.findDeploymentForCommit(ctx, proj.ID, commitSHA); err == nil && existing != nil {
+		defer func() {
+			unlock()
+			if start != nil {
+				s.startDeployPipeline(start)
+			}
+		}()
+	}
+	if isAutomaticDeployTrigger(triggerSource) && s.projectDeploymentRepo != nil {
+		existing, err := s.findDeploymentForCommit(ctx, proj.ID, commitSHA)
+		if err != nil {
+			return nil, false, err
+		}
+		if existing != nil {
 			return existing, false, nil
 		}
 	}
@@ -1332,7 +1344,11 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 	// Check if lane is already building
 	var isBuilding bool
 	if s.projectDeploymentRepo != nil {
-		if b, err := s.projectDeploymentRepo.GetActiveBuilding(ctx, proj.ID); err == nil && b != nil {
+		b, err := s.projectDeploymentRepo.GetActiveBuilding(ctx, proj.ID)
+		if err != nil && !errors.Is(err, cuanDB.ErrProjectDeploymentNotFound) {
+			return nil, false, err
+		}
+		if b != nil {
 			// If the active deployment is still in Checkout or Compile & Build (step 3+ hasn't started)
 			// and targets the same branch, supersede it immediately instead of wasting 20m building an obsolete commit.
 			canSupersedeActive := b.Branch == branch && len(b.Steps) >= 3 && b.Steps[2].Status == cuanDB.StepStatusPending
@@ -1344,7 +1360,9 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 					b.DurationSeconds = int(now.Sub(b.StartedAt).Seconds())
 				}
 				b.ErrorMessage = "Superseded by newer deployment"
-				_ = s.projectDeploymentRepo.Update(ctx, b)
+				if err := s.projectDeploymentRepo.Update(ctx, b); err != nil {
+					return nil, false, err
+				}
 				if cancelFn, ok := s.deployCancels.LoadAndDelete(b.ID); ok {
 					if fn, ok := cancelFn.(context.CancelFunc); ok && fn != nil {
 						fn()
@@ -1359,7 +1377,9 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 	// Any prior queued deployments for this project are superseded regardless of
 	// whether the lane was actively building or idle when this deployment arrived.
 	if s.projectDeploymentRepo != nil {
-		_ = s.projectDeploymentRepo.CancelQueuedForProject(ctx, proj.ID, depID)
+		if err := s.projectDeploymentRepo.CancelQueuedForProject(ctx, proj.ID, depID); err != nil {
+			return nil, false, err
+		}
 	}
 
 	status := cuanDB.DeploymentStatusBuilding
@@ -1430,10 +1450,10 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 		}
 	}
 
-	if !isBuilding {
-		s.startDeployPipeline(func() {
+	if !isBuilding && s.projectDeploymentRepo != nil {
+		start = func() {
 			s.runProjectDeploymentPipeline(depID, proj.ID, repoDir, proj, branch, commitSHA)
-		})
+		}
 	}
 
 	return dep, true, nil
@@ -1457,6 +1477,18 @@ func (s *Server) processNextQueuedDeployment(projectID, repoDir string, proj *pr
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	unlock := s.lockDeployEnqueue(projectID)
+	var start func()
+	defer func() {
+		unlock()
+		if start != nil {
+			s.startDeployPipeline(start)
+		}
+	}()
+	active, err := s.projectDeploymentRepo.GetActiveBuilding(ctx, projectID)
+	if active != nil || (err != nil && !errors.Is(err, cuanDB.ErrProjectDeploymentNotFound)) {
+		return
+	}
 
 	next, err := s.projectDeploymentRepo.GetNextQueued(ctx, projectID)
 	if err != nil || next == nil {
@@ -1473,11 +1505,14 @@ func (s *Server) processNextQueuedDeployment(projectID, repoDir string, proj *pr
 		next.Steps[0].Summary = fmt.Sprintf("Checking out branch %s at commit %s...", next.Branch, next.ShortSHA)
 		next.Steps[0].Log = fmt.Sprintf("git checkout %s\nTarget commit: %s", next.Branch, next.ShortSHA)
 	}
-	_ = s.projectDeploymentRepo.Update(ctx, next)
+	if err := s.projectDeploymentRepo.Update(ctx, next); err != nil {
+		log.Printf("Could not promote deployment %s: %v", next.ID, err)
+		return
+	}
 
-	s.startDeployPipeline(func() {
+	start = func() {
 		s.runProjectDeploymentPipeline(next.ID, projectID, repoDir, proj, next.Branch, next.CommitSHA)
-	})
+	}
 }
 
 type deployBuildOutputWriter struct {
@@ -1600,13 +1635,21 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 	}
 
 	persistDep := func(d *cuanDB.ProjectDeployment) {
+		unlock := s.lockDeployEnqueue(projectID)
+		defer unlock()
 		uCtx, uCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer uCancel()
-		_ = s.projectDeploymentRepo.Update(uCtx, d)
+		latest, err := s.projectDeploymentRepo.GetByID(uCtx, depID)
+		if err != nil || latest == nil || latest.Status != cuanDB.DeploymentStatusBuilding {
+			return
+		}
+		if err := s.projectDeploymentRepo.Update(uCtx, d); err != nil {
+			log.Printf("Could not persist deployment %s: %v", depID, err)
+		}
 	}
 
 	dep, err := s.projectDeploymentRepo.GetByID(ctx, depID)
-	if err != nil || dep == nil {
+	if err != nil || dep == nil || dep.Status != cuanDB.DeploymentStatusBuilding {
 		return
 	}
 

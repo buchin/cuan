@@ -73,9 +73,7 @@ func isAutomaticDeployTrigger(triggerSource string) bool {
 	return false
 }
 
-// lockDeployEnqueue serializes the "does this commit already have a deployment"
-// decision per project. Without it a webhook delivery and the branch watcher can
-// both lstat the same empty lane and each create a deployment for one push.
+// lockDeployEnqueue serializes admission and queue promotion for a project.
 func (s *Server) lockDeployEnqueue(projectID string) func() {
 	value, _ := s.deployEnqueueLocks.LoadOrStore(projectID, make(chan struct{}, 1))
 	mu := value.(chan struct{})

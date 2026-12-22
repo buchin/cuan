@@ -217,6 +217,9 @@ func TestProjectDeploymentConfigPreservesOmittedScript(t *testing.T) {
 
 func TestProjectDeployWebhook_UnauthorizedAndSuccess(t *testing.T) {
 	s, projID := setupTestDeployServer(t)
+	// Drive the background lane explicitly so its state cannot change before
+	// the next webhook arrives.
+	s.deployPipelineStarter = func(func()) {}
 
 	r := chi.NewRouter()
 	r.Post("/api/v1/projects/{id}/webhooks/deploy", s.handleProjectDeployWebhook)
@@ -274,7 +277,7 @@ func TestProjectDeployWebhook_UnauthorizedAndSuccess(t *testing.T) {
 		t.Errorf("expected trigger source webhook, got %s", createdResp.Deployment.TriggerSource)
 	}
 
-	// 4. Second push while first is building -> enqueued as queued
+	// 4. A newer push supersedes the first build before migration.
 	payload2 := `{"ref":"refs/heads/main","after":"2222333344445555666677778888999900001111","head_commit":{"id":"2222333344445555666677778888999900001111","message":"feat: second push","author":{"name":"Buchin"}}}`
 	reqSecond := httptest.NewRequest("POST", "/api/v1/projects/"+projID+"/webhooks/deploy?secret="+secret, bytes.NewBufferString(payload2))
 	recSecond := httptest.NewRecorder()
@@ -289,8 +292,20 @@ func TestProjectDeployWebhook_UnauthorizedAndSuccess(t *testing.T) {
 	if err := json.NewDecoder(recSecond.Body).Decode(&secondResp); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if secondResp.Deployment.Status != cuanDB.DeploymentStatusQueued {
-		t.Errorf("expected second deployment status queued, got %s", secondResp.Deployment.Status)
+	if secondResp.Deployment.Status != cuanDB.DeploymentStatusBuilding {
+		t.Fatalf("expected newer deployment to begin building, got %s", secondResp.Deployment.Status)
+	}
+	first, err := s.projectDeploymentRepo.GetByID(context.Background(), createdResp.Deployment.ID)
+	if err != nil || first.Status != cuanDB.DeploymentStatusCanceled {
+		t.Fatalf("expected first deployment to be superseded: %+v, %v", first, err)
+	}
+	second, err := s.projectDeploymentRepo.GetByID(context.Background(), secondResp.Deployment.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Steps[2].Status = cuanDB.StepStatusBuilding
+	if err := s.projectDeploymentRepo.Update(context.Background(), second); err != nil {
+		t.Fatal(err)
 	}
 
 	// 5. GitHub HMAC Signature validation
@@ -304,6 +319,20 @@ func TestProjectDeployWebhook_UnauthorizedAndSuccess(t *testing.T) {
 	r.ServeHTTP(recHMAC, reqHMAC)
 	if recHMAC.Code != http.StatusCreated {
 		t.Fatalf("expected 201 Created with valid GitHub HMAC, got %d: %s", recHMAC.Code, recHMAC.Body.String())
+	}
+	s.processNextQueuedDeployment(projID, proj.LocalPath, proj)
+	queued, err := s.projectDeploymentRepo.GetNextQueued(context.Background(), projID)
+	if err != nil || queued == nil || queued.CommitSHA != "3333444455556666777788889999000011112222" {
+		t.Fatalf("expected newest push to wait for an active migration: %+v, %v", queued, err)
+	}
+	second.Status = cuanDB.DeploymentStatusSuccess
+	if err := s.projectDeploymentRepo.Update(context.Background(), second); err != nil {
+		t.Fatal(err)
+	}
+	s.processNextQueuedDeployment(projID, proj.LocalPath, proj)
+	active, err := s.projectDeploymentRepo.GetActiveBuilding(context.Background(), projID)
+	if err != nil || active == nil || active.ID != queued.ID {
+		t.Fatalf("expected queued deployment to start after migration: %+v, %v", active, err)
 	}
 
 	// Verify webhook URL and secret in GET deployments response
