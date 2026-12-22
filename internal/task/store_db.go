@@ -105,10 +105,28 @@ func (s *DBStore) taskNotificationReferences(ctx context.Context, retainedTaskID
 		FROM tasks t`
 	args := []any{}
 	if candidatesOnly {
-		query += ` WHERE t.status IN ('done','review','blocked') OR t.id=ANY($1::text[])`
-		args = append(args, retainedTaskIDs)
+		query = `
+			WITH candidate_ids AS (
+				SELECT id FROM tasks
+				WHERE status IN ('done','review','blocked') AND title NOT LIKE 'Terminal ·%'
+				ORDER BY updated_at DESC, id DESC
+				LIMIT $2
+			), selected_ids AS (
+				SELECT id FROM candidate_ids
+				UNION
+				SELECT unnest($1::text[])
+			)
+			SELECT t.id, COALESCE(t.project_id,''), t.title, COALESCE(t.summary,''),
+			       t.status, COALESCE(t.source_room_id::text,''), t.updated_at,
+			       COALESCE((SELECT a.id FROM task_attempts a WHERE a.task_id=t.id
+			                 ORDER BY a.created_at DESC, a.id DESC LIMIT 1),'')
+			FROM tasks t JOIN selected_ids ON selected_ids.id=t.id
+			WHERE t.title NOT LIKE 'Terminal ·%'
+			ORDER BY t.updated_at DESC, t.id DESC`
+		args = append(args, retainedTaskIDs, notificationTaskCandidateLimit)
+	} else {
+		query += ` ORDER BY t.created_at DESC, t.id DESC`
 	}
-	query += ` ORDER BY t.created_at DESC, t.id DESC`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list task notification references: %w", err)
