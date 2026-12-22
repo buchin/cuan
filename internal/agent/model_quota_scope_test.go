@@ -266,3 +266,44 @@ func TestRecordProviderModelQuotaDefaultsToThirtyMinutesAndNeverShortens(t *test
 		t.Fatalf("a weaker observation shortened a proven window: remaining=%v", time.Until(until))
 	}
 }
+
+func TestModelQualityCooldownIsScopedAndSuccessClearsOnlyThatRoute(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	p, err := CreateProviderAccount("owner", "Quality cooldown brain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = UpdateProviderAccountSettings("owner", p.ID, p.Label, "gemini-test"); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	if err := RecordProviderModelQualityFailure("owner", p.ID, "gemini-test", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordProviderModelQualityFailure("owner", p.ID, "claude-sonnet-test", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	got, err := GetProviderAccount("owner", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if until := got.ModelQualityCooldowns["gemini-test"]; until.Before(before.Add(9*time.Minute)) || until.After(before.Add(11*time.Minute)) {
+		t.Fatalf("default quality cooldown = %v, want about ten minutes", time.Until(until))
+	}
+	if got.State == "quota_limited" || got.ModelCooldowns["gemini-test"].After(before) {
+		t.Fatal("quality failure was incorrectly recorded as quota exhaustion", got)
+	}
+	if err := RecordProviderRouteSuccess("owner", p.ID, "gemini-test"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = GetProviderAccount("owner", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.ModelQualityCooldowns["gemini-test"]; ok {
+		t.Fatal("a successful answer did not clear its model quality cooldown")
+	}
+	if until := got.ModelQualityCooldowns["claude-sonnet-test"]; time.Until(until) < 59*time.Minute {
+		t.Fatalf("success cleared an unrelated model cooldown: %v", time.Until(until))
+	}
+}

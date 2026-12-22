@@ -68,6 +68,10 @@ if [ -f "$HOME/credit" ]; then
  printf '%s\n' '{"event":"result","result":{"status":"ERROR","message":"402 insufficient credits for this request, please top up"}}'
  exit 3
 fi
+if [ -f "$HOME/invalid-reply" ]; then
+ printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"{\"topic_title\":\"\",\"action\":null}"}}'
+ exit 0
+fi
 if [ -f "$HOME/limited" ]; then
  if [ -f "$HOME/unsafe" ]; then printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command"}}'; fi
  if [ -f "$HOME/read" ]; then printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"view_file"}}'; fi
@@ -372,6 +376,78 @@ func TestInboxFailoverSingleDurableReply(t *testing.T) {
 		calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
 		if len(calls) > 1 || (dir == backupHome && string(calls) != "x") {
 			t.Fatal("duplicate execution or no backup reply", string(calls))
+		}
+	}
+}
+
+func TestInvalidReplyCooldownDemotesModelAndLeavesItAsFallback(t *testing.T) {
+	s, token, _, primary, backup, home, backupHome := setupFailoverFixture(t)
+	oldThreshold := inboxSlowFreeRepairThreshold
+	inboxSlowFreeRepairThreshold = -time.Second
+	t.Cleanup(func() { inboxSlowFreeRepairThreshold = oldThreshold })
+	if _, err := agent.UpdateProviderAccountSettings(primary.OwnerID, primary.ID, primary.Label, "gemini-test-free"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.SetProviderAccountFailover(primary.OwnerID, backup.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "invalid-reply"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "/api/v1/chat/conversations/agent_main/messages", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		s.Router().ServeHTTP(w, r)
+		return w
+	}
+	request("GET", "")
+	body := `{"message":"Explain the project","request_id":"` + db.GenerateUUID() + `"}`
+	if w := request("POST", body); w.Code != 202 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	completed := false
+	lastBody := ""
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		w := request("GET", "")
+		lastBody = w.Body.String()
+		if strings.Contains(w.Body.String(), "Same agent backup answer") {
+			completed = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !completed {
+		t.Fatalf("invalid primary reply did not recover on the backup: %s", lastBody)
+	}
+	updated, err := agent.GetProviderAccount(primary.OwnerID, primary.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if until := updated.ModelQualityCooldowns["gemini-test-free"]; time.Until(until) < 9*time.Minute {
+		t.Fatalf("invalid reply did not persist a model-scoped quality cooldown: %v", updated.ModelQualityCooldowns)
+	}
+	cuanAgent, err := s.agentRepo.GetAgentByID(context.Background(), db.AgentIDCuan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := s.providerRoutes(context.Background(), primary.OwnerID, cuanAgent, home, false)
+	if len(routes) < 2 || routes[0].accountID != backup.ID {
+		t.Fatalf("healthy backup did not outrank the quality-cooled model: %+v", routes)
+	}
+	fallbackPresent := false
+	for _, route := range routes {
+		if route.accountID == primary.ID && route.model == "gemini-test-free" && route.qualityDeprioritized {
+			fallbackPresent = true
+		}
+	}
+	if !fallbackPresent {
+		t.Fatalf("quality-cooled model was removed instead of retained as a fallback: %+v", routes)
+	}
+	for _, dir := range []string{home, backupHome} {
+		calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+		if dir == backupHome && string(calls) != "x" {
+			t.Fatalf("expected exactly one backup reply, got %q", calls)
 		}
 	}
 }
@@ -1180,5 +1256,27 @@ func TestAccountQuotaWindowFollowsTheDeadlineNotTheStickyFlag(t *testing.T) {
 		if got := accountQuotaWindowLive(tc.acct, now); got != tc.expect {
 			t.Fatalf("%s: accountQuotaWindowLive = %v, want %v", tc.name, got, tc.expect)
 		}
+	}
+}
+
+func TestReplyContractFailureDemotesOnlyItsRouteAndKeepsFallbackRank(t *testing.T) {
+	if !isReplyContractFailure("The coordinator response could not be validated.") {
+		t.Fatal("coordinator contract failure was not recognized")
+	}
+	if isReplyContractFailure("The retry response could not be validated. Your original request is saved.") {
+		t.Fatal("retry reconciliation failure must not poison the model route")
+	}
+
+	healthyIncluded := inboxAccountRoute{priority: 1}
+	qualityCooledFree := inboxAccountRoute{priority: 0, qualityDeprioritized: true}
+	permittedMetered := inboxAccountRoute{priority: 3}
+	if inboxRouteOrderPriority(healthyIncluded) != inboxRouteOrderPriority(qualityCooledFree) {
+		t.Fatal("a quality cooldown should demote a preferred free route into the included fallback tier")
+	}
+	if inboxRouteOrderPriority(qualityCooledFree) >= inboxRouteOrderPriority(permittedMetered) {
+		t.Fatal("a quality cooldown must not move an included/free route behind metered capacity")
+	}
+	if inboxRouteOrderPriority(qualityCooledFree) <= inboxRouteOrderPriority(inboxAccountRoute{priority: 0}) {
+		t.Fatal("a quality-cooled route should follow an otherwise equivalent healthy route")
 	}
 }

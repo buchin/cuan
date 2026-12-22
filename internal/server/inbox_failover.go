@@ -87,10 +87,19 @@ type inboxAccountRoute struct {
 	primary                          bool
 	fallback                         bool
 	priority                         int
+	qualityDeprioritized             bool
 	automatic                        bool
 	// sticky marks the route that answered this room's previous turn. It wins
 	// ties inside its own cost class, not across one.
 	sticky bool
+}
+
+func inboxRouteOrderPriority(route inboxAccountRoute) int {
+	priority := route.priority
+	if route.qualityDeprioritized {
+		priority++
+	}
+	return priority
 }
 
 // filterVisionCapableRoutes keeps only routes that can read an image. Each route
@@ -379,8 +388,12 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			if iFailed != jFailed {
 				return !iFailed && jFailed
 			}
-			if routes[i].priority != routes[j].priority {
-				return routes[i].priority < routes[j].priority
+			iPriority, jPriority := inboxRouteOrderPriority(routes[i]), inboxRouteOrderPriority(routes[j])
+			if iPriority != jPriority {
+				return iPriority < jPriority
+			}
+			if routes[i].qualityDeprioritized != routes[j].qualityDeprioritized {
+				return !routes[i].qualityDeprioritized
 			}
 			return !triedAccounts[routes[i].accountID] && triedAccounts[routes[j].accountID]
 		})
@@ -529,6 +542,15 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				// safe=false in prod traces) stranded the turn on one bad reply.
 				// The bounded budget stops the pool from being walked on every
 				// malformed reply.
+				if isReplyContractFailure(failure) && route.accountID != "" {
+					if err := agent.RecordProviderModelQualityFailure(owner, route.accountID, route.model, 10*time.Minute); err != nil {
+						if step != nil {
+							step("provider_quality_cooldown_failed", "The reply was rejected, but its model-quality cooldown could not be saved.")
+						}
+					} else if step != nil {
+						step("provider_quality_cooldown", "This model will be tried after healthier response routes for a short period; it remains available as a fallback.")
+					}
+				}
 				if replyFailureCanFailover(ctx, failure) && replyRetries < maxReplyRetries {
 					markInboxRequestFailedAccount(ctx, route.accountID)
 					remainingRoutes := filterOutAccountRoutes(routes, route.accountID)
@@ -706,6 +728,11 @@ func replyFailureCanFailover(ctx context.Context, failure string) bool {
 		return false
 	}
 	return true
+}
+
+func isReplyContractFailure(failure string) bool {
+	return strings.Contains(failure, "response could not be validated") &&
+		!strings.Contains(failure, "retry response could not be validated")
 }
 
 // isRetryableProviderFailure reports a generic provider failure from a turn the
@@ -1259,6 +1286,7 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			accountID := ""
 			provider := ""
 			priority := 0
+			qualityDeprioritized := false
 			if profile != nil {
 				if isCuanFacade && !profile.AllowsAutomaticModel(id) {
 					return false
@@ -1270,18 +1298,20 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 				} else if strings.HasPrefix(accountID, "byok_") {
 					priority = 3
 				}
+				qualityDeprioritized = time.Now().Before(profile.ModelQualityCooldowns[normID])
 			}
 			routes = append(routes, inboxAccountRoute{
-				accountID: accountID,
-				home:      profileHome,
-				model:     normID,
-				provider:  provider,
-				priority:  priority,
-				automatic: isCuanFacade,
-				remaining: remaining,
-				primary:   isPrimary,
-				fallback:  len(fallback) > 0 && fallback[0],
-				sticky:    isCuanFacade && accountID != "" && accountID == stickyAccountID && normID == agent.NormalizeModelAlias(stickyModel),
+				accountID:            accountID,
+				home:                 profileHome,
+				model:                normID,
+				provider:             provider,
+				priority:             priority,
+				automatic:            isCuanFacade,
+				remaining:            remaining,
+				primary:              isPrimary,
+				fallback:             len(fallback) > 0 && fallback[0],
+				qualityDeprioritized: qualityDeprioritized,
+				sticky:               isCuanFacade && accountID != "" && accountID == stickyAccountID && normID == agent.NormalizeModelAlias(stickyModel),
 			})
 			return true
 		}
@@ -1543,9 +1573,12 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	// follow-up land on a brain that never saw the earlier answer. Continuity
 	// must never outbid cost, so it is checked after the class, not before it.
 	sort.SliceStable(routes, func(i, j int) bool {
-		left, right := routes[i].priority, routes[j].priority
+		left, right := inboxRouteOrderPriority(routes[i]), inboxRouteOrderPriority(routes[j])
 		if left != right {
 			return left < right
+		}
+		if routes[i].qualityDeprioritized != routes[j].qualityDeprioritized {
+			return !routes[i].qualityDeprioritized
 		}
 		if routes[i].sticky != routes[j].sticky {
 			return routes[i].sticky

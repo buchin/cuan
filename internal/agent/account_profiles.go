@@ -22,23 +22,24 @@ import (
 // Account metadata and CLI profiles share a private persistent configuration root.
 // Credentials stay CLI-owned; no token or filesystem path is part of the DTO.
 type ProviderAccount struct {
-	ModelID            string               `json:"model_id,omitempty"`
-	ReasoningEffort    string               `json:"reasoning_effort,omitempty"`
-	FallbackModelID    string               `json:"fallback_model_id,omitempty"`
-	RuntimeModelID     string               `json:"-"`
-	AllowModelFallback bool                 `json:"allow_model_fallback"`
-	ModelCooldowns     map[string]time.Time `json:"model_cooldowns,omitempty"`
-	AllowFailover      bool                 `json:"allow_failover"`
-	QuotaRetryAt       *time.Time           `json:"quota_retry_at,omitempty"`
-	AgentID            string               `json:"agent_id,omitempty"`
-	ConnectionID       string               `json:"connection_id,omitempty"`
-	ID                 string               `json:"id"`
-	OwnerID            string               `json:"-"`
-	Label              string               `json:"label"`
-	Email              string               `json:"email,omitempty"`
-	AccountIdentifier  string               `json:"account_identifier,omitempty"`
-	Provider           string               `json:"provider"`
-	AuthMode           string               `json:"auth_mode,omitempty"`
+	ModelID               string               `json:"model_id,omitempty"`
+	ReasoningEffort       string               `json:"reasoning_effort,omitempty"`
+	FallbackModelID       string               `json:"fallback_model_id,omitempty"`
+	RuntimeModelID        string               `json:"-"`
+	AllowModelFallback    bool                 `json:"allow_model_fallback"`
+	ModelCooldowns        map[string]time.Time `json:"model_cooldowns,omitempty"`
+	ModelQualityCooldowns map[string]time.Time `json:"model_quality_cooldowns,omitempty"`
+	AllowFailover         bool                 `json:"allow_failover"`
+	QuotaRetryAt          *time.Time           `json:"quota_retry_at,omitempty"`
+	AgentID               string               `json:"agent_id,omitempty"`
+	ConnectionID          string               `json:"connection_id,omitempty"`
+	ID                    string               `json:"id"`
+	OwnerID               string               `json:"-"`
+	Label                 string               `json:"label"`
+	Email                 string               `json:"email,omitempty"`
+	AccountIdentifier     string               `json:"account_identifier,omitempty"`
+	Provider              string               `json:"provider"`
+	AuthMode              string               `json:"auth_mode,omitempty"`
 
 	FreeModelID         string `json:"free_model_id,omitempty"`
 	AllowMeteredRouting bool   `json:"allow_metered_routing,omitempty"`
@@ -1611,6 +1612,44 @@ func RecordProviderModelQuotaWithDuration(owner, id, model string, duration time
 	return saveProviderAccount(a)
 }
 
+// RecordProviderModelQualityFailure briefly demotes one model after its
+// completed reply violates Cuan's response contract. This is not a
+// quota or connection failure: other models on the account stay available, and
+// the route remains a last resort while the cooldown is live.
+func RecordProviderModelQualityFailure(owner, id, model string, duration time.Duration) error {
+	model = NormalizeModelAlias(model)
+	if model != "" && !IsTextModel(model) {
+		return errors.New("a supported text model or Auto is required")
+	}
+	if duration <= 0 {
+		duration = 10 * time.Minute
+	}
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return err
+	}
+	if a.Legacy {
+		return nil
+	}
+	if a.ModelQualityCooldowns == nil {
+		a.ModelQualityCooldowns = map[string]time.Time{}
+	}
+	now := time.Now()
+	for key, until := range a.ModelQualityCooldowns {
+		if !now.Before(until) {
+			delete(a.ModelQualityCooldowns, key)
+		}
+	}
+	candidate := now.Add(duration)
+	if existing := a.ModelQualityCooldowns[model]; existing.After(candidate) {
+		return saveProviderAccount(a)
+	}
+	a.ModelQualityCooldowns[model] = candidate
+	return saveProviderAccount(a)
+}
+
 // A usage limit reported on an Auto route is evidence about the account itself,
 // not about one named model: the provider refused the account's own default
 // route. The empty ModelCooldowns key stays advisory (an unknown-route failure
@@ -1719,7 +1758,21 @@ func RecordProviderRouteSuccess(owner, id, model string) error {
 	if err != nil {
 		return err
 	}
-	if a.Legacy || a.State != "quota_limited" {
+	if a.Legacy {
+		return nil
+	}
+	model = NormalizeModelAlias(model)
+	qualityCleared := false
+	if a.ModelQualityCooldowns != nil {
+		if _, ok := a.ModelQualityCooldowns[model]; ok {
+			delete(a.ModelQualityCooldowns, model)
+			qualityCleared = true
+		}
+	}
+	if a.State != "quota_limited" {
+		if qualityCleared {
+			return saveProviderAccount(a)
+		}
 		return nil
 	}
 	if a.ModelCooldowns == nil {
