@@ -5,7 +5,7 @@ import { useLanguage } from '../../context/LanguageContext'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { SurfaceHeader } from '../../components/layout/SurfaceHeader'
 import { IconButton } from '../../components/ui/IconButton'
-import { tasksApi, type ActiveTerminalSession, type LiveTaskSession } from '../../api/tasks'
+import { sameTaskRefreshState, tasksApi, type ActiveTerminalSession, type LiveTaskSession, type TaskRefreshState } from '../../api/tasks'
 import type { Task, TaskDetail } from '../../api/types'
 import { TaskWorkDetails } from '../tasks/TaskWorkDetails'
 import { TerminalSessionHeader } from '../tasks/terminal/TerminalSessionHeader'
@@ -58,6 +58,7 @@ export function InboxWorkPanel({
   const panel = useRef<HTMLElement>(null)
   const mounted = useRef(true)
   const requestVersion = useRef(0)
+  const lastRefreshState = useRef<TaskRefreshState | null>(null)
 
   const { sessions: activeTerminals, refresh: refreshTerminals } = useActiveTerminals(
     view === 'terminal',
@@ -66,9 +67,10 @@ export function InboxWorkPanel({
   const refresh = useCallback(async () => {
     const version = ++requestVersion.current
     try {
-      const nextDetail = await tasksApi.get(task.id)
+      const [nextDetail, state] = await Promise.all([tasksApi.get(task.id), tasksApi.refreshState(task.id)])
       if (mounted.current && version === requestVersion.current) {
         setDetail(nextDetail)
+        lastRefreshState.current = state
         setError('')
       }
     } catch {
@@ -93,6 +95,21 @@ export function InboxWorkPanel({
     }
   }, [task.id, task.updated_at, task.review_state, task.latest_attempt?.id, view, id])
 
+  const pollRefresh = useCallback(async () => {
+    try {
+      const state = await tasksApi.refreshState(task.id)
+      if (!sameTaskRefreshState(lastRefreshState.current, state)) {
+        await refresh()
+      } else if (view === 'terminal') {
+        const runtime = await tasksApi.runtime(task.id)
+        setLive(runtime.live_session || null)
+        setRuntimeError('')
+      }
+    } catch {
+      // Keep the last saved detail and retry on the next poll.
+    }
+  }, [refresh, task.id, view])
+
   useEffect(() => {
     mounted.current = true
     void refresh()
@@ -105,17 +122,17 @@ export function InboxWorkPanel({
     if (!detail || (!isTaskActive(detail) && !detail.review_state)) return
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
-      void refresh()
+      void pollRefresh()
     }, 5000)
     const onResume = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') void refresh()
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') void pollRefresh()
     }
     document.addEventListener('visibilitychange', onResume)
     return () => {
       clearInterval(interval)
       document.removeEventListener('visibilitychange', onResume)
     }
-  }, [detail?.status, detail?.latest_attempt?.status, detail?.launch?.state, detail?.review_state, refresh])
+  }, [detail?.status, detail?.latest_attempt?.status, detail?.launch?.state, detail?.review_state, pollRefresh])
 
   useEffect(() => {
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null

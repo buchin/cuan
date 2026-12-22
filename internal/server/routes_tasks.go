@@ -25,6 +25,7 @@ func (s *Server) registerTaskRoutes(pr chi.Router) {
 	// Tasks endpoints (T4 & T5)
 	pr.Get("/tasks", s.handleListTasks)
 	pr.Post("/tasks", s.handleCreateTask)
+	pr.Get("/tasks/{id}/refresh-state", s.handleGetTaskRefreshState)
 	pr.Get("/tasks/{id}", s.handleGetTask)
 	pr.Get("/tasks/{id}/execution", s.handleTaskExecutionInfo)
 	pr.Put("/tasks/{id}", s.handleUpdateTask)
@@ -409,6 +410,23 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 	// endpoints keep their separate execution path and are not changed here.
 	detail.Instructions = agent.MaskSecrets(project.TaskScopeInstructions(detail.Instructions), nil)
 	respondJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) handleGetTaskRefreshState(w http.ResponseWriter, r *http.Request) {
+	if s.taskSvc == nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "task service unavailable")
+		return
+	}
+	state, err := s.taskSvc.RefreshState(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		if errors.Is(err, task.ErrTaskNotFound) {
+			respondJSONError(w, http.StatusNotFound, "Task not found")
+			return
+		}
+		respondJSONError(w, http.StatusInternalServerError, "Could not read task refresh state")
+		return
+	}
+	respondJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {

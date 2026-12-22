@@ -659,6 +659,8 @@ try{
   let lastRemoteMCPOAuthPayload=null
   let lastSkillInstallPayload=null
   let remoteMCPOAuthStatusCalls=0
+  const taskRefreshStateRequests=[]
+  const taskDetailRequests=new Map()
     const connected={legacy:false,credentials_present:true,state:'verified'}
     let settingsAccounts=[
       {...connected,id:'acct_codex',label:'Codex Personal',provider:'codex',auth_mode:'subscription',email:'codex@example.test',account_identifier:'workspace-fixture',quota_remaining_percent:37},
@@ -670,6 +672,11 @@ try{
    const pathname=new URL(route.request().url()).pathname
    if(!pathname.startsWith('/api/'))return route.continue()
    let data={}
+   const taskDetailMatch=pathname.match(/^\/api\/v1\/tasks\/([^/]+)$/)
+   if(taskDetailMatch&&route.request().method()==='GET'){
+    const taskId=decodeURIComponent(taskDetailMatch[1])
+    taskDetailRequests.set(taskId,(taskDetailRequests.get(taskId)||0)+1)
+   }
    if(pathname==='/api/v1/tasks/audit-readonly-peek'&&route.request().method()==='GET'){
     data={...baseTask,id:'audit-readonly-peek',dod_checklist:[...baseTask.dod_checklist,
       {id:'scope-note',text:'Publikasikan perubahan kode hasil audit',completed:false,not_applicable:true,evidence:'Audit ini read-only dan tidak menghasilkan perubahan kode untuk dipublikasikan.'}]}
@@ -901,6 +908,18 @@ try{
    else if(pathname==='/api/v1/tasks'&&route.request().method()==='POST'&&route.request().postDataJSON()?.title===projectTerminalTask.title){
     projectTerminalCreated=true
     data=projectTerminalTask
+   }
+   else if(pathname.match(/^\/api\/v1\/tasks\/[^/]+\/refresh-state$/)&&route.request().method()==='GET'){
+    const taskId=decodeURIComponent(pathname.split('/').at(-2))
+    taskRefreshStateRequests.push(taskId)
+    const task=taskId==='work'
+      ? (workTaskOverride|| (sessionStatus==='running'?fixtureTask:{...fixtureTask,status:'review',latest_attempt:{...attempt,status:'succeeded',finished_at:now},attempts:[{...attempt,status:'succeeded',finished_at:now}]}))
+      : taskId===projectTerminalTask.id?{...projectTerminalTask,status:'doing',latest_attempt:projectTerminalAttempt}
+      : taskId===interruptedTerminalId?{...projectTerminalTask,id:interruptedTerminalId,status:'cancelled',latest_attempt:interruptedTerminalAttempt}
+      : taskId==='term-website'?{id:'term-website',status:'doing',updated_at:now,latest_attempt:{id:'att-website',status:'running'}}
+      : taskId==='term-backend'?{id:'term-backend',status:'doing',updated_at:now,latest_attempt:{id:'att-backend',status:'running'}}
+      : allTasks.find(item=>item.id===taskId)
+    data=task?{task_id:taskId,updated_at:task.updated_at||now,status:task.status,latest_attempt_id:task.latest_attempt?.id,latest_attempt_status:task.latest_attempt?.status,activity_count:task.activities?.length??(taskId==='work'?fixtureTask.activities.length:0)}:{error:'Task not found'}
    }
    else if(pathname===`/api/v1/tasks/${projectTerminalTask.id}/run-agent`&&route.request().method()==='POST'){
     data={attempt:projectTerminalAttempt}
@@ -2393,6 +2412,11 @@ try{
   await rendered
   await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor()
+  const fullTaskFetchesBeforePoll=taskDetailRequests.get('work')||0
+  const compactStateFetchesBeforePoll=taskRefreshStateRequests.filter(id=>id==='work').length
+  await page.waitForTimeout(4300)
+  assert.ok(taskRefreshStateRequests.filter(id=>id==='work').length>compactStateFetchesBeforePoll,'Active task refresh must poll its compact change state')
+  assert.equal(taskDetailRequests.get('work')||0,fullTaskFetchesBeforePoll,'Unchanged task state must not reload the full attempt and activity history')
   // The PTY grid must fit the drawable surface. xterm 6 overlays its vertical
   // scrollbar lane on the canvas's right edge without shrinking the layout box,
   // so a grid computed from the raw container width hides the last columns under

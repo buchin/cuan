@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -112,6 +113,28 @@ func (s *DBStore) TaskNotificationReferences(ctx context.Context) ([]TaskNotific
 		return nil, fmt.Errorf("read task notification references: %w", err)
 	}
 	return refs, nil
+}
+
+func (s *DBStore) TaskRefreshState(ctx context.Context, taskID string) (*TaskRefreshState, error) {
+	state := &TaskRefreshState{TaskID: taskID}
+	err := s.db.QueryRowContext(ctx, `
+		SELECT t.updated_at, t.status,
+		       COALESCE(a.id,''), COALESCE(a.status,''),
+		       (SELECT COUNT(*) FROM task_activities x WHERE x.task_id=t.id)
+		FROM tasks t
+		LEFT JOIN LATERAL (
+			SELECT id,status FROM task_attempts WHERE task_id=t.id
+			ORDER BY created_at DESC, id DESC LIMIT 1
+		) a ON true
+		WHERE t.id=$1
+	`, taskID).Scan(&state.UpdatedAt, &state.Status, &state.LatestAttemptID, &state.LatestAttemptStatus, &state.ActivityCount)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrTaskNotFound
+		}
+		return nil, fmt.Errorf("get task refresh state: %w", err)
+	}
+	return state, nil
 }
 
 func (s *DBStore) CreateTask(ctx context.Context, t *Task) error {

@@ -586,6 +586,32 @@ func (s *Service) ListTasks(ctx context.Context, filter TaskFilter) ([]*TaskItem
 	return items, nil
 }
 
+// RefreshState returns a small change token for task detail polling. Native
+// stores answer with a single narrow query; custom stores retain a compatible
+// fallback through their existing detail readers.
+func (s *Service) RefreshState(ctx context.Context, id string) (*TaskRefreshState, error) {
+	if reader, ok := s.store.(TaskRefreshStateReader); ok {
+		return reader.TaskRefreshState(ctx, id)
+	}
+	item, err := s.store.GetTask(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	state := &TaskRefreshState{TaskID: id, UpdatedAt: item.UpdatedAt, Status: item.Status}
+	if attempt, err := s.store.GetLatestAttempt(ctx, id); err == nil && attempt != nil {
+		state.LatestAttemptID = attempt.ID
+		state.LatestAttemptStatus = attempt.Status
+	} else if err != nil && !errors.Is(err, ErrAttemptNotFound) {
+		return nil, fmt.Errorf("get task refresh attempt: %w", err)
+	}
+	activities, err := s.store.ListActivities(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("get task refresh activities: %w", err)
+	}
+	state.ActivityCount = len(activities)
+	return state, nil
+}
+
 func (s *Service) CountTasks(ctx context.Context, filter TaskFilter) (int, error) {
 	filter.Limit = 0
 	filter.Offset = 0

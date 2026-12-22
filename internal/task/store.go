@@ -90,3 +90,20 @@ type TaskNotificationReference struct {
 type TaskNotificationReferenceReader interface {
 	TaskNotificationReferences(ctx context.Context) ([]TaskNotificationReference, error)
 }
+
+// TaskRefreshState is the compact change token used by clients polling a full
+// task detail view. It avoids rereading and retransmitting all attempts and
+// activity messages when nothing changed.
+type TaskRefreshState struct {
+	TaskID                 string    `json:"task_id"`
+	UpdatedAt              time.Time `json:"updated_at"`
+	Status                 string    `json:"status"`
+	LatestAttemptID        string    `json:"latest_attempt_id,omitempty"`
+	LatestAttemptStatus    string    `json:"latest_attempt_status,omitempty"`
+	ActivityCount          int       `json:"activity_count"`
+	latestAttemptCreatedAt time.Time
+}
+
+type TaskRefreshStateReader interface {
+	TaskRefreshState(ctx context.Context, taskID string) (*TaskRefreshState, error)
+}

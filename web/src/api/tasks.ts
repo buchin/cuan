@@ -31,6 +31,26 @@ export interface TaskLog {
   line: string
   logged_at: string
 }
+export interface TaskRefreshState {
+  task_id: string
+  updated_at: string
+  status: string
+  latest_attempt_id?: string
+  latest_attempt_status?: string
+  activity_count: number
+}
+
+export function sameTaskRefreshState(a: TaskRefreshState | null | undefined, b: TaskRefreshState): boolean {
+  return Boolean(
+    a &&
+      a.task_id === b.task_id &&
+      a.updated_at === b.updated_at &&
+      a.status === b.status &&
+      a.latest_attempt_id === b.latest_attempt_id &&
+      a.latest_attempt_status === b.latest_attempt_status &&
+      a.activity_count === b.activity_count,
+  )
+}
 export interface LiveTaskSession {
   session_id: string
   attempt_id: string
@@ -116,6 +136,19 @@ export const tasksApi = {
       attempts: raw.attempts || [],
       activities: raw.activities || [],
     }
+  },
+  refreshState: async (id: string): Promise<TaskRefreshState> => {
+    const state = await apiFetch<TaskRefreshState>(`${path(id)}/refresh-state`)
+    if (
+      state.task_id !== id ||
+      !state.updated_at ||
+      !state.status ||
+      !Number.isInteger(state.activity_count) ||
+      state.activity_count < 0
+    ) {
+      throw new Error('Invalid task refresh state response')
+    }
+    return state
   },
   create: async (data: CreateTaskRequest): Promise<Task> =>
     normalize(

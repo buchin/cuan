@@ -157,6 +157,32 @@ func (m *MemoryStore) TaskNotificationReferences(ctx context.Context) ([]TaskNot
 	return refs, nil
 }
 
+func (m *MemoryStore) TaskRefreshState(ctx context.Context, taskID string) (*TaskRefreshState, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	t := m.tasks[taskID]
+	if t == nil {
+		return nil, ErrTaskNotFound
+	}
+	state := &TaskRefreshState{TaskID: taskID, UpdatedAt: t.UpdatedAt, Status: t.Status}
+	for _, attempt := range m.attempts {
+		if attempt.TaskID != taskID {
+			continue
+		}
+		if state.LatestAttemptID == "" || attempt.CreatedAt.After(state.latestAttemptCreatedAt) || (attempt.CreatedAt.Equal(state.latestAttemptCreatedAt) && attempt.ID > state.LatestAttemptID) {
+			state.latestAttemptCreatedAt = attempt.CreatedAt
+			state.LatestAttemptID = attempt.ID
+			state.LatestAttemptStatus = attempt.Status
+		}
+	}
+	for _, activity := range m.activities {
+		if activity.TaskID == taskID {
+			state.ActivityCount++
+		}
+	}
+	return state, nil
+}
+
 func (m *MemoryStore) CreateTask(ctx context.Context, t *Task) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

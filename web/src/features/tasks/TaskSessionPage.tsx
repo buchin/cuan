@@ -22,7 +22,7 @@ import {
   Play,
   LoaderCircle,
 } from 'lucide-react'
-import { tasksApi, type ActiveTerminalSession, type LiveTaskSession } from '../../api/tasks'
+import { sameTaskRefreshState, tasksApi, type ActiveTerminalSession, type LiveTaskSession, type TaskRefreshState } from '../../api/tasks'
 import type { TaskDetail } from '../../api/types'
 import { TaskReadyPage } from './TaskReadyPage'
 const TaskTerminal = lazy(() =>
@@ -119,15 +119,18 @@ export function TaskSessionPage({
   }
   const following = useRef(false)
   const refreshVersion = useRef(0)
+  const lastRefreshState = useRef<TaskRefreshState | null>(null)
   const refresh = useCallback(async () => {
     const version = ++refreshVersion.current
-    const [taskResult, runtimeResult] = await Promise.allSettled([
+    const [taskResult, runtimeResult, stateResult] = await Promise.allSettled([
       tasksApi.get(taskId),
       tasksApi.runtime(taskId),
+      tasksApi.refreshState(taskId),
     ])
     if (version !== refreshVersion.current) return
     if (taskResult.status === 'fulfilled') {
       const nextDetail = taskResult.value
+      if (stateResult.status === 'fulfilled') lastRefreshState.current = stateResult.value
       setDetail((prev) => {
         if (
           prev &&
@@ -154,6 +157,20 @@ export function TaskSessionPage({
       setRuntimeError('Live session status is unavailable. Saved output remains available.')
     }
   }, [taskId])
+  const pollRefresh = useCallback(async () => {
+    try {
+      const state = await tasksApi.refreshState(taskId)
+      if (!sameTaskRefreshState(lastRefreshState.current, state)) {
+        await refresh()
+        return
+      }
+      const runtime = await tasksApi.runtime(taskId)
+      setLive(runtime.live_session || null)
+      setRuntimeError('')
+    } catch {
+      // Preserve the saved detail and retry the lightweight check next time.
+    }
+  }, [refresh, taskId])
   const loadActiveTerminals = useCallback(async () => {
     try {
       const list = await tasksApi.activeTerminals()
@@ -182,12 +199,12 @@ export function TaskSessionPage({
     void loadActiveTerminals()
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void refresh()
+        void pollRefresh()
         void loadActiveTerminals()
       }
     }, 4000)
     return () => clearInterval(timer)
-  }, [refresh, loadActiveTerminals])
+  }, [refresh, pollRefresh, loadActiveTerminals])
 
   useEffect(() => {
     document.documentElement.classList.add('terminal-active')

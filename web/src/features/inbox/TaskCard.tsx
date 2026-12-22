@@ -2,7 +2,7 @@ import { TaskDuration } from '../tasks/TaskDuration'
 import { InternalVisibility } from '../../components/ui/InternalVisibility'
 import { StatusDot } from '../../components/ui/StatusDot'
 import { Badge } from '../../components/ui/badge'
-import { useState, useEffect, memo } from 'react'
+import { useState, useEffect, useRef, memo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Folder,
@@ -19,7 +19,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import type { Task, TaskDetail } from '../../api/types'
-import { tasksApi } from '../../api/tasks'
+import { sameTaskRefreshState, tasksApi, type TaskRefreshState } from '../../api/tasks'
 import { useLanguage } from '../../context/LanguageContext'
 import { cn } from '../../lib/utils'
 import {
@@ -99,6 +99,7 @@ export const TaskCard = memo(function TaskCard({
   const [error, setError] = useState(false)
   const [copied, setCopied] = useState(false)
   const [retrying, setRetrying] = useState(false)
+  const refreshState = useRef<TaskRefreshState | null>(null)
 
   useEffect(() => {
     let active = true
@@ -129,6 +130,9 @@ export const TaskCard = memo(function TaskCard({
           cacheTask(data)
           setCurrentTask(data)
           setError(false)
+          void tasksApi.refreshState(taskId).then((state) => {
+            if (active) refreshState.current = state
+          }).catch(() => {})
         }
       })
       .catch(() => {
@@ -150,10 +154,13 @@ export const TaskCard = memo(function TaskCard({
     const poll = async () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
       try {
+        const state = await tasksApi.refreshState(taskId)
+        if (!active || sameTaskRefreshState(refreshState.current, state)) return
         const updated = await tasksApi.get(taskId)
         if (active && updated) {
           cacheTask(updated)
           setCurrentTask(updated)
+          refreshState.current = state
         }
       } catch {
         // ignore polling error
