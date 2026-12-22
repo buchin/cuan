@@ -92,6 +92,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   const [remoteMCPName, setRemoteMCPName] = useState('')
   const [remoteMCPBaseURL, setRemoteMCPBaseURL] = useState('')
   const [remoteMCPProjectID, setRemoteMCPProjectID] = useState('')
+  const [remoteMCPAdvancedOpen, setRemoteMCPAdvancedOpen] = useState(false)
   const [remoteMCPTransport, setRemoteMCPTransport] = useState<'http' | 'sse' | 'stdio'>('http')
   const [remoteMCPCommand, setRemoteMCPCommand] = useState('')
   const [remoteMCPArgs, setRemoteMCPArgs] = useState('')
@@ -265,6 +266,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
 
   const handleOpenRemoteMCPModal = (existingApp?: App) => {
     setRemoteMCPError(null)
+    setRemoteMCPAdvancedOpen(Boolean(existingApp))
     if (existingApp) {
       setEditingRemoteMCPId(existingApp.id)
       setRemoteMCPName(existingApp.name || '')
@@ -419,6 +421,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setRemoteMCPOAuthFlowID(null)
       const msg = err instanceof Error ? err.message : t('Failed to connect MCP server')
       setRemoteMCPError(msg)
+      setRemoteMCPAdvancedOpen(true)
     } finally {
       setConnectingRemoteMCP(false)
     }
@@ -1227,7 +1230,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               <p className="text-xs text-muted-foreground leading-relaxed">
                 {remoteMCPTransport === 'stdio'
                   ? t('Run a local MCP process on the Cuan host.')
-                  : t('Connect a remote MCP server over HTTP or SSE.')}
+                  : t('Connect your MCP server. Open advanced connection settings if it needs sign-in, a token, custom headers, or a local process.')}
               </p>
 
               <div className="space-y-1.5">
@@ -1247,6 +1250,60 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                   className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
                 />
               </div>
+
+              {remoteMCPTransport !== 'stdio' && (
+                <div className="space-y-1.5">
+                  <label htmlFor="remote-mcp-url" className="block text-xs font-semibold text-foreground">
+                    {t('Base URL')}
+                  </label>
+                  <input
+                    id="remote-mcp-url"
+                    type="url"
+                    value={remoteMCPBaseURL}
+                    onChange={(e) => setRemoteMCPBaseURL(e.target.value)}
+                    placeholder="https://mcp.example.com"
+                    disabled={connectingRemoteMCP}
+                    className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label htmlFor="remote-mcp-project" className="block text-xs font-semibold text-foreground">
+                  {t('Available in')}
+                </label>
+                <select
+                  id="remote-mcp-project"
+                  value={remoteMCPProjectID}
+                  onChange={(e) => setRemoteMCPProjectID(e.target.value)}
+                  disabled={connectingRemoteMCP}
+                  className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
+                >
+                  <option value="">{t('All projects')}</option>
+                  {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                </select>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  {t('Choose one project to keep this connector available only for its work. All projects keeps it shared.')}
+                </p>
+              </div>
+
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  aria-expanded={remoteMCPAdvancedOpen}
+                  aria-controls="remote-mcp-advanced-settings"
+                  data-testid="remote-mcp-advanced-toggle"
+                  onClick={() => setRemoteMCPAdvancedOpen((open) => !open)}
+                  disabled={connectingRemoteMCP}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-md px-1.5 text-xs font-medium text-muted-foreground hover:bg-muted/50 hover:text-foreground disabled:opacity-50"
+                >
+                  <ChevronRight className={`h-3.5 w-3.5 transition-transform ${remoteMCPAdvancedOpen ? 'rotate-90' : ''}`} />
+                  {t('Advanced connection settings')}
+                </button>
+              </div>
+
+              {remoteMCPAdvancedOpen && (
+                <div id="remote-mcp-advanced-settings" data-testid="remote-mcp-advanced-settings" className="space-y-3 border-t border-border/60 pt-3">
 
               <div className="space-y-1.5">
                 <label
@@ -1391,41 +1448,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                     )}
                   </div>
                 </>
-              ) : (
-                <div className="space-y-1.5">
-                  <label htmlFor="remote-mcp-url" className="block text-xs font-semibold text-foreground">
-                    {t('Base URL')}
-                  </label>
-                  <input
-                    id="remote-mcp-url"
-                    type="url"
-                    value={remoteMCPBaseURL}
-                    onChange={(e) => setRemoteMCPBaseURL(e.target.value)}
-                    placeholder="https://mcp.example.com or http://localhost:8080"
-                    disabled={connectingRemoteMCP}
-                    className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
-                  />
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <label htmlFor="remote-mcp-project" className="block text-xs font-semibold text-foreground">
-                  {t('Available in')}
-                </label>
-                <select
-                  id="remote-mcp-project"
-                  value={remoteMCPProjectID}
-                  onChange={(e) => setRemoteMCPProjectID(e.target.value)}
-                  disabled={connectingRemoteMCP}
-                  className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
-                >
-                  <option value="">{t('All projects')}</option>
-                  {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-                </select>
-                <p className="text-xs text-muted-foreground leading-relaxed">
-                  {t('Choose one project to keep this connector available only for its work. All projects keeps it shared.')}
-                </p>
-              </div>
+              ) : null}
 
               {remoteMCPTransport !== 'stdio' && <div className="space-y-1.5">
                 <label htmlFor="remote-mcp-auth-mode" className="block text-xs font-semibold text-foreground">
@@ -1541,6 +1564,8 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                     </button>
                   </div>
                 </>
+              )}
+                </div>
               )}
             </div>
 

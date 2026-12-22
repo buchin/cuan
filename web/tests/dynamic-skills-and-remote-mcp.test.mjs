@@ -58,6 +58,21 @@ test('Dynamic Skills & Remote MCP: Settings UI Modals & Actions', () => {
   assert.ok(viewSrc.includes("setInstallSkillMode('content')"), 'Must support Direct Content mode')
 })
 
+test('Dynamic Skills & Remote MCP: Advanced connection settings are progressively disclosed', () => {
+  const viewSrc = fs.readFileSync(appsSkillsViewPath, 'utf8')
+  const advancedStart = viewSrc.indexOf('{remoteMCPAdvancedOpen && (')
+  const advancedEnd = viewSrc.indexOf('\n              )}', advancedStart)
+  assert.ok(advancedStart >= 0 && advancedEnd > advancedStart, 'Advanced MCP settings must have a conditional disclosure region')
+
+  const primaryFields = viewSrc.slice(viewSrc.indexOf('data-testid="remote-mcp-modal-content"'), advancedStart)
+  const advancedFields = viewSrc.slice(advancedStart, advancedEnd)
+  assert.match(primaryFields, /id="remote-mcp-url"/, 'The endpoint URL must stay visible in the simple setup')
+  assert.match(primaryFields, /id="remote-mcp-project"/, 'Project scope must stay visible in the simple setup')
+  assert.match(primaryFields, /aria-expanded=\{remoteMCPAdvancedOpen\}/, 'The advanced disclosure must expose its state accessibly')
+  assert.match(advancedFields, /id="remote-mcp-transport"/, 'Transport selection must live in advanced settings')
+  assert.match(advancedFields, /id="remote-mcp-apikey"/, 'Credential entry must live in advanced settings')
+})
+
 test('Dynamic Skills & Remote MCP: Indonesian Localization Completeness', () => {
   assert.ok(fs.existsSync(idLocalePath), 'id.json must exist')
   const idLocale = JSON.parse(fs.readFileSync(idLocalePath, 'utf8'))
