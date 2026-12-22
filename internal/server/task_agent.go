@@ -701,13 +701,18 @@ func (s *Server) handleTaskAgentRemoteMCPContext(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
+	kind := mcp.RemoteMCPContextKind(r.URL.Query().Get("kind"))
+	if !kind.Valid() {
+		respondJSONError(w, http.StatusBadRequest, "invalid MCP context kind")
+		return
+	}
 	s.syncMCPRegistryState(r.Context())
 	detail, err := s.taskSvc.GetTaskDetail(r.Context(), g.TaskID)
 	if err != nil || detail == nil {
 		respondJSONError(w, http.StatusNotFound, "task project is unavailable")
 		return
 	}
-	context := s.MCPRegistry().ListRemoteMCPContextForAgentInProject(r.Context(), s.taskAgentGrantEffectiveID(g), detail.ProjectID)
+	context := s.MCPRegistry().ListRemoteMCPContextForAgentInProject(r.Context(), s.taskAgentGrantEffectiveID(g), detail.ProjectID, kind)
 	respondJSON(w, http.StatusOK, context)
 }
 

@@ -110,12 +110,16 @@ func discoverTaskSessionRemoteMCPTools(ctx context.Context) (mcp.RemoteMCPToolDi
 	return payload, nil
 }
 
-func listTaskSessionRemoteMCPContext(ctx context.Context) (mcp.RemoteMCPContext, error) {
+func listTaskSessionRemoteMCPContext(ctx context.Context, kind mcp.RemoteMCPContextKind) (mcp.RemoteMCPContext, error) {
 	capData, err := loadTaskSessionCapability()
 	if err != nil {
 		return mcp.RemoteMCPContext{}, err
 	}
-	status, raw, err := doTaskSessionCapabilityRequest(ctx, capData, http.MethodGet, "/mcp/remote-context", nil)
+	path := "/mcp/remote-context"
+	if kind != mcp.RemoteMCPAllContext {
+		path += "?" + url.Values{"kind": {string(kind)}}.Encode()
+	}
+	status, raw, err := doTaskSessionCapabilityRequest(ctx, capData, http.MethodGet, path, nil)
 	if err != nil {
 		return mcp.RemoteMCPContext{}, fmt.Errorf("list task session remote mcp context: %w", err)
 	}

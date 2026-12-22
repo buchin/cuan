@@ -146,12 +146,22 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 				Content: []mcp.ToolContent{{Type: "text", Text: "executed:" + req.Name}},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mcp/remote-context":
-			_ = json.NewEncoder(w).Encode(mcp.RemoteMCPContext{
-				Resources:         []map[string]any{{"uri": "cuan-remote-mcp://resource-1", "name": "Current notes", "mimeType": "text/plain"}},
-				ResourceTemplates: []map[string]any{{"uriTemplate": "cuan-remote-mcp://6e6f746573/notes://projects/{id}{?language}", "name": "Project notes"}},
-				Prompts:           []map[string]any{{"name": "cuan_remote_mcp.connector.summarize", "description": "Summarize a topic", "arguments": []map[string]any{{"name": "topic", "required": true}}}},
-				Warnings:          []mcp.RemoteMCPContextWarning{{ConnectorID: "mcp_calendar", ConnectorName: "Calendar", Capability: "resources", Message: "The connected server could not provide this MCP capability."}},
-			})
+			payload := mcp.RemoteMCPContext{
+				Warnings: []mcp.RemoteMCPContextWarning{{ConnectorID: "mcp_calendar", ConnectorName: "Calendar", Capability: "resources", Message: "The connected server could not provide this MCP capability."}},
+			}
+			switch mcp.RemoteMCPContextKind(r.URL.Query().Get("kind")) {
+			case mcp.RemoteMCPResources:
+				payload.Resources = []map[string]any{{"uri": "cuan-remote-mcp://resource-1", "name": "Current notes", "mimeType": "text/plain"}}
+			case mcp.RemoteMCPResourceTemplates:
+				payload.ResourceTemplates = []map[string]any{{"uriTemplate": "cuan-remote-mcp://6e6f746573/notes://projects/{id}{?language}", "name": "Project notes"}}
+			case mcp.RemoteMCPPrompts:
+				payload.Prompts = []map[string]any{{"name": "cuan_remote_mcp.connector.summarize", "description": "Summarize a topic", "arguments": []map[string]any{{"name": "topic", "required": true}}}}
+			default:
+				t.Errorf("bridged discovery did not select a context kind: %s", r.URL.RawQuery)
+				http.Error(w, "missing context kind", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(payload)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/mcp/remote-context/resources/read":
 			var req struct {
 				URI string `json:"uri"`
@@ -212,7 +222,7 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 	if !strings.Contains(lines[2], "cuan-remote-mcp://resource-1") || !strings.Contains(lines[2], "cuanWarnings") || !strings.Contains(lines[3], "remote notes") {
 		t.Fatalf("expected remote MCP resource discovery and read, got %s / %s", lines[2], lines[3])
 	}
-	if !strings.Contains(lines[4], "cuan_remote_mcp.connector.summarize") || !strings.Contains(lines[4], "cuanWarnings") || !strings.Contains(lines[5], "launch") {
+	if !strings.Contains(lines[4], "cuan_remote_mcp.connector.summarize") || strings.Contains(lines[4], "cuanWarnings") || !strings.Contains(lines[5], "launch") {
 		t.Fatalf("expected remote MCP prompt discovery and expansion, got %s / %s", lines[4], lines[5])
 	}
 	if !strings.Contains(lines[6], "tebar_send_broadcast") || !strings.Contains(lines[6], "tebar-http") ||
@@ -223,7 +233,7 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 		!strings.Contains(lines[8], "offline-http") || strings.Contains(lines[7], "offline-http") {
 		t.Fatalf("connector outage was hidden or reported against an unrelated connector: %s / %s", lines[7], lines[8])
 	}
-	if !strings.Contains(lines[9], "resourceTemplates") || !strings.Contains(lines[9], "notes://projects/{id}{?language}") ||
+	if !strings.Contains(lines[9], "resourceTemplates") || !strings.Contains(lines[9], "notes://projects/{id}{?language}") || strings.Contains(lines[9], "cuanWarnings") ||
 		!strings.Contains(lines[10], "notes://projects/7?language=id") || !strings.Contains(lines[10], "remote notes") {
 		t.Fatalf("expected template discovery and expanded resource read, got %s / %s", lines[9], lines[10])
 	}

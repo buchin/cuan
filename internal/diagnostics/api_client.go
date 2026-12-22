@@ -1728,8 +1728,8 @@ func (c *CuanClient) DiscoverRemoteMCPToolsForAgentInProject(ctx context.Context
 	return payload, nil
 }
 
-func (c *CuanClient) ListRemoteMCPContextForAgentInProject(ctx context.Context, agentID, projectID string) (mcp.RemoteMCPContext, error) {
-	endpoint := remoteMCPContextEndpoint(agentID, projectID, "")
+func (c *CuanClient) ListRemoteMCPContextForAgentInProject(ctx context.Context, agentID, projectID string, kind mcp.RemoteMCPContextKind) (mcp.RemoteMCPContext, error) {
+	endpoint := remoteMCPContextEndpoint(agentID, projectID, "", kind)
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return mcp.RemoteMCPContext{}, fmt.Errorf("list remote mcp context: %w", err)
@@ -1761,7 +1761,7 @@ func (c *CuanClient) GetRemoteMCPPromptForAgentInProject(ctx context.Context, ag
 }
 
 func (c *CuanClient) remoteMCPContextCall(ctx context.Context, agentID, projectID, subPath string, payload map[string]any) (map[string]any, error) {
-	endpoint := remoteMCPContextEndpoint(agentID, projectID, subPath)
+	endpoint := remoteMCPContextEndpoint(agentID, projectID, subPath, mcp.RemoteMCPAllContext)
 	resp, err := c.doRequest(ctx, http.MethodPost, endpoint, payload)
 	if err != nil {
 		return nil, fmt.Errorf("remote mcp context request: %w", err)
@@ -1778,7 +1778,7 @@ func (c *CuanClient) remoteMCPContextCall(ctx context.Context, agentID, projectI
 	return result, nil
 }
 
-func remoteMCPContextEndpoint(agentID, projectID, subPath string) string {
+func remoteMCPContextEndpoint(agentID, projectID, subPath string, kind mcp.RemoteMCPContextKind) string {
 	endpoint := "/api/v1/mcp/remote-context" + subPath
 	query := url.Values{}
 	if normAgent := mcp.NormalizeSkillAgentID(agentID); normAgent != "" {
@@ -1786,6 +1786,9 @@ func remoteMCPContextEndpoint(agentID, projectID, subPath string) string {
 	}
 	if strings.TrimSpace(projectID) != "" {
 		query.Set("project_id", strings.TrimSpace(projectID))
+	}
+	if kind != mcp.RemoteMCPAllContext {
+		query.Set("kind", string(kind))
 	}
 	if encoded := query.Encode(); encoded != "" {
 		endpoint += "?" + encoded

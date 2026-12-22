@@ -209,6 +209,29 @@ func TestBoundTaskSessionInspectsConnectorThroughCapability(t *testing.T) {
 	}
 }
 
+func TestBoundTaskSessionListsOnlyRequestedRemoteContext(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/task-agent/grant-1/mcp/remote-context" ||
+			r.Header.Get("Authorization") != "Bearer task-capability" || r.URL.RawQuery != "kind=resourceTemplates" {
+			t.Errorf("unexpected task MCP context request: %s %s", r.Method, r.URL.RequestURI())
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"resourceTemplates":[{"uriTemplate":"cuan-remote-mcp://6e6f746573/notes://{id}","name":"Notes"}]}`))
+	}))
+	defer api.Close()
+	capJSON, _ := json.Marshal(taskcli.Capability{API: api.URL + "/api/v1/task-agent/grant-1", Token: "task-capability", TaskID: "task-1", AttemptID: "attempt-1"})
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", string(capJSON))
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+
+	var out, errOut bytes.Buffer
+	request := `{"jsonrpc":"2.0","id":1,"method":"resources/templates/list"}` + "\n"
+	if code := RunMCP(strings.NewReader(request), &out, &errOut); code != 0 ||
+		!strings.Contains(out.String(), "notes://{id}") || strings.Contains(out.String(), "task-capability") {
+		t.Fatalf("bound session did not return selected context: %s %s", out.String(), errOut.String())
+	}
+}
+
 func TestCreateCurrentProjectRepositoryMCP(t *testing.T) {
 	var calledPath string
 	var body map[string]any

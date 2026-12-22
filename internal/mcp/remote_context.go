@@ -18,6 +18,24 @@ const remotePromptPrefix = "cuan_remote_mcp."
 const remoteMCPContextConcurrency = 8
 const remoteMCPContextConnectorTimeout = 5 * time.Second
 
+type RemoteMCPContextKind string
+
+const (
+	RemoteMCPAllContext        RemoteMCPContextKind = ""
+	RemoteMCPResources         RemoteMCPContextKind = "resources"
+	RemoteMCPResourceTemplates RemoteMCPContextKind = "resourceTemplates"
+	RemoteMCPPrompts           RemoteMCPContextKind = "prompts"
+)
+
+func (kind RemoteMCPContextKind) Valid() bool {
+	switch kind {
+	case RemoteMCPAllContext, RemoteMCPResources, RemoteMCPResourceTemplates, RemoteMCPPrompts:
+		return true
+	default:
+		return false
+	}
+}
+
 // RemoteMCPContext groups MCP resources, resource templates and prompts from the remote
 // connectors currently available to an agent in a project.
 type RemoteMCPContext struct {
@@ -74,7 +92,7 @@ func (r *Registry) remoteMCPContextConnectors(agentID, projectID string) []remot
 // ListRemoteMCPContextForAgentInProject lists context only from
 // connectors enabled for the agent and visible to the current project. MCP
 // servers that do not implement one of these optional features are skipped.
-func (r *Registry) ListRemoteMCPContextForAgentInProject(ctx context.Context, agentID, projectID string) RemoteMCPContext {
+func (r *Registry) ListRemoteMCPContextForAgentInProject(ctx context.Context, agentID, projectID string, kind RemoteMCPContextKind) RemoteMCPContext {
 	connectors := r.remoteMCPContextConnectors(agentID, projectID)
 	result := RemoteMCPContext{Resources: []map[string]any{}, ResourceTemplates: []map[string]any{}, Prompts: []map[string]any{}}
 	perConnector := make([]RemoteMCPContext, len(connectors))
@@ -92,7 +110,7 @@ func (r *Registry) ListRemoteMCPContextForAgentInProject(ctx context.Context, ag
 			defer func() { <-sem }()
 			connectorCtx, cancel := context.WithTimeout(ctx, remoteMCPContextConnectorTimeout)
 			defer cancel()
-			perConnector[i] = listRemoteMCPConnectorContext(connectorCtx, connector)
+			perConnector[i] = listRemoteMCPConnectorContext(connectorCtx, connector, kind)
 		}(i, connector)
 	}
 	wg.Wait()
@@ -120,26 +138,34 @@ func (r *Registry) ListRemoteMCPContextForAgentInProject(ctx context.Context, ag
 	return result
 }
 
-func listRemoteMCPConnectorContext(ctx context.Context, connector remoteMCPContextConnector) RemoteMCPContext {
+func listRemoteMCPConnectorContext(ctx context.Context, connector remoteMCPContextConnector, kind RemoteMCPContextKind) RemoteMCPContext {
 	var result RemoteMCPContext
 	var resources []map[string]any
 	var templates []map[string]any
 	var prompts []map[string]any
 	var resourceErr, templateErr, promptErr error
 	var wg sync.WaitGroup
-	wg.Add(3)
-	go func() {
-		defer wg.Done()
-		resources, resourceErr = connector.client.ListResources(ctx)
-	}()
-	go func() {
-		defer wg.Done()
-		templates, templateErr = connector.client.ListResourceTemplates(ctx)
-	}()
-	go func() {
-		defer wg.Done()
-		prompts, promptErr = connector.client.ListPrompts(ctx)
-	}()
+	if kind == RemoteMCPAllContext || kind == RemoteMCPResources {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resources, resourceErr = connector.client.ListResources(ctx)
+		}()
+	}
+	if kind == RemoteMCPAllContext || kind == RemoteMCPResourceTemplates {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			templates, templateErr = connector.client.ListResourceTemplates(ctx)
+		}()
+	}
+	if kind == RemoteMCPAllContext || kind == RemoteMCPPrompts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			prompts, promptErr = connector.client.ListPrompts(ctx)
+		}()
+	}
 	wg.Wait()
 	if resourceErr == nil {
 		for _, resource := range resources {

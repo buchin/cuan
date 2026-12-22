@@ -1324,15 +1324,15 @@ func remoteMCPCallResult(callResp *mcp.ToolCallResponse) map[string]any {
 	return result
 }
 
-func listRemoteMCPContext(ctx context.Context) (mcp.RemoteMCPContext, error) {
+func listRemoteMCPContext(ctx context.Context, kind mcp.RemoteMCPContextKind) (mcp.RemoteMCPContext, error) {
 	if boundTaskSession() {
-		return listTaskSessionRemoteMCPContext(ctx)
+		return listTaskSessionRemoteMCPContext(ctx, kind)
 	}
 	client := GetCuanClient()
 	if client == nil || !client.IsConfigured() {
 		return mcp.RemoteMCPContext{Resources: []map[string]any{}, Prompts: []map[string]any{}}, nil
 	}
-	return client.ListRemoteMCPContextForAgentInProject(ctx, activeMCPAgentID(), inboxChatSessionProjectID())
+	return client.ListRemoteMCPContextForAgentInProject(ctx, activeMCPAgentID(), inboxChatSessionProjectID(), kind)
 }
 
 func readRemoteMCPResource(ctx context.Context, uri string) (map[string]any, error) {
@@ -1600,32 +1600,45 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 		}
 		resp.Result = result
 
-	case "resources/list", "resources/templates/list":
-		resultKey := "resources"
-		if req.Method == "resources/templates/list" {
-			resultKey = "resourceTemplates"
+	case "resources/list", "resources/templates/list", "prompts/list":
+		kind := mcp.RemoteMCPResources
+		switch req.Method {
+		case "resources/templates/list":
+			kind = mcp.RemoteMCPResourceTemplates
+		case "prompts/list":
+			kind = mcp.RemoteMCPPrompts
 		}
+		resultKey := string(kind)
 		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {
 			resp.Result = map[string]any{resultKey: []any{}}
 			break
 		}
 		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
-		remoteContext, err := listRemoteMCPContext(ctx)
+		remoteContext, err := listRemoteMCPContext(ctx, kind)
 		if err != nil {
-			resp.Error = &jsonRPCError{Code: -32000, Message: "Could not list connected MCP resources: " + err.Error()}
+			resp.Error = &jsonRPCError{Code: -32000, Message: "Could not list connected MCP " + resultKey + ": " + err.Error()}
 			break
 		}
 		items := remoteContext.Resources
-		if req.Method == "resources/templates/list" {
+		switch kind {
+		case mcp.RemoteMCPResourceTemplates:
 			items = remoteContext.ResourceTemplates
+		case mcp.RemoteMCPPrompts:
+			items = remoteContext.Prompts
 		}
 		if items == nil {
 			items = []map[string]any{}
 		}
 		resp.Result = map[string]any{resultKey: items}
-		if len(remoteContext.Warnings) > 0 {
-			resp.Result.(map[string]any)["_meta"] = map[string]any{"cuanWarnings": remoteContext.Warnings}
+		var warnings []mcp.RemoteMCPContextWarning
+		for _, warning := range remoteContext.Warnings {
+			if warning.Capability == "" || warning.Capability == resultKey {
+				warnings = append(warnings, warning)
+			}
+		}
+		if len(warnings) > 0 {
+			resp.Result.(map[string]any)["_meta"] = map[string]any{"cuanWarnings": warnings}
 		}
 
 	case "resources/read":
@@ -1648,23 +1661,6 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			break
 		}
 		resp.Result = result
-
-	case "prompts/list":
-		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {
-			resp.Result = map[string]any{"prompts": []any{}}
-			break
-		}
-		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-		defer cancel()
-		remoteContext, err := listRemoteMCPContext(ctx)
-		if err != nil {
-			resp.Error = &jsonRPCError{Code: -32000, Message: "Could not list connected MCP prompts: " + err.Error()}
-			break
-		}
-		resp.Result = map[string]any{"prompts": remoteContext.Prompts}
-		if len(remoteContext.Warnings) > 0 {
-			resp.Result.(map[string]any)["_meta"] = map[string]any{"cuanWarnings": remoteContext.Warnings}
-		}
 
 	case "prompts/get":
 		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {

@@ -784,12 +784,17 @@ func (s *Server) handleListRemoteMCPTools(w http.ResponseWriter, r *http.Request
 // handleListRemoteMCPContext exposes MCP resources, templates and prompts from the
 // connectors available to the current agent and project.
 func (s *Server) handleListRemoteMCPContext(w http.ResponseWriter, r *http.Request) {
+	kind := mcp.RemoteMCPContextKind(r.URL.Query().Get("kind"))
+	if !kind.Valid() {
+		respondJSONError(w, http.StatusBadRequest, "invalid MCP context kind")
+		return
+	}
 	s.syncMCPRegistryState(r.Context())
 	agentID := strings.TrimSpace(r.URL.Query().Get("agent_id"))
 	if agentID == "" {
 		agentID = strings.TrimSpace(r.Header.Get("X-Cuan-Agent-ID"))
 	}
-	context := s.MCPRegistry().ListRemoteMCPContextForAgentInProject(r.Context(), agentID, s.remoteMCPProjectScope(r))
+	context := s.MCPRegistry().ListRemoteMCPContextForAgentInProject(r.Context(), agentID, s.remoteMCPProjectScope(r), kind)
 	respondJSON(w, http.StatusOK, map[string]any{"status": "success", "resources": context.Resources, "resourceTemplates": context.ResourceTemplates, "prompts": context.Prompts, "warnings": context.Warnings})
 }
 
