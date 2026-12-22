@@ -12,7 +12,7 @@ import (
 )
 
 func TestLateLaunchErrorPreservesRecordedExecution(t *testing.T) {
-	for _, state := range []string{task.AttemptStatusQueued, task.AttemptStatusRunning, task.AttemptStatusFailed, task.AttemptStatusSucceeded, "unbound", "busy", "launch-busy", "session-starting", "active-process", "inconclusive"} {
+	for _, state := range []string{task.AttemptStatusQueued, task.AttemptStatusRunning, task.AttemptStatusFailed, task.AttemptStatusSucceeded, "unbound", "busy", "launch-busy", "session-starting", "active-process", "inconclusive", "other-queued", "other-running"} {
 		t.Run(state, func(t *testing.T) { lateLaunchResponseContract(t, nil, state) })
 	}
 }
@@ -84,7 +84,13 @@ func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 	if lease == nil {
 		t.Fatal("launch not claimable")
 	}
-	if state != "unbound" && state != "busy" && state != "launch-busy" && state != "session-starting" && state != "active-process" && state != "inconclusive" {
+	if state == "other-queued" || state == "other-running" {
+		status := task.AttemptStatusQueued
+		if state == "other-running" {
+			status = task.AttemptStatusRunning
+		}
+		must(s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: "other-launch-attempt-" + item.ID, TaskID: item.ID, RunnerID: "competing-launch", AgentName: item.AssignedAgent, Status: status, CreatedAt: now}))
+	} else if state != "unbound" && state != "busy" && state != "launch-busy" && state != "session-starting" && state != "active-process" && state != "inconclusive" {
 		a, err := s.taskSvc.CreateAttempt(ctx, item.ID, j.OwnerID, task.CreateAttemptRequest{RunnerID: "fixture", AgentName: item.AssignedAgent, RequestID: j.RequestID})
 		must(err)
 		a.Status = state
@@ -130,14 +136,18 @@ func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 	if len(before.Attempts) != len(after.Attempts) || (state != "unbound" && before.Status != after.Status) {
 		t.Fatal("late response changed execution or task")
 	}
-	if state == "busy" || state == "launch-busy" || state == "session-starting" || state == "active-process" || state == "inconclusive" {
-		if saved.State != "queued" || after.LatestAttempt != nil || after.Status != before.Status {
+	if state == "busy" || state == "launch-busy" || state == "session-starting" || state == "active-process" || state == "inconclusive" || state == "other-queued" || state == "other-running" {
+		if state == "other-queued" || state == "other-running" {
+			if saved.State != "queued" || after.LatestAttempt == nil || after.LatestAttempt.Status != strings.TrimPrefix(state, "other-") || after.Status != before.Status {
+				t.Fatal("active attempt owned by another launch did not keep this intent queued", saved, after.LatestAttempt)
+			}
+		} else if saved.State != "queued" || after.LatestAttempt != nil || after.Status != before.Status {
 			t.Fatal("temporary reservation conflict stopped the intent or changed execution", saved)
 		}
 		if strings.Contains(strings.ToLower(out), "could not start") || strings.Contains(out, "Execution could not be confirmed") {
 			t.Fatalf("temporary admission conflict was reported as a failed launch: %s", out)
 		}
-		if (state == "launch-busy" || state == "session-starting" || state == "inconclusive") && (!saved.AvailableAt.After(time.Now()) || saved.AvailableAt.After(time.Now().Add(6*time.Second))) {
+		if (state == "launch-busy" || state == "session-starting" || state == "inconclusive" || state == "other-queued" || state == "other-running") && (!saved.AvailableAt.After(time.Now()) || saved.AvailableAt.After(time.Now().Add(6*time.Second))) {
 			t.Fatalf("launch collision should retry shortly: available_at=%s", saved.AvailableAt)
 		}
 		if len(messagesAfter) != len(messagesBefore) {

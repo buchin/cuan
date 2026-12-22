@@ -503,6 +503,19 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 			}
 			return "This request already has a recorded execution. No replacement was started." + link
 		}
+		// Another durable launch for the same task may have reserved the active
+		// attempt while this launch was receiving an ambiguous or stale response.
+		// Attempt ownership still prevents this launch from claiming that run as
+		// its own, but task-level liveness means the approved work is underway;
+		// keep this intent queued until the active attempt settles instead of
+		// publishing a false launch failure.
+		if detail.LatestAttempt != nil && detail.Status != task.TaskStatusDone && detail.Status != task.TaskStatusCancelled && detail.Status != "canceled" {
+			a := detail.LatestAttempt
+			if !a.CancelRequested && a.CanceledAt == nil && (a.Status == task.AttemptStatusRunning || a.Status == task.AttemptStatusQueued) {
+				state = "queued"
+				reason = task.ActiveAttemptLaunchError
+			}
+		}
 	}
 	nextAvailable := time.Now().UTC().Add(30 * time.Second)
 	if state == "queued" && job.OwnerID != "" && (strings.Contains(strings.ToLower(reason), "capacity") || strings.Contains(strings.ToLower(reason), "usage limit") || strings.Contains(strings.ToLower(reason), "all allowed")) {
@@ -547,7 +560,7 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 	if state == "queued" && (strings.Contains(reason, "Another task is actively running") || strings.Contains(reason, "waiting for the active project task") || strings.Contains(reason, "waiting for its project lane")) {
 		nextAvailable = time.Now().UTC()
 	}
-	if state == "queued" && (reason == task.ConcurrentTaskLaunchError || reason == taskSessionStartingLaunchError || reason == unconfirmedLaunchResponseReason) {
+	if state == "queued" && (reason == task.ConcurrentTaskLaunchError || reason == task.ActiveAttemptLaunchError || reason == taskSessionStartingLaunchError || reason == unconfirmedLaunchResponseReason) {
 		// A competing launch claim is a short-lived admission race. Keep the
 		// existing approval queued and let the next dispatcher reconcile the
 		// winner before trying again; stopping here caused a false Inbox error
