@@ -879,12 +879,52 @@ func poolRunnable(p *agent.ProviderAccount) bool {
 	return true
 }
 
+// probeInboxUsage collects account evidence within the caller's preflight budget.
+// A failed or unsupported probe is also an observation for this preflight.
+func probeInboxUsage(ctx context.Context, owner string, accountIDs []string, usage map[string]agent.AccountModelUsage) {
+	pending := make([]string, 0, len(accountIDs))
+	for _, id := range accountIDs {
+		if _, ok := usage[id]; id != "" && !ok {
+			usage[id] = agent.AccountModelUsage{}
+			pending = append(pending, id)
+		}
+	}
+	if len(pending) == 0 || ctx.Err() != nil {
+		return
+	}
+	results := make([]agent.AccountModelUsage, len(pending))
+	jobs := make(chan int, len(pending))
+	for i := range pending {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	for range min(2, len(pending)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				results[i] = fetchInboxModelUsage(ctx, owner, pending[i])
+			}
+		}()
+	}
+	wg.Wait()
+	for i, id := range pending {
+		usage[id] = results[i]
+	}
+}
+
 // cuanPoolPrimary chooses the brain for a @cuan turn. @cuan is a role, not a
 // harness, so the choice must reflect real capacity rather than the account
 // order on disk. It probes the pool and prefers the brain with the most
 // remaining quota, treating an unmeasured brain as evidence of nothing. Ties
 // keep account order, so a healthy pool keeps serving the same brain.
-func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *db.Agent, profiles []*agent.ProviderAccount, stickyAccountID string) (*agent.ProviderAccount, string) {
+func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, profiles []*agent.ProviderAccount, stickyAccountID string) (*agent.ProviderAccount, string, map[string]agent.AccountModelUsage) {
+	usages := make(map[string]agent.AccountModelUsage)
+	accountIDs := make([]string, 0, len(profiles))
 	runnable := make([]*agent.ProviderAccount, 0, len(profiles))
 	for _, p := range profiles {
 		// Rank only brains that can actually run a @cuan turn: a text-only brain
@@ -892,33 +932,10 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 		// ranking and then be rejected, hiding the usable brain behind it.
 		if poolRunnable(p) && brainHandlesTurnItself(p.Provider) {
 			runnable = append(runnable, p)
+			accountIDs = append(accountIDs, p.ID)
 		}
 	}
-	if len(runnable) == 0 {
-		return nil, ""
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	usages := make([]agent.AccountModelUsage, len(runnable))
-	var wg sync.WaitGroup
-	jobs := make(chan int, len(runnable))
-	for i := range runnable {
-		jobs <- i
-	}
-	close(jobs)
-	for w := 0; w < 2; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range jobs {
-				if probeCtx.Err() != nil {
-					return
-				}
-				usages[i] = fetchInboxModelUsage(probeCtx, owner, runnable[i].ID)
-			}
-		}()
-	}
-	wg.Wait()
+	probeInboxUsage(ctx, owner, accountIDs, usages)
 
 	// Rank on the evidence each brain actually gives us, in this order:
 	//   2  proven room (a positive remaining figure)
@@ -937,7 +954,7 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 	priorities := make([]int, len(runnable))
 	preferFree := inboxPrefersFree(ctx)
 	for i, p := range runnable {
-		usage := usages[i]
+		usage := usages[p.ID]
 		if p.State == "quota_limited" && usage.Available {
 			if reconciled, recErr := agent.ReconcileQuotaLimitedFromUsage(owner, p.ID, usage); recErr == nil && reconciled != nil && reconciled.State != "quota_limited" {
 				p = reconciled
@@ -1049,7 +1066,7 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 		}
 	}
 	if best < 0 {
-		return nil, ""
+		return nil, "", usages
 	}
 	// The room keeps the brain that answered it when that brain can still serve
 	// this turn. Two included subscriptions usually carry near-identical
@@ -1069,9 +1086,9 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 	chosen := runnable[best]
 	chosenHome, err := agent.ProviderAccountHome(owner, chosen.ID)
 	if err != nil || chosenHome == "" {
-		return nil, ""
+		return nil, "", usages
 	}
-	return chosen, chosenHome
+	return chosen, chosenHome, usages
 }
 
 // Shared preflight for new Inbox turns and task launches; no process is started here.
@@ -1108,12 +1125,15 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	// ownedBrain marks a route that names no account: it runs on the agent's own
 	// configured runtime instead of a connected brain.
 	ownedBrain := false
+	usageByAccount := make(map[string]agent.AccountModelUsage)
 	if isCuanFacade {
 		// @cuan is the owner-facing identity, not a specific harness. Its brain is
 		// whichever pool member is healthiest, so it must not be tied to the
 		// account record of a previous turn. Resolve a fresh primary instead of
 		// reusing a stored connection binding.
-		if picked, pickedHome := s.cuanPoolPrimary(ctx, owner, registered, profiles, stickyAccountID); picked != nil {
+		picked, pickedHome, observed := s.cuanPoolPrimary(probeCtx, owner, profiles, stickyAccountID)
+		usageByAccount = observed
+		if picked != nil {
 			primary, home = picked, pickedHome
 		} else if own, _ := agent.ProviderAccountForConnection(owner, registered.ID, registered.ConnectionID); own != nil {
 			// No pooled brain has room right now. The account this identity is
@@ -1219,35 +1239,21 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			candidates = append(candidates, candidateRoute{candidate, candidateHome, false})
 		}
 	}
-	// A slow primary must not consume the backup's entire preflight window.
-	// At most two quota/catalog probes run at once; results retain stable order.
-	usages := make([]agent.AccountModelUsage, len(candidates))
-	jobs := make(chan int, len(candidates))
-	for i, candidate := range candidates {
-		if i < 0 || i >= len(usages) {
-			// An empty head slot (text-only primary) must never be used as a
-			// probe index; a negative index would panic before any route exists.
-			continue
-		}
+	// Reuse the evidence from choosing the primary. Only candidates that
+	// were outside the pool need another probe, under the same deadline.
+	accountIDs := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
 		if candidate.profile != nil {
-			jobs <- i
+			accountIDs = append(accountIDs, candidate.profile.ID)
 		}
 	}
-	close(jobs)
-	var probes sync.WaitGroup
-	for worker := 0; worker < 2; worker++ {
-		probes.Add(1)
-		go func() {
-			defer probes.Done()
-			for i := range jobs {
-				if probeCtx.Err() != nil {
-					return
-				}
-				usages[i] = fetchInboxModelUsage(probeCtx, owner, candidates[i].profile.ID)
-			}
-		}()
+	probeInboxUsage(probeCtx, owner, accountIDs, usageByAccount)
+	usages := make([]agent.AccountModelUsage, len(candidates))
+	for i, candidate := range candidates {
+		if candidate.profile != nil {
+			usages[i] = usageByAccount[candidate.profile.ID]
+		}
 	}
-	probes.Wait()
 	for i := range candidates {
 		if candidates[i].profile != nil && candidates[i].profile.State == "quota_limited" && usages[i].Available {
 			if reconciled, recErr := agent.ReconcileQuotaLimitedFromUsage(owner, candidates[i].profile.ID, usages[i]); recErr == nil && reconciled != nil {

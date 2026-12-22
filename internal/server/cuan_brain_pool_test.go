@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -93,7 +94,7 @@ func TestCuanPoolRoutesToAvailableBrainAcrossHarnesses(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
+	primary, home, _ := s.cuanPoolPrimary(context.Background(), owner, fixtureAccounts(t, owner), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain at all")
 	}
@@ -139,7 +140,12 @@ func TestCuanRoutesFreeModelInInboxAndSubscriptionInReview(t *testing.T) {
 	}
 	oldFetch := fetchInboxModelUsage
 	t.Cleanup(func() { fetchInboxModelUsage = oldFetch })
+	var mu sync.Mutex
+	calls := map[string]int{}
 	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		mu.Lock()
+		calls[id]++
+		mu.Unlock()
 		model := "gemini-3.8-flash-medium"
 		if id == openCode.ID {
 			model = openCode.ModelID
@@ -160,6 +166,15 @@ func TestCuanRoutesFreeModelInInboxAndSubscriptionInReview(t *testing.T) {
 		if len(routes) == 0 || routes[0].provider != tc.provider {
 			t.Fatalf("expected %s first, got %+v", tc.provider, routes)
 		}
+		if calls[agy.ID] != 1 || calls[openCode.ID] != 1 {
+			t.Fatalf("expected one quota lookup per account in this preflight, got %v", calls)
+		}
+		for id, n := range calls {
+			if n != 1 {
+				t.Fatalf("account %s was probed %d times in this preflight", id, n)
+			}
+		}
+		clear(calls)
 	}
 }
 
@@ -187,7 +202,7 @@ func TestCuanPrefersIncludedBrainOverMeteredKey(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
+	primary, home, _ := s.cuanPoolPrimary(context.Background(), owner, fixtureAccounts(t, owner), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although both brains had room")
 	}
@@ -418,7 +433,7 @@ func TestCuanUsesSubscriptionBrainWithUnmeasuredModel(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
+	primary, home, _ := s.cuanPoolPrimary(context.Background(), owner, fixtureAccounts(t, owner), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although the subscription brains were runnable")
 	}
@@ -483,7 +498,7 @@ func TestCuanKeepsSubscriptionBrainWhenPreferredModelIsCooled(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
+	primary, _, _ := s.cuanPoolPrimary(context.Background(), owner, fixtureAccounts(t, owner), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although the subscriptions had other runnable models")
 	}
@@ -584,8 +599,7 @@ func TestCuanKeepsCooledBrainWhenProbeHasNoEvidence(t *testing.T) {
 		return agent.AccountModelUsage{}
 	}
 
-	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
+	primary, _, _ := s.cuanPoolPrimary(context.Background(), owner, fixtureAccounts(t, owner), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although the subscription brain was runnable")
 	}
@@ -622,8 +636,7 @@ func TestCuanSkipsTextOnlyBrainForWorkspaceTurn(t *testing.T) {
 		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 0}}}
 	}
 
-	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
+	primary, _, _ := s.cuanPoolPrimary(context.Background(), owner, fixtureAccounts(t, owner), "")
 	if primary != nil && (primary.ID == "byok_deepseek" || primary.ID == deepseek.ID) {
 		t.Fatalf("@cuan chose a text-only brain as its primary: %+v", primary)
 	}
@@ -687,8 +700,7 @@ func TestCuanSkipsRecordedQuotaLimitedBrain(t *testing.T) {
 		}
 		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 50}}}
 	}
-	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
+	primary, _, _ := s.cuanPoolPrimary(context.Background(), owner, fixtureAccounts(t, owner), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although agy has room")
 	}
@@ -709,7 +721,7 @@ func TestCuanReportsNoBrainWhenPoolIsEmpty(t *testing.T) {
 		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 0}}}
 	}
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	if primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, accounts, ""); primary != nil {
+	if primary, _, _ := s.cuanPoolPrimary(context.Background(), owner, accounts, ""); primary != nil {
 		t.Fatalf("@cuan reported %s although nothing had room", primary.ID)
 	}
 	// This facade is bound to no account, so its own configured brain is the one

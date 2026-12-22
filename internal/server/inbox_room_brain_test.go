@@ -72,7 +72,7 @@ func TestCuanContinuesOnTheBrainThatAnsweredTheRoom(t *testing.T) {
 		RoomID: roomID, OwnerID: owner, AccountID: agyParent.ID, Provider: "agy", Model: "gemini-3.8-flash-medium",
 	})
 
-	chosen, _ := s.cuanPoolPrimary(ctx, owner, facade, accounts, agyParent.ID)
+	chosen, _, _ := s.cuanPoolPrimary(ctx, owner, accounts, agyParent.ID)
 	if chosen == nil || chosen.ID != agyParent.ID {
 		t.Fatalf("@cuan left the room's own brain for %v although it could still answer", chosen)
 	}
@@ -86,7 +86,7 @@ func TestCuanContinuesOnTheBrainThatAnsweredTheRoom(t *testing.T) {
 	}
 	// Without the stored brain the same pool ranks the backup first, so the test
 	// proves continuity changed the answer rather than the probe.
-	ranked, _ := s.cuanPoolPrimary(context.Background(), owner, facade, accounts, "")
+	ranked, _, _ := s.cuanPoolPrimary(context.Background(), owner, accounts, "")
 	if ranked == nil || ranked.ID != agyBackup.ID {
 		t.Fatalf("fixture no longer ranks the measured-higher brain first: %v", ranked)
 	}
@@ -124,7 +124,7 @@ func TestCuanRoomContinuityDoesNotOutbidCost(t *testing.T) {
 		RoomID: roomID, OwnerID: owner, AccountID: opencode.ID, Provider: agent.HarnessOpenCode, Model: "deepseek-flash",
 	})
 
-	chosen, _ := s.cuanPoolPrimary(ctx, owner, facade, accounts, opencode.ID)
+	chosen, _, _ := s.cuanPoolPrimary(ctx, owner, accounts, opencode.ID)
 	if chosen == nil || strings.HasPrefix(chosen.ID, "byok_") {
 		t.Fatalf("@cuan kept the metered key %v although a subscription had room", chosen)
 	}
