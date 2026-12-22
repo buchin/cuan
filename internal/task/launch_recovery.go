@@ -17,6 +17,10 @@ const StandaloneArtifactRecoveryKind = "standalone-artifact-workspace-v1"
 const InvalidRepositoryLaunchError = "invalid GitHub repository URL. Use format 'https://github.com/owner/repo' or 'owner/repo'"
 const ActiveAttemptLaunchError = "This task already has an active attempt. Check the session before retrying."
 const ConcurrentTaskLaunchError = "The task launch is already being handled. Check the existing task run before trying again."
+const TaskAuthorizationRecordLaunchError = "The task authorization could not be recorded. No execution was started."
+const UnconfirmedExecutionLaunchError = "Execution could not be confirmed after automatic checks. Check the saved attempt before trying again."
+
+const AmbiguousLaunchAdmissionRecoveryKind = "ambiguous-launch-admission-v1"
 
 // Only known pre-reservation failures with a shipped repair are replayable.
 func UnstartedLaunchRecoveryKind(j TaskLaunch, tasks ...*Task) string {
@@ -25,6 +29,14 @@ func UnstartedLaunchRecoveryKind(j TaskLaunch, tasks ...*Task) string {
 	}
 	if j.SafeError == ConcurrentTaskLaunchError {
 		return "concurrent-launch-admission-v1"
+	}
+	// These failures happen before an execution attempt is confirmed. The
+	// durable launch must not stay stopped forever: the Inbox recovery path
+	// rechecks the original owner approval, while the store atomically refuses
+	// replay if this request already reserved an attempt. The shorter unconfirmed
+	// wording is kept for launches persisted by older server versions.
+	if j.SafeError == TaskAuthorizationRecordLaunchError || strings.HasPrefix(j.SafeError, "Execution could not be confirmed") {
+		return AmbiguousLaunchAdmissionRecoveryKind
 	}
 	if len(tasks) > 0 && tasks[0] != nil && j.SafeError == InvalidRepositoryLaunchError &&
 		executionpolicy.StandaloneArtifactWork(tasks[0].Instructions) &&

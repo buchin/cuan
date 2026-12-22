@@ -455,7 +455,7 @@ func unconfirmedTaskLaunchResponse(checks int) (string, string) {
 	if checks < maxUnconfirmedLaunchResponsePass {
 		return "queued", unconfirmedLaunchResponseReason
 	}
-	return "stopped", "Execution could not be confirmed after automatic checks. Check the saved attempt before trying again."
+	return "stopped", task.UnconfirmedExecutionLaunchError
 }
 
 func isRetryableTaskLaunchProblem(code string) bool {

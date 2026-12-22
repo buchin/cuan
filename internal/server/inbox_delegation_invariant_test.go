@@ -131,12 +131,20 @@ func boolInt(value bool) int {
 	return 0
 }
 
-func TestConcurrentLaunchRecoveryRequiresExecutionApproval(t *testing.T) {
+func TestAmbiguousLaunchRecoveryRequiresExecutionApproval(t *testing.T) {
 	for _, scenario := range []struct {
 		name        string
 		userMessage string
+		reason      string
 		want        bool
-	}{{"approved", "Gas", true}, {"status_question", "Kenapa task-nya belum jalan?", false}} {
+	}{
+		{"concurrent_approved", "Gas", task.ConcurrentTaskLaunchError, true},
+		{"concurrent_status_question", "Kenapa task-nya belum jalan?", task.ConcurrentTaskLaunchError, false},
+		{"unconfirmed_approved", "Gas", task.UnconfirmedExecutionLaunchError, true},
+		{"unconfirmed_status_question", "Kenapa task-nya belum jalan?", task.UnconfirmedExecutionLaunchError, false},
+		{"authorization_unrecorded_approved", "Gas", task.TaskAuthorizationRecordLaunchError, true},
+		{"authorization_unrecorded_status_question", "Kenapa task-nya belum jalan?", task.TaskAuthorizationRecordLaunchError, false},
+	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			s, ctx, room, ownerID := inboxInvariantFixture(t)
 			q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, scenario.userMessage)
@@ -162,7 +170,7 @@ func TestConcurrentLaunchRecoveryRequiresExecutionApproval(t *testing.T) {
 			if err != nil || claimed == nil {
 				t.Fatal("could not claim fixture launch", claimed, err)
 			}
-			if err := s.taskSvc.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "stopped", time.Now().UTC(), task.ConcurrentTaskLaunchError); err != nil {
+			if err := s.taskSvc.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "stopped", time.Now().UTC(), scenario.reason); err != nil {
 				t.Fatal(err)
 			}
 			stopped, err := s.taskSvc.LatestLaunch(ctx, item.ID)

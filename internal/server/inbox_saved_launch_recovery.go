@@ -110,10 +110,10 @@ func (s *Server) recoverUnstartedInboxTask(ctx context.Context, d *task.TaskDeta
 	if err != nil || !authorized || !s.taskContinuationAfterCancel(ctx, trigger, d) {
 		return false
 	}
-	if kind == "concurrent-launch-admission-v1" {
-		// A launch collision is safe to replay only when its saved source turn
-		// actually authorized execution. Owner-authenticated status questions
-		// used to pass the identity check and could revive a duplicate task.
+	if kind == "concurrent-launch-admission-v1" || kind == task.AmbiguousLaunchAdmissionRecoveryKind {
+		// An ambiguous pre-attempt failure is safe to replay only when its saved
+		// source turn actually authorized execution. Owner-authenticated status
+		// questions used to pass the identity check and could revive a duplicate task.
 		if s.projectStudioRepo == nil || trigger.MessageID == "" {
 			return false
 		}
