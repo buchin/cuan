@@ -130,8 +130,13 @@ means Cuan could not verify which tools are available from any connector.
   to 30 minutes by default. Set `CUAN_MCP_TASK_TIMEOUT` to a duration from
   `1s` through `24h` to fit the installation's workload. The same bound applies
   to the HTTP request and provider polling. Missing or invalid values use the
-  30-minute default. A Cuan process restart does not resume a task that was
-  still being polled; durable provider-task continuation remains unsupported.
+  30-minute default. Inbox-backed calls save the opaque provider task handle
+  encrypted with the owning Inbox request before polling, and save any returned
+  input request or final result. A Cuan process restart does not continue polling
+  in the background; when the interrupted Inbox request is resumed, Cuan can reuse
+  that checkpoint to continue the same provider task without repeating the
+  original `tools/call`. Recovery requires the saved Inbox request and connector
+  authorization to remain available.
 - Resources and prompts require an MCP transport. Legacy REST tool adapters do
   not expose those capabilities.
 - Provider consent screens, scopes, account selection, and registration rules
