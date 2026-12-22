@@ -21,6 +21,16 @@ import (
 // Ordinary chat turns cannot be replayed after a launch write fails.
 type inboxReviewLaunchErrorKey struct{}
 
+type taskLaunchClaimContextKey struct{}
+
+func taskLaunchClaimContext(ctx context.Context) (*task.TaskLaunch, bool) {
+	claim, ok := ctx.Value(taskLaunchClaimContextKey{}).(task.TaskLaunch)
+	if !ok {
+		return nil, false
+	}
+	return &claim, true
+}
+
 func recordInboxReviewLaunchError(ctx context.Context, err error) {
 	if observed, ok := ctx.Value(inboxReviewLaunchErrorKey{}).(*error); ok {
 		*observed = err
@@ -726,6 +736,7 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 	}
 	response := &delegationResponse{header: make(http.Header)}
 	request, _ := http.NewRequestWithContext(ctx, "POST", "http://localhost/internal-queued-launch", nil)
+	request = request.WithContext(context.WithValue(request.Context(), taskLaunchClaimContextKey{}, job))
 	targetAgent := job.AgentID
 	if detail.AssignedAgent != "" {
 		targetAgent = detail.AssignedAgent
@@ -794,6 +805,37 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 			}
 		}
 		return finish("started", "")
+	}
+	if response.code == http.StatusAccepted {
+		var accepted struct {
+			Status   string `json:"status"`
+			TaskID   string `json:"task_id"`
+			LaunchID string `json:"launch_id"`
+			Reused   bool   `json:"reused"`
+		}
+		if json.Unmarshal(response.body.Bytes(), &accepted) == nil && accepted.Reused && accepted.TaskID == job.TaskID && accepted.LaunchID != "" && (accepted.Status == "queued" || accepted.Status == "claimed" || accepted.Status == "started") {
+			existing, existingErr := s.taskSvc.GetLaunch(ctx, accepted.LaunchID)
+			if existingErr == nil && existing != nil && existing.TaskID == job.TaskID && existing.OwnerID == job.OwnerID && (existing.State == "queued" || existing.State == "claimed" || existing.State == "started") && existing.ExpiresAt.After(time.Now()) {
+				if accepted.LaunchID != job.ID {
+					// This was a duplicate durable request. Close only this duplicate
+					// after verifying the other owner's active launch; keep the
+					// conversational result calm because approved work is underway.
+					saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+					_ = s.taskSvc.FinishLaunch(saveCtx, job.ID, job.LeaseToken, "stopped", time.Now().UTC(), "Another saved execution is already handling this task.")
+					cancel()
+				}
+				if s.resolveOwnerLocale(ctx, job.OwnerID) == "id" {
+					return "Pekerjaan ini sudah ditangani oleh peluncuran tersimpan. Tidak ada duplikat yang dijalankan." + link
+				}
+				return "This work is already being handled by a saved launch. No duplicate execution was started." + link
+			}
+			if accepted.LaunchID == job.ID {
+				// A concurrent handler already owns this durable launch. Its 202
+				// response confirms that the start is in flight, so keep the claim
+				// available for the owner and avoid a false stopped/error reply.
+				return "The saved task launch is already being processed. No duplicate execution was started." + link
+			}
+		}
 	}
 	var problem struct {
 		Error string `json:"error"`

@@ -10,6 +10,37 @@ import (
 	"time"
 )
 
+type launchCommitResponseLostStore struct {
+	Store
+	LaunchStore
+}
+
+func (s launchCommitResponseLostStore) SaveLaunch(ctx context.Context, launch TaskLaunch) (*TaskLaunch, error) {
+	if _, err := s.LaunchStore.SaveLaunch(ctx, launch); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("launch committed but response was lost")
+}
+
+func TestServiceSaveLaunchReconcilesCommittedWrite(t *testing.T) {
+	ctx := context.Background()
+	base := NewMemoryStore()
+	created, err := NewService(base, nil).CreateTask(ctx, "owner", CreateTaskRequest{Title: "Authorized fixture", Instructions: "Preserve this scope"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	launch := TaskLaunch{TaskID: created.ID, ProjectID: "project", RequestID: "stable-request", OwnerID: "owner", RoomID: "91000000-0000-4000-8000-000000000001", SourceRequestID: "approved-request", AgentID: "agent", InstructionsHash: LaunchInstructionsHash(created.Instructions), CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour)}
+
+	saved, err := NewService(launchCommitResponseLostStore{Store: base, LaunchStore: base}, nil).SaveLaunch(ctx, launch)
+	if err != nil || saved == nil {
+		t.Fatalf("committed launch was reported as an error instead of reconciled: launch=%+v err=%v", saved, err)
+	}
+	if saved.ID != LaunchID(created.ID, launch.RequestID) || saved.TaskID != created.ID || saved.OwnerID != "owner" || saved.InstructionsHash != launch.InstructionsHash {
+		t.Fatalf("reconciliation returned a different launch: %+v", saved)
+	}
+}
+
 func TestLaunchMemoryContract(t *testing.T) {
 	store := NewMemoryStore()
 	s := NewService(store, nil)

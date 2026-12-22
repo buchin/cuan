@@ -3103,12 +3103,23 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				}
 			}
 			var directLaunch *task.TaskLaunch
+			queuedClaim, hasQueuedClaim := taskLaunchClaimContext(r.Context())
+			if hasQueuedClaim {
+				now := time.Now().UTC()
+				if runnerID != "cuan-runner" || queuedClaim.ID != task.LaunchID(taskID, payload.RequestID) || queuedClaim.TaskID != taskID || queuedClaim.OwnerID != ownerID || queuedClaim.ProjectID != taskProjID(&detail.Task) || queuedClaim.InstructionsHash != task.LaunchInstructionsHash(detail.Instructions) || strings.TrimSpace(queuedClaim.Revision) != payload.Revision || queuedClaim.State != "claimed" || strings.TrimSpace(queuedClaim.LeaseToken) == "" || queuedClaim.LeaseUntil == nil || !queuedClaim.LeaseUntil.After(now) {
+					respondJSONError(w, http.StatusConflict, "The saved task launch no longer matches this execution. No replacement was started.")
+					return
+				}
+			}
 			// Direct owner launches used to create only a queued attempt. The
 			// interruption watchdog later needs the durable launch to revalidate
 			// the owner, room and approved scope before resuming that same task.
 			// Reserve it through the normal claim contract before publishing the
 			// attempt, so both paths share the same ownership and deduplication.
-			if runnerID == "cuan-runner" && (detail.ProjectID != "" || len(detail.ProjectIDs) > 0) {
+			// A queued dispatcher already holds that reservation and binds it to
+			// this request; trying to claim it again returns 202 before an attempt
+			// can be created, which used to be misreported as a failed launch.
+			if !hasQueuedClaim && runnerID == "cuan-runner" && (detail.ProjectID != "" || len(detail.ProjectIDs) > 0) {
 				candidate, launchErr := s.ensureTaskLaunchCandidate(r.Context(), taskID, payload.RequestID, ownerID, agentID, revision)
 				if launchErr != nil {
 					if errors.Is(launchErr, errLaunchAuthorizationUnavailable) {

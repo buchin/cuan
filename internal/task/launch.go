@@ -93,7 +93,28 @@ func (s *Service) SaveLaunch(ctx context.Context, j TaskLaunch) (*TaskLaunch, er
 	if e != nil {
 		return nil, e
 	}
-	return store.SaveLaunch(ctx, j)
+	prepared, e := normalizeLaunch(j)
+	if e != nil {
+		return nil, e
+	}
+	saved, e := store.SaveLaunch(ctx, prepared)
+	if e == nil {
+		return saved, nil
+	}
+	// A store can commit the row and still lose the response or time out while
+	// reading it back. Reconcile by the deterministic identity before telling
+	// the owner that authorization was not recorded; otherwise a retry races the
+	// launch that already exists and creates a misleading failure.
+	reconcileCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	persisted, readErr := store.GetLaunch(reconcileCtx, prepared.ID)
+	if readErr != nil || persisted == nil {
+		return nil, e
+	}
+	if !sameLaunch(*persisted, prepared) {
+		return nil, ErrRequestConflict
+	}
+	return persisted, nil
 }
 func (s *Service) ClaimLaunch(ctx context.Context, now time.Time, token string, ids ...string) (*TaskLaunch, error) {
 	store, e := launchStore(s)

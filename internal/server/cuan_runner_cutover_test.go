@@ -237,6 +237,13 @@ func TestTaskLaunchQueue_CutoverToCuanRunner(t *testing.T) {
 	// Execute queued task launch
 	result := srv.executeQueuedTaskLaunch(ctx, *claimedLaunch, false)
 	t.Logf("executeQueuedTaskLaunch result: %s", result)
+	if strings.Contains(strings.ToLower(result), "could not start") || strings.Contains(result, "Execution could not be confirmed") {
+		t.Fatalf("saved launch was reported as failed after the queued start: %s", result)
+	}
+	finishedLaunch, err := srv.taskSvc.GetLaunch(ctx, savedLaunch.ID)
+	if err != nil || finishedLaunch.State != "started" {
+		t.Fatalf("queued dispatcher did not finish its own launch claim: launch=%+v err=%v", finishedLaunch, err)
+	}
 
 	// Verify attempt created with cuan-runner and status queued
 	detail, err := srv.taskSvc.GetTaskDetail(ctx, taskID)
@@ -251,5 +258,50 @@ func TestTaskLaunchQueue_CutoverToCuanRunner(t *testing.T) {
 	}
 	if detail.LatestAttempt.Status != task.AttemptStatusQueued {
 		t.Errorf("expected attempt status '%s', got '%s'", task.AttemptStatusQueued, detail.LatestAttempt.Status)
+	}
+}
+
+func TestTaskLaunchQueueTreatsReusedInFlightLaunchAsAccepted(t *testing.T) {
+	srv, _ := setupTestChatServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	taskID := "task-launch-already-in-flight"
+	requestID := cuanDB.GenerateUUID()
+	instructions := "Complete the saved task without starting duplicate work."
+	if err := srv.taskSvc.Store().CreateTask(ctx, &task.Task{ID: taskID, Title: "Already running launch", Instructions: instructions, ProjectID: "default", Status: task.TaskStatusQueued}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.agentRepo.CreateAgent(ctx, &cuanDB.Agent{ID: "agent_launch", Name: "Agent Launch", Harness: "agy", Enabled: true, Status: cuanDB.AgentStatusActive}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := srv.taskSvc.SaveLaunch(ctx, task.TaskLaunch{TaskID: taskID, ProjectID: "default", RequestID: requestID, OwnerID: "owner", RoomID: "room_launch_in_flight", SourceRequestID: requestID, AgentID: "agent_launch", InstructionsHash: task.LaunchInstructionsHash(instructions), CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := srv.taskSvc.ClaimLaunch(ctx, now, "launch-in-flight-lease", saved.ID)
+	if err != nil || claimed == nil {
+		t.Fatalf("could not claim launch: launch=%+v err=%v", claimed, err)
+	}
+	// Model another same-task handler holding the process-start lock. The route
+	// returns 202 with this exact durable launch; that is pending work, not a
+	// launch failure and not permission to create a second attempt.
+	srv.taskLaunches.Store(taskID, true)
+	result := srv.executeQueuedTaskLaunch(ctx, *claimed, false)
+	if strings.Contains(strings.ToLower(result), "could not start") || strings.Contains(result, "Execution could not be confirmed") {
+		t.Fatalf("reused in-flight launch was reported as failed: %s", result)
+	}
+	if !strings.Contains(result, "already being processed") && !strings.Contains(result, "already being handled by a saved launch") {
+		t.Fatalf("expected a pending launch response, got: %s", result)
+	}
+	current, err := srv.taskSvc.GetLaunch(ctx, saved.ID)
+	if err != nil || (current.State != "claimed" && current.State != "stopped") {
+		t.Fatalf("in-flight launch was left in an invalid state: launch=%+v err=%v", current, err)
+	}
+	if current.State == "stopped" && !strings.Contains(current.SafeError, "Another saved execution is already handling this task") {
+		t.Fatalf("duplicate launch did not record the active equivalent as its reason: %+v", current)
+	}
+	detail, err := srv.taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil || detail.LatestAttempt != nil {
+		t.Fatalf("reused in-flight launch created another attempt: detail=%+v err=%v", detail, err)
 	}
 }
