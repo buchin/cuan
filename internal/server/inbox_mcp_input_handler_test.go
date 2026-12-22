@@ -15,11 +15,26 @@ import (
 )
 
 func TestHandleSubmitInboxMCPInputResumesOnce(t *testing.T) {
-	t.Run("another form", func(t *testing.T) { testSubmitInboxMCPInput(t, false) })
-	t.Run("provider result and followup", func(t *testing.T) { testSubmitInboxMCPInput(t, true) })
+	for _, tc := range []struct {
+		name       string
+		terminal   bool
+		disconnect bool
+		stop       bool
+	}{
+		{name: "another form"},
+		{name: "provider result and followup", terminal: true},
+		{name: "provider result after browser disconnect", terminal: true, disconnect: true},
+		{name: "operator cancels an in-flight provider call", stop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testSubmitInboxMCPInput(t, tc.terminal, tc.disconnect, tc.stop) })
+	}
 }
 
-func testSubmitInboxMCPInput(t *testing.T, terminal bool) {
+func testSubmitInboxMCPInput(t *testing.T, terminal, disconnect, stop bool) {
+	browser, disconnectBrowser := context.WithCancel(context.Background())
+	defer disconnectBrowser()
+	providerStarted := make(chan struct{}, 1)
+	providerStopped := make(chan struct{}, 1)
 	var calls atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -46,6 +61,25 @@ func testSubmitInboxMCPInput(t *testing.T, terminal bool) {
 			}
 			if request.Params.RequestState != "state-1" || request.Params.InputResponses["confirm"] == nil {
 				t.Errorf("resume lost state or response: %+v", request.Params)
+			}
+			if disconnect {
+				disconnectBrowser()
+				select {
+				case <-r.Context().Done():
+					t.Error("closing the browser cancelled the accepted provider request")
+					return
+				case <-time.After(150 * time.Millisecond):
+				}
+			}
+			if stop {
+				providerStarted <- struct{}{}
+				select {
+				case <-r.Context().Done():
+					providerStopped <- struct{}{}
+				case <-time.After(5 * time.Second):
+					t.Error("the operator's stop did not cancel the provider request")
+				}
+				return
 			}
 			if terminal {
 				result = map[string]any{
@@ -88,24 +122,63 @@ func testSubmitInboxMCPInput(t *testing.T, terminal bool) {
 		t.Fatal(err)
 	}
 	body := `{"input_responses":{"confirm":{"action":"accept","content":{"code":"private-input-value"}}}}`
-	call := func() *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/conversations/"+roomID+"/messages/"+messageID+"/mcp-input", strings.NewReader(body))
+	call := func(ctx context.Context) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/chat/conversations/"+roomID+"/messages/"+messageID+"/mcp-input", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
 		return w
 	}
-	first := call()
+	var first *httptest.ResponseRecorder
+	if stop {
+		response := make(chan *httptest.ResponseRecorder, 1)
+		go func() { response <- call(browser) }()
+		select {
+		case <-providerStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("provider never received accepted input")
+		}
+		requestID := delegationMessageID("mcp-input:" + roomID + ":" + messageID)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/conversations/"+roomID+"/requests/"+requestID+"/cancel", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		cancelled := httptest.NewRecorder()
+		srv.Router().ServeHTTP(cancelled, req)
+		if cancelled.Code != http.StatusOK {
+			t.Fatalf("stop request failed: %d %s", cancelled.Code, cancelled.Body.String())
+		}
+		select {
+		case <-providerStopped:
+		case <-time.After(5 * time.Second):
+			t.Fatal("provider did not observe the stop")
+		}
+		select {
+		case first = <-response:
+		case <-time.After(5 * time.Second):
+			t.Fatal("form submission did not return after cancellation")
+		}
+	} else {
+		first = call(browser)
+	}
 	if first.Code != http.StatusOK {
 		t.Fatalf("first submit failed: %d %s", first.Code, first.Body.String())
 	}
-	second := call()
+	second := call(context.Background())
 	if second.Code != http.StatusOK {
 		t.Fatalf("duplicate submit failed: %d %s", second.Code, second.Body.String())
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("expected one provider call, got %d", calls.Load())
+	}
+	if stop {
+		requests, err := repo.(db.InboxRequestRepository).ListInboxRequests(context.Background(), roomID)
+		if err != nil || len(requests) != 1 || requests[0].State != "cancelled" {
+			t.Fatalf("stop left an unexpected request or continuation: %v %v", requests, err)
+		}
+		if !strings.Contains(first.Body.String(), `"status":"cancelled"`) || !strings.Contains(second.Body.String(), `"status":"cancelled"`) {
+			t.Fatalf("submission and duplicate must both report persisted cancellation: %s %s", first.Body, second.Body)
+		}
+		return
 	}
 	messages, err := repo.ListMessagesByRoomID(context.Background(), roomID)
 	if err != nil {

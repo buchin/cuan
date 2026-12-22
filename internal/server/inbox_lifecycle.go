@@ -333,6 +333,37 @@ func (s *Server) applyInboxReplyActions(ctx context.Context, q db.InboxRequest, 
 	return s.applyInboxDelegation(ctx, q, output)
 }
 
+func (s *Server) trackInboxRequestCancellation(ctx context.Context, cancel context.CancelFunc, store db.InboxLifecycleRepository, q db.InboxRequest) func() {
+	key := q.RoomID + ":" + q.RequestID
+	s.inboxCancels.Store(key, cancel)
+	// Detect cancellation by another server as well as local cancellation.
+	go func() {
+		tick := time.NewTicker(2 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				check, c := context.WithTimeout(ctx, 2*time.Second)
+				state, err := store.GetInboxRequestState(check, q.RoomID, q.RequestID)
+				c()
+				if err != nil {
+					continue
+				}
+				if state != "" && state != "running" {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		s.inboxCancels.Delete(key)
+		cancel()
+	}
+}
+
 func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRequest) {
 	lifecycleTimeout := 16 * time.Minute
 	if v := os.Getenv("INBOX_LIFECYCLE_TIMEOUT"); v != "" {
@@ -359,36 +390,8 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	if s.inboxStopping.Load() && (s.cfg == nil || s.cfg.InboxExecutionRole != "worker") {
 		cancel()
 	}
-	key := q.RoomID + ":" + q.RequestID
-	s.inboxCancels.Store(key, context.CancelFunc(cancel))
-	defer s.inboxCancels.Delete(key)
-	defer cancel()
-	// Detect cancellation by another server as well as local cancellation.
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		tick := time.NewTicker(2 * time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-				check, c := context.WithTimeout(ctx, 2*time.Second)
-				state, err := store.GetInboxRequestState(check, q.RoomID, q.RequestID)
-				c()
-				if err != nil {
-					continue
-				}
-				if state != "" && state != "running" {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
+	untrack := s.trackInboxRequestCancellation(ctx, cancel, store, q)
+	defer untrack()
 	step := func(kind, text string) {
 		eventCtx, eventCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer eventCancel()

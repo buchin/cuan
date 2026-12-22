@@ -24,6 +24,8 @@ import (
 const (
 	mcpInputMarker        = "```cuan-mcp-input\n"
 	mcpInputReceiptMarker = "```cuan-mcp-input-receipt\n"
+	inboxMCPInputWindow   = time.Minute
+	inboxMCPInputSaveTime = 5 * time.Second
 )
 
 // InboxMCPInput is the safe form projection. Continuation arguments and state
@@ -594,7 +596,7 @@ func (s *Server) handleSubmitInboxMCPInput(w http.ResponseWriter, r *http.Reques
 		respondJSONError(w, 400, "Format input MCP tidak valid")
 		return
 	}
-	store, ok := s.projectStudioRepo.(db.InboxRequestRepository)
+	store, ok := s.projectStudioRepo.(db.InboxLifecycleRepository)
 	if !ok {
 		respondJSONError(w, 503, "Inbox storage is not ready")
 		return
@@ -609,7 +611,7 @@ func (s *Server) handleSubmitInboxMCPInput(w http.ResponseWriter, r *http.Reques
 	if agentID == "" {
 		agentID = db.AgentIDCuan
 	}
-	q := db.InboxRequest{RoomID: room.ID, RequestID: requestID, PayloadHash: hash, MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), OwnerID: ownerID, AgentID: agentID, State: "running", CreatedAt: now, Deadline: now.Add(db.InboxRequestWindow)}
+	q := db.InboxRequest{RoomID: room.ID, RequestID: requestID, PayloadHash: hash, MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), OwnerID: ownerID, AgentID: agentID, State: "running", CreatedAt: now, Deadline: now.Add(inboxMCPInputWindow)}
 	receiptBytes, _ := json.Marshal(inboxMCPInputReceipt{MessageID: messageID})
 	saved := &db.ProjectMessage{ID: q.MessageID, RoomID: room.ID, AuthorType: "system", AuthorID: "cuan_mcp", AuthorName: "Cuan", Content: "MCP form response accepted.\n" + mcpInputReceiptMarker + string(receiptBytes) + "\n```", ReplyToID: &messageID, CreatedAt: now, UpdatedAt: now}
 	q, fresh, err := store.AcceptInboxRequest(r.Context(), q, saved)
@@ -625,16 +627,38 @@ func (s *Server) handleSubmitInboxMCPInput(w http.ResponseWriter, r *http.Reques
 		respondJSON(w, 200, map[string]any{"status": q.State, "submitted": true})
 		return
 	}
-	s.syncMCPRegistryState(r.Context())
-	ctx := mcp.WithFormElicitation(r.Context(), true)
-	result, callErr := s.MCPRegistry().ExecuteRemoteMCPToolWithInputForAgentInProject(ctx, agentID, room.ProjectID, continuation.ToolName, continuation.Arguments, continuation.RequestState, input.InputResponses)
+	// The stored submission owns this execution. Reserve time to save its
+	// outcome before the durable request expires, even if the browser leaves.
+	ctx, cancelCall := context.WithDeadline(context.WithoutCancel(r.Context()), q.Deadline.Add(-inboxMCPInputSaveTime))
+	untrack := s.trackInboxRequestCancellation(ctx, cancelCall, store, q)
+	defer untrack()
+	s.publishInbox(room.ID)
+	s.syncMCPRegistryState(ctx)
+	var result *mcp.ToolCallResponse
+	// Register the local cancellation hook before checking durable state so a
+	// stop between admission and provider dispatch is still honored.
+	current, callErr := store.GetInboxRequestState(ctx, q.RoomID, q.RequestID)
+	if callErr == nil {
+		callErr = ctx.Err()
+		if callErr == nil && current != "running" {
+			callErr = context.Canceled
+		}
+	}
+	if callErr == nil {
+		result, callErr = s.MCPRegistry().ExecuteRemoteMCPToolWithInputForAgentInProject(mcp.WithFormElicitation(ctx, true), agentID, room.ProjectID, continuation.ToolName, continuation.Arguments, continuation.RequestState, input.InputResponses)
+	}
 	state := "completed"
 	var reply *db.ProjectMessage
 	var follow db.InboxRequest
 	var followMessage *db.ProjectMessage
 	if callErr != nil {
 		state = "failed"
-		reply = &db.ProjectMessage{ID: q.ReplyID, RoomID: room.ID, AuthorType: "system", AuthorID: "cuan_mcp", AuthorName: "Cuan", Content: "Lanjutan MCP gagal. Periksa koneksi provider sebelum mencoba lagi.", CreatedAt: time.Now().UTC()}
+		message := "Hasil dari provider belum terkonfirmasi. Cuan tidak mengulangi panggilan secara otomatis."
+		if errors.Is(callErr, context.DeadlineExceeded) || errors.Is(callErr, context.Canceled) {
+			state = "interrupted"
+			q.SafeError = message
+		}
+		reply = &db.ProjectMessage{ID: q.ReplyID, RoomID: room.ID, AuthorType: "system", AuthorID: "cuan_mcp", AuthorName: "Cuan", Content: message, CreatedAt: time.Now().UTC()}
 	} else if result != nil && result.ResultType == "input_required" {
 		next := &inboxMCPInputAction{ToolName: continuation.ToolName, Arguments: continuation.Arguments, RequestState: result.RequestState, InputRequests: result.InputRequests}
 		raw, marshalErr := json.Marshal(next)
@@ -659,7 +683,7 @@ func (s *Server) handleSubmitInboxMCPInput(w http.ResponseWriter, r *http.Reques
 		followMessage = &db.ProjectMessage{ID: follow.MessageID, RoomID: room.ID, AuthorType: "user", AuthorID: "operator_user", AuthorName: "Owner", Content: followText, ReplyToID: &reply.ID, CreatedAt: followAt, UpdatedAt: followAt}
 	}
 	q.State = state
-	finishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	finishCtx, cancel := context.WithTimeout(context.Background(), inboxMCPInputSaveTime)
 	defer cancel()
 	var finishErr error
 	if followMessage == nil {
@@ -672,10 +696,13 @@ func (s *Server) handleSubmitInboxMCPInput(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.kickInboxRoom(room.ID)
-	if s.roomEventBroker != nil {
-		s.roomEventBroker.Broadcast(room.ID, "inbox.updated", nil)
+	s.publishInbox(room.ID)
+	persistedState, err := store.GetInboxRequestState(finishCtx, q.RoomID, q.RequestID)
+	if err != nil || persistedState == "" {
+		respondJSONError(w, 503, "Input sudah tersimpan, tetapi status akhirnya belum dapat dibaca.")
+		return
 	}
-	respondJSON(w, 200, map[string]any{"status": state, "submitted": true})
+	respondJSON(w, 200, map[string]any{"status": persistedState, "submitted": true})
 }
 
 func mcpInputResultText(result *mcp.ToolCallResponse) string {
