@@ -436,6 +436,24 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			return fail("the continuation differs from the approved recommendation")
 		}
 	}
+	// Authentication proves who sent a turn; it does not make a status question
+	// permission to start or retry work. Only execute on a user turn that is an
+	// explicit work instruction, an unambiguous approval, or a saved plan
+	// approval. System-generated continuation turns remain governed by their
+	// saved launch authorization below.
+	if d.Action != "save" && authenticatedCurrentTurn {
+		currentText := ""
+		for i := range messages {
+			if matchMessageID(messages[i].ID, q.MessageID) && messages[i].AuthorType == "user" {
+				currentText, _ = decodeAttachmentMessage(messages[i].Content)
+				break
+			}
+		}
+		directTurn, _ := ctx.Value(inboxCoordinatorDirectKey{}).(bool)
+		if approvedPlan == nil && !directTurn && !isDirectProjectWork(currentText) && !isExecutionApprovalAffirmation(currentText) {
+			return fail("this message does not authorize starting or retrying work; I can explain the task status without launching it")
+		}
+	}
 	if d.Reconcile {
 		status, reconcileErr := s.prepareReconciliationDelegation(ctx, q, d)
 		if reconcileErr != nil {

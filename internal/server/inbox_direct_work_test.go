@@ -10,6 +10,11 @@ func TestDirectProjectWorkIntakeRouting(t *testing.T) {
 	for _, input := range []string{
 		"Perbaiki sesi terminal codex ga bsa akses mcp cuan dan push dev",
 		"Buat dan langsung jalankan satu task read-only",
+		"Bikinkan kupon diskon untuk pelanggan baru",
+		"Start initial task",
+		"Push dan deploy sekarang",
+		"Kok izin deploy belum aktif? Push dan deploy sekarang.",
+		"Create the approved report",
 		"Tolong   bikin task untuk cek versi Go",
 		"Please fix the project terminal",
 	} {
@@ -20,6 +25,7 @@ func TestDirectProjectWorkIntakeRouting(t *testing.T) {
 	for _, input := range []string{
 		"Kenapa tidak bisa push?",
 		"Apakah perlu buat task?",
+		"Should we push and deploy now?",
 		"Jangan perbaiki dulu",
 		"gas",
 	} {

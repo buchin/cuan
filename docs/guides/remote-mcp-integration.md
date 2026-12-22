@@ -31,9 +31,9 @@ environment file, recreate or restart the app service so it receives the value.
    tools; the connection and encrypted credentials remain owned by this Cuan
    installation.
 4. Choose **Sign in with the provider**. Cuan uses Streamable HTTP for OAuth.
-5. Complete the provider's consent page, then return to Cuan while it discovers
-   and saves the server's tools. MCP resources, resource templates, and prompts
-   are available for agents to discover and use on demand.
+5. Complete the provider's consent page, then return to Cuan while it checks
+   what the server offers. A connector can provide tools, resources, resource
+   templates, or prompts. An authorized agent can discover and use them on demand.
 
 Cuan supports the MCP authorization-code flow with PKCE and public client
 registration through Client ID Metadata Documents or Dynamic Client

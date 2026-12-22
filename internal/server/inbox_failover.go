@@ -57,12 +57,12 @@ func isInboxRequestFailedAccount(ctx context.Context, accountID string) bool {
 	return false
 }
 
-func inboxPrefersFree(ctx context.Context) bool {
-	review, _ := ctx.Value(inboxTaskReviewKey{}).(bool)
-	work, _ := ctx.Value(inboxWorkRouteKey{}).(bool)
-	proposal, _ := ctx.Value(inboxProposalDecisionKey{}).(bool)
-	postDone, _ := ctx.Value(inboxPostDoneKey{}).(bool)
-	return !review && !work && !proposal && !postDone
+func inboxPrefersFree(context.Context) bool {
+	// Inbox turns can carry real work and user-visible actions. Use already
+	// included provider capacity first; a free model behind a user API key is a
+	// fallback, since its router and availability are outside Cuan's control.
+	// Paid-by-request API models remain last and require their saved consent.
+	return false
 }
 
 func inboxRoutePriority(profile *agent.ProviderAccount, model string, preferFree bool) int {

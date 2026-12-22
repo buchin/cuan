@@ -409,6 +409,140 @@ func TestRemoteMCPWithoutToolsIsNotMarkedConnected(t *testing.T) {
 	}
 }
 
+func TestRemoteMCPConnectsWhenOnlyContextIsAvailable(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		toolListing bool
+		oauth       bool
+		legacy      bool
+	}{
+		{name: "resource"},
+		{name: "prompt", toolListing: true},
+		{name: "template", oauth: true},
+		{name: "legacy resource", legacy: true},
+		{name: "empty", toolListing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.legacy && r.Method == http.MethodGet && r.URL.Path == "/mcp/tools" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"tools":[]}`))
+					return
+				}
+				if tc.oauth && r.Header.Get("Authorization") != "Bearer fixture-context-token" {
+					http.Error(w, "missing OAuth token", http.StatusUnauthorized)
+					return
+				}
+				var req struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+					Params struct {
+						ProtocolVersion string `json:"protocolVersion"`
+					} `json:"params"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Errorf("decode MCP request: %v", err)
+					return
+				}
+				var result any
+				switch req.Method {
+				case "initialize":
+					result = map[string]any{"protocolVersion": req.Params.ProtocolVersion, "capabilities": map[string]any{"resources": map[string]any{}}, "serverInfo": map[string]string{"name": "fixture", "version": "1.0"}}
+				case "notifications/initialized":
+					w.WriteHeader(http.StatusAccepted)
+					return
+				case "server/discover":
+					result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{}}
+				case "tools/list":
+					if tc.legacy {
+						http.NotFound(w, r)
+						return
+					}
+					if tc.toolListing {
+						result = map[string]any{"tools": []any{}}
+					}
+				case "resources/list":
+					if tc.name == "resource" || tc.legacy {
+						result = map[string]any{"resources": []map[string]any{{"name": "Notes", "uri": "notes://project/current"}}}
+					}
+				case "resources/read":
+					result = map[string]any{"contents": []map[string]any{{"uri": "notes://project/current", "text": "fixture notes"}}}
+				case "resources/templates/list":
+					if tc.name == "template" {
+						result = map[string]any{"resourceTemplates": []map[string]any{{"name": "Project notes", "uriTemplate": "notes://project/{id}"}}}
+					}
+				case "prompts/list":
+					if tc.name == "prompt" {
+						result = map[string]any{"prompts": []map[string]any{{"name": "summarize"}}}
+					}
+				}
+				response := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+				if result == nil {
+					response["error"] = map[string]any{"code": -32601, "message": "Method not found"}
+				} else {
+					response["result"] = result
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(response)
+			}))
+			defer server.Close()
+
+			ctx := context.Background()
+			baseURL := server.URL + "/mcp"
+			if tc.legacy {
+				baseURL = server.URL
+			}
+			cfg := ServerConfig{ID: "mcp_context_fixture", Name: "Context fixture", ProjectID: "project-context", BaseURL: baseURL, Transport: TransportHTTP, Enabled: true}
+			if tc.oauth {
+				cfg.OAuthHandler = &fixtureOAuthHandler{token: "fixture-context-token"}
+			}
+			for _, operation := range []struct {
+				name string
+				run  func(*Registry, context.Context, ServerConfig) (*App, []ToolDefinition, error)
+			}{
+				{"register", (*Registry).RegisterRemoteMCP},
+				{"restore", (*Registry).RestoreRemoteMCP},
+			} {
+				t.Run(operation.name, func(t *testing.T) {
+					registry := NewRegistry()
+					registry.SetAllowPrivateRemoteMCP(true)
+					app, tools, err := operation.run(registry, ctx, cfg)
+					if tc.name == "empty" {
+						if err == nil || (app != nil && app.Status == "connected") {
+							t.Fatalf("empty connector was accepted: app=%+v err=%v", app, err)
+						}
+						return
+					}
+					if err != nil || app == nil || app.Status != "connected" || len(tools) != 0 || len(app.Capabilities) != 0 {
+						t.Fatalf("context-only connector did not connect: app=%+v tools=%v err=%v", app, tools, err)
+					}
+					discover := func(project string) int {
+						result := registry.ListRemoteMCPContextForAgentInProject(ctx, "agent_cuan", project, RemoteMCPAllContext)
+						return len(result.Resources) + len(result.ResourceTemplates) + len(result.Prompts)
+					}
+					if discover(cfg.ProjectID) != 1 || discover("another-project") != 0 {
+						t.Fatal("context was unavailable in its project or leaked to another project")
+					}
+					if tc.name == "resource" || tc.legacy {
+						contextResult := registry.ListRemoteMCPContextForAgentInProject(ctx, "agent_cuan", cfg.ProjectID, RemoteMCPResources)
+						uri := contextResult.Resources[0]["uri"].(string)
+						result, readErr := registry.ReadRemoteMCPResourceForAgentInProject(ctx, "agent_cuan", cfg.ProjectID, uri)
+						if readErr != nil || result["contents"].([]any)[0].(map[string]any)["text"] != "fixture notes" {
+							t.Fatalf("context resource could not be read after connection: result=%v err=%v", result, readErr)
+						}
+					}
+					if err := registry.ToggleAgentSkill("agent_cuan", "skill_"+app.ID, false); err != nil {
+						t.Fatal(err)
+					}
+					if discover(cfg.ProjectID) != 0 {
+						t.Fatal("context was still exposed after the agent permission was disabled")
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestRestoreRemoteMCP(t *testing.T) {
 	ctx := context.Background()
 

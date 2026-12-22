@@ -404,8 +404,8 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setActionFeedback({
         type: 'success',
         message: editingRemoteMCPId
-          ? t('MCP connector reconnected successfully! Tools updated.')
-          : t('MCP connector connected successfully! Tools registered.'),
+          ? t('MCP connector reconnected.')
+          : t('MCP connector connected.'),
       })
       setIsRemoteMCPModalOpen(false)
       setEditingRemoteMCPId(null)
@@ -1226,8 +1226,8 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
 
               <p className="text-xs text-muted-foreground leading-relaxed">
                 {remoteMCPTransport === 'stdio'
-                  ? t('Run a local MCP process on the Cuan host. Its tools will be discovered and registered automatically.')
-                  : t('Connect a remote MCP server over HTTP or SSE. Its tools will be discovered and registered automatically.')}
+                  ? t('Run a local MCP process on the Cuan host.')
+                  : t('Connect a remote MCP server over HTTP or SSE.')}
               </p>
 
               <div className="space-y-1.5">
@@ -2039,7 +2039,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
             <section className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  {t('Capabilities')}
+                  {detailApp.is_custom ? t('Executable tools') : t('Capabilities')}
                 </h3>
                 <span className="text-xs font-mono tabular-nums text-muted-foreground">
                   {detailApp.capabilities?.length ?? 0}
@@ -2062,7 +2062,9 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                 </ul>
               ) : (
                 <p className="py-2 text-xs text-muted-foreground">
-                  {t('No capabilities listed yet.')}
+                  {detailApp.is_custom && detailApp.status === 'connected'
+                    ? t('This connector provides resources or prompts.')
+                    : t('No capabilities listed yet.')}
                 </p>
               )}
             </section>

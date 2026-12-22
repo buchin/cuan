@@ -2330,6 +2330,42 @@ func (s *Server) handleRunTaskAgent(w http.ResponseWriter, r *http.Request) {
 	s.runTaskAgent(w, r, taskID, payload, ownerID)
 }
 
+// respondExistingTaskLaunch makes a duplicate run request observe the durable
+// launch already owned by another dispatcher instead of turning that race into
+// a retryable error. It never creates an attempt or changes the launch.
+func (s *Server) respondExistingTaskLaunch(w http.ResponseWriter, ctx context.Context, taskID, ownerID string) bool {
+	if s.taskSvc == nil {
+		return false
+	}
+	launch, err := s.taskSvc.LatestLaunch(ctx, taskID)
+	if err != nil || launch == nil || (ownerID != "" && launch.OwnerID != ownerID) {
+		return false
+	}
+	switch launch.State {
+	case "queued", "claimed":
+		if !launch.ExpiresAt.After(time.Now()) {
+			return false
+		}
+		respondJSON(w, http.StatusAccepted, map[string]any{
+			"status":    launch.State,
+			"task_id":   taskID,
+			"launch_id": launch.ID,
+			"reused":    true,
+		})
+		return true
+	case "started":
+		respondJSON(w, http.StatusAccepted, map[string]any{
+			"status":    launch.State,
+			"task_id":   taskID,
+			"launch_id": launch.ID,
+			"reused":    true,
+		})
+		return true
+	default:
+		return false
+	}
+}
+
 // Shared launch path: HTTP owner authentication stays in the public wrapper.
 // Internal callers must obtain owner and task scope from a persisted inbox request.
 func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID string, payload runTaskAgentPayload, ownerID string) {
@@ -2386,6 +2422,9 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 	}
 
 	if _, busy := s.taskLaunches.LoadOrStore(taskID, true); busy {
+		if s.respondExistingTaskLaunch(w, r.Context(), taskID, ownerID) {
+			return
+		}
 		respondJSONError(w, 409, "A session is starting for this task. Open the existing session.")
 		return
 	}
@@ -3093,7 +3132,10 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				}
 				directLaunch, launchErr = s.taskSvc.ClaimLaunch(r.Context(), time.Now().UTC(), "direct-run-agent:"+saved.ID, saved.ID)
 				if launchErr != nil || directLaunch == nil {
-					respondJSONError(w, http.StatusConflict, "The task launch is already being handled. Check the existing task run before trying again.")
+					if s.respondExistingTaskLaunch(w, r.Context(), taskID, ownerID) {
+						return
+					}
+					respondJSONError(w, http.StatusConflict, task.ConcurrentTaskLaunchError)
 					return
 				}
 			}

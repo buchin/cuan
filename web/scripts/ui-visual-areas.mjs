@@ -140,6 +140,8 @@ const AREA_CAPTURES = {
     'apps-skills-1440.png',
     'apps-skills-mcp-connection-390.png',
     'apps-skills-mcp-connection-1440.png',
+    'apps-skills-mcp-context-390.png',
+    'apps-skills-mcp-context-1440.png',
     'apps-skills-mcp-oauth-connection-390.png',
     'apps-skills-mcp-oauth-connection-1440.png',
     'apps-skills-mcp-stdio-390.png',

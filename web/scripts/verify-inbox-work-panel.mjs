@@ -656,6 +656,7 @@ try{
   let assistantName=agents[0].name
   let lastStudioGoalPayload=null
   let lastRemoteMCPPayload=null
+  let connectedContextApp=null
   let lastRemoteMCPOAuthPayload=null
   let lastSkillInstallPayload=null
   let remoteMCPOAuthStatusCalls=0
@@ -683,7 +684,13 @@ try{
    }
    else if(pathname==='/api/v1/apps/connect-remote'&&route.request().method()==='POST'){
     lastRemoteMCPPayload=route.request().postDataJSON()
-    data={status:'success',app:{id:'remote-mcp-example',name:lastRemoteMCPPayload.name,description:'Fixture MCP connector',status:'connected',is_custom:true,base_url:lastRemoteMCPPayload.base_url,transport:lastRemoteMCPPayload.transport,capabilities:[]},tools:[]}
+    const app={id:'remote-mcp-example',name:lastRemoteMCPPayload.name,description:'Fixture MCP connector',status:'connected',is_custom:true,base_url:lastRemoteMCPPayload.base_url,transport:lastRemoteMCPPayload.transport,capabilities:[]}
+    if (lastRemoteMCPPayload.name === 'Catatan proyek') {
+      connectedContextApp={...app,description:'Menyediakan sumber informasi atau prompt bagi agen.'}
+      data={status:'success',app:connectedContextApp,tools:[]}
+    } else {
+      data={status:'success',app,tools:[]}
+    }
    }
    else if(pathname==='/api/v1/skills/install'&&route.request().method()==='POST'){
     lastSkillInstallPayload=route.request().postDataJSON()
@@ -704,7 +711,8 @@ try{
     data={status:'cancelled'}
    }
    else if(pathname==='/api/v1/apps'){
-     data={status:'success',total:8,apps:[
+     data={status:'success',total:connectedContextApp?9:8,apps:[
+       ...(connectedContextApp?[connectedContextApp]:[]),
        {id:'remote-mcp-existing',name:'Connected MCP tools',description:'Fixture community MCP server',icon:'plug',category:'connector',status:'connected',connection_supported:true,is_custom:true,transport:'http',base_url:'https://mcp.example.test/mcp',capabilities:['fixture__create','fixture__list']},
        {id:'google_sheets',name:'Google Sheets',description:'Hubungkan akun Google untuk memakai spreadsheet.',icon:'sheet',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
        {id:'google_drive',name:'Google Drive',description:'Hubungkan Google Drive untuk mencari dan mengelola file.',icon:'drive',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
@@ -2935,7 +2943,7 @@ try{
     const mcpURL = mcpModal.locator('#remote-mcp-url')
     const headerName = mcpModal.locator('#remote-mcp-header-name-0')
     const headerValue = mcpModal.locator('#remote-mcp-header-value-0')
-    await mcpName.fill('Example connector')
+    await mcpName.fill('Catatan proyek')
     await mcpURL.fill('https://mcp.example.test/mcp')
     await headerName.fill('X-API-Key')
     await mcpModal.getByTestId('submit-remote-mcp-btn').click()
@@ -2954,6 +2962,7 @@ try{
     await mcpModal.getByRole('button', { name: 'Tambah header lain', exact: true }).waitFor({ state: 'visible' })
     await mcpModal.getByTestId('submit-remote-mcp-btn').waitFor({ state: 'visible' })
     await mcpModal.getByRole('button', { name: 'Batal', exact: true }).waitFor({ state: 'visible' })
+    await mcpModal.getByText('Hubungkan server MCP jarak jauh melalui HTTP atau SSE.', { exact: true }).waitFor({ state: 'visible' })
     await headerName.waitFor({ state: 'visible' })
     await headerValue.waitFor({ state: 'visible' })
     const modalBox = await mcpModal.boundingBox()
@@ -2965,6 +2974,20 @@ try{
     await connectMCPResponse
     await mcpModal.waitFor({ state: 'detached' })
     assert.deepEqual(lastRemoteMCPPayload?.headers, {'X-API-Key':'fixture-secret-value','X-Tenant-ID':'fixture-tenant-value'}, 'Connector request must submit every custom authentication header')
+    await page.getByRole('status').getByText('Konektor MCP berhasil terhubung.', { exact: true }).waitFor({ state: 'visible' })
+    const contextCard = page.getByTestId('app-card-remote-mcp-example')
+    await contextCard.getByText('Catatan proyek', { exact: true }).waitFor({ state: 'visible' })
+    await contextCard.getByText('Menyediakan sumber informasi atau prompt bagi agen.', { exact: true }).waitFor({ state: 'visible' })
+    await contextCard.getByTestId('app-capabilities-btn-remote-mcp-example').click()
+    const contextDrawer = page.getByTestId('app-detail-drawer')
+    await contextDrawer.getByRole('heading', { name: 'Tool yang dapat dijalankan', exact: true }).waitFor({ state: 'visible' })
+    await contextDrawer.getByText('Konektor ini menyediakan sumber informasi atau prompt.', { exact: true }).waitFor({ state: 'visible' })
+    assert.equal(await contextDrawer.getByTestId('app-detail-capabilities-list').count(), 0, 'Context-only MCP connector must not advertise an executable tool')
+    await page.screenshot({ path: path.join(output, `apps-skills-mcp-context-${width}.png`), fullPage: true })
+    await contextDrawer.getByTestId('app-detail-drawer-close').click()
+    await contextDrawer.waitFor({ state: 'hidden' })
+    connectedContextApp=null
+    checks.push({width,apps_skills_mcp_context_only:true})
     checks.push({width,apps_skills_mcp_custom_header_form:true})
     await page.getByRole('button', { name: 'Tambah Konektor MCP', exact: true }).click()
     const oauthMCPModal = page.getByTestId('remote-mcp-modal')
@@ -2993,7 +3016,7 @@ try{
     const stdioMCPModal = page.getByTestId('remote-mcp-modal')
     await stdioMCPModal.waitFor({ state: 'visible' })
     await stdioMCPModal.locator('#remote-mcp-transport').selectOption('stdio')
-    await stdioMCPModal.getByText('Jalankan proses MCP lokal di host Cuan. Tool-nya akan terdeteksi dan didaftarkan otomatis.', { exact: true }).waitFor({ state: 'visible' })
+    await stdioMCPModal.getByText('Jalankan proses MCP lokal di host Cuan.', { exact: true }).waitFor({ state: 'visible' })
     await stdioMCPModal.locator('#remote-mcp-name').fill('Local MCP fixture')
     await stdioMCPModal.locator('#remote-mcp-command').fill('npx')
     await stdioMCPModal.locator('#remote-mcp-args').fill('-y\n@fixture/example-mcp')

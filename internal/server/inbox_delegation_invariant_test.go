@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,149 @@ func TestInboxDelegationApprovalWithoutActionNeverClaimsSuccess(t *testing.T) {
 	}
 	if len(tasks) != 0 {
 		t.Fatalf("no task should exist after a rejected claim, got %d", len(tasks))
+	}
+}
+
+func TestInboxStatusQuestionCannotStartOrRetryTask(t *testing.T) {
+	for _, existingTask := range []bool{false, true} {
+		name := "new_task"
+		if existingTask {
+			name = "existing_task"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, ctx, room, ownerID := inboxInvariantFixture(t)
+			original := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Bikinkan task untuk audit proyek ini")
+			var existing *task.Task
+			if existingTask {
+				var err error
+				existing, err = s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+					SourceRoomID: room, SourceMessageID: original.MessageID,
+					ProjectID: "p1", Title: "Existing audit", Instructions: "Audit the project and report evidence.",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			question := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Kenapa task-nya belum jalan?")
+			d := validInvariantDelegation(question)
+			if existing != nil {
+				d.TaskID = existing.ID
+				d.AuthorizationID = original.MessageID
+				d.Revision = "Start the already approved audit."
+			}
+			raw, _ := json.Marshal(d)
+			out := s.applyInboxDelegation(ctx, question, "```cuan-delegate\n"+string(raw)+"\n```")
+			if !strings.Contains(out, "does not authorize starting or retrying work") {
+				t.Fatalf("status question launched or hid the reason: %q", out)
+			}
+			tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{})
+			if err != nil || len(tasks) != boolInt(existing != nil) {
+				t.Fatalf("status question changed task count: count=%d err=%v", len(tasks), err)
+			}
+			if existing != nil {
+				launch, err := s.taskSvc.LatestLaunch(ctx, existing.ID)
+				if (err != nil && !errors.Is(err, task.ErrTaskNotFound)) || launch != nil {
+					t.Fatalf("status question created a launch: launch=%+v err=%v", launch, err)
+				}
+			}
+		})
+	}
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func TestConcurrentLaunchRecoveryRequiresExecutionApproval(t *testing.T) {
+	for _, scenario := range []struct {
+		name        string
+		userMessage string
+		want        bool
+	}{{"approved", "Gas", true}, {"status_question", "Kenapa task-nya belum jalan?", false}} {
+		t.Run(scenario.name, func(t *testing.T) {
+			s, ctx, room, ownerID := inboxInvariantFixture(t)
+			q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, scenario.userMessage)
+			now := time.Now().UTC()
+			item := &task.Task{
+				ID: "task_concurrent_launch_" + scenario.name, ProjectID: "p1", SourceRoomID: room,
+				SourceMessageID: q.MessageID, Title: "Original approved work", Instructions: "Complete the requested work and verify it.",
+				Status: task.TaskStatusBlocked, CreatedAt: now, UpdatedAt: now,
+			}
+			if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
+				t.Fatal(err)
+			}
+			launch, err := s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{
+				TaskID: item.ID, ProjectID: item.ProjectID, RequestID: "source-run-" + scenario.name,
+				OwnerID: ownerID, RoomID: room, SourceRequestID: q.RequestID, AgentID: "agent_cuan",
+				InstructionsHash: task.LaunchInstructionsHash(item.Instructions), CreatedAt: now,
+				AvailableAt: now, ExpiresAt: now.Add(time.Hour),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			claimed, err := s.taskSvc.ClaimLaunch(ctx, time.Now().UTC(), "fixture-launch-worker", launch.ID)
+			if err != nil || claimed == nil {
+				t.Fatal("could not claim fixture launch", claimed, err)
+			}
+			if err := s.taskSvc.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "stopped", time.Now().UTC(), task.ConcurrentTaskLaunchError); err != nil {
+				t.Fatal(err)
+			}
+			stopped, err := s.taskSvc.LatestLaunch(ctx, item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.recoverUnstartedInboxTask(ctx, detail, *stopped); got != scenario.want {
+				t.Fatalf("recovery=%v, want %v", got, scenario.want)
+			}
+		})
+	}
+}
+
+func TestDuplicateTaskLaunchReportsExistingDurableLaunch(t *testing.T) {
+	for _, state := range []string{"queued", "claimed", "started"} {
+		t.Run(state, func(t *testing.T) {
+			s, ctx, room, ownerID := inboxInvariantFixture(t)
+			now := time.Now().UTC()
+			item := &task.Task{ID: "task_duplicate_launch_" + state, ProjectID: "p1", Title: "Bound task", Instructions: "Run the approved work.", Status: task.TaskStatusQueued, CreatedAt: now, UpdatedAt: now}
+			if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
+				t.Fatal(err)
+			}
+			launch, err := s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{
+				TaskID: item.ID, ProjectID: item.ProjectID, RequestID: "request-" + state,
+				OwnerID: ownerID, RoomID: room, SourceRequestID: "approved-request", AgentID: "agent_cuan",
+				InstructionsHash: task.LaunchInstructionsHash(item.Instructions), CreatedAt: now,
+				AvailableAt: now, ExpiresAt: now.Add(time.Hour),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state != "queued" {
+				claimed, claimErr := s.taskSvc.ClaimLaunch(ctx, time.Now().UTC(), "fixture-launch-worker", launch.ID)
+				if claimErr != nil || claimed == nil {
+					t.Fatal("could not claim fixture launch", claimed, claimErr)
+				}
+				if state == "started" {
+					if err := s.taskSvc.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "started", time.Now().UTC(), ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			w := httptest.NewRecorder()
+			if !s.respondExistingTaskLaunch(w, ctx, item.ID, ownerID) || w.Code != 202 {
+				t.Fatalf("existing %s launch was not reused: %d %s", state, w.Code, w.Body.String())
+			}
+			var response map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response["status"] != state || response["task_id"] != item.ID || response["launch_id"] != launch.ID || response["reused"] != true {
+				t.Fatalf("incorrect existing launch receipt: %#v %v", response, err)
+			}
+		})
 	}
 }
 

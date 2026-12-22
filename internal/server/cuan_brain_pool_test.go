@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,19 +123,12 @@ func TestCuanPoolRoutesToAvailableBrainAcrossHarnesses(t *testing.T) {
 	}
 }
 
-func TestCuanRoutesFreeModelInInboxAndSubscriptionInReview(t *testing.T) {
-	s, token, _, agy, _, _, _ := setupFailoverFixture(t)
-	configureOpenCodeBrainForTest(t, s)
-	openCode, err := agent.EnsureBYOKProviderAccount(agy.OwnerID, agent.HarnessOpenCode, "OpenCode", "deepseek-flash")
+func TestCuanPrefersIncludedBrainOverFreeAPIKeyInInbox(t *testing.T) {
+	s, _, _, agy, _, _, _ := setupFailoverFixture(t)
+	configureBrainForTest(t, s, agent.HarnessOpenCode, "fixture-openrouter-key", "openrouter/free")
+	openCode, err := agent.EnsureBYOKProviderAccount(agy.OwnerID, agent.HarnessOpenCode, "OpenRouter", "openrouter/free")
 	if err != nil {
 		t.Fatal(err)
-	}
-	r := httptest.NewRequest("PATCH", "/api/v1/provider-accounts/"+openCode.ID+"/routing", strings.NewReader(`{"free_model_id":"deepseek-flash"}`))
-	r.Header.Set("Authorization", "Bearer "+token)
-	w := httptest.NewRecorder()
-	s.Router().ServeHTTP(w, r)
-	if w.Code != 200 {
-		t.Fatalf("free model setting failed: %d %s", w.Code, w.Body)
 	}
 	oldFetch := fetchInboxModelUsage
 	t.Cleanup(func() { fetchInboxModelUsage = oldFetch })
@@ -148,7 +140,7 @@ func TestCuanRoutesFreeModelInInboxAndSubscriptionInReview(t *testing.T) {
 		mu.Unlock()
 		model := "gemini-3.8-flash-medium"
 		if id == openCode.ID {
-			model = openCode.ModelID
+			model = "openrouter/free"
 		}
 		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: model, Remaining: 70}}}
 	}
@@ -158,7 +150,7 @@ func TestCuanRoutesFreeModelInInboxAndSubscriptionInReview(t *testing.T) {
 		ctx      context.Context
 		provider string
 	}{
-		{chat, agent.HarnessOpenCode},
+		{chat, agent.HarnessAGY},
 		{context.WithValue(chat, inboxTaskReviewKey{}, true), agent.HarnessAGY},
 		{context.WithValue(chat, inboxWorkRouteKey{}, true), agent.HarnessAGY},
 	} {

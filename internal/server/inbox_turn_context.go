@@ -124,7 +124,13 @@ func normalizeDirectWorkRequest(text string) string {
 
 func isDirectProjectWork(text string) bool {
 	text = normalizeDirectWorkRequest(text)
-	for _, command := range []string{"perbaiki ", "benahin ", "implementasikan ", "kerjakan ", "jalankan task ", "jalankan perbaikan", "fix ", "implement ", "buat task ", "bikin task ", "buat dan langsung jalankan ", "create a task ", "create and run a task "} {
+	if question := strings.LastIndex(text, "?"); question >= 0 {
+		text = strings.TrimSpace(text[question+1:])
+	}
+	if text == "" || strings.HasSuffix(strings.TrimSpace(text), "?") {
+		return false
+	}
+	for _, command := range []string{"perbaiki ", "benahin ", "implementasikan ", "kerjakan ", "jalankan task ", "jalankan perbaikan", "fix ", "implement ", "push ", "deploy ", "merge ", "publish ", "ship ", "run ", "create ", "update ", "add ", "change ", "remove ", "buat ", "bikin ", "buat task ", "bikin task ", "buatkan ", "bikinkan ", "start ", "mulai pekerjaan ", "mulai task ", "buat dan langsung jalankan ", "create a task ", "create and run a task "} {
 		if strings.HasPrefix(text, command) {
 			return true
 		}

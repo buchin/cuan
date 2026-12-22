@@ -673,9 +673,12 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		Error:               errMsg,
 	}
 	if app.Description == "" {
-		if status == "connected" {
+		switch {
+		case status == "connected" && len(tools) == 0:
+			app.Description = "Menyediakan sumber informasi atau prompt bagi agen."
+		case status == "connected":
 			app.Description = fmt.Sprintf("Konektor MCP eksternal (%s) dengan %d tools aktif.", cfg.BaseURL, len(tools))
-		} else {
+		default:
 			app.Description = fmt.Sprintf("Konektor MCP eksternal (%s).", cfg.BaseURL)
 		}
 	}
@@ -713,6 +716,10 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		BoundAgents: bound,
 		CreatedAt:   now,
 		UpdatedAt:   now,
+	}
+	if status == "connected" && len(tools) == 0 {
+		companionSkill.Name = cfg.Name
+		companionSkill.Description = app.Description
 	}
 	if cfg.ID == AppGoogleSheetsID {
 		companionSkill.Name = "Google Sheets Sync"
@@ -786,7 +793,45 @@ func (r *Registry) uniqueRemoteMCPIDLocked(name string) string {
 	return fmt.Sprintf("%s_%d", base, time.Now().UnixNano())
 }
 
-// RegisterRemoteMCP connects to an external MCP server, discovers its tools, and wires them into the registry.
+// discoverRemoteMCPConnector requires at least one usable capability.
+func discoverRemoteMCPConnector(ctx context.Context, client *Client) ([]ToolDefinition, error) {
+	tools, err := client.DiscoverTools(ctx)
+	if err != nil && (!isUnsupportedRemoteMethod(err) || IsGoogleWorkspaceAppID(client.cfg.ID)) {
+		return nil, fmt.Errorf("failed to discover MCP tools: %w", err)
+	}
+	if len(tools) > 0 {
+		return tools, nil
+	}
+	if IsGoogleWorkspaceAppID(client.cfg.ID) {
+		return nil, errors.New("MCP server exposed no executable tools for this Google Workspace connector")
+	}
+
+	discoveryCtx, cancel := context.WithTimeout(ctx, remoteMCPContextConnectorTimeout)
+	defer cancel()
+	// The OAuth tool listing uses a separate SDK session. Initialize the
+	// context transport once before issuing the parallel context queries.
+	if err := client.ensureInitialized(discoveryCtx); err != nil {
+		return nil, fmt.Errorf("MCP server exposed no executable tools and could not initialize context discovery: %w", err)
+	}
+	discovered := listRemoteMCPConnectorContext(discoveryCtx, remoteMCPContextConnector{
+		app:    &App{ID: client.cfg.ID, Name: client.cfg.Name},
+		client: client,
+	}, RemoteMCPAllContext)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(discovered.Resources) > 0 || len(discovered.ResourceTemplates) > 0 || len(discovered.Prompts) > 0 {
+		return []ToolDefinition{}, nil
+	}
+	const emptyMessage = "MCP server exposed no executable tools, readable resources, resource templates, or prompts"
+	if len(discovered.Warnings) > 0 {
+		warning := discovered.Warnings[0]
+		return nil, fmt.Errorf("%s. %s: %s", emptyMessage, warning.Capability, warning.Message)
+	}
+	return nil, errors.New(emptyMessage)
+}
+
+// RegisterRemoteMCP connects to an external MCP server and verifies its capabilities.
 func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*App, []ToolDefinition, error) {
 	r.mu.RLock()
 	cfg.AllowPrivateNetwork = r.allowPrivateRemoteMCP
@@ -798,14 +843,10 @@ func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*Ap
 	}
 
 	client := NewClient(cfg)
-	tools, err := client.DiscoverTools(ctx)
+	tools, err := discoverRemoteMCPConnector(ctx, client)
 	if err != nil {
 		client.Close()
-		return nil, nil, fmt.Errorf("failed to discover tools from MCP server %s: %w", cfg.BaseURL, err)
-	}
-	if len(tools) == 0 {
-		client.Close()
-		return nil, nil, errors.New("MCP server exposed no executable tools; Cuan only marks tool-providing servers as connected")
+		return nil, nil, err
 	}
 
 	r.mu.Lock()
@@ -845,7 +886,7 @@ func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App
 	}
 
 	client := NewClient(cfg)
-	tools, err := client.DiscoverTools(ctx)
+	tools, err := discoverRemoteMCPConnector(ctx, client)
 	if err != nil {
 		client.Close()
 		r.mu.Lock()
@@ -853,15 +894,6 @@ func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App
 		r.mu.Unlock()
 		return app, nil, err
 	}
-	if len(tools) == 0 {
-		client.Close()
-		err := errors.New("MCP server exposed no executable tools; Cuan only marks tool-providing servers as connected")
-		r.mu.Lock()
-		app := r.storeRemoteMCPAppLocked(cfg, nil, nil, "error", err.Error())
-		r.mu.Unlock()
-		return app, nil, err
-	}
-
 	r.mu.Lock()
 	app := r.storeRemoteMCPAppLocked(cfg, client, tools, "connected", "")
 	r.mu.Unlock()

@@ -110,6 +110,23 @@ func (s *Server) recoverUnstartedInboxTask(ctx context.Context, d *task.TaskDeta
 	if err != nil || !authorized || !s.taskContinuationAfterCancel(ctx, trigger, d) {
 		return false
 	}
+	if kind == "concurrent-launch-admission-v1" {
+		// A launch collision is safe to replay only when its saved source turn
+		// actually authorized execution. Owner-authenticated status questions
+		// used to pass the identity check and could revive a duplicate task.
+		if s.projectStudioRepo == nil || trigger.MessageID == "" {
+			return false
+		}
+		message, messageErr := s.projectStudioRepo.GetMessageByID(ctx, trigger.MessageID)
+		if messageErr != nil || message == nil || message.AuthorType != "user" {
+			return false
+		}
+		text, _ := decodeAttachmentMessage(message.Content)
+		approvedPlan := inboxPlanReceipt(trigger, message)
+		if (approvedPlan == nil || approvedPlan.Action == "defer") && !isExecutionApprovalAffirmation(text) && !isDirectProjectWork(text) {
+			return false
+		}
+	}
 	recovered, err := s.taskSvc.RecoverUnstartedLaunch(ctx, j.ID, j.UpdatedAt, time.Now().UTC())
 	if err != nil || !recovered {
 		return false

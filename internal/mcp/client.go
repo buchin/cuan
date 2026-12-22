@@ -23,6 +23,7 @@ import (
 	"time"
 
 	mcpAuth "github.com/modelcontextprotocol/go-sdk/auth"
+	mcpJSONRPC "github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpSDK "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -135,8 +136,15 @@ func (e *remoteRPCError) Error() string {
 }
 
 func isUnsupportedRemoteMethod(err error) bool {
+	if errors.Is(err, errIncompleteMCPList) {
+		return false
+	}
 	var rpcErr *remoteRPCError
-	return !errors.Is(err, errIncompleteMCPList) && errors.As(err, &rpcErr) && rpcErr.Code == -32601
+	if errors.As(err, &rpcErr) {
+		return rpcErr.Code == mcpJSONRPC.CodeMethodNotFound
+	}
+	var sdkErr *mcpJSONRPC.Error
+	return errors.As(err, &sdkErr) && sdkErr.Code == mcpJSONRPC.CodeMethodNotFound
 }
 
 type jsonRPCResponse struct {
@@ -291,12 +299,6 @@ func (c *Client) ListResources(ctx context.Context) ([]map[string]any, error) {
 	if err := c.ensureInitialized(ctx); err != nil {
 		return nil, err
 	}
-	c.sessionMu.Lock()
-	legacy := c.legacyREST
-	c.sessionMu.Unlock()
-	if legacy {
-		return nil, errors.New("MCP resources are not supported by the legacy REST transport")
-	}
 	return collectMCPList("resources/list", func(cursor string) ([]map[string]any, string, error) {
 		response, err := c.callJSONRPC(ctx, "resources/list", mcpListParams(cursor))
 		if err != nil {
@@ -317,12 +319,6 @@ func (c *Client) ListResources(ctx context.Context) ([]map[string]any, error) {
 func (c *Client) ListResourceTemplates(ctx context.Context) ([]map[string]any, error) {
 	if err := c.ensureInitialized(ctx); err != nil {
 		return nil, err
-	}
-	c.sessionMu.Lock()
-	legacy := c.legacyREST
-	c.sessionMu.Unlock()
-	if legacy {
-		return nil, &remoteRPCError{Code: -32601, Message: "MCP resource templates are unavailable over legacy REST"}
 	}
 	const method = "resources/templates/list"
 	return collectMCPList(method, func(cursor string) ([]map[string]any, string, error) {
@@ -350,12 +346,6 @@ func (c *Client) ReadResource(ctx context.Context, uri string) (map[string]any, 
 	if err := c.ensureInitialized(ctx); err != nil {
 		return nil, err
 	}
-	c.sessionMu.Lock()
-	legacy := c.legacyREST
-	c.sessionMu.Unlock()
-	if legacy {
-		return nil, errors.New("MCP resources are not supported by the legacy REST transport")
-	}
 	response, err := c.callJSONRPC(ctx, "resources/read", map[string]any{"uri": uri})
 	if err != nil {
 		return nil, fmt.Errorf("MCP resource read failed: %w", err)
@@ -371,12 +361,6 @@ func (c *Client) ReadResource(ctx context.Context, uri string) (map[string]any, 
 func (c *Client) ListPrompts(ctx context.Context) ([]map[string]any, error) {
 	if err := c.ensureInitialized(ctx); err != nil {
 		return nil, err
-	}
-	c.sessionMu.Lock()
-	legacy := c.legacyREST
-	c.sessionMu.Unlock()
-	if legacy {
-		return nil, errors.New("MCP prompts are not supported by the legacy REST transport")
 	}
 	return collectMCPList("prompts/list", func(cursor string) ([]map[string]any, string, error) {
 		response, err := c.callJSONRPC(ctx, "prompts/list", mcpListParams(cursor))
@@ -402,12 +386,6 @@ func (c *Client) GetPrompt(ctx context.Context, name string, arguments map[strin
 	}
 	if err := c.ensureInitialized(ctx); err != nil {
 		return nil, err
-	}
-	c.sessionMu.Lock()
-	legacy := c.legacyREST
-	c.sessionMu.Unlock()
-	if legacy {
-		return nil, errors.New("MCP prompts are not supported by the legacy REST transport")
 	}
 	if arguments == nil {
 		arguments = map[string]any{}
