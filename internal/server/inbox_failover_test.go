@@ -514,12 +514,12 @@ func TestTaskProviderPreflightChoosesBackupWithoutChangingAgent(t *testing.T) {
 	}
 	recorded := false
 	for _, activity := range detail.Activities {
-		if activity.ActivityType == "provider_route" && activity.AttemptID != nil && *activity.AttemptID == detail.LatestAttempt.ID && strings.Contains(activity.Message, "Provider preflight selected allowed backup account") {
+		if activity.ActivityType == "provider_route" && activity.AttemptID != nil && *activity.AttemptID == detail.LatestAttempt.ID && strings.Contains(activity.Message, "Provider preflight selected allowed backup account") && strings.Contains(activity.Message, "provider: agy") && strings.Contains(activity.Message, "model: claude-sonnet-test") {
 			recorded = true
 		}
 	}
 	if !recorded {
-		t.Fatal("route not recorded as attempt-bound technical evidence")
+		t.Fatal("route provider and model not recorded as attempt-bound technical evidence")
 	}
 }
 func mustJSON(value any) string { raw, _ := json.Marshal(value); return string(raw) }

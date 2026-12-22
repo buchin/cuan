@@ -2785,7 +2785,11 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		if model == "" {
 			model = "provider default"
 		}
-		routeNote = fmt.Sprintf("Provider preflight selected %s; model: %s. Agent identity and task scope are unchanged.", source, model)
+		provider := strings.TrimSpace(selected.provider)
+		if provider == "" {
+			provider = "provider default"
+		}
+		routeNote = fmt.Sprintf("Provider preflight selected %s; provider: %s; model: %s. Agent identity and task scope are unchanged.", source, provider, model)
 	}
 	// The public @cuan identity spans harnesses, so a pooled brain may belong to
 	// another CLI than the identity's own. The harness that owns the selected
@@ -3708,7 +3712,11 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		if model == "" {
 			model = "provider default"
 		}
-		routeNote = fmt.Sprintf("Auto-retry: provider preflight selected %s; model: %s. Agent identity and task scope are unchanged.", source, model)
+		provider := strings.TrimSpace(selected.provider)
+		if provider == "" {
+			provider = "provider default"
+		}
+		routeNote = fmt.Sprintf("Auto-retry: provider preflight selected %s; provider: %s; model: %s. Agent identity and task scope are unchanged.", source, provider, model)
 	}
 
 	// All retries exhausted - show informative error
