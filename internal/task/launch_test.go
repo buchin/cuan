@@ -50,6 +50,90 @@ func TestLaunchMemoryContract(t *testing.T) {
 	}
 	launchContract(t, store, created.ID, "91000000-0000-4000-8000-000000000001")
 }
+
+func TestClaimLaunchSerializesDifferentRequestsForOneTask(t *testing.T) {
+	store := NewMemoryStore()
+	created, err := NewService(store, nil).CreateTask(context.Background(), "owner", CreateTaskRequest{Title: "Serialized fixture", Instructions: "Preserve this scope"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimTaskLaunchSerializationContract(t, store, created.ID, "91000000-0000-4000-8000-000000000001", "launch-project")
+}
+
+func claimTaskLaunchSerializationContract(t *testing.T, store interface {
+	Store
+	LaunchStore
+}, taskID, roomID, projectID string) {
+	ctx := context.Background()
+	item, err := store.GetTask(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item.ProjectID = projectID
+	item.Status = TaskStatusQueued
+	if err := store.UpdateTask(ctx, item); err != nil {
+		t.Fatalf("queue fixture task: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	launches := make([]*TaskLaunch, 3)
+	for i, requestID := range []string{"serialized-request-a", "serialized-request-b", "serialized-request-c"} {
+		createdAt := now.Add(time.Duration(i) * time.Millisecond)
+		launch, err := store.SaveLaunch(ctx, TaskLaunch{TaskID: taskID, ProjectID: projectID, RequestID: requestID, OwnerID: "owner", RoomID: roomID, SourceRequestID: requestID, AgentID: "agent", InstructionsHash: LaunchInstructionsHash(item.Instructions), CreatedAt: createdAt, AvailableAt: createdAt, ExpiresAt: now.Add(time.Hour)})
+		if err != nil {
+			t.Fatalf("save launch %s: %v", requestID, err)
+		}
+		launches[i] = launch
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	claimed := make([]*TaskLaunch, 0, 2)
+	for i := 0; i < 2; i++ {
+		launch := launches[i]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := store.ClaimLaunch(ctx, now.Add(time.Second), "worker-"+launch.ID, launch.ID)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if got != nil {
+				mu.Lock()
+				claimed = append(claimed, got)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if len(claimed) != 1 {
+		t.Fatalf("concurrent distinct requests claimed %d launches for one task", len(claimed))
+	}
+	winner := claimed[0]
+	if err := store.FinishLaunch(ctx, winner.ID, winner.LeaseToken, "stopped", now.Add(time.Second), ActiveAttemptLaunchError); err != nil {
+		t.Fatal(err)
+	}
+	active := &TaskAttempt{ID: "fixture-active-attempt", TaskID: taskID, RunnerID: "fixture", AgentName: "agent", Status: AttemptStatusRunning, CreatedAt: now.Add(2 * time.Second)}
+	if err := store.CreateAttempt(ctx, active); err != nil {
+		t.Fatal(err)
+	}
+	loser := launches[0]
+	if loser.ID == winner.ID {
+		loser = launches[1]
+	}
+	if got, err := store.ClaimLaunch(ctx, now.Add(3*time.Second), "blocked-by-attempt", loser.ID); err != nil || got != nil {
+		t.Fatalf("active attempt did not block a different launch: launch=%+v err=%v", got, err)
+	}
+	active.Status = AttemptStatusSucceeded
+	finished := now.Add(4 * time.Second)
+	active.FinishedAt = &finished
+	if err := store.UpdateAttempt(ctx, active); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.ClaimLaunch(ctx, now.Add(5*time.Second), "after-attempt", loser.ID); err != nil || got == nil || got.ID != loser.ID {
+		t.Fatalf("settled attempt kept blocking a different launch: launch=%+v err=%v", got, err)
+	}
+}
+
 func launchContract(t *testing.T, store LaunchStore, taskID, roomID string) {
 	t.Helper()
 	ctx := context.Background()

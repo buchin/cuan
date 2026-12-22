@@ -23,7 +23,8 @@ func TestExecutionInfoUsesExactAttemptWithoutMutatingPendingLaunch(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ClaimLaunch(ctx, now.Add(time.Millisecond), "worker", savedLaunch.ID); err != nil {
+	claimedOld, err := store.ClaimLaunch(ctx, now.Add(time.Millisecond), "worker", savedLaunch.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	a := &TaskAttempt{ID: attemptRequestID(created.ID, old.RequestID), TaskID: created.ID, AgentName: "agent", Status: AttemptStatusFailed, CreatedAt: now}
@@ -36,6 +37,9 @@ func TestExecutionInfoUsesExactAttemptWithoutMutatingPendingLaunch(t *testing.T)
 	next.CreatedAt = now.Add(time.Second)
 	next.AvailableAt = next.CreatedAt
 	if _, err := store.SaveLaunch(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishLaunch(ctx, savedLaunch.ID, claimedOld.LeaseToken, "stopped", now.Add(time.Second), ""); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := store.GetTask(ctx, created.ID)

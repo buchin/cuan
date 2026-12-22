@@ -46,6 +46,15 @@ func TestSessionStartingLaunchConflictStaysQueued(t *testing.T) {
 	}
 }
 
+func TestTaskLaunchStorageFailureRemainsRetryable(t *testing.T) {
+	if !isRetryableTaskLaunchProblem(taskLaunchStorageUnavailableCode) {
+		t.Fatal("temporary launch-storage failures must remain queued for automatic retry")
+	}
+	if isRetryableTaskLaunchProblem("task_launch_conflict") {
+		t.Fatal("a changed or conflicting request must not be retried as transient storage")
+	}
+}
+
 func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 	t.Helper()
 	s, _, _, _ := inboxFixture(t)

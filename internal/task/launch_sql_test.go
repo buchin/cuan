@@ -46,6 +46,11 @@ func TestLaunchPostgresContract(t *testing.T) {
 		t.Fatal(e)
 	}
 	launchContract(t, store, created.ID, room)
+	serialized, e := svc.CreateTask(ctx, "owner", CreateTaskRequest{Title: "Serialized launch fixture", ProjectID: "launch-project", Instructions: "Preserve this scope"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	claimTaskLaunchSerializationContract(t, store, serialized.ID, room, "launch-project")
 	stoppedLaunchBoardContract(t, store, "launch-project")
 	attemptPublicationPolicyContract(t, store, "launch-project")
 	if _, e := db.ExecContext(ctx, `INSERT INTO projects(id,name,repo_url) VALUES('artifact-launch-project','Artifact recovery fixture','')`); e != nil {

@@ -92,6 +92,34 @@ func (m *MemoryStore) ClaimLaunch(_ context.Context, now time.Time, token string
 			}
 		}
 		if j.State == "queued" && !j.AvailableAt.After(now) || j.State == "claimed" && j.LeaseUntil != nil && !j.LeaseUntil.After(now) {
+			// Keep memory-store behavior identical to DBStore: only one launch
+			// for a task can own a live claim, and a queued/running attempt blocks
+			// every other launch until it settles.
+			busy := false
+			for otherID, other := range m.launches {
+				if otherID == j.ID || other.TaskID != j.TaskID {
+					continue
+				}
+				boundAttempt := m.attempts[attemptRequestID(other.TaskID, other.RequestID)]
+				boundSettled := boundAttempt != nil && (boundAttempt.Status == AttemptStatusSucceeded || boundAttempt.Status == AttemptStatusFailed || boundAttempt.Status == AttemptStatusCanceled || boundAttempt.Status == AttemptStatusInterrupted)
+				if !boundSettled && (other.State == "started" || (other.State == "claimed" && other.LeaseUntil != nil && other.LeaseUntil.After(now))) {
+					busy = true
+					break
+				}
+			}
+			if busy {
+				continue
+			}
+			for _, attempt := range m.attempts {
+				activeAttempt := attempt.Status == AttemptStatusQueued || attempt.Status == AttemptStatusRunning && (attempt.LeaseExpiresAt == nil || attempt.LeaseExpiresAt.After(now))
+				if attempt.TaskID == j.TaskID && attempt.ID != attemptRequestID(j.TaskID, j.RequestID) && activeAttempt && !attempt.CancelRequested && attempt.CanceledAt == nil {
+					busy = true
+					break
+				}
+			}
+			if busy {
+				continue
+			}
 			projID := j.ProjectID
 			if projID == "" {
 				if t := m.tasks[j.TaskID]; t != nil {

@@ -3128,8 +3128,14 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				if launchErr != nil {
 					if errors.Is(launchErr, errLaunchAuthorizationUnavailable) {
 						respondJSONError(w, http.StatusConflict, "The original task authorization could not be verified. No execution was started.")
+					} else if errors.Is(launchErr, errTaskLaunchStorageUnavailable) {
+						log.Printf("[RunTaskAgent] task=%s launch storage unavailable: %v", taskID, launchErr)
+						respondJSON(w, http.StatusServiceUnavailable, map[string]string{"code": taskLaunchStorageUnavailableCode, "error": taskLaunchStorageUnavailableText})
+					} else if errors.Is(launchErr, task.ErrTaskNotFound) {
+						respondJSONError(w, http.StatusNotFound, "Task not found")
 					} else {
-						respondJSONError(w, http.StatusServiceUnavailable, "The task authorization could not be recorded. No execution was started.")
+						log.Printf("[RunTaskAgent] task=%s launch scope rejected: %v", taskID, launchErr)
+						respondJSONError(w, http.StatusConflict, "The task's project or execution scope could not be validated. No execution was started.")
 					}
 					return
 				}
@@ -3138,11 +3144,12 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				}
 				saved, saveErr := s.taskSvc.SaveLaunch(r.Context(), *candidate)
 				if saveErr != nil {
-					status := http.StatusServiceUnavailable
 					if errors.Is(saveErr, task.ErrRequestConflict) || errors.Is(saveErr, task.ErrInvalidTaskInput) {
-						status = http.StatusConflict
+						respondJSON(w, http.StatusConflict, map[string]string{"code": "task_launch_conflict", "error": "The saved execution request conflicts with a different task launch. Refresh the task before retrying."})
+						return
 					}
-					respondJSONError(w, status, "The task authorization could not be recorded. No execution was started.")
+					log.Printf("[RunTaskAgent] task=%s launch record unavailable: %v", taskID, saveErr)
+					respondJSON(w, http.StatusServiceUnavailable, map[string]string{"code": taskLaunchStorageUnavailableCode, "error": taskLaunchStorageUnavailableText})
 					return
 				}
 				// An explicit direct run can resume a blocked task. Persisting a
@@ -3154,7 +3161,8 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				if saved.State == "queued" || saved.State == "claimed" {
 					current, statusErr := s.taskSvc.GetTaskDetail(r.Context(), taskID)
 					if statusErr != nil {
-						respondJSONError(w, http.StatusServiceUnavailable, "The task status could not be verified. No execution was started.")
+						log.Printf("[RunTaskAgent] task=%s status unavailable after launch save: %v", taskID, statusErr)
+						respondJSON(w, http.StatusServiceUnavailable, map[string]string{"code": taskLaunchStorageUnavailableCode, "error": taskLaunchStorageUnavailableText})
 						return
 					}
 					if current.Status == task.TaskStatusBlocked {
@@ -3164,7 +3172,8 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 						if statusErr != nil {
 							latest, latestErr := s.taskSvc.GetTaskDetail(r.Context(), taskID)
 							if latestErr != nil || latest.Status == task.TaskStatusBlocked {
-								respondJSONError(w, http.StatusServiceUnavailable, "The blocked task could not be queued. No execution was started.")
+								log.Printf("[RunTaskAgent] task=%s blocked task queue failed: update=%v reread=%v", taskID, statusErr, latestErr)
+								respondJSON(w, http.StatusServiceUnavailable, map[string]string{"code": taskLaunchStorageUnavailableCode, "error": taskLaunchStorageUnavailableText})
 								return
 							}
 							if latest.Status == task.TaskStatusDone || latest.Status == task.TaskStatusFailed || latest.Status == task.TaskStatusCancelled || latest.Status == "canceled" {
@@ -3177,6 +3186,11 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				directLaunch, launchErr = s.taskSvc.ClaimLaunch(r.Context(), time.Now().UTC(), "direct-run-agent:"+saved.ID, saved.ID)
 				if launchErr != nil || directLaunch == nil {
 					if s.respondExistingTaskLaunch(w, r.Context(), taskID, ownerID) {
+						return
+					}
+					if launchErr != nil {
+						log.Printf("[RunTaskAgent] task=%s launch claim unavailable: %v", taskID, launchErr)
+						respondJSON(w, http.StatusServiceUnavailable, map[string]string{"code": taskLaunchStorageUnavailableCode, "error": taskLaunchStorageUnavailableText})
 						return
 					}
 					respondJSONError(w, http.StatusConflict, task.ConcurrentTaskLaunchError)

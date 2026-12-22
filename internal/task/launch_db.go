@@ -99,6 +99,28 @@ func (s *DBStore) ClaimLaunch(ctx context.Context, now time.Time, token string, 
 		SELECT tl.id FROM task_launches tl
 		JOIN tasks cand_task ON cand_task.id = tl.task_id
 		WHERE ($3='' OR tl.id=$3)
+		  -- Different request IDs can still target one task. Keep one live launch
+		  -- per task, and serialize concurrent claims so two dispatchers cannot
+		  -- both pass this check before either publishes its attempt.
+		  AND pg_try_advisory_xact_lock(hashtextextended('task-launch:' || tl.task_id,0))
+		  AND NOT EXISTS (
+			  SELECT 1 FROM task_launches other_launch
+			  WHERE other_launch.task_id=tl.task_id AND other_launch.id<>tl.id
+			    AND (other_launch.state='started' OR (other_launch.state='claimed' AND other_launch.lease_until>$1))
+			    AND NOT EXISTS (
+				    SELECT 1 FROM task_attempts settled_attempt
+				    WHERE settled_attempt.id=other_launch.attempt_id AND settled_attempt.task_id=other_launch.task_id
+				      AND settled_attempt.status IN ('succeeded','failed','canceled','interrupted')
+			    )
+		  )
+		  AND NOT EXISTS (
+			  SELECT 1 FROM task_attempts active_attempt
+			  WHERE active_attempt.task_id=tl.task_id
+			    AND active_attempt.id<>tl.attempt_id
+			    AND (active_attempt.status='queued' OR (active_attempt.status='running' AND (active_attempt.lease_expires_at IS NULL OR active_attempt.lease_expires_at>$1)))
+			    AND NOT COALESCE(active_attempt.cancel_requested,false)
+			    AND active_attempt.canceled_at IS NULL
+		  )
 		  AND tl.expires_at>$1
 		  AND ((tl.state='queued' AND tl.available_at<=$1) OR (tl.state='claimed' AND tl.lease_until<=$1))
 		  AND cand_task.status NOT IN ('done', 'cancelled', 'failed', 'blocked')

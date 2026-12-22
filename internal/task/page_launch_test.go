@@ -31,7 +31,11 @@ func taskPageLaunchContract(t *testing.T, store Store, project string) {
 		if err := store.CreateTask(ctx, &Task{ID: id, ProjectID: project, Title: id, Instructions: "Approved scope", Status: c.stored, Priority: "normal", CreatedAt: now, UpdatedAt: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.CreateAttempt(ctx, &TaskAttempt{ID: id + "_attempt", TaskID: id, AgentName: "agent", RunnerID: "fixture", Status: c.attempt, CreatedAt: now.Add(-time.Minute)}); err != nil {
+		attemptID := id + "_attempt"
+		if c.launch == "started" {
+			attemptID = attemptRequestID(id, id+"_request")
+		}
+		if err := store.CreateAttempt(ctx, &TaskAttempt{ID: attemptID, TaskID: id, AgentName: "agent", RunnerID: "fixture", Status: c.attempt, CreatedAt: now.Add(-time.Minute)}); err != nil {
 			t.Fatal(err)
 		}
 		j, err := launches.SaveLaunch(ctx, TaskLaunch{TaskID: id, ProjectID: project, RequestID: id + "_request", OwnerID: "owner", RoomID: "91000000-0000-4000-8000-000000000001", SourceRequestID: "approved", AgentID: "agent", InstructionsHash: "scope", CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour)})
@@ -141,6 +145,13 @@ func activeExecutionLaunchPresentationContract(t *testing.T, store Store, projec
 		if err := svc.FinishLaunch(ctx, original.ID, leased.LeaseToken, "started", now, ""); err != nil {
 			t.Fatal(err)
 		}
+		if state == AttemptStatusFailed {
+			// Production attempt finalization stops its launch before a new
+			// request can claim the task. Keep this fixture lifecycle accurate.
+			if err := svc.FinishTaskLaunches(ctx, id, "stopped"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		duplicate := save(id+"_duplicate", now.Add(-time.Second))
 		// A competing queued request must not turn a running execution back
 		// into Queued in filters or scope counts.
@@ -151,12 +162,21 @@ func activeExecutionLaunchPresentationContract(t *testing.T, store Store, projec
 			}
 		}
 		lease, err := svc.ClaimLaunch(ctx, now, "duplicate", duplicate.ID)
-		if err != nil || lease == nil {
+		if err != nil {
 			t.Fatalf("duplicate claim: %v", err)
 		}
 		diagnostic := "The saved inspection is no longer current. Existing results and work were preserved."
-		if err := svc.FinishLaunch(ctx, duplicate.ID, lease.LeaseToken, "stopped", now, diagnostic); err != nil {
-			t.Fatal(err)
+		if state == AttemptStatusQueued || state == AttemptStatusRunning {
+			if lease != nil {
+				t.Fatal("a different launch bypassed the active task execution")
+			}
+		} else {
+			if lease == nil {
+				t.Fatal("settled attempt kept a distinct launch locked")
+			}
+			if err := svc.FinishLaunch(ctx, duplicate.ID, lease.LeaseToken, "stopped", now, diagnostic); err != nil {
+				t.Fatal(err)
+			}
 		}
 		want := "started"
 		if state == AttemptStatusFailed {
@@ -174,7 +194,11 @@ func activeExecutionLaunchPresentationContract(t *testing.T, store Store, projec
 			t.Fatalf("page %s disagrees: %+v %v", state, page, err)
 		}
 		raw, err := svc.LatestLaunch(ctx, id)
-		if err != nil || raw.ID != duplicate.ID || raw.State != "stopped" || raw.SafeError != diagnostic {
+		if state == AttemptStatusQueued || state == AttemptStatusRunning {
+			if err != nil || raw.ID != duplicate.ID || raw.State != "queued" || raw.SafeError != "" {
+				t.Fatal("queued duplicate did not remain safely pending", raw, err)
+			}
+		} else if err != nil || raw.ID != duplicate.ID || raw.State != "stopped" || raw.SafeError != diagnostic {
 			t.Fatal("historical diagnostic was lost")
 		}
 		// Release fixture capacity before the next table row.

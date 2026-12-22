@@ -436,6 +436,8 @@ const staleInspectionLaunchReason = task.InspectionPredecessorPreparationError
 const (
 	taskLaunchBusyCode               = "task_launch_busy"
 	taskExecutionActiveCode          = "task_execution_active"
+	taskLaunchStorageUnavailableCode = "task_launch_storage"
+	taskLaunchStorageUnavailableText = "Task launch storage is temporarily unavailable. No execution was started."
 	taskSessionStartingLaunchError   = "A session is starting for this task. Open the existing session."
 	taskActiveExecutionLaunchError   = "This work still has an active process. No replacement was started."
 	unconfirmedLaunchResponseReason  = "Execution confirmation is temporarily unavailable; the saved request is being checked again."
@@ -454,6 +456,15 @@ func unconfirmedTaskLaunchResponse(checks int) (string, string) {
 		return "queued", unconfirmedLaunchResponseReason
 	}
 	return "stopped", "Execution could not be confirmed after automatic checks. Check the saved attempt before trying again."
+}
+
+func isRetryableTaskLaunchProblem(code string) bool {
+	switch code {
+	case "execution_storage", taskLaunchStorageUnavailableCode, "provider_capacity", "provider_unavailable", "provider_vision_unsupported", "repository_preparing", "project_concurrency_busy":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch, background bool, state, reason string) string {
@@ -557,6 +568,13 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 			text = "Pekerjaan sedang menunggu ketersediaan sesi AI. Saya akan memulainya secara otomatis dan mengabarkan progresnya di sini." + link
 		} else {
 			text = "The work is waiting for an available AI session. I’ll start it automatically and report progress here." + link
+		}
+		if reason == taskLaunchStorageUnavailableText {
+			if isID {
+				text = "Penyimpanan eksekusi sedang tidak tersedia. Pekerjaan tersimpan dan akan dicoba lagi otomatis." + link
+			} else {
+				text = "Task execution storage is temporarily unavailable. The work is saved and will retry automatically." + link
+			}
 		}
 		if strings.Contains(job.Revision, "Cuan native-release intent") {
 			if isID {
@@ -909,7 +927,7 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 		// user-facing reason.
 		return finish(state, reason)
 	}
-	if problem.Code == "execution_storage" || problem.Code == "provider_capacity" || problem.Code == "provider_unavailable" || problem.Code == "provider_vision_unsupported" || problem.Code == "repository_preparing" || problem.Code == "project_concurrency_busy" {
+	if isRetryableTaskLaunchProblem(problem.Code) {
 		if job.Checks >= 10 && problem.Code != "execution_storage" && problem.Code != "provider_capacity" && problem.Code != "provider_unavailable" && problem.Code != "project_concurrency_busy" && problem.Code != "repository_preparing" {
 			return finish("stopped", "The task reached maximum queue retry attempts waiting for project concurrency or provider availability. Check active work or run again.")
 		}
@@ -944,6 +962,7 @@ func (s *Server) kickTaskLaunches() {
 // task when the request that authorized it cannot be found. A random request id
 // would produce a launch the executor can never authorize.
 var errLaunchAuthorizationUnavailable = errors.New("the request that authorized this Inbox task is unavailable; no launch was created")
+var errTaskLaunchStorageUnavailable = errors.New("task launch storage is temporarily unavailable")
 
 func isInboxDerivedTask(detail *task.TaskDetailResponse) bool {
 	return detail != nil && detail.SourceRoomID != "" && detail.SourceMessageID != "" && detail.ID == "msg_"+detail.SourceMessageID
@@ -951,11 +970,14 @@ func isInboxDerivedTask(detail *task.TaskDetailResponse) bool {
 
 func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, reqID string, ownerID string, agentID string, revision string) (*task.TaskLaunch, error) {
 	if s.taskSvc == nil {
-		return nil, errors.New("task service unavailable")
+		return nil, fmt.Errorf("%w: task service unavailable", errTaskLaunchStorageUnavailable)
 	}
 	detail, err := s.taskSvc.GetTaskDetail(ctx, taskID)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, task.ErrTaskNotFound) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: read task detail: %v", errTaskLaunchStorageUnavailable, err)
 	}
 	projID := detail.ProjectID
 	if projID == "" && len(detail.ProjectIDs) > 0 {
@@ -1030,7 +1052,7 @@ func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, r
 		}
 		requests, rErr := reader.ListInboxRequests(ctx, detail.SourceRoomID)
 		if rErr != nil {
-			return nil, fmt.Errorf("read original Inbox authorization: %w", rErr)
+			return nil, fmt.Errorf("%w: read original Inbox authorization: %v", errTaskLaunchStorageUnavailable, rErr)
 		}
 		for _, q := range requests {
 			if q.State == "cancelled" || q.State == "canceled" || q.State == "cancelling" || !matchMessageID(q.MessageID, detail.SourceMessageID) {
