@@ -43,14 +43,12 @@ func inboxRecoveryRequests(requests []db.InboxRequest) []inboxRecoveryDTO {
 				action = "recovering"
 			}
 		}
-		q.Steps = append([]db.InboxStep(nil), q.Steps...)
-		for i := range q.Steps {
-			q.Steps[i].Text = visibleInboxToolText(q.Steps[i].Kind, q.Steps[i].Text)
-		}
+		retainedStepCount := len(q.Steps)
 		count := 0
-		if len(q.Steps) > 0 {
-			count = q.Steps[len(q.Steps)-1].Seq
+		if retainedStepCount > 0 {
+			count = q.Steps[retainedStepCount-1].Seq
 		}
+		q.Steps = visibleInboxSteps(q.Steps)
 
 		queueReason := ""
 		if q.State == "queued" {
@@ -82,7 +80,7 @@ func inboxRecoveryRequests(requests []db.InboxRequest) []inboxRecoveryDTO {
 			RecoveryAction: action,
 			QueueReason:    queueReason,
 			StepCount:      count,
-			StepsTruncated: count > len(q.Steps),
+			StepsTruncated: count > retainedStepCount,
 		})
 	}
 	return out
@@ -139,5 +137,7 @@ func (s *Server) handleRetryInboxRequest(w http.ResponseWriter, r *http.Request)
 	if fresh {
 		status = http.StatusAccepted
 	}
-	respondJSON(w, status, map[string]any{"request": inboxRecoveryDTO{InboxRequest: next, RecoveryAction: db.InboxRecoveryAction(next)}})
+	projection := inboxRecoveryRequests([]db.InboxRequest{next})[0]
+	projection.RecoveryAction = db.InboxRecoveryAction(next)
+	respondJSON(w, status, map[string]any{"request": projection})
 }

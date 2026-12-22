@@ -2221,6 +2221,7 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			if !boundTaskSession() {
 				if client := GetCuanClient(); client != nil && client.IsConfigured() {
 					remoteCtx, cancelRemote := remoteMCPToolExecutionContext(parent)
+					remoteCtx = withRemoteMCPInvocationID(remoteCtx, req.ID)
 					callResp, callErr := client.ExecuteRemoteMCPToolWithInputForAgentInProject(remoteCtx, activeMCPAgentID(), inboxChatSessionProjectID(), callParams.Name, callParams.Arguments, callParams.RequestState, callParams.InputResponses)
 					cancelRemote()
 					if callErr == nil && callResp != nil {

@@ -866,6 +866,7 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 		InputResponses map[string]any `json:"input_responses,omitempty"`
 		AgentID        string         `json:"agent_id,omitempty"`
 		ProjectID      string         `json:"project_id,omitempty"`
+		InvocationID   string         `json:"invocation_id,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
@@ -883,6 +884,7 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 	if agentID == "" {
 		agentID = strings.TrimSpace(r.Header.Get("X-Cuan-Agent-ID"))
 	}
+	roomID, requestID, inboxTurn := auth.InboxTurnSessionBinding(auth.ExtractToken(r))
 	projectID := s.remoteMCPProjectScope(r)
 	ctx := r.Context()
 	_, projectTerminalCall := r.Context().Value(remoteMCPProjectScopeKey{}).(string)
@@ -890,6 +892,58 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 		// Owner API calls can surface input_required to the Owner. Project
 		// terminal capabilities are used by unattended agents and cannot approve.
 		ctx = mcp.WithFormElicitation(ctx, true)
+	}
+	if inboxTurn {
+		rootRequestID := requestID
+		owner := s.accountOwner(w, r)
+		if owner == "" {
+			return
+		}
+		lifecycle, ok := s.projectStudioRepo.(cuanDB.InboxLifecycleRepository)
+		requests, requestsOK := s.projectStudioRepo.(cuanDB.InboxRequestRepository)
+		if !ok || !requestsOK {
+			respondJSONError(w, http.StatusServiceUnavailable, "Inbox task storage is unavailable; the MCP action was not started")
+			return
+		}
+		checkpoint, findErr := findInboxMCPTaskCheckpoint(r.Context(), requests, roomID, requestID, agentID, projectID, toolName, req.InvocationID, req.Arguments)
+		if findErr != nil {
+			respondJSONError(w, http.StatusConflict, findErr.Error())
+			return
+		}
+		if checkpoint != nil {
+			if req.RequestState != "" && req.RequestState != checkpoint.checkpoint.RequestState {
+				respondJSONError(w, http.StatusConflict, "MCP task continuation does not match the saved Inbox task")
+				return
+			}
+			req.RequestState = checkpoint.checkpoint.RequestState
+			if len(req.InputResponses) > 0 && len(checkpoint.checkpoint.InputResponses) > 0 && !sameMCPInputResponses(req.InputResponses, checkpoint.checkpoint.InputResponses) {
+				respondJSONError(w, http.StatusConflict, "MCP task input does not match the saved Inbox continuation")
+				return
+			}
+			if len(req.InputResponses) == 0 {
+				req.InputResponses = checkpoint.checkpoint.InputResponses
+			}
+			rootRequestID = checkpoint.checkpoint.RootRequestID
+			if checkpoint.checkpoint.InvocationID != "" {
+				req.InvocationID = checkpoint.checkpoint.InvocationID
+			}
+			if checkpoint.checkpoint.Complete && checkpoint.checkpoint.Response != nil && (checkpoint.exact || checkpoint.state == "interrupted") {
+				respondJSON(w, http.StatusOK, checkpoint.checkpoint.Response)
+				return
+			}
+		} else if strings.HasPrefix(req.RequestState, "mcp-task:") {
+			respondJSONError(w, http.StatusConflict, "MCP task continuation is not bound to a saved Inbox task")
+			return
+		}
+		ctx = mcp.WithTaskCheckpoint(ctx, func(_ context.Context, update mcp.TaskCheckpoint) error {
+			return appendInboxMCPTaskCheckpoint(lifecycle, roomID, requestID, rootRequestID, agentID, projectID, toolName, req.InvocationID, req.Arguments, update)
+		})
+		ctx = mcp.WithTaskCancellationCheck(ctx, func(context.Context) bool {
+			checkCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			state, stateErr := lifecycle.GetInboxRequestState(checkCtx, roomID, requestID)
+			return stateErr == nil && (state == "cancelling" || state == "cancelled")
+		})
 	}
 
 	s.syncMCPRegistryState(ctx)

@@ -548,7 +548,7 @@ func (s *Server) handleInternalSendConversationMessage(w http.ResponseWriter, r 
 	// Durable acceptance is the acknowledgement. History and receipt hydration
 	// must not turn an already accepted message into a slow/failed POST.
 	if !legacy {
-		respondJSON(w, http.StatusAccepted, map[string]any{"request": q, "user_message_saved": true})
+		respondJSON(w, http.StatusAccepted, map[string]any{"request": ownerVisibleInboxRequest(q), "user_message_saved": true})
 		return
 	}
 	requests, err := store.ListInboxRequests(r.Context(), q.RoomID)
@@ -562,7 +562,7 @@ func (s *Server) handleInternalSendConversationMessage(w http.ResponseWriter, r 
 		}
 	}
 	messages := s.getFormattedMessages(r.Context(), q.RoomID, "", !resolved.IsAgent)
-	response := map[string]any{"request": q}
+	response := map[string]any{"request": ownerVisibleInboxRequest(q)}
 	for _, m := range messages {
 		if m.UUID == q.MessageID {
 			response["message"] = m

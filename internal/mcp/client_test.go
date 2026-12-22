@@ -803,6 +803,79 @@ func TestMCPClient_StreamableHTTPTaskRetriesTransientStatusRead(t *testing.T) {
 	}
 }
 
+func TestMCPClient_StreamableHTTPTaskCheckpointResumesWithoutRepeatingToolCall(t *testing.T) {
+	var toolCalls, getCalls, cancelCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "server/discover":
+			result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{"extensions": map[string]any{mcpTasksExtension: map[string]any{}}}}
+		case "tools/call":
+			toolCalls++
+			result = map[string]any{"resultType": "task", "taskId": "restart-resume-task", "status": "working", "pollIntervalMs": 1}
+		case "tasks/get":
+			getCalls++
+			if getCalls == 1 {
+				http.Error(w, "temporary authorization outage", http.StatusForbidden)
+				return
+			}
+			result = map[string]any{"resultType": "complete", "status": "completed", "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "finished after restart"}}}}
+		case "tasks/cancel":
+			cancelCalls++
+			result = map[string]any{"resultType": "complete"}
+		default:
+			t.Errorf("unexpected MCP method %q", req.Method)
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer server.Close()
+
+	var savedState string
+	var savedCompleted bool
+	first := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
+	_, firstErr := first.ExecuteTool(WithTaskCheckpoint(context.Background(), func(_ context.Context, checkpoint TaskCheckpoint) error {
+		savedState = checkpoint.RequestState
+		return nil
+	}), "start_job", map[string]any{"job": "build-1"})
+	first.Close()
+	if firstErr == nil || !strings.Contains(firstErr.Error(), "status could not be read") {
+		t.Fatalf("expected the first process to stop after a nonretryable status error, got %v", firstErr)
+	}
+	if savedState == "" {
+		t.Fatal("provider task handle was not checkpointed before the first status read")
+	}
+
+	second := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
+	response, err := second.ExecuteToolWithInput(WithTaskCheckpoint(context.Background(), func(_ context.Context, checkpoint TaskCheckpoint) error {
+		if checkpoint.RequestState == "" {
+			t.Fatal("resume checkpoint lost provider request state")
+		}
+		if checkpoint.Response != nil && checkpoint.Response.ResultType == "complete" {
+			savedCompleted = true
+		}
+		return nil
+	}), "start_job", nil, savedState, nil)
+	second.Close()
+	if err != nil || response == nil || response.ResultType != "complete" || response.Content[0].Text != "finished after restart" {
+		t.Fatalf("saved provider task did not resume in a new client: response=%+v error=%v", response, err)
+	}
+	if !savedCompleted || toolCalls != 1 || getCalls != 2 || cancelCalls != 0 {
+		t.Fatalf("resume did not preserve one provider call: checkpoint_complete=%t tools/call=%d tasks/get=%d tasks/cancel=%d", savedCompleted, toolCalls, getCalls, cancelCalls)
+	}
+}
+
 func TestMCPClient_StreamableHTTPTaskInputCanResume(t *testing.T) {
 	var updateCalls, getCalls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -833,7 +906,7 @@ func TestMCPClient_StreamableHTTPTaskInputCanResume(t *testing.T) {
 			result = map[string]any{"resultType": "complete"}
 		case "tasks/get":
 			getCalls++
-			if getCalls == 1 {
+			if getCalls <= 2 {
 				result = map[string]any{"resultType": "complete", "status": "input_required", "pollIntervalMs": 37, "inputRequests": map[string]any{"confirm": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "form", "requestedSchema": map[string]any{"type": "object"}}}}}
 			} else {
 				result = map[string]any{"resultType": "complete", "status": "completed", "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "confirmed and done"}}}}
@@ -861,8 +934,8 @@ func TestMCPClient_StreamableHTTPTaskInputCanResume(t *testing.T) {
 	if err != nil || second == nil || second.ResultType != "complete" || second.Content[0].Text != "confirmed and done" {
 		t.Fatalf("task continuation did not finish: response=%+v error=%v", second, err)
 	}
-	if updateCalls != 1 || getCalls != 2 {
-		t.Fatalf("tasks/update calls=%d tasks/get calls=%d, want one update and two polls", updateCalls, getCalls)
+	if updateCalls != 1 || getCalls != 3 {
+		t.Fatalf("tasks/update calls=%d tasks/get calls=%d, want one update and three status reads", updateCalls, getCalls)
 	}
 }
 
@@ -879,6 +952,88 @@ func TestMCPTaskRequestStateAcceptsLegacyAndRejectsMalformedValues(t *testing.T)
 		if _, _, err := parseMCPTaskRequestState(state); err == nil {
 			t.Fatalf("malformed MCP task continuation accepted: %q", state)
 		}
+	}
+}
+
+func TestMCPClient_StreamableHTTPTaskDoesNotReplayAcceptedInputAfterCheckpointFailure(t *testing.T) {
+	var getCalls, updateCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage        `json:"id"`
+			Method string                 `json:"method"`
+			Params map[string]interface{} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "server/discover":
+			result = map[string]any{"supportedVersions": []string{mcpCurrentProtocolVersion}, "capabilities": map[string]any{"extensions": map[string]any{mcpTasksExtension: map[string]any{}}}}
+		case "tools/call":
+			result = map[string]any{"resultType": "task", "taskId": "fixture-task-input-replay", "status": "input_required", "pollIntervalMs": 1, "inputRequests": map[string]any{"confirm": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "form", "requestedSchema": map[string]any{"type": "object"}}}}}
+		case "tasks/update":
+			updateCalls++
+			if req.Params["taskId"] != "fixture-task-input-replay" {
+				t.Errorf("task update ID = %#v", req.Params["taskId"])
+			}
+			update, _ := req.Params["inputResponses"].(map[string]interface{})
+			if update["confirm"] == nil {
+				t.Errorf("task update lost saved input: %#v", req.Params)
+			}
+			result = map[string]any{"resultType": "complete"}
+		case "tasks/get":
+			getCalls++
+			switch getCalls {
+			case 1:
+				result = map[string]any{"resultType": "complete", "status": "input_required", "pollIntervalMs": 1, "inputRequests": map[string]any{"confirm": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "form", "requestedSchema": map[string]any{"type": "object"}}}}}
+			case 2:
+				result = map[string]any{"resultType": "complete", "status": "working", "pollIntervalMs": 1}
+			default:
+				result = map[string]any{"resultType": "complete", "status": "completed", "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "confirmed once"}}}}
+			}
+		default:
+			t.Errorf("unexpected MCP method %q", req.Method)
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer server.Close()
+
+	client := NewClient(ServerConfig{BaseURL: server.URL + "/mcp"}, server.Client())
+	defer client.Close()
+	responses := map[string]interface{}{"confirm": map[string]interface{}{"action": "accept"}}
+	var acceptedInputWasPersisted bool
+	var simulateCheckpointFailure bool
+	ctx := WithTaskCheckpoint(context.Background(), func(_ context.Context, checkpoint TaskCheckpoint) error {
+		if len(checkpoint.InputResponses) > 0 {
+			acceptedInputWasPersisted = true
+			simulateCheckpointFailure = true
+		}
+		if simulateCheckpointFailure && checkpoint.Response == nil && len(checkpoint.InputResponses) == 0 {
+			simulateCheckpointFailure = false
+			return fmt.Errorf("fixture checkpoint failure after provider accepted input")
+		}
+		return nil
+	})
+	first, err := client.ExecuteTool(ctx, "publish", map[string]interface{}{"draft": "post-1"})
+	if err != nil || first == nil || first.ResultType != "input_required" {
+		t.Fatalf("expected resumable provider task input, response=%+v error=%v", first, err)
+	}
+	_, err = client.ExecuteToolWithInput(ctx, "publish", map[string]interface{}{"draft": "post-1"}, first.RequestState, responses)
+	if err == nil || !strings.Contains(err.Error(), "persist MCP task input acceptance") || !acceptedInputWasPersisted {
+		t.Fatalf("expected saved input and simulated post-accept checkpoint failure, input_saved=%t error=%v", acceptedInputWasPersisted, err)
+	}
+
+	result, err := client.ExecuteToolWithInput(ctx, "publish", map[string]interface{}{"draft": "post-1"}, first.RequestState, responses)
+	if err != nil || result == nil || result.ResultType != "complete" || result.Content[0].Text != "confirmed once" {
+		t.Fatalf("saved continuation did not finish after restart: result=%+v error=%v", result, err)
+	}
+	if updateCalls != 1 {
+		t.Fatalf("provider accepted the same input %d times after recovery; want exactly one", updateCalls)
 	}
 }
 

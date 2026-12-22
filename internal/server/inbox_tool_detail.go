@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/terminal"
 )
 
@@ -169,6 +170,9 @@ func (r *inboxToolDetailRecorder) body(index int) string {
 // Apply to historical owner response DTOs too, without changing retained data
 // or the request's recovery/authorization decision.
 func visibleInboxToolText(kind, text string) string {
+	if kind == inboxMCPTaskCheckpointKind {
+		return ""
+	}
 	if !strings.HasPrefix(kind, "runtime_tool_") {
 		return text
 	}
@@ -177,4 +181,21 @@ func visibleInboxToolText(kind, text string) string {
 		return heading + "\n\n[Sensitive file details withheld]"
 	}
 	return text
+}
+
+func visibleInboxSteps(steps []db.InboxStep) []db.InboxStep {
+	visible := make([]db.InboxStep, 0, len(steps))
+	for _, step := range steps {
+		step.Text = visibleInboxToolText(step.Kind, step.Text)
+		if step.Text == "" {
+			continue
+		}
+		visible = append(visible, step)
+	}
+	return visible
+}
+
+func ownerVisibleInboxRequest(request db.InboxRequest) db.InboxRequest {
+	request.Steps = visibleInboxSteps(request.Steps)
+	return request
 }

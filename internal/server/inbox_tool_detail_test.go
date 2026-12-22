@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/db"
 )
@@ -73,6 +74,20 @@ func TestInboxHistoricalToolDetailsHideProviderReferencesWithoutChangingSource(t
 	visible := inboxRecoveryRequests(source)
 	if source[0].Steps[0].Text != text || strings.Contains(visible[0].Steps[0].Text, ".gemini") || visible[0].State != "completed" {
 		t.Fatal("projection changed source or failed to withhold reference")
+	}
+}
+
+func TestInboxOwnerProjectionOmitsEncryptedMCPContinuationState(t *testing.T) {
+	checkpoint := db.InboxStep{Seq: 7, Kind: inboxMCPTaskCheckpointKind, Text: inboxMCPTaskCheckpointPrefix + "encrypted-provider-handle", At: time.Now()}
+	steps := []db.InboxStep{{Seq: 6, Kind: "provider", Text: "Tool is still working."}, checkpoint}
+	visible := visibleInboxSteps(steps)
+	if len(visible) != 1 || visible[0].Kind != "provider" {
+		t.Fatalf("owner projection retained internal checkpoint: %+v", visible)
+	}
+	request := db.InboxRequest{State: "running", Steps: steps}
+	projection := inboxRecoveryRequests([]db.InboxRequest{request})
+	if len(projection) != 1 || len(projection[0].Steps) != 1 || projection[0].Steps[0].Text != "Tool is still working." {
+		t.Fatalf("request summary exposed encrypted task state: %+v", projection)
 	}
 }
 

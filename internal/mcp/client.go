@@ -631,12 +631,49 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 		if err != nil {
 			return nil, err
 		}
-		if len(inputResponses) > 0 {
+		// Read the provider state before submitting form answers. A request may
+		// have died after tasks/update succeeded but before Cuan cleared the
+		// encrypted pending-input checkpoint; working means the answer was already
+		// accepted, so replaying it could apply the action twice.
+		rpcResp, readErr := c.callJSONRPC(ctx, "tasks/get", map[string]any{"taskId": taskID})
+		if readErr != nil {
+			return nil, fmt.Errorf("MCP task status could not be read before continuation: %w", readErr)
+		}
+		var state mcpTaskPollResponse
+		if err := json.Unmarshal(rpcResp.Result, &state); err != nil {
+			return nil, fmt.Errorf("failed to decode MCP task status before continuation: %w", err)
+		}
+		pollIntervalMS = taskPollIntervalOr(state.PollIntervalMS, pollIntervalMS)
+		current, err := c.consumeMCPTaskState(ctx, taskID, state.Status, pollIntervalMS, state.InputRequests, state.Result, state.Error)
+		if err != nil {
+			return nil, err
+		}
+		if current != nil && current.ResultType != "input_required" {
+			return current, checkpointTask(ctx, taskRequestStateOr(current, requestState), current)
+		}
+		if strings.EqualFold(strings.TrimSpace(state.Status), "input_required") && len(inputResponses) > 0 {
+			if err := checkpointTaskWithInput(ctx, requestState, inputResponses, nil); err != nil {
+				return nil, fmt.Errorf("persist MCP task input before resuming: %w", err)
+			}
 			if _, err := c.callJSONRPC(ctx, "tasks/update", map[string]any{"taskId": taskID, "inputResponses": inputResponses}); err != nil {
 				return nil, fmt.Errorf("MCP task input could not be submitted: %w", err)
 			}
+			if err := checkpointTask(ctx, requestState, nil); err != nil {
+				return nil, fmt.Errorf("persist MCP task input acceptance: %w", err)
+			}
+		} else if current != nil {
+			if err := checkpointTask(ctx, current.RequestState, current); err != nil {
+				return nil, fmt.Errorf("persist MCP task input request: %w", err)
+			}
 		}
-		return c.pollMCPTask(ctx, taskID, pollIntervalMS)
+		result, err := c.pollMCPTask(ctx, taskID, pollIntervalMS)
+		if err != nil || result == nil {
+			return result, err
+		}
+		if err := checkpointTask(ctx, taskRequestStateOr(result, requestState), result); err != nil {
+			return nil, fmt.Errorf("persist MCP task result: %w", err)
+		}
+		return result, nil
 	}
 
 	if args == nil {
@@ -717,11 +754,32 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 		if strings.TrimSpace(task.TaskID) == "" {
 			return nil, errors.New("MCP server returned a task without a task ID")
 		}
+		taskState := mcpTaskRequestState(task.TaskID, task.PollIntervalMS)
+		if err := checkpointTask(ctx, taskState, nil); err != nil {
+			c.cancelMCPTask(task.TaskID)
+			return nil, fmt.Errorf("persist MCP task continuation before polling: %w", err)
+		}
 		result, err := c.consumeMCPTaskState(ctx, task.TaskID, task.Status, task.PollIntervalMS, task.InputRequests, task.Result, task.Error)
 		if err != nil || result != nil || strings.EqualFold(strings.TrimSpace(task.Status), "input_required") {
+			if result != nil {
+				checkpointState := result.RequestState
+				if checkpointState == "" {
+					checkpointState = taskState
+				}
+				if checkpointErr := checkpointTask(ctx, checkpointState, result); checkpointErr != nil {
+					return nil, fmt.Errorf("persist MCP task result: %w", checkpointErr)
+				}
+			}
 			return result, err
 		}
-		return c.pollMCPTask(ctx, task.TaskID, task.PollIntervalMS)
+		result, err = c.pollMCPTask(ctx, task.TaskID, task.PollIntervalMS)
+		if err != nil || result == nil {
+			return result, err
+		}
+		if checkpointErr := checkpointTask(ctx, taskRequestStateOr(result, taskState), result); checkpointErr != nil {
+			return nil, fmt.Errorf("persist MCP task result: %w", checkpointErr)
+		}
+		return result, nil
 	}
 	resultType := strings.TrimSpace(rawResult.ResultType)
 	if resultType == "" {
@@ -1208,7 +1266,9 @@ func (c *Client) pollMCPTask(ctx context.Context, taskID string, pollIntervalMS 
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			c.cancelMCPTask(taskID)
+			if shouldCancelTask(ctx) {
+				c.cancelMCPTask(taskID)
+			}
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
@@ -1221,7 +1281,9 @@ func (c *Client) pollMCPTask(ctx context.Context, taskID string, pollIntervalMS 
 			select {
 			case <-ctx.Done():
 				retryTimer.Stop()
-				c.cancelMCPTask(taskID)
+				if shouldCancelTask(ctx) {
+					c.cancelMCPTask(taskID)
+				}
 				return nil, ctx.Err()
 			case <-retryTimer.C:
 			}
@@ -1250,6 +1312,16 @@ func (c *Client) pollMCPTask(ctx context.Context, taskID string, pollIntervalMS 
 		}
 		pollIntervalMS = nextPollIntervalMS
 	}
+}
+
+func taskPollIntervalOr(value, fallback int64) int64 {
+	if value > 0 {
+		return value
+	}
+	if fallback > 0 {
+		return fallback
+	}
+	return 1000
 }
 
 // consumeMCPTaskState returns nil while a task is still working. An input

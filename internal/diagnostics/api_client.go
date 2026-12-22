@@ -122,6 +122,27 @@ type CuanClient struct {
 	refreshMu     sync.Mutex
 }
 
+type remoteMCPInvocationIDContextKey struct{}
+
+func withRemoteMCPInvocationID(ctx context.Context, id any) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if id == nil {
+		return ctx
+	}
+	raw, err := json.Marshal(id)
+	if err != nil || len(raw) == 0 || len(raw) > 256 {
+		return ctx
+	}
+	return context.WithValue(ctx, remoteMCPInvocationIDContextKey{}, string(raw))
+}
+
+func remoteMCPInvocationID(ctx context.Context) string {
+	id, _ := ctx.Value(remoteMCPInvocationIDContextKey{}).(string)
+	return strings.TrimSpace(id)
+}
+
 // GetCuanClient returns the singleton or default Cuan API client.
 func GetCuanClient() *CuanClient {
 	if globalCuanClient != nil {
@@ -1817,6 +1838,9 @@ func (c *CuanClient) ExecuteRemoteMCPToolWithInputForAgentInProject(ctx context.
 	payload := map[string]any{
 		"name":      name,
 		"arguments": args,
+	}
+	if invocationID := remoteMCPInvocationID(ctx); invocationID != "" {
+		payload["invocation_id"] = invocationID
 	}
 	if strings.TrimSpace(requestState) != "" {
 		payload["request_state"] = requestState

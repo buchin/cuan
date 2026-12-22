@@ -19,8 +19,13 @@ func compactInboxSteps(steps []InboxStep) []InboxStep {
 	keep := map[int]bool{0: true}
 	latest := map[string]int{}
 	finished := 0
+	mcpCheckpoints := 0
 	for i := len(steps) - 1; i >= 0; i-- {
 		s := steps[i]
+		if s.Kind == "mcp_task_checkpoint" && mcpCheckpoints < 16 {
+			keep[i] = true
+			mcpCheckpoints++
+		}
 		switch s.Kind {
 		case "finished":
 			if finished < 5 {

@@ -46,8 +46,6 @@ func (s *Server) handleInboxRequestSteps(w http.ResponseWriter, r *http.Request)
 		respondJSONError(w, 503, "Could not read response details")
 		return
 	}
-	for i := range page.Steps {
-		page.Steps[i].Text = visibleInboxToolText(page.Steps[i].Kind, page.Steps[i].Text)
-	}
+	page.Steps = visibleInboxSteps(page.Steps)
 	respondJSON(w, 200, page)
 }

@@ -114,3 +114,27 @@ func TestInboxStepSnapshotDoesNotEraseLateUnsafeWorkOrLegacyUncertainty(t *testi
 		}
 	}
 }
+
+func TestInboxStepSnapshotPreservesRecentMCPTaskCheckpoints(t *testing.T) {
+	steps := make([]InboxStep, 0, 260)
+	for i := 1; i <= 260; i++ {
+		kind, text := "context", "ordinary activity"
+		if i == 20 || i == 75 || i == 130 || i == 190 {
+			kind, text = "mcp_task_checkpoint", "encrypted checkpoint fixture"
+		}
+		steps = append(steps, InboxStep{Seq: i, Kind: kind, Text: text})
+	}
+	compact := compactInboxSteps(steps)
+	if len(compact) > InboxStepSnapshotLimit || compact[len(compact)-1].Seq != 260 {
+		t.Fatalf("checkpoint retention exceeded compact snapshot: count=%d tail=%+v", len(compact), compact[len(compact)-1])
+	}
+	checkpoints := 0
+	for _, step := range compact {
+		if step.Kind == "mcp_task_checkpoint" {
+			checkpoints++
+		}
+	}
+	if checkpoints != 4 {
+		t.Fatalf("recent MCP task continuations were compacted away: %d retained", checkpoints)
+	}
+}
