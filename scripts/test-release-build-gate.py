@@ -65,6 +65,7 @@ class ReleaseBuildGateTests(unittest.TestCase):
         (self.repo / "migrations" / "000001_init.sql").write_text("-- init\n")
 
         shutil.copy(DEPLOY_SCRIPT, self.repo / "scripts" / "deploy.sh")
+        shutil.copy(ROOT / "scripts" / "compile-release-binaries.sh", self.repo / "scripts" / "compile-release-binaries.sh")
         shutil.copy(ROOT / "scripts" / "release-repository.py", self.repo / "scripts" / "release-repository.py")
         installer = ROOT / 'scripts' / 'install-runtime-cache-maintenance.py'
         shutil.copy(installer, self.repo / 'scripts' / installer.name)
@@ -196,6 +197,27 @@ exit 0
 """)
         stub_sshpass.chmod(0o755)
 
+        # Stub transient scope launcher so release tests prove that the compiler
+        # command is submitted to the agent/build slice without requiring systemd.
+        systemd_run = self.tools / "systemd-run"
+        systemd_run.write_text(r"""#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$BUILD_TRACK_DIR/build-scope.txt"
+while [[ $# -gt 0 && "$1" != "--" ]]; do shift; done
+[[ $# -gt 0 ]] || exit 64
+shift
+exec "$@"
+""")
+        systemd_run.chmod(0o755)
+        sudo = self.tools / "sudo"
+        sudo.write_text(r"""#!/usr/bin/env bash
+set -euo pipefail
+[[ "${1:-}" == "-n" ]] && shift
+if [[ "${1:-}" == "true" ]]; then exit 0; fi
+exec "$@"
+""")
+        sudo.chmod(0o755)
+
     def _get_tracked_pids(self):
         pids_file = self.track_dir / "started_pids.txt"
         if not pids_file.exists():
@@ -257,6 +279,7 @@ exit 0
             "CUAN_NATIVE_RELEASE_SYNC_SHA": head_sha,
             "CUAN_NATIVE_RELEASE_SYNC_BRANCH": "dev",
             "SYNC_TEST_HEAD": head_sha,
+            "CUAN_RELEASE_BUILD_SCOPE": "required",
             "DOJO_TERMAPI_VPS_PASSWORD": "stub",
             "DOJO_TERMAPI_VPS_USERNAME": "stub",
             "DOJO_TERMAPI_VPS_PUBLIC_IP": "203.0.113.10",
@@ -359,6 +382,11 @@ exit 0
         )
         self.assertEqual(result.returncode, 0, f"Deploy must succeed when all builds succeed: {result.stderr}")
         self.assertIn("✓ Backend binaries compiled successfully.", result.stdout)
+
+        scope = (self.track_dir / "build-scope.txt").read_text()
+        self.assertIn("--slice=cuan-agents.slice", scope)
+        self.assertIn(f"--unit=cuan-release-build-{self._get_head_sha()}", scope)
+        self.assertIn("--setenv=GOCACHE=", scope)
 
         self.assertEqual((self.track_dir / "events.txt").read_text().splitlines(), ["start server", "end server", "start migrate", "end migrate", "start runner", "end runner"])
 

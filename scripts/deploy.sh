@@ -300,20 +300,41 @@ if [[ -x "$go_build_gate_dir/go" && -f "$go_build_gate_dir/build.lock" ]]; then
   PATH="$go_build_gate_dir:$PATH"
   export PATH
 fi
-# Each concurrent go build creates its own temporary dependency graph. On the
-# production host that multiplied peak disk use and exhausted the filesystem.
-# Serial builds reuse Go's completed cache entries and stop at the first failure.
-for component in server migrate runner; do
-  if CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -v -trimpath -ldflags "$release_linker_flags" -o "$release_dir/bin/cuan-$component" "./cmd/$component"; then
-    :
-  else
-    build_status=$?
-    echo "ERROR: cuan-$component build failed with exit code $build_status." >&2
-    exit "$build_status"
+# Each concurrent go build creates its own temporary dependency graph. Serial
+# builds reuse Go's completed cache entries and stop at the first failure. The
+# deployment coordinator itself runs under cuan.service, so move only these
+# compilers into the bounded agent/build slice; otherwise compiler RSS is
+# charged against the API's much smaller cgroup budget.
+build_in_agent_slice=0
+if [[ "${CUAN_RELEASE_BUILD_SCOPE:-auto}" == "required" ]]; then
+  build_in_agent_slice=1
+elif [[ "${CUAN_RELEASE_BUILD_SCOPE:-auto}" == "auto" ]] && grep -qE '(^|/)cuan\.service($|/)' /proc/self/cgroup 2>/dev/null; then
+  build_in_agent_slice=1
+fi
+
+if [[ "$build_in_agent_slice" == 1 ]]; then
+  if ! command -v systemd-run >/dev/null 2>&1; then
+    echo "ERROR: Go release builds must run in cuan-agents.slice, but systemd-run is unavailable." >&2
+    exit 1
   fi
-done
+  build_runner=(systemd-run)
+  if [[ "$EUID" != 0 ]]; then
+    if ! sudo -n true 2>/dev/null; then
+      echo "ERROR: Go release builds must run in cuan-agents.slice, but passwordless sudo is unavailable." >&2
+      exit 1
+    fi
+    build_runner=(sudo -n systemd-run --uid="$(id -u)" --gid="$(id -g)")
+  fi
+  "${build_runner[@]}" --scope --quiet --collect \
+    --unit="cuan-release-build-${release_sha}" --slice=cuan-agents.slice \
+    --working-directory="$PWD" \
+    --setenv="PATH=$PATH" --setenv="GOCACHE=$GOCACHE" \
+    --setenv="GOMODCACHE=$GOMODCACHE" --setenv="GOPATH=$GOPATH" \
+    -- bash scripts/compile-release-binaries.sh "$release_dir" "$release_linker_flags"
+else
+  bash scripts/compile-release-binaries.sh "$release_dir" "$release_linker_flags"
+fi
 ln -sf cuan-server "$release_dir/bin/cuan"
-echo "✓ Backend binaries compiled successfully."
 cp -aL web/dist "$release_dir/web/"
 cp -a migrations "$release_dir/"
 cp README.md "$release_dir/"
