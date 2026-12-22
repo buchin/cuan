@@ -2,12 +2,15 @@ package diagnostics
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/buchin/cuan/internal/task"
 )
 
 func TestPlatformMCPToolsList(t *testing.T) {
@@ -108,6 +111,88 @@ func TestPlatformMCPToolsList(t *testing.T) {
 		if !foundMap[expected] {
 			t.Errorf("missing expected MCP tool: %s", expected)
 		}
+	}
+}
+
+func TestMergeTaskChecklistEvidencePreservesApprovedCriteria(t *testing.T) {
+	current := []task.DoDItem{
+		{ID: "k1", Text: "Verify the result", Completed: false},
+		{ID: "k2", Text: "Report the findings", Completed: false},
+	}
+	proposed := []task.DoDItem{
+		{ID: "k1", Text: "Verify the result", Completed: true, Evidence: "Observed the passing local check."},
+		{ID: "k2", Text: "Report the findings", Completed: false, Evidence: "The report exists; publication is still pending."},
+	}
+
+	got, err := mergeTaskChecklistEvidence(current, proposed)
+	if err != nil {
+		t.Fatalf("mergeTaskChecklistEvidence returned an error: %v", err)
+	}
+	if len(got) != 2 || got[0].ID != "k1" || got[0].Text != current[0].Text || !got[0].Completed || got[0].Evidence != proposed[0].Evidence {
+		t.Fatalf("first criterion was not updated as expected: %+v", got)
+	}
+	if got[1].Completed || got[1].Text != current[1].Text || got[1].Evidence != proposed[1].Evidence {
+		t.Fatalf("unmet criterion evidence was not preserved honestly: %+v", got)
+	}
+	if current[0].Completed || current[0].Evidence != "" {
+		t.Fatalf("merge mutated the saved original criteria: %+v", current)
+	}
+}
+
+func TestMergeTaskChecklistEvidenceRejectsScopeChangesAndMissingEvidence(t *testing.T) {
+	current := []task.DoDItem{{ID: "k1", Text: "Verify the result"}}
+	cases := []struct {
+		name  string
+		items []task.DoDItem
+	}{
+		{name: "missing criterion", items: nil},
+		{name: "changed criterion text", items: []task.DoDItem{{ID: "k1", Text: "Skip the verification", Completed: true, Evidence: "Observed"}}},
+		{name: "wrong criterion id", items: []task.DoDItem{{ID: "other", Text: "Verify the result", Completed: true, Evidence: "Observed"}}},
+		{name: "missing evidence", items: []task.DoDItem{{ID: "k1", Text: "Verify the result", Completed: false}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := mergeTaskChecklistEvidence(current, tc.items); err == nil {
+				t.Fatal("expected checklist update to be rejected")
+			}
+		})
+	}
+}
+
+func TestUpdateTaskStatusSendsEvidenceOnlyChecklistUpdate(t *testing.T) {
+	var received map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/task-1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"task-1","dod_checklist":[{"id":"k1","text":"Verify the result","completed":false}]}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/tasks/task-1":
+			if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+				t.Errorf("decode update payload: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"task-1","status":"review"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	original := GetCuanConfig()
+	SetCuanClientConfig(server.URL, "task-evidence-test")
+	defer SetCuanClientConfig(original.BaseURL, original.AuthToken)
+
+	proposed := []task.DoDItem{{ID: "k1", Text: "Verify the result", Completed: true, Evidence: "Observed the actual local result."}}
+	if _, err := UpdateTaskStatus(context.Background(), "task-1", "review", "Reviewed", "Evidence checked.", &proposed); err != nil {
+		t.Fatalf("UpdateTaskStatus returned an error: %v", err)
+	}
+	items, ok := received["dod_checklist"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("update payload omitted checklist: %+v", received)
+	}
+	item, ok := items[0].(map[string]any)
+	if !ok || item["id"] != "k1" || item["text"] != "Verify the result" || item["completed"] != true || item["evidence"] != "Observed the actual local result." {
+		t.Fatalf("update payload did not preserve criterion identity and evidence: %+v", items)
 	}
 }
 

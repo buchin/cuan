@@ -55,7 +55,7 @@ func TestBoundTaskCannotWriteAsOwner(t *testing.T) {
 				func() (any, error) {
 					return CreateTaskDraft(ctx, "project", "Unauthorized work", "Do work", "normal", nil)
 				},
-				func() (any, error) { return UpdateTaskStatus(ctx, "task", "done", "Result", "Verified") },
+				func() (any, error) { return UpdateTaskStatus(ctx, "task", "done", "Result", "Verified", nil) },
 				func() (any, error) { return ToggleAgentSkill(ctx, "agent_cuan", "skill", true) },
 			}
 			// Exercise both an already-cached owner client and the database fallback.

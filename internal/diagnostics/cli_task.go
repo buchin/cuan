@@ -350,7 +350,7 @@ func runTaskUpdate(ctx context.Context, args []string, out, errOut io.Writer) in
 		return 2
 	}
 
-	res, err := UpdateTaskStatus(ctx, taskID, *statusFlag, *summaryFlag, *noteFlag)
+	res, err := UpdateTaskStatus(ctx, taskID, *statusFlag, *summaryFlag, *noteFlag, nil)
 	if err != nil {
 		fmt.Fprintf(errOut, "Error updating task: %v\n", err)
 		return 1

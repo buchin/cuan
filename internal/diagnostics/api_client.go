@@ -16,6 +16,7 @@ import (
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/mcp"
+	"github.com/buchin/cuan/internal/task"
 )
 
 // CuanAPIConfig holds connection parameters for the Cuan HTTP API.
@@ -1123,8 +1124,9 @@ func (c *CuanClient) CreateTaskWithRoom(ctx context.Context, projectID, title, i
 	return result, nil
 }
 
-// UpdateTask updates task status, summary, and verification evidence.
-func (c *CuanClient) UpdateTask(ctx context.Context, taskID, status, summary, completeNote string) (map[string]any, error) {
+// UpdateTask updates task status, summary, verification evidence, and optional
+// evidence for the task's existing acceptance checklist.
+func (c *CuanClient) UpdateTask(ctx context.Context, taskID, status, summary, completeNote string, checklist *[]task.DoDItem) (map[string]any, error) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return nil, fmt.Errorf("task_id is required")
@@ -1155,6 +1157,9 @@ func (c *CuanClient) UpdateTask(ctx context.Context, taskID, status, summary, co
 	}
 	if completeNote != "" {
 		payload["complete_note"] = completeNote
+	}
+	if checklist != nil {
+		payload["dod_checklist"] = *checklist
 	}
 
 	endpoint := fmt.Sprintf("/api/v1/tasks/%s", url.PathEscape(taskID))

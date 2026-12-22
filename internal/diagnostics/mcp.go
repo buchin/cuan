@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/buchin/cuan/internal/mcp"
+	"github.com/buchin/cuan/internal/task"
 )
 
 type jsonRPCRequest struct {
@@ -437,7 +438,7 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "update_task_status",
-		Description: "Update task status and execution notes (e.g. todo, in_progress, review, done, blocked, canceled).",
+		Description: "Update task status and execution notes, and record current evidence for the task's existing acceptance criteria.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -458,8 +459,22 @@ var nativeMCPTools = []mcpToolDefinition{
 					"type":        "string",
 					"description": "Verification notes, test evidence, or blocker explanation",
 				},
+				"dod_checklist": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"id":        map[string]any{"type": "string"},
+							"text":      map[string]any{"type": "string"},
+							"completed": map[string]any{"type": "boolean"},
+							"evidence":  map[string]any{"type": "string"},
+						},
+						"required": []string{"text", "completed", "evidence"},
+					},
+					"description": "Current evidence for each original acceptance criterion. Preserve every criterion's ID, text, and order; provide factual evidence, and keep completed false for unmet criteria.",
+				},
 			},
-			"required": []string{"task_id", "status"},
+			"required": []string{"task_id"},
 		},
 	},
 	{
@@ -1750,7 +1765,21 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			status, _ := callParams.Arguments["status"].(string)
 			summary, _ := callParams.Arguments["summary"].(string)
 			completeNote, _ := callParams.Arguments["complete_note"].(string)
-			toolResult, toolErr = UpdateTaskStatus(ctx, taskID, status, summary, completeNote)
+			var checklist *[]task.DoDItem
+			if raw, ok := callParams.Arguments["dod_checklist"]; ok {
+				encoded, marshalErr := json.Marshal(raw)
+				if marshalErr != nil {
+					toolErr = fmt.Errorf("encode dod_checklist: %w", marshalErr)
+					break
+				}
+				var items []task.DoDItem
+				if unmarshalErr := json.Unmarshal(encoded, &items); unmarshalErr != nil {
+					toolErr = fmt.Errorf("dod_checklist must be an array of acceptance criteria: %w", unmarshalErr)
+					break
+				}
+				checklist = &items
+			}
+			toolResult, toolErr = UpdateTaskStatus(ctx, taskID, status, summary, completeNote, checklist)
 		case "reassign_task_project":
 			taskID, _ := callParams.Arguments["task_id"].(string)
 			projectID, _ := callParams.Arguments["project_id"].(string)

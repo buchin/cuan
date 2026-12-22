@@ -15,6 +15,7 @@ import (
 	dbPkg "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/mcp"
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/task"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -1789,8 +1790,9 @@ func SendInboxMessage(ctx context.Context, roomID, message string, waitForReply 
 	return nil, fmt.Errorf("sending an owner message requires an authenticated Cuan API client; worker results must use task report")
 }
 
-// UpdateTaskStatus updates status, summary, and verification evidence for a task.
-func UpdateTaskStatus(ctx context.Context, taskID, status, summary, completeNote string) (any, error) {
+// UpdateTaskStatus updates task status and report fields, with an optional
+// evidence-only update to the task's existing acceptance checklist.
+func UpdateTaskStatus(ctx context.Context, taskID, status, summary, completeNote string, checklist *[]task.DoDItem) (any, error) {
 	if err := taskSessionOwnerWriteError(); err != nil {
 		return nil, err
 	}
@@ -1801,29 +1803,89 @@ func UpdateTaskStatus(ctx context.Context, taskID, status, summary, completeNote
 	}
 	status = strings.TrimSpace(status)
 	if status == "" && summary == "" && completeNote == "" {
-		return nil, fmt.Errorf("at least one of status, summary, or complete_note is required")
+		if checklist == nil {
+			return nil, fmt.Errorf("at least one of status, summary, complete_note, or dod_checklist is required")
+		}
+	}
+	if checklist != nil {
+		if len(*checklist) > 50 {
+			return nil, fmt.Errorf("dod_checklist must contain at most 50 criteria")
+		}
+		for i, item := range *checklist {
+			if strings.TrimSpace(item.Text) == "" {
+				return nil, fmt.Errorf("dod_checklist[%d].text is required", i)
+			}
+			if strings.TrimSpace(item.Evidence) == "" {
+				return nil, fmt.Errorf("dod_checklist[%d].evidence is required; record an observation or a factual unmet gap", i)
+			}
+			if len([]rune(item.Evidence)) > 4000 {
+				return nil, fmt.Errorf("dod_checklist[%d].evidence must be at most 4000 characters", i)
+			}
+		}
 	}
 
 	client := GetCuanClient()
+	var db *sql.DB
+	if checklist != nil {
+		var current []task.DoDItem
+		if client != nil && client.IsConfigured() {
+			currentTask, getErr := client.GetTask(ctx, taskID)
+			if getErr != nil {
+				return nil, fmt.Errorf("read current task criteria before updating evidence: %w", getErr)
+			}
+			raw, ok := currentTask["dod_checklist"]
+			if !ok {
+				return nil, fmt.Errorf("current task did not return its acceptance criteria")
+			}
+			encoded, marshalErr := json.Marshal(raw)
+			if marshalErr != nil {
+				return nil, fmt.Errorf("read current task criteria: %w", marshalErr)
+			}
+			if unmarshalErr := json.Unmarshal(encoded, &current); unmarshalErr != nil {
+				return nil, fmt.Errorf("read current task criteria: %w", unmarshalErr)
+			}
+		} else {
+			db = getPlatformDB()
+			if db == nil {
+				return nil, fmt.Errorf("cuan client is not configured and database connection is unavailable")
+			}
+			var encoded []byte
+			if err := db.QueryRowContext(ctx, "SELECT dod_checklist FROM tasks WHERE id = $1", taskID).Scan(&encoded); err != nil {
+				return nil, fmt.Errorf("read current task criteria: %w", err)
+			}
+			if err := json.Unmarshal(encoded, &current); err != nil {
+				return nil, fmt.Errorf("read current task criteria: %w", err)
+			}
+		}
+		merged, mergeErr := mergeTaskChecklistEvidence(current, *checklist)
+		if mergeErr != nil {
+			return nil, mergeErr
+		}
+		checklist = &merged
+	}
 	if client != nil && client.IsConfigured() {
-		return client.UpdateTask(ctx, taskID, status, summary, completeNote)
+		return client.UpdateTask(ctx, taskID, status, summary, completeNote, checklist)
 	}
 
-	db := getPlatformDB()
+	if db == nil {
+		db = getPlatformDB()
+	}
 	if db == nil {
 		return nil, fmt.Errorf("cuan client is not configured and database connection is unavailable")
 	}
 
 	var err error
-	if status == "" {
-		_, err = db.ExecContext(ctx,
-			"UPDATE tasks SET summary = CASE WHEN $1 <> '' THEN $1 ELSE summary END, complete_note = CASE WHEN $2 <> '' THEN $2 ELSE complete_note END, updated_at = NOW() WHERE id = $3",
-			summary, completeNote, taskID)
-	} else {
-		_, err = db.ExecContext(ctx,
-			"UPDATE tasks SET status = $1, summary = CASE WHEN $2 <> '' THEN $2 ELSE summary END, complete_note = CASE WHEN $3 <> '' THEN $3 ELSE complete_note END, updated_at = NOW() WHERE id = $4",
-			status, summary, completeNote, taskID)
+	var checklistJSON any
+	if checklist != nil {
+		encoded, marshalErr := json.Marshal(*checklist)
+		if marshalErr != nil {
+			return nil, fmt.Errorf("encode dod_checklist: %w", marshalErr)
+		}
+		checklistJSON = string(encoded)
 	}
+	_, err = db.ExecContext(ctx,
+		"UPDATE tasks SET status = CASE WHEN $1 <> '' THEN $1 ELSE status END, summary = CASE WHEN $2 <> '' THEN $2 ELSE summary END, complete_note = CASE WHEN $3 <> '' THEN $3 ELSE complete_note END, dod_checklist = CASE WHEN $4::jsonb IS NOT NULL THEN $4::jsonb ELSE dod_checklist END, updated_at = NOW() WHERE id = $5",
+		status, summary, completeNote, checklistJSON, taskID)
 	if err != nil {
 		return nil, fmt.Errorf("update task: %w", err)
 	}
@@ -1833,8 +1895,33 @@ func UpdateTaskStatus(ctx context.Context, taskID, status, summary, completeNote
 		"status":        status,
 		"summary":       summary,
 		"complete_note": completeNote,
+		"dod_checklist": checklist,
 		"updated_at":    time.Now().UTC().Format(time.RFC3339),
 	}, nil
+}
+
+// mergeTaskChecklistEvidence allows the coordinator to record current review
+// evidence without changing the task's approved acceptance scope.
+func mergeTaskChecklistEvidence(current, proposed []task.DoDItem) ([]task.DoDItem, error) {
+	if len(current) != len(proposed) {
+		return nil, fmt.Errorf("dod_checklist must preserve every original criterion; expected %d items", len(current))
+	}
+	merged := append([]task.DoDItem(nil), current...)
+	for i, item := range proposed {
+		original := current[i]
+		if item.Text != original.Text || (original.ID != "" && item.ID != original.ID) {
+			return nil, fmt.Errorf("dod_checklist[%d] must preserve the original criterion ID, text, and order", i)
+		}
+		if strings.TrimSpace(item.Evidence) == "" {
+			return nil, fmt.Errorf("dod_checklist[%d].evidence is required; record an observation or a factual unmet gap", i)
+		}
+		if len([]rune(item.Evidence)) > 4000 {
+			return nil, fmt.Errorf("dod_checklist[%d].evidence must be at most 4000 characters", i)
+		}
+		merged[i].Completed = item.Completed
+		merged[i].Evidence = strings.TrimSpace(item.Evidence)
+	}
+	return merged, nil
 }
 
 // ReassignTaskProject exposes the guarded Owner API project move to trusted Cuan
