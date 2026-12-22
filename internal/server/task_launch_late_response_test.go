@@ -12,13 +12,13 @@ import (
 )
 
 func TestLateLaunchErrorPreservesRecordedExecution(t *testing.T) {
-	for _, state := range []string{task.AttemptStatusQueued, task.AttemptStatusRunning, task.AttemptStatusFailed, task.AttemptStatusSucceeded, "unbound", "busy"} {
+	for _, state := range []string{task.AttemptStatusQueued, task.AttemptStatusRunning, task.AttemptStatusFailed, task.AttemptStatusSucceeded, "unbound", "busy", "launch-busy"} {
 		t.Run(state, func(t *testing.T) { lateLaunchResponseContract(t, nil, state) })
 	}
 }
 
 func TestLateLaunchErrorPreservesRecordedExecutionPostgres(t *testing.T) {
-	for _, state := range []string{task.AttemptStatusRunning, task.AttemptStatusFailed, "unbound", "busy"} {
+	for _, state := range []string{task.AttemptStatusRunning, task.AttemptStatusFailed, "unbound", "busy", "launch-busy"} {
 		t.Run(state, func(t *testing.T) {
 			withPhasePostgres(t, func(database *sql.DB) { lateLaunchResponseContract(t, database, state) })
 		})
@@ -54,7 +54,7 @@ func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 	if lease == nil {
 		t.Fatal("launch not claimable")
 	}
-	if state != "unbound" && state != "busy" {
+	if state != "unbound" && state != "busy" && state != "launch-busy" {
 		a, err := s.taskSvc.CreateAttempt(ctx, item.ID, j.OwnerID, task.CreateAttemptRequest{RunnerID: "fixture", AgentName: item.AssignedAgent, RequestID: j.RequestID})
 		must(err)
 		a.Status = state
@@ -79,6 +79,8 @@ func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 	reason := "the saved result inspection no longer matches this task and running release"
 	if state == "busy" {
 		reason = task.ActiveAttemptLaunchError
+	} else if state == "launch-busy" {
+		reason = task.ConcurrentTaskLaunchError
 	}
 	out := s.finishQueuedTaskLaunch(ctx, *lease, true, "stopped", reason)
 	after, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
@@ -90,9 +92,18 @@ func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 	if len(before.Attempts) != len(after.Attempts) || (state != "unbound" && before.Status != after.Status) {
 		t.Fatal("late response changed execution or task")
 	}
-	if state == "busy" {
+	if state == "busy" || state == "launch-busy" {
 		if saved.State != "queued" || after.LatestAttempt != nil || after.Status != before.Status {
 			t.Fatal("temporary reservation conflict stopped the intent or changed execution", saved)
+		}
+		if strings.Contains(strings.ToLower(out), "could not start") || strings.Contains(out, "Execution could not be confirmed") {
+			t.Fatalf("temporary admission conflict was reported as a failed launch: %s", out)
+		}
+		if state == "launch-busy" && (!saved.AvailableAt.After(time.Now()) || saved.AvailableAt.After(time.Now().Add(6*time.Second))) {
+			t.Fatalf("launch collision should retry shortly: available_at=%s", saved.AvailableAt)
+		}
+		if len(messagesAfter) != len(messagesBefore) {
+			t.Fatal("temporary admission conflict posted a failure message")
 		}
 		return
 	}

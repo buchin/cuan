@@ -434,9 +434,11 @@ const supersededRecoveryLaunchReason = "A newer execution replaced this recovery
 const staleInspectionLaunchReason = task.InspectionPredecessorPreparationError
 
 func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch, background bool, state, reason string) string {
-	if state == "stopped" && reason == task.ActiveAttemptLaunchError {
-		// Another request may win reservation after this dispatcher read the
-		// task. Keep this unstarted intent queued; do not alter the active task.
+	if state == "stopped" && (reason == task.ActiveAttemptLaunchError || reason == task.ConcurrentTaskLaunchError) {
+		// Another request may win attempt or launch admission after this
+		// dispatcher reads the task. Neither conflict proves the approved work
+		// failed: preserve its durable intent and retry after the competing
+		// start has had time to publish its attempt.
 		state = "queued"
 	}
 	link := "\n\n[View work](" + taskWebPath(job.ProjectID, job.TaskID) + ")"
@@ -510,6 +512,13 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 	// race to a few cycles.
 	if state == "queued" && (strings.Contains(reason, "Another task is actively running") || strings.Contains(reason, "waiting for the active project task") || strings.Contains(reason, "waiting for its project lane")) {
 		nextAvailable = time.Now().UTC()
+	}
+	if state == "queued" && reason == task.ConcurrentTaskLaunchError {
+		// A competing launch claim is a short-lived admission race. Keep the
+		// existing approval queued and let the next dispatcher reconcile the
+		// winner before trying again; stopping here caused a false Inbox error
+		// followed by watchdog blocking because no attempt had been created.
+		nextAvailable = time.Now().UTC().Add(5 * time.Second)
 	}
 	if e := s.taskSvc.FinishLaunch(save, job.ID, job.LeaseToken, state, nextAvailable, reason); e != nil {
 		return "The launch status is being reconciled. I have not started a replacement." + link
