@@ -123,6 +123,8 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 				"tools": []mcp.ToolDefinition{
 					{
 						Name:         "tebar_send_broadcast",
+						AppID:        "tebar-http",
+						AppName:      "Tebar",
 						Title:        "Send broadcast",
 						Description:  "Send broadcast via Tebar MCP",
 						InputSchema:  map[string]any{"type": "object"},
@@ -183,6 +185,8 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 		`{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"cuan-remote-mcp://resource-1"}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"prompts/list"}`,
 		`{"jsonrpc":"2.0","id":6,"method":"prompts/get","params":{"name":"cuan_remote_mcp.connector.summarize","arguments":{"topic":"launch"}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"inspect_connector_tools","arguments":{"connector":"tebar"}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"inspect_connector_tools","arguments":{"connector":"Dojo"}}}`,
 	}, "\n") + "\n"
 
 	var out, errOut bytes.Buffer
@@ -191,8 +195,8 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 6 {
-		t.Fatalf("expected 6 JSON-RPC responses, got %d: %s", len(lines), out.String())
+	if len(lines) != 8 {
+		t.Fatalf("expected 8 JSON-RPC responses, got %d: %s", len(lines), out.String())
 	}
 	if !strings.Contains(lines[0], "tebar_send_broadcast") || !strings.Contains(lines[0], "outputSchema") || !strings.Contains(lines[0], "idempotentHint") || !strings.Contains(lines[0], "Send broadcast") {
 		t.Fatalf("expected tools/list to preserve standard MCP tool metadata, got %s", lines[0])
@@ -206,13 +210,18 @@ func TestRunMCP_ExposesAndExecutesRemoteMCPTools(t *testing.T) {
 	if !strings.Contains(lines[4], "cuan_remote_mcp.connector.summarize") || !strings.Contains(lines[4], "cuanWarnings") || !strings.Contains(lines[5], "launch") {
 		t.Fatalf("expected remote MCP prompt discovery and expansion, got %s / %s", lines[4], lines[5])
 	}
+	if !strings.Contains(lines[6], "tebar_send_broadcast") || !strings.Contains(lines[6], "tebar-http") ||
+		!strings.Contains(lines[7], "no_available_tools") || strings.Contains(lines[7], "tebar_send_broadcast") {
+		t.Fatalf("unexpected scoped connector inventory: %s / %s", lines[6], lines[7])
+	}
 
 	remoteToolListFails = true
 	var failureOut bytes.Buffer
-	if code := RunMCP(strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/list"}`+"\n"), &failureOut, &errOut); code != 0 {
+	if code := RunMCP(strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/list"}`+"\n"+
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"inspect_connector_tools","arguments":{"connector":"Dojo"}}}`+"\n"), &failureOut, &errOut); code != 0 {
 		t.Fatalf("RunMCP with failed remote tool discovery exited with code %d: %s", code, errOut.String())
 	}
-	if !strings.Contains(failureOut.String(), "cuanWarnings") || !strings.Contains(failureOut.String(), "Check connector status and retry") || strings.Contains(failureOut.String(), "private upstream diagnostic") {
+	if !strings.Contains(failureOut.String(), "cuanWarnings") || !strings.Contains(failureOut.String(), "remote tool discovery failed") || strings.Contains(failureOut.String(), "no_available_tools") || strings.Contains(failureOut.String(), "private upstream diagnostic") {
 		t.Fatalf("remote MCP discovery failure was hidden or leaked its response body: %s", failureOut.String())
 	}
 }

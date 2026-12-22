@@ -106,7 +106,7 @@ func isSafeInboxTool(tool string) bool {
 		"list_contacts", "get_contact", "create_contact", "update_contact",
 		"list_scheduled_jobs", "list_scheduled_tasks", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task",
 		"get_project_environment", "update_project_environment", "get_system_settings", "list_team_members", "get_brand_memory", "update_brand_memory",
-		"list_apps", "list_skills", "toggle_agent_skill",
+		"list_apps", "inspect_connector_tools", "list_skills", "toggle_agent_skill",
 		"inspect_database_query", "inspect_database_schema", "inspect_app_logs",
 		"call_mcp_tool":
 		return true

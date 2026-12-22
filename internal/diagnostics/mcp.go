@@ -1011,6 +1011,18 @@ var nativeMCPTools = []mcpToolDefinition{
 		},
 	},
 	{
+		Name:        "inspect_connector_tools",
+		Description: "Check which tools a named remote MCP connector exposes to this session. Distinguishes no accessible tools from discovery failure. Uses the current agent and project scope.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"connector": map[string]any{"type": "string", "description": "Exact connector name or app ID"},
+			},
+			"required":             []string{"connector"},
+			"additionalProperties": false,
+		},
+	},
+	{
 		Name:        "list_skills",
 		Description: "List all modular intelligence skills in Cuan with their enabled status and bound agents.",
 		InputSchema: map[string]any{
@@ -1174,6 +1186,50 @@ func remoteMCPToolDiscoveryWarning() map[string]any {
 		"capability": "tools",
 		"message":    "Cuan could not load tools from connected remote MCP servers. Check connector status and retry.",
 	}
+}
+
+func inspectConnectorTools(ctx context.Context, args map[string]any) (any, error) {
+	name, _ := args["connector"].(string)
+	name = strings.TrimSpace(name)
+	if len(args) != 1 || name == "" || len(name) > 200 {
+		return nil, errors.New("provide only an exact connector name or app ID")
+	}
+
+	var tools []mcp.ToolDefinition
+	var err error
+	if boundTaskSession() {
+		tools, err = listTaskSessionRemoteMCPTools(ctx)
+	} else if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		tools, err = client.ListRemoteMCPToolsForAgentInProject(ctx, activeMCPAgentID(), inboxChatSessionProjectID())
+	} else {
+		return nil, errors.New("connect this session to Cuan before checking remote tools")
+	}
+	if err != nil {
+		return nil, errors.New("remote tool discovery failed for this session; retry discovery or check the connector status in Settings")
+	}
+
+	type availableTool struct {
+		AppID   string `json:"app_id"`
+		AppName string `json:"app_name"`
+		Name    string `json:"name"`
+	}
+	const limit = 60
+	matches := []availableTool{}
+	total := 0
+	for _, tool := range tools {
+		if !strings.EqualFold(name, tool.AppID) && !strings.EqualFold(name, tool.AppName) {
+			continue
+		}
+		total++
+		if len(matches) < limit {
+			matches = append(matches, availableTool{AppID: tool.AppID, AppName: tool.AppName, Name: tool.Name})
+		}
+	}
+	status := "available"
+	if total == 0 {
+		status = "no_available_tools"
+	}
+	return map[string]any{"connector": name, "status": status, "tools": matches, "total": total}, nil
 }
 
 func appendRemoteMCPTools(tools []mcpToolDefinition, remoteTools []mcp.ToolDefinition) []mcpToolDefinition {
@@ -2051,6 +2107,8 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			toolResult, toolErr = InspectAppLogs(ctx, lines, filter)
 		case "list_apps":
 			toolResult, toolErr = ListApps(ctx)
+		case "inspect_connector_tools":
+			toolResult, toolErr = inspectConnectorTools(ctx, callParams.Arguments)
 		case "list_skills":
 			toolResult, toolErr = ListSkills(ctx)
 		case "toggle_agent_skill":
