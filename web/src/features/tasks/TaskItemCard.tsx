@@ -19,7 +19,7 @@ import {
   Loader2,
 } from 'lucide-react'
 import type { Task } from '../../api/types'
-import { tasksApi } from '../../api/tasks'
+import { sameTaskRefreshState, tasksApi, type TaskRefreshState } from '../../api/tasks'
 import { agentsApi } from '../../api/agents'
 import { useLanguage } from '../../context/LanguageContext'
 import { cn } from '../../lib/utils'
@@ -100,6 +100,7 @@ export const TaskItemCard = memo(function TaskItemCard({
   const currentReturnTo = returnTo ?? location.pathname
 
   const [currentTask, setCurrentTask] = useState<Task>(task)
+  const lastRefreshState = useRef<TaskRefreshState | null>(null)
   useEffect(() => {
     setCurrentTask(task)
   }, [task])
@@ -125,29 +126,22 @@ export const TaskItemCard = memo(function TaskItemCard({
   useEffect(() => {
     if ((!isRunning && !taskAgentPending(currentTask)) || managedUpdates) return
     let active = true
+    let polling = false
     const poll = async () => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      if (polling || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) return
+      polling = true
       try {
+        const state = await tasksApi.refreshState(currentTask.id)
+        if (!active || sameTaskRefreshState(lastRefreshState.current, state)) return
         const updated = await tasksApi.get(currentTask.id)
         if (active && updated) {
-          setCurrentTask((prev) => {
-            if (
-              prev.latest_progress !== updated.latest_progress ||
-              prev.review_state !== updated.review_state ||
-              prev.review_action !== updated.review_action ||
-              prev.review_finding !== updated.review_finding ||
-              prev.launch?.state !== updated.launch?.state ||
-              prev.latest_attempt?.cancel_requested !== updated.latest_attempt?.cancel_requested ||
-              prev.status !== updated.status ||
-              prev.latest_attempt?.status !== updated.latest_attempt?.status
-            ) {
-              return { ...prev, ...updated }
-            }
-            return prev
-          })
+          setCurrentTask((prev) => ({ ...prev, ...updated }))
+          lastRefreshState.current = state
         }
       } catch {
         // ignore
+      } finally {
+        polling = false
       }
     }
     const interval = setInterval(() => void poll(), 3000)

@@ -9,6 +9,24 @@ const cssPath = path.join(__dirname, '..', 'src', 'features', 'tasks', 'task-wor
 const taskItemCardPath = path.join(__dirname, '..', 'src', 'features', 'tasks', 'TaskItemCard.tsx')
 const taskUiPath = path.join(__dirname, '..', 'src', 'features', 'tasks', 'task-ui.ts')
 
+test('Active task cards poll compact refresh state before loading full task details', () => {
+  const source = fs.readFileSync(taskItemCardPath, 'utf8')
+  const pollStart = source.indexOf('const poll = async () => {')
+  const pollEnd = source.indexOf('const interval = setInterval', pollStart)
+  assert.notEqual(pollStart, -1, 'TaskItemCard must define its active-task poller')
+  assert.notEqual(pollEnd, -1, 'TaskItemCard must schedule its active-task poller')
+  const poll = source.slice(pollStart, pollEnd)
+  assert.match(poll, /tasksApi\.refreshState\(currentTask\.id\)/)
+  assert.match(poll, /sameTaskRefreshState\(lastRefreshState\.current, state\)/)
+  assert.match(poll, /if \(!active \|\| sameTaskRefreshState[\s\S]*?return/)
+  assert.match(poll, /const updated = await tasksApi\.get\(currentTask\.id\)/)
+  assert.ok(
+    poll.indexOf('sameTaskRefreshState(lastRefreshState.current, state)') < poll.indexOf('tasksApi.get(currentTask.id)'),
+    'Unchanged task state must return before downloading full task details',
+  )
+  assert.match(poll, /if \(polling \|\|/)
+})
+
 test('1. Task Card Timeline Connector CSS & Queued Accent Tokens', () => {
   const cssContent = fs.readFileSync(cssPath, 'utf8')
 
