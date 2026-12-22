@@ -49,6 +49,20 @@ An explicit trigger (`manual`, `cli`) is an order, not a duplicate request, so i
 is never deduped: asking for the same commit again is a legitimate retry after a
 failure.
 
+## What verifies a release
+
+Set a project deployment script or provide `scripts/deploy.sh` or `deploy.sh`
+in the repository. The script owns publishing the release, including any
+migrations and service switch. A build without a release script is recorded as
+a build with publication incomplete, even if a previous release is healthy.
+
+Set `CUAN_PUBLICATION_HEALTH_URL` to the project's health endpoint, or configure
+the project's domain so Cuan can derive `/healthz`. When the inferred path
+returns HTTP 404, Cuan checks `/up` on the same origin for Laravel apps. The
+health check requires a direct HTTP 2xx response. Configure the exact endpoint
+if it otherwise redirects. A passing health check establishes endpoint health.
+Exact revision verification still requires the project's publication evidence.
+
 ## Configuration
 
 | Variable | Default | Meaning |

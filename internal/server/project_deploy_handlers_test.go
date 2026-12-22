@@ -435,9 +435,20 @@ func TestProjectDeploy_SmartFallbackPipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer health.Close()
+	metadata, err := json.Marshal(map[string]any{"cuan_settings": map[string]string{
+		"environment": "CUAN_PUBLICATION_HEALTH_URL=" + health.URL,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	projA := &project.ProjectResponse{
 		ID:            projID,
 		DefaultBranch: "main",
+		Metadata:      metadata,
 	}
 
 	// Run pipeline synchronously for test
@@ -449,6 +460,9 @@ func TestProjectDeploy_SmartFallbackPipeline(t *testing.T) {
 	}
 	if !strings.Contains(updatedA.Steps[1].Log, "DEPLOY_VIA_REPO_SCRIPT_SUCCESS") {
 		t.Errorf("expected Step 2 log to contain script execution output, got: %s", updatedA.Steps[1].Log)
+	}
+	if updatedA.Status != cuanDB.DeploymentStatusSuccess {
+		t.Fatalf("successful script and healthy target should finish: %s %s", updatedA.Status, updatedA.ErrorMessage)
 	}
 
 	// Case B: Static HTML repo without deployment script
@@ -476,6 +490,51 @@ func TestProjectDeploy_SmartFallbackPipeline(t *testing.T) {
 	}
 	if !strings.Contains(updatedB.Steps[1].Log, "Auto-detected static web project") {
 		t.Errorf("expected Step 2 log to contain static detection, got: %s", updatedB.Steps[1].Log)
+	}
+	if updatedB.Status != cuanDB.DeploymentStatusFailed || updatedB.Steps[4].Status != cuanDB.StepStatusSkipped {
+		t.Fatalf("a healthy endpoint cannot turn a build without a deploy script into a release: %+v", updatedB)
+	}
+}
+
+func TestDeploymentHealthRequiresSuccessAtProjectTarget(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/up":
+			w.WriteHeader(http.StatusNoContent)
+		case "/login-redirect":
+			http.Redirect(w, r, "/up", http.StatusFound)
+		case "/unauthorized":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/unavailable":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	for _, tc := range []struct {
+		path     string
+		inferred bool
+		want     string
+	}{
+		{"/healthz", true, ""},
+		{"/healthz", false, "HTTP 404"},
+		{"/login-redirect", false, "HTTP 302"},
+		{"/unauthorized", false, "HTTP 401"},
+		{"/unavailable", false, "HTTP 503"},
+	} {
+		result, err := verifyDeploymentHealth(context.Background(), api.URL+tc.path, tc.inferred)
+		if tc.want == "" {
+			if err != nil || !strings.Contains(result, "HTTP 204") {
+				t.Fatalf("expected same-project fallback to /up: %q, %v", result, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("expected %s to fail with %s, got %v", tc.path, tc.want, err)
+		}
+	}
+	api.Close()
+	if _, err := verifyDeploymentHealth(context.Background(), api.URL, false); err == nil {
+		t.Fatal("an unreachable project endpoint must not pass")
 	}
 }
 

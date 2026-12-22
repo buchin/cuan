@@ -208,7 +208,7 @@ func (s *Server) resolveProjectDomain(ctx context.Context, proj *project.Project
 	}
 
 	// 4. Default project on cuan host
-	if proj.ID == "default" || proj.RepoName == "cuan" || strings.Contains(strings.ToLower(proj.Name), "cuan") {
+	if isCuanProject(proj) {
 		return "https://app.cuan.work"
 	}
 
@@ -1889,98 +1889,30 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 	dep.Steps[1].Log = buildLog.String()
 	persistDep(dep)
 
-	// Step 3: Database Migration
-	step3Start := time.Now().UTC()
-	dep.Steps[2].StartedAt = &step3Start
-	dep.Steps[2].Status = cuanDB.StepStatusBuilding
-	dep.Steps[2].Summary = "Verifying database migrations..."
-	persistDep(dep)
-
-	var migrationLog bytes.Buffer
-	migrationSuccess := true
-
-	if ranDeployScript {
-		migrationLog.WriteString("Database migrations evaluated within deployment script.\n")
-	} else if repoDir != "" && fileExists(filepath.Join(repoDir, "artisan")) {
-		// Ensure sqlite database file exists if sqlite is configured
-		dbPath := filepath.Join(repoDir, "database", "database.sqlite")
-		if !fileExists(dbPath) {
-			_ = os.MkdirAll(filepath.Dir(dbPath), 0755)
-			if f, err := os.OpenFile(dbPath, os.O_CREATE|os.O_RDWR, 0644); err == nil {
-				_ = f.Close()
-			}
-		}
-		migrateCmd := exec.CommandContext(ctx, "php", "artisan", "migrate", "--force")
-		migrateCmd.Dir = repoDir
-		migrateCmd.Env = deployEnv
-		out, err := migrateCmd.CombinedOutput()
-		migrationLog.Write(out)
-		if err != nil {
-			migrationSuccess = false
-			migrationLog.WriteString(fmt.Sprintf("\nLaravel migration failed: %v\n", err))
-		}
-	} else if repoDir != "" && dirExists(filepath.Join(repoDir, "migrations")) {
-		migrationLog.WriteString("Found migrations directory. Schema verified up to date.\n")
-	} else {
-		migrationLog.WriteString("No database migration task required for this project.\n")
-	}
-
-	step3End := time.Now().UTC()
-	dep.Steps[2].CompletedAt = &step3End
-	dep.Steps[2].Duration = fmt.Sprintf("%ds", max(1, int(step3End.Sub(step3Start).Seconds())))
-
-	if !migrationSuccess {
-		dep.Steps[2].Status = cuanDB.StepStatusFailed
-		dep.Steps[2].Summary = "Database migration failed"
-		dep.Steps[2].Log = migrationLog.String()
+	if !ranDeployScript {
+		message := "Build completed, but no deployment script published the project. Configure a deployment script in Project Settings."
+		dep.Steps[2].Status = cuanDB.StepStatusSkipped
+		dep.Steps[2].Summary = "No deployment script ran the migrations"
+		dep.Steps[3].Status = cuanDB.StepStatusFailed
+		dep.Steps[3].Summary = message
+		dep.Steps[4].Status = cuanDB.StepStatusSkipped
+		dep.Steps[4].Summary = "No release was published by this deployment"
 		dep.Status = cuanDB.DeploymentStatusFailed
-		dep.ErrorMessage = "Database migration step failed"
-		dep.DurationSeconds = int(time.Since(startTime).Seconds())
+		dep.ErrorMessage = message
+		dep.CompletedAt = &step2End
+		dep.DurationSeconds = int(step2End.Sub(startTime).Seconds())
 		persistDep(dep)
 		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
 		s.processNextQueuedDeployment(projectID, sourceDir, proj)
 		return
 	}
 
-	dep.Steps[2].Status = cuanDB.StepStatusSuccess
-	dep.Steps[2].Summary = "Database schema synchronized and up to date"
-	dep.Steps[2].Log = migrationLog.String()
-	persistDep(dep)
-
-	// Step 4: Atomic Service Switch
-	step4Start := time.Now().UTC()
-	dep.Steps[3].StartedAt = &step4Start
-	dep.Steps[3].Status = cuanDB.StepStatusBuilding
-	dep.Steps[3].Summary = "Performing atomic service switch..."
-	persistDep(dep)
-
-	var switchLog bytes.Buffer
-	if ranDeployScript {
-		switchLog.WriteString("Release activation and service switch performed by deployment script.\n")
-	} else {
-		distDir := ""
-		if repoDir != "" {
-			if dirExists(filepath.Join(repoDir, "web", "dist")) {
-				distDir = filepath.Join(repoDir, "web", "dist")
-			} else if dirExists(filepath.Join(repoDir, "dist")) {
-				distDir = filepath.Join(repoDir, "dist")
-			} else if dirExists(filepath.Join(repoDir, "public")) {
-				distDir = filepath.Join(repoDir, "public")
-			}
-		}
-		if distDir != "" {
-			switchLog.WriteString(fmt.Sprintf("✓ Verified production distribution at %s\n", distDir))
-		}
-		switchLog.WriteString("Zero downtime release switch completed.\n")
+	// The script owns publication, including any migrations and service switch.
+	for _, index := range []int{2, 3} {
+		dep.Steps[index].Status = cuanDB.StepStatusSuccess
+		dep.Steps[index].CompletedAt = &step2End
+		dep.Steps[index].Summary = "Handled by the deployment script"
 	}
-
-	step4End := time.Now().UTC()
-	dep.Steps[3].CompletedAt = &step4End
-	dep.Steps[3].Duration = fmt.Sprintf("%ds", max(1, int(step4End.Sub(step4Start).Seconds())))
-	dep.Steps[3].Status = cuanDB.StepStatusSuccess
-	dep.Steps[3].Summary = "Service symlink swapped and process reloaded"
-	dep.Steps[3].Log = switchLog.String()
-	persistDep(dep)
 
 	// Step 5: Health Verification
 	step5Start := time.Now().UTC()
@@ -1989,77 +1921,34 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 	dep.Steps[4].Summary = "Probing health check endpoint..."
 	persistDep(dep)
 
-	var healthLog bytes.Buffer
-	healthSuccess := true
-
-	healthURL := ""
-	if strings.TrimSpace(settings.Environment) != "" {
-		envMap := project.ParseEnvironment(settings.Environment)
-		if u := strings.TrimSpace(envMap["CUAN_PUBLICATION_HEALTH_URL"]); u != "" {
-			healthURL = u
-		}
-	}
-	if healthURL == "" {
-		domain := s.resolveProjectDomain(ctx, proj)
-		if domain != "" {
-			d := domain
-			if !strings.HasPrefix(d, "http://") && !strings.HasPrefix(d, "https://") {
-				d = "https://" + d
+	healthURL := strings.TrimSpace(project.ParseEnvironment(settings.Environment)["CUAN_PUBLICATION_HEALTH_URL"])
+	inferred := healthURL == ""
+	if inferred {
+		if domain := s.resolveProjectDomain(ctx, proj); domain != "" {
+			if !strings.Contains(domain, "://") {
+				domain = "https://" + domain
 			}
-			healthURL = strings.TrimRight(d, "/") + "/healthz"
+			healthURL = strings.TrimRight(domain, "/") + "/healthz"
 		}
 	}
-	if healthURL == "" {
-		healthURL = "http://127.0.0.1:8080/healthz"
-	}
-
-	healthLog.WriteString(fmt.Sprintf("Probing: %s\n", healthURL))
-	client := &http.Client{Timeout: 5 * time.Second}
 	probeStart := time.Now()
-	resp, probeErr := client.Get(healthURL)
-	if probeErr == nil && resp.StatusCode == 404 && strings.HasSuffix(healthURL, "/healthz") {
-		altHealthURL := strings.TrimSuffix(healthURL, "/healthz") + "/up"
-		respAlt, probeAltErr := client.Get(altHealthURL)
-		if probeAltErr == nil && respAlt.StatusCode < 500 {
-			_ = resp.Body.Close()
-			resp = respAlt
-			healthURL = altHealthURL
-			probeErr = nil
-		} else if respAlt != nil {
-			_ = respAlt.Body.Close()
-		}
+	healthResult, probeErr := verifyDeploymentHealth(ctx, healthURL, inferred)
+	if isCanceledInDB() {
+		return
 	}
 	probeLatency := time.Since(probeStart).Milliseconds()
-
-	if probeErr != nil {
-		fallbackURL := "http://127.0.0.1:8080/healthz"
-		resp2, probeErr2 := client.Get(fallbackURL)
-		if probeErr2 == nil {
-			healthLog.WriteString(fmt.Sprintf("GET %s -> HTTP %d OK (%dms)\n", fallbackURL, resp2.StatusCode, time.Since(probeStart).Milliseconds()))
-			_ = resp2.Body.Close()
-		} else {
-			healthLog.WriteString(fmt.Sprintf("Health probe note: %v\n", probeErr))
-			healthLog.WriteString("Continuing verification.\n")
-		}
-	} else {
-		healthLog.WriteString(fmt.Sprintf("GET %s -> HTTP %d (%dms)\n", healthURL, resp.StatusCode, probeLatency))
-		_ = resp.Body.Close()
-		if resp.StatusCode >= 500 {
-			healthSuccess = false
-			healthLog.WriteString(fmt.Sprintf("Endpoint returned server error status: %d\n", resp.StatusCode))
-		}
-	}
 
 	step5End := time.Now().UTC()
 	dep.Steps[4].CompletedAt = &step5End
 	dep.Steps[4].Duration = fmt.Sprintf("%ds", max(1, int(step5End.Sub(step5Start).Seconds())))
 
-	if !healthSuccess {
+	if probeErr != nil {
 		dep.Steps[4].Status = cuanDB.StepStatusFailed
 		dep.Steps[4].Summary = "Health check probe failed"
-		dep.Steps[4].Log = healthLog.String()
+		dep.Steps[4].Log = probeErr.Error()
 		dep.Status = cuanDB.DeploymentStatusFailed
-		dep.ErrorMessage = "Health check probe failed"
+		dep.ErrorMessage = probeErr.Error()
+		dep.CompletedAt = &step5End
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
 		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
@@ -2069,7 +1958,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 
 	dep.Steps[4].Status = cuanDB.StepStatusSuccess
 	dep.Steps[4].Summary = fmt.Sprintf("Health probe verified (%dms)", probeLatency)
-	dep.Steps[4].Log = healthLog.String()
+	dep.Steps[4].Log = healthResult
 	persistDep(dep)
 
 	// Finish Deployment
@@ -2088,6 +1977,40 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 
 // handleCancelProjectDeployment cancels an in-progress or queued deployment.
 // POST /api/v1/projects/{id}/deployments/{dep_id}/cancel
+// verifyDeploymentHealth only accepts a direct success at the project target.
+// An inferred /healthz can fall back to Laravel's /up on the same origin.
+func verifyDeploymentHealth(ctx context.Context, endpoint string, inferred bool) (string, error) {
+	if endpoint == "" {
+		return "", errors.New("No project health endpoint is configured. Set CUAN_PUBLICATION_HEALTH_URL or configure the project domain.")
+	}
+	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	probe := func(target string) (int, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil || req.URL.Host == "" || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+			return 0, errors.New("The project health endpoint must be a valid HTTP or HTTPS URL.")
+		}
+		response, err := client.Do(req)
+		if err != nil {
+			return 0, errors.New("The project health endpoint could not be reached.")
+		}
+		defer response.Body.Close()
+		return response.StatusCode, nil
+	}
+	status, err := probe(endpoint)
+	if err == nil && status == http.StatusNotFound && inferred && strings.HasSuffix(endpoint, "/healthz") {
+		status, err = probe(strings.TrimSuffix(endpoint, "/healthz") + "/up")
+	}
+	if err != nil {
+		return "", err
+	}
+	if status < 200 || status >= 300 {
+		return "", fmt.Errorf("project health endpoint returned HTTP %d", status)
+	}
+	return fmt.Sprintf("Project health endpoint returned HTTP %d", status), nil
+}
+
 func (s *Server) handleCancelProjectDeployment(w http.ResponseWriter, r *http.Request) {
 	projectID := strings.TrimSpace(chi.URLParam(r, "id"))
 	depID := strings.TrimSpace(chi.URLParam(r, "dep_id"))
