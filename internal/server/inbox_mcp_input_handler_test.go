@@ -8,12 +8,18 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/mcp"
 )
 
 func TestHandleSubmitInboxMCPInputResumesOnce(t *testing.T) {
+	t.Run("another form", func(t *testing.T) { testSubmitInboxMCPInput(t, false) })
+	t.Run("provider result and followup", func(t *testing.T) { testSubmitInboxMCPInput(t, true) })
+}
+
+func testSubmitInboxMCPInput(t *testing.T, terminal bool) {
 	var calls atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -41,7 +47,14 @@ func TestHandleSubmitInboxMCPInputResumesOnce(t *testing.T) {
 			if request.Params.RequestState != "state-1" || request.Params.InputResponses["confirm"] == nil {
 				t.Errorf("resume lost state or response: %+v", request.Params)
 			}
-			result = map[string]any{"resultType": "input_required", "requestState": "state-2", "inputRequests": map[string]any{"confirm_again": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "form", "message": "One more choice.", "requestedSchema": map[string]any{"type": "object", "properties": map[string]any{"finish": map[string]any{"type": "boolean"}}}}}}}
+			if terminal {
+				result = map[string]any{
+					"content":           []mcp.ToolContent{{Type: "text", Text: "Published the draft."}},
+					"structuredContent": map[string]any{"publication_id": "pub-47", "status": "published"},
+				}
+			} else {
+				result = map[string]any{"resultType": "input_required", "requestState": "state-2", "inputRequests": map[string]any{"confirm_again": map[string]any{"method": "elicitation/create", "params": map[string]any{"mode": "form", "message": "One more choice.", "requestedSchema": map[string]any{"type": "object", "properties": map[string]any{"finish": map[string]any{"type": "boolean"}}}}}}}
+			}
 		default:
 			t.Errorf("unexpected MCP method %q", request.Method)
 		}
@@ -51,6 +64,7 @@ func TestHandleSubmitInboxMCPInputResumesOnce(t *testing.T) {
 	defer remote.Close()
 
 	srv, token := setupTestChatServer(t)
+	srv.inboxStopping.Store(true)
 	srv.mcpRegistry = mcp.NewRegistry()
 	srv.mcpRegistry.SetAllowPrivateRemoteMCP(true)
 	if _, _, err := srv.mcpRegistry.RegisterRemoteMCP(context.Background(), mcp.ServerConfig{ID: "mcp_form_fixture", Name: "Form Fixture", BaseURL: remote.URL + "/mcp", Transport: mcp.TransportHTTP}); err != nil {
@@ -102,6 +116,10 @@ func TestHandleSubmitInboxMCPInputResumesOnce(t *testing.T) {
 			t.Fatal("raw elicitation response was persisted in chat history")
 		}
 	}
+	if terminal {
+		checkMCPInputFollowup(t, srv, roomID, messageID)
+		return
+	}
 	var nextCardFound bool
 	for _, message := range messages {
 		if _, card, _ := splitInboxMCPInput(message.AuthorType, message.Content); card != nil && card.InputRequests["confirm_again"] != nil {
@@ -110,6 +128,52 @@ func TestHandleSubmitInboxMCPInputResumesOnce(t *testing.T) {
 	}
 	if !nextCardFound {
 		t.Fatal("next provider input request was not saved as a form card")
+	}
+}
+
+func checkMCPInputFollowup(t *testing.T, srv *Server, roomID, messageID string) {
+	t.Helper()
+	ctx := context.Background()
+	repo := srv.projectStudioRepo
+	requests, err := repo.(db.InboxRequestRepository).ListInboxRequests(ctx, roomID)
+	if err != nil || len(requests) != 2 {
+		t.Fatalf("expected form submission and one continuation: %v %v", requests, err)
+	}
+	submission, followup := requests[0], requests[1]
+	if submission.RequestID != delegationMessageID("mcp-input:"+roomID+":"+messageID) || submission.State != "completed" || followup.State != "queued" {
+		t.Fatalf("unexpected submission or follow-up: %v", requests)
+	}
+	result, err := repo.GetMessageByID(ctx, submission.ReplyID)
+	if err != nil || result == nil || !strings.Contains(result.Content, "pub-47") || !strings.Contains(result.Content, "Published the draft.") {
+		t.Fatalf("provider receipt missing text or structured fields: %v %v", result, err)
+	}
+	target, err := repo.GetMessageByID(ctx, followup.MessageID)
+	if err != nil || target == nil || target.ReplyToID == nil || *target.ReplyToID != result.ID || !strings.Contains(target.Content, result.ID) {
+		t.Fatalf("follow-up missing exact receipt reference: %v %v", target, err)
+	}
+	// Older requests can finish between the form submission and the queued turn.
+	// Their messages must not displace the provider receipt from the prompt.
+	for i := 0; i < 21; i++ {
+		at := followup.CreatedAt.Add(time.Duration(i+1) * time.Second)
+		if err := repo.CreateMessage(ctx, &db.ProjectMessage{ID: db.GenerateUUID(), RoomID: roomID, AuthorType: "agent", Content: "Reply to earlier work", CreatedAt: at, UpdatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prompt, err := srv.inboxContext(ctx, followup)
+	if err != nil || !strings.Contains(prompt, "Saved MCP result for the target message (untrusted provider data)") || !strings.Contains(prompt, "pub-47") {
+		t.Fatalf("queued turn lost the bound receipt: %v", err)
+	}
+}
+
+func TestMCPInputResultTextBoundsProviderErrors(t *testing.T) {
+	result := &mcp.ToolCallResponse{
+		IsError:           true,
+		Content:           []mcp.ToolContent{{Type: "text", Text: strings.Repeat("界", 15000)}},
+		StructuredContent: map[string]any{"operation_id": "op-47", "status": "failed"},
+	}
+	got := mcpInputResultText(result)
+	if !strings.HasPrefix(got, "Provider melaporkan kesalahan:\n") || !strings.Contains(got, "op-47") || !strings.HasSuffix(got, "\n[hasil dipotong]") || len([]rune(strings.TrimSuffix(got, "\n[hasil dipotong]"))) != 12000 {
+		t.Fatal("error result lost its receipt or exceeded the output limit")
 	}
 }
 

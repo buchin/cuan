@@ -3,11 +3,13 @@ package db
 import (
 	"context"
 	"database/sql"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func TestInboxDispatchPostgres(t *testing.T) {
@@ -71,5 +73,61 @@ func TestInboxDispatchPostgres(t *testing.T) {
 	ids, err := repo.ListInboxDispatchRooms(ctx, time.Now().Add(3*time.Minute))
 	if err != nil || len(ids) != 0 {
 		t.Fatal(ids, err)
+	}
+	t.Run("finish and queue follow-up atomically", func(t *testing.T) {
+		testInboxFinishWithFollowup(t, repo, room)
+	})
+}
+
+func testInboxFinishWithFollowup(t *testing.T, repo *SQLProjectStudioRepository, room string) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	makeRequest := func(state string) InboxRequest {
+		return InboxRequest{RoomID: room, RequestID: GenerateUUID(), MessageID: GenerateUUID(),
+			ReplyID: GenerateUUID(), PayloadHash: "fixture", State: state, CreatedAt: now, Deadline: now.Add(time.Hour)}
+	}
+	accept := func(q InboxRequest) {
+		t.Helper()
+		_, fresh, err := repo.AcceptInboxRequest(ctx, q, &ProjectMessage{ID: q.MessageID, RoomID: room, AuthorType: "user", Content: "Fixture", CreatedAt: now})
+		if err != nil || !fresh {
+			t.Fatalf("accept request: fresh=%t, err=%v", fresh, err)
+		}
+	}
+	submission := makeRequest("running")
+	accept(submission)
+	conflict := makeRequest("queued")
+	accept(conflict)
+	for i := 0; i < 18; i++ {
+		accept(makeRequest("queued"))
+	}
+
+	submission.State = "completed"
+	result := &ProjectMessage{ID: submission.ReplyID, RoomID: room, AuthorType: "system", AuthorID: "cuan_mcp", Content: "Provider receipt", CreatedAt: now}
+	conflict.PayloadHash = "different payload"
+	followMessage := &ProjectMessage{ID: conflict.MessageID, RoomID: room, AuthorType: "user", Content: "Review receipt", ReplyToID: &result.ID, CreatedAt: now}
+	if err := repo.FinishInboxRequestWithFollowup(ctx, submission, result, conflict, followMessage); !errors.Is(err, ErrInboxRequestConflict) {
+		t.Fatalf("expected conflict while queuing follow-up: %v", err)
+	}
+	if state, err := repo.GetInboxRequestState(ctx, room, submission.RequestID); err != nil || state != "running" {
+		t.Fatalf("failed transaction changed submission state: %q %v", state, err)
+	}
+	if stored, err := repo.GetMessageByID(ctx, result.ID); !errors.Is(err, ErrMessageNotFound) || stored != nil {
+		t.Fatalf("failed transaction persisted the result: %v %v", stored, err)
+	}
+
+	follow := makeRequest("queued")
+	followMessage.ID = follow.MessageID
+	if err := repo.FinishInboxRequestWithFollowup(ctx, submission, result, follow, followMessage); err != nil {
+		t.Fatalf("full queue could not reuse the completed request's slot: %v", err)
+	}
+	if stored, err := repo.GetMessageByID(ctx, result.ID); err != nil || stored == nil || stored.Content != result.Content {
+		t.Fatalf("missing saved result: %v %v", stored, err)
+	}
+	if target, err := repo.GetMessageByID(ctx, follow.MessageID); err != nil || target == nil || target.ReplyToID == nil || *target.ReplyToID != result.ID {
+		t.Fatalf("queued follow-up did not reference the saved result: %v %v", target, err)
+	}
+	if state, err := repo.GetInboxRequestState(ctx, room, follow.RequestID); err != nil || state != "queued" {
+		t.Fatalf("follow-up is not queued: %q %v", state, err)
 	}
 }

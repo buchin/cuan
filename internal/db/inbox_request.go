@@ -59,6 +59,9 @@ type InboxLifecycleRepository interface {
 type InboxRequestRepository interface {
 	AcceptInboxRequest(context.Context, InboxRequest, *ProjectMessage) (InboxRequest, bool, error)
 	FinishInboxRequest(context.Context, InboxRequest, *ProjectMessage) error
+	// FinishInboxRequestWithFollowup accepts a successor in the same room only
+	// when the original reply is saved, with both writes committed together.
+	FinishInboxRequestWithFollowup(context.Context, InboxRequest, *ProjectMessage, InboxRequest, *ProjectMessage) error
 	ListInboxRequests(context.Context, string) ([]InboxRequest, error)
 }
 
@@ -73,8 +76,16 @@ func (r *SQLProjectStudioRepository) AcceptInboxRequest(ctx context.Context, q I
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "inbox:"+q.RoomID); err != nil {
 		return q, false, err
 	}
+	saved, fresh, err := acceptInboxRequestTx(ctx, tx, q, m)
+	if err != nil {
+		return saved, false, err
+	}
+	return saved, fresh, tx.Commit()
+}
+
+func acceptInboxRequestTx(ctx context.Context, tx *sql.Tx, q InboxRequest, m *ProjectMessage) (InboxRequest, bool, error) {
 	var count int
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM inbox_requests WHERE room_id=$1 AND state IN ('queued','running','cancelling') AND NOT EXISTS(SELECT 1 FROM inbox_requests WHERE room_id=$1 AND request_id=$2)`, q.RoomID, q.RequestID).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM inbox_requests WHERE room_id=$1 AND state IN ('queued','running','cancelling') AND NOT EXISTS(SELECT 1 FROM inbox_requests WHERE room_id=$1 AND request_id=$2)`, q.RoomID, q.RequestID).Scan(&count); err != nil {
 		return q, false, err
 	}
 	if count >= 20 {
@@ -109,21 +120,34 @@ func (r *SQLProjectStudioRepository) AcceptInboxRequest(ctx context.Context, q I
 		if old.PayloadHash != q.PayloadHash {
 			return old, false, ErrInboxRequestConflict
 		}
-		return old, false, tx.Commit()
+		return old, false, nil
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO project_messages(id,room_id,author_type,author_id,author_name,actor_type,actor_handle,source_task_id,content,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)`, m.ID, m.RoomID, m.AuthorType, m.AuthorID, m.AuthorName, m.ActorType, m.ActorHandle, m.SourceTaskID, m.Content, m.CreatedAt)
+	_, err = tx.ExecContext(ctx, `INSERT INTO project_messages(id,room_id,author_type,author_id,author_name,actor_type,actor_handle,source_task_id,content,created_at,updated_at,reply_to_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11)`, m.ID, m.RoomID, m.AuthorType, m.AuthorID, m.AuthorName, m.ActorType, m.ActorHandle, m.SourceTaskID, m.Content, m.CreatedAt, m.ReplyToID)
 	if err != nil {
 		return q, false, err
 	}
-	return q, true, tx.Commit()
+	return q, true, nil
 }
 
 func (r *SQLProjectStudioRepository) FinishInboxRequest(ctx context.Context, q InboxRequest, m *ProjectMessage) error {
+	return r.finishInboxRequest(ctx, q, m, InboxRequest{}, nil)
+}
+
+func (r *SQLProjectStudioRepository) FinishInboxRequestWithFollowup(ctx context.Context, q InboxRequest, m *ProjectMessage, follow InboxRequest, followMessage *ProjectMessage) error {
+	return r.finishInboxRequest(ctx, q, m, follow, followMessage)
+}
+
+func (r *SQLProjectStudioRepository) finishInboxRequest(ctx context.Context, q InboxRequest, m *ProjectMessage, follow InboxRequest, followMessage *ProjectMessage) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if followMessage != nil {
+		if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "inbox:"+q.RoomID); err != nil {
+			return err
+		}
+	}
 	var finalState string
 	var raw []byte
 	var archived int
@@ -177,6 +201,11 @@ func (r *SQLProjectStudioRepository) FinishInboxRequest(ctx context.Context, q I
 		if err != nil {
 			return err
 		}
+		if followMessage != nil {
+			if _, _, err := acceptInboxRequestTx(ctx, tx, follow, followMessage); err != nil {
+				return err
+			}
+		}
 	}
 	return tx.Commit()
 }
@@ -210,6 +239,10 @@ func (r *SQLProjectStudioRepository) ListInboxRequests(ctx context.Context, room
 func (r *MemoryProjectStudioRepository) AcceptInboxRequest(ctx context.Context, q InboxRequest, m *ProjectMessage) (InboxRequest, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.acceptInboxRequest(q, m)
+}
+
+func (r *MemoryProjectStudioRepository) acceptInboxRequest(q InboxRequest, m *ProjectMessage) (InboxRequest, bool, error) {
 	key := q.RoomID + q.RequestID
 	if old, ok := r.requests[key]; ok {
 		if old.PayloadHash != q.PayloadHash {
@@ -231,6 +264,14 @@ func (r *MemoryProjectStudioRepository) AcceptInboxRequest(ctx context.Context, 
 	return q, true, nil
 }
 func (r *MemoryProjectStudioRepository) FinishInboxRequest(ctx context.Context, q InboxRequest, m *ProjectMessage) error {
+	return r.finishInboxRequest(q, m, InboxRequest{}, nil)
+}
+
+func (r *MemoryProjectStudioRepository) FinishInboxRequestWithFollowup(ctx context.Context, q InboxRequest, m *ProjectMessage, follow InboxRequest, followMessage *ProjectMessage) error {
+	return r.finishInboxRequest(q, m, follow, followMessage)
+}
+
+func (r *MemoryProjectStudioRepository) finishInboxRequest(q InboxRequest, m *ProjectMessage, follow InboxRequest, followMessage *ProjectMessage) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := q.RoomID + q.RequestID
@@ -246,6 +287,14 @@ func (r *MemoryProjectStudioRepository) FinishInboxRequest(ctx context.Context, 
 			q.State = "cancelled"
 			q.SafeError = old.SafeError
 			m = nil
+		}
+		if m != nil && followMessage != nil {
+			// Free the current request's queue slot before accepting its successor.
+			r.requests[key] = q
+			if _, _, err := r.acceptInboxRequest(follow, followMessage); err != nil {
+				r.requests[key] = old
+				return err
+			}
 		}
 		q.Steps = append([]InboxStep(nil), old.Steps...)
 		if q.State == "interrupted" && q.ExecutionTimedOut && !inboxHasExecutionReturn(q.Steps) {
