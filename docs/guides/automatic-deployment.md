@@ -60,8 +60,11 @@ Set `CUAN_PUBLICATION_HEALTH_URL` to the project's health endpoint, or configure
 the project's domain so Cuan can derive `/healthz`. When the inferred path
 returns HTTP 404, Cuan checks `/up` on the same origin for Laravel apps. The
 health check requires a direct HTTP 2xx response. Configure the exact endpoint
-if it otherwise redirects. A passing health check establishes endpoint health.
-Exact revision verification still requires the project's publication evidence.
+if it otherwise redirects. To verify the running revision in the same check,
+return a JSON object with the full Git SHA in `commit_sha`. Cuan compares it
+with the commit actually checked out for the release and fails the deployment
+if they differ. When the endpoint does not report a revision, a passing check
+establishes endpoint health and the task still needs separate revision evidence.
 
 ## Configuration
 

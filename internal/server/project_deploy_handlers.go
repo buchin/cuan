@@ -1932,7 +1932,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		}
 	}
 	probeStart := time.Now()
-	healthResult, probeErr := verifyDeploymentHealth(ctx, healthURL, inferred)
+	healthResult, probeErr := verifyDeploymentHealth(ctx, healthURL, inferred, dep.CommitSHA)
 	if isCanceledInDB() {
 		return
 	}
@@ -1975,32 +1975,45 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 	s.processNextQueuedDeployment(projectID, sourceDir, proj)
 }
 
-// handleCancelProjectDeployment cancels an in-progress or queued deployment.
-// POST /api/v1/projects/{id}/deployments/{dep_id}/cancel
 // verifyDeploymentHealth only accepts a direct success at the project target.
 // An inferred /healthz can fall back to Laravel's /up on the same origin.
-func verifyDeploymentHealth(ctx context.Context, endpoint string, inferred bool) (string, error) {
+func verifyDeploymentHealth(ctx context.Context, endpoint string, inferred bool, expectedCommit string) (string, error) {
 	if endpoint == "" {
 		return "", errors.New("No project health endpoint is configured. Set CUAN_PUBLICATION_HEALTH_URL or configure the project domain.")
 	}
 	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	probe := func(target string) (int, error) {
+	probe := func(target string) (int, json.RawMessage, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil || req.URL.Host == "" || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
-			return 0, errors.New("The project health endpoint must be a valid HTTP or HTTPS URL.")
+			return 0, nil, errors.New("The project health endpoint must be a valid HTTP or HTTPS URL.")
 		}
 		response, err := client.Do(req)
 		if err != nil {
-			return 0, errors.New("The project health endpoint could not be reached.")
+			return 0, nil, errors.New("The project health endpoint could not be reached.")
 		}
 		defer response.Body.Close()
-		return response.StatusCode, nil
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			return response.StatusCode, nil, nil
+		}
+		const maxHealthBody = 64 << 10
+		body, err := io.ReadAll(io.LimitReader(response.Body, maxHealthBody+1))
+		if err != nil {
+			return 0, nil, errors.New("The project health response could not be read.")
+		}
+		if len(body) > maxHealthBody {
+			return 0, nil, errors.New("The project health response exceeds 64 KiB.")
+		}
+		var health map[string]json.RawMessage
+		if json.Unmarshal(body, &health) != nil {
+			return response.StatusCode, nil, nil
+		}
+		return response.StatusCode, health["commit_sha"], nil
 	}
-	status, err := probe(endpoint)
+	status, commit, err := probe(endpoint)
 	if err == nil && status == http.StatusNotFound && inferred && strings.HasSuffix(endpoint, "/healthz") {
-		status, err = probe(strings.TrimSuffix(endpoint, "/healthz") + "/up")
+		status, commit, err = probe(strings.TrimSuffix(endpoint, "/healthz") + "/up")
 	}
 	if err != nil {
 		return "", err
@@ -2008,9 +2021,25 @@ func verifyDeploymentHealth(ctx context.Context, endpoint string, inferred bool)
 	if status < 200 || status >= 300 {
 		return "", fmt.Errorf("project health endpoint returned HTTP %d", status)
 	}
-	return fmt.Sprintf("Project health endpoint returned HTTP %d", status), nil
+	var observed string
+	if commit != nil && json.Unmarshal(commit, &observed) != nil {
+		return "", errors.New("The project health endpoint returned an invalid commit_sha.")
+	}
+	observed = strings.TrimSpace(observed)
+	if observed == "" {
+		return fmt.Sprintf("Project health endpoint returned HTTP %d without a release revision", status), nil
+	}
+	if _, err := hex.DecodeString(observed); err != nil || (len(observed) != 40 && len(observed) != 64) {
+		return "", errors.New("The project health endpoint returned an invalid commit_sha. Report the full Git commit SHA.")
+	}
+	if !strings.EqualFold(observed, expectedCommit) {
+		return "", fmt.Errorf("project health endpoint is serving commit %s, expected %s", observed, expectedCommit)
+	}
+	return fmt.Sprintf("Project health endpoint returned HTTP %d for commit %s", status, observed), nil
 }
 
+// handleCancelProjectDeployment cancels an in-progress or queued deployment.
+// POST /api/v1/projects/{id}/deployments/{dep_id}/cancel
 func (s *Server) handleCancelProjectDeployment(w http.ResponseWriter, r *http.Request) {
 	projectID := strings.TrimSpace(chi.URLParam(r, "id"))
 	depID := strings.TrimSpace(chi.URLParam(r, "dep_id"))

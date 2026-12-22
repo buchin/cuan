@@ -497,6 +497,7 @@ func TestProjectDeploy_SmartFallbackPipeline(t *testing.T) {
 }
 
 func TestDeploymentHealthRequiresSuccessAtProjectTarget(t *testing.T) {
+	const expected = "12a1ac6015f52ae524caacbb4511034480d91218"
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/up":
@@ -507,6 +508,12 @@ func TestDeploymentHealthRequiresSuccessAtProjectTarget(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 		case "/unavailable":
 			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/matching":
+			_ = json.NewEncoder(w).Encode(map[string]string{"commit_sha": expected})
+		case "/stale":
+			_ = json.NewEncoder(w).Encode(map[string]string{"commit_sha": strings.Repeat("a", 40)})
+		case "/abbreviated":
+			_ = json.NewEncoder(w).Encode(map[string]string{"commit_sha": expected[:7]})
 		default:
 			http.NotFound(w, r)
 		}
@@ -515,25 +522,29 @@ func TestDeploymentHealthRequiresSuccessAtProjectTarget(t *testing.T) {
 	for _, tc := range []struct {
 		path     string
 		inferred bool
-		want     string
+		wantLog  string
+		wantErr  string
 	}{
-		{"/healthz", true, ""},
-		{"/healthz", false, "HTTP 404"},
-		{"/login-redirect", false, "HTTP 302"},
-		{"/unauthorized", false, "HTTP 401"},
-		{"/unavailable", false, "HTTP 503"},
+		{"/healthz", true, "HTTP 204 without a release revision", ""},
+		{"/healthz", false, "", "HTTP 404"},
+		{"/login-redirect", false, "", "HTTP 302"},
+		{"/unauthorized", false, "", "HTTP 401"},
+		{"/unavailable", false, "", "HTTP 503"},
+		{"/matching", false, "for commit " + expected, ""},
+		{"/stale", false, "", "expected " + expected},
+		{"/abbreviated", false, "", "invalid commit_sha"},
 	} {
-		result, err := verifyDeploymentHealth(context.Background(), api.URL+tc.path, tc.inferred)
-		if tc.want == "" {
-			if err != nil || !strings.Contains(result, "HTTP 204") {
-				t.Fatalf("expected same-project fallback to /up: %q, %v", result, err)
+		result, err := verifyDeploymentHealth(context.Background(), api.URL+tc.path, tc.inferred, expected)
+		if tc.wantErr == "" {
+			if err != nil || !strings.Contains(result, tc.wantLog) {
+				t.Fatalf("expected %s to report %s: %q, %v", tc.path, tc.wantLog, result, err)
 			}
-		} else if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Fatalf("expected %s to fail with %s, got %v", tc.path, tc.want, err)
+		} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Fatalf("expected %s to fail with %s, got %v", tc.path, tc.wantErr, err)
 		}
 	}
 	api.Close()
-	if _, err := verifyDeploymentHealth(context.Background(), api.URL, false); err == nil {
+	if _, err := verifyDeploymentHealth(context.Background(), api.URL, false, expected); err == nil {
 		t.Fatal("an unreachable project endpoint must not pass")
 	}
 }
