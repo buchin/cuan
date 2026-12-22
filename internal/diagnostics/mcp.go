@@ -336,7 +336,7 @@ var nativeMCPTools = []mcpToolDefinition{
 				},
 				"deploy_script": map[string]any{
 					"type":        "string",
-					"description": "Build and release script command (e.g. './scripts/deploy.sh', 'npm run build', or custom script)",
+					"description": "Custom deployment script. Omit to keep the saved script or pass an empty string to clear it.",
 				},
 			},
 			"required": []string{"project_id"},
@@ -1736,7 +1736,10 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 				autoDeploy = &val
 			}
 			branch, _ := callParams.Arguments["deploy_branch"].(string)
-			script, _ := callParams.Arguments["deploy_script"].(string)
+			var script *string
+			if val, ok := callParams.Arguments["deploy_script"].(string); ok {
+				script = &val
+			}
 			toolResult, toolErr = UpdateProjectDeploymentConfig(ctx, projectID, autoDeploy, branch, script)
 		case "list_tasks":
 			projectID, _ := callParams.Arguments["project_id"].(string)

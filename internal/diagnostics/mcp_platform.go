@@ -2046,8 +2046,7 @@ func GetProjectDeploymentConfig(ctx context.Context, projectID string) (any, err
 	if err != nil {
 		return nil, fmt.Errorf("get project deployment config: %w", err)
 	}
-	var settings project.Settings
-	_ = json.Unmarshal(metadataRaw, &settings)
+	settings := project.SettingsFromMetadata(metadataRaw)
 	return map[string]any{
 		"project_id":    id,
 		"project_name":  name,
@@ -2058,7 +2057,7 @@ func GetProjectDeploymentConfig(ctx context.Context, projectID string) (any, err
 }
 
 // UpdateProjectDeploymentConfig updates deployment configuration for a project.
-func UpdateProjectDeploymentConfig(ctx context.Context, projectID string, autoDeploy *bool, branch, script string) (any, error) {
+func UpdateProjectDeploymentConfig(ctx context.Context, projectID string, autoDeploy *bool, branch string, script *string) (any, error) {
 	if err := taskSessionOwnerWriteError(); err != nil {
 		return nil, err
 	}
@@ -2085,25 +2084,33 @@ func UpdateProjectDeploymentConfig(ctx context.Context, projectID string, autoDe
 	if err != nil {
 		return nil, fmt.Errorf("update project deployment config: %w", err)
 	}
-	var settings project.Settings
-	_ = json.Unmarshal(metadataRaw, &settings)
+	changes := map[string]any{}
 	if autoDeploy != nil {
-		settings.AutoDeploy = autoDeploy
+		changes["auto_deploy"] = *autoDeploy
 	}
 	if strings.TrimSpace(branch) != "" {
-		settings.DeployBranch = strings.TrimSpace(branch)
+		changes["deploy_branch"] = strings.TrimSpace(branch)
 	}
-	if script != "" {
-		settings.DeployScript = strings.TrimSpace(script)
+	if script != nil {
+		changes["deploy_script"] = strings.TrimSpace(*script)
 	}
-	updatedMetadata, err := json.Marshal(settings)
-	if err != nil {
-		return nil, fmt.Errorf("marshal updated settings: %w", err)
+	if len(changes) != 0 {
+		patch, err := json.Marshal(changes)
+		if err != nil {
+			return nil, fmt.Errorf("marshal deployment settings: %w", err)
+		}
+		err = db.QueryRowContext(ctx, `
+			UPDATE projects SET metadata = jsonb_set(
+				COALESCE(metadata, '{}'::jsonb), '{cuan_settings}',
+				COALESCE(NULLIF(metadata->'cuan_settings', 'null'::jsonb), '{}'::jsonb) || $1::jsonb
+			) || jsonb_build_object('cuan_settings_updated_at', NOW()),
+			updated_at = NOW() WHERE id = $2 RETURNING metadata
+		`, string(patch), id).Scan(&metadataRaw)
+		if err != nil {
+			return nil, fmt.Errorf("update project metadata: %w", err)
+		}
 	}
-	_, err = db.ExecContext(ctx, "UPDATE projects SET metadata = $1, updated_at = NOW() WHERE id = $2", updatedMetadata, id)
-	if err != nil {
-		return nil, fmt.Errorf("update project metadata: %w", err)
-	}
+	settings := project.SettingsFromMetadata(metadataRaw)
 	return map[string]any{
 		"message":       "Deployment configuration updated successfully",
 		"project_id":    id,

@@ -9,6 +9,43 @@ import (
 	"testing"
 )
 
+func TestCuanClientDeploymentConfigDistinguishesOmittedAndEmptyScript(t *testing.T) {
+	payloads := make(chan map[string]any, 2)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj_dojo":
+			_, _ = w.Write([]byte(`{"id":"proj_dojo"}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/projects/proj_dojo/deployment-config":
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			payloads <- payload
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+
+	client := &CuanClient{BaseURL: api.URL, AuthToken: "fixture", HTTPClient: api.Client()}
+	disabled, empty := false, ""
+	if _, err := client.UpdateProjectDeploymentConfig(context.Background(), "proj_dojo", &disabled, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	payload := <-payloads
+	if _, present := payload["deploy_script"]; present || payload["auto_deploy"] != false {
+		t.Fatalf("toggle request should omit deploy_script: %#v", payload)
+	}
+	if _, err := client.UpdateProjectDeploymentConfig(context.Background(), "proj_dojo", nil, "", &empty); err != nil {
+		t.Fatal(err)
+	}
+	if payload := <-payloads; payload["deploy_script"] != "" {
+		t.Fatalf("clear request should send an empty deploy_script: %#v", payload)
+	}
+}
+
 func TestCuanClientGetProjectResolvesProjectName(t *testing.T) {
 	var paths []string
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

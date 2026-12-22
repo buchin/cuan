@@ -1999,7 +1999,7 @@ func (c *CuanClient) GetProjectDeploymentConfig(ctx context.Context, id string) 
 }
 
 // UpdateProjectDeploymentConfig updates deployment configuration for a project.
-func (c *CuanClient) UpdateProjectDeploymentConfig(ctx context.Context, id string, autoDeploy *bool, branch, script string) (map[string]any, error) {
+func (c *CuanClient) UpdateProjectDeploymentConfig(ctx context.Context, id string, autoDeploy *bool, branch string, script *string) (map[string]any, error) {
 	proj, err := c.GetProject(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("get current project: %w", err)
@@ -2010,7 +2010,9 @@ func (c *CuanClient) UpdateProjectDeploymentConfig(ctx context.Context, id strin
 	}
 	payload := map[string]any{
 		"deploy_branch": branch,
-		"deploy_script": script,
+	}
+	if script != nil {
+		payload["deploy_script"] = *script
 	}
 	if autoDeploy != nil {
 		payload["auto_deploy"] = *autoDeploy

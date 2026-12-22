@@ -185,6 +185,36 @@ func TestProjectDeployHandlers_TriggerAndGetDetail(t *testing.T) {
 	}
 }
 
+func TestProjectDeploymentConfigPreservesOmittedScript(t *testing.T) {
+	s, projID := setupTestDeployServer(t)
+	r := chi.NewRouter()
+	r.Get("/api/v1/projects/{id}/deployment-config", s.handleGetProjectDeploymentConfig)
+	r.Put("/api/v1/projects/{id}/deployment-config", s.handleUpdateProjectDeploymentConfig)
+	for _, tc := range []struct {
+		body string
+		want string
+	}{
+		{`{"deploy_script":"./scripts/deploy.sh --branch main"}`, "./scripts/deploy.sh --branch main"},
+		{`{"auto_deploy":false}`, "./scripts/deploy.sh --branch main"},
+		{`{"deploy_script":""}`, ""},
+	} {
+		path := "/api/v1/projects/" + projID + "/deployment-config"
+		update := httptest.NewRecorder()
+		r.ServeHTTP(update, httptest.NewRequest(http.MethodPut, path, strings.NewReader(tc.body)))
+		if update.Code != http.StatusOK {
+			t.Fatalf("update %s failed with %d: %s", tc.body, update.Code, update.Body.String())
+		}
+		read := httptest.NewRecorder()
+		r.ServeHTTP(read, httptest.NewRequest(http.MethodGet, path, nil))
+		var config struct {
+			DeployScript string `json:"deploy_script"`
+		}
+		if err := json.NewDecoder(read.Body).Decode(&config); read.Code != http.StatusOK || err != nil || config.DeployScript != tc.want {
+			t.Fatalf("after %s, want saved script %q, got status %d, script %q, error %v", tc.body, tc.want, read.Code, config.DeployScript, err)
+		}
+	}
+}
+
 func TestProjectDeployWebhook_UnauthorizedAndSuccess(t *testing.T) {
 	s, projID := setupTestDeployServer(t)
 

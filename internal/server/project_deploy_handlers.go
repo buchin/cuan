@@ -68,9 +68,9 @@ type ProjectDeploymentsResponse struct {
 
 // UpdateProjectDeploymentConfigRequest defines the JSON payload for updating project deployment configuration.
 type UpdateProjectDeploymentConfigRequest struct {
-	AutoDeploy   *bool  `json:"auto_deploy,omitempty"`
-	DeployBranch string `json:"deploy_branch,omitempty"`
-	DeployScript string `json:"deploy_script,omitempty"`
+	AutoDeploy   *bool   `json:"auto_deploy,omitempty"`
+	DeployBranch string  `json:"deploy_branch,omitempty"`
+	DeployScript *string `json:"deploy_script,omitempty"`
 }
 
 // TriggerDeploymentRequestBody defines the optional JSON body for triggering a deployment.
@@ -1193,7 +1193,9 @@ func (s *Server) handleUpdateProjectDeploymentConfig(w http.ResponseWriter, r *h
 	if reqBody.DeployBranch != "" {
 		settings.DeployBranch = strings.TrimSpace(reqBody.DeployBranch)
 	}
-	settings.DeployScript = strings.TrimSpace(reqBody.DeployScript)
+	if reqBody.DeployScript != nil {
+		settings.DeployScript = strings.TrimSpace(*reqBody.DeployScript)
+	}
 
 	if s.projectSvc != nil {
 		updateReq := project.UpdateSettingsRequest{
