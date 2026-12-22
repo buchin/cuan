@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1253,11 +1254,65 @@ func (c *CuanClient) ListProjects(ctx context.Context, limit int) ([]map[string]
 }
 
 // GetProject queries a single project from the Cuan API.
-func (c *CuanClient) GetProject(ctx context.Context, projectID string) (map[string]any, error) {
+func (c *CuanClient) GetProject(ctx context.Context, projectRef string) (map[string]any, error) {
+	projectRef = strings.TrimSpace(projectRef)
+	if projectRef == "" {
+		return nil, fmt.Errorf("project ID or name is required")
+	}
+	result, status, err := c.getProjectByID(ctx, projectRef)
+	if err != nil || status != http.StatusNotFound {
+		return result, err
+	}
+
+	// The public tool accepts a project name as well as an ID. The detail route
+	// is ID-only, so resolve a name through the Owner-scoped project inventory
+	// rather than returning a false not-found result.
+	projects, err := c.ListProjects(ctx, 100)
+	if err != nil {
+		return nil, fmt.Errorf("resolve project name from project inventory: %w", err)
+	}
+	needle := strings.ToLower(projectRef)
+	matches := make(map[string]map[string]any)
+	for _, project := range projects {
+		id, _ := project["id"].(string)
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		name, _ := project["name"].(string)
+		repoName, _ := project["repo_name"].(string)
+		if strings.EqualFold(strings.TrimSpace(name), needle) || strings.EqualFold(strings.TrimSpace(repoName), needle) {
+			matches[id] = project
+		}
+	}
+	if len(matches) == 0 {
+		return map[string]any{"error": "project_not_found", "project_id": projectRef}, nil
+	}
+	if len(matches) > 1 {
+		ids := make([]string, 0, len(matches))
+		for id := range matches {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		return map[string]any{"error": "project_name_ambiguous", "project_name": projectRef, "project_ids": ids}, nil
+	}
+	for id := range matches {
+		resolved, status, err := c.getProjectByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if status == http.StatusNotFound {
+			return map[string]any{"error": "project_not_found", "project_id": projectRef}, nil
+		}
+		return resolved, nil
+	}
+	return map[string]any{"error": "project_not_found", "project_id": projectRef}, nil
+}
+
+func (c *CuanClient) getProjectByID(ctx context.Context, projectID string) (map[string]any, int, error) {
 	endpoint := fmt.Sprintf("/api/v1/projects/%s", url.PathEscape(projectID))
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, fmt.Errorf("get project: %w", err)
+		return nil, 0, fmt.Errorf("get project: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -1266,17 +1321,17 @@ func (c *CuanClient) GetProject(ctx context.Context, projectID string) (map[stri
 		return map[string]any{
 			"error":      "project_not_found",
 			"project_id": projectID,
-		}, nil
+		}, resp.StatusCode, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("get project failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+		return nil, resp.StatusCode, fmt.Errorf("get project failed (status %d): %s", resp.StatusCode, string(bodyBytes))
 	}
 
 	var res map[string]any
 	if err := json.Unmarshal(bodyBytes, &res); err != nil {
-		return nil, fmt.Errorf("unmarshal project: %w", err)
+		return nil, resp.StatusCode, fmt.Errorf("unmarshal project: %w", err)
 	}
-	return res, nil
+	return res, resp.StatusCode, nil
 }
 
 // RotateProjectTerminalGitToken rotates the git askpass token for an active project terminal session.
