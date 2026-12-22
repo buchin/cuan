@@ -278,6 +278,7 @@ exec "$@"
             "PATH": f"{self.tools}:{orig_path}",
             "HOME": str(self.home),
             "TMPDIR": str(go_temp_root),
+            "CUAN_GO_BUILD_TEMP_ROOT": str(go_temp_root),
             "BUILD_TRACK_DIR": str(self.track_dir),
             "STUB_DIR": str(cfg_dir),
             "CUAN_NATIVE_RELEASE_SYNC_SHA": head_sha,
@@ -394,6 +395,7 @@ exec "$@"
         self.assertIn(f"--unit=cuan-release-payload-{self._get_head_sha()}", scope)
         self.assertIn("--setenv=GOCACHE=", scope)
         self.assertIn(f"--setenv=TMPDIR={self.base / 'go-build-temp'}", scope)
+        self.assertIn(f"--setenv=CUAN_GO_BUILD_TEMP_ROOT={self.base / 'go-build-temp'}", scope)
 
         self.assertEqual((self.track_dir / "events.txt").read_text().splitlines(), ["start server", "end server", "start migrate", "end migrate", "start runner", "end runner"])
 

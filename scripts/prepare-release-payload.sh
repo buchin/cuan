@@ -9,7 +9,17 @@ release_linker_flags=${3-}
 # A Go compiler can leave several gigabytes in /tmp while building. Reclaim
 # only stale, unreferenced Go temp trees before tests and compilation when the
 # filesystem is under pressure; the pruner preserves active and unknown data.
-go_temp_root="${TMPDIR:-/tmp}"
+go_temp_root="${CUAN_GO_BUILD_TEMP_ROOT:-${TMPDIR:-/tmp}}"
+if [[ -z "${CUAN_GO_BUILD_TEMP_ROOT:-}" && -d /dev/shm && -w /dev/shm ]]; then
+  tmp_free_kb="$(df -Pk "$go_temp_root" 2>/dev/null | awk 'END {print $4}')"
+  shm_free_kb="$(df -Pk /dev/shm 2>/dev/null | awk 'END {print $4}')"
+  if [[ "$tmp_free_kb" =~ ^[0-9]+$ && "$shm_free_kb" =~ ^[0-9]+$ ]] &&
+      (( shm_free_kb >= 2 * 1024 * 1024 && shm_free_kb > tmp_free_kb )); then
+    go_temp_root=/dev/shm
+  fi
+fi
+mkdir -p "$go_temp_root"
+export TMPDIR="$go_temp_root"
 echo "==> Checking stale Go build temporary directories under $go_temp_root..."
 python3 scripts/prune-go-build-temp.py --root "$go_temp_root" --min-free-gib 8 --apply
 

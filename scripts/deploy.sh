@@ -330,6 +330,7 @@ if [[ "$prepare_in_agent_slice" == 1 ]]; then
     --working-directory="$PWD" \
     --setenv="HOME=$HOME" --setenv="PATH=$PATH" --setenv="GOCACHE=$GOCACHE" \
     --setenv="GOMODCACHE=$GOMODCACHE" --setenv="GOPATH=$GOPATH" --setenv="TMPDIR=${TMPDIR:-/tmp}" \
+    --setenv="CUAN_GO_BUILD_TEMP_ROOT=${CUAN_GO_BUILD_TEMP_ROOT:-}" \
     -- bash scripts/prepare-release-payload.sh "$release_dir" "$release_sha" "$release_linker_flags"
 else
   bash scripts/prepare-release-payload.sh "$release_dir" "$release_sha" "$release_linker_flags"
