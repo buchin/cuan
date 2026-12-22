@@ -58,6 +58,21 @@ per-agent membatasi tool yang dapat dipanggil. Keduanya tetap perlu diatur.
 Sesudah perubahan izin, uji satu operasi baca pada project Dojo dan pastikan
 konektor tidak muncul pada project lain.
 
+## Menangani permintaan akses
+
+Mulai dari project Dojo dan gunakan email serta produk yang disetujui operator.
+Periksa keduanya dengan `check_user_access`. Kalau akses sudah aktif, catat
+statusnya dan siapkan balasan. Kalau belum aktif dan operator sudah menyetujui
+pemberian akses, jalankan `grant_user_access` lalu baca ulang statusnya. Jika
+hasil pemberian akses tidak diketahui, periksa status serta riwayat yang
+tersedia sebelum mencoba lagi. Siapkan balasan berdasarkan hasil yang
+terverifikasi. Status akses dan status pembayaran adalah dua hal terpisah.
+
+Simpan hasil pemeriksaan yang relevan sebagai lampiran task, termasuk waktu
+cek, produk, status dan ID rekaman yang tersedia. Jika tool tidak muncul dalam
+sesi Dojo, periksa status konektor, project yang dipilih, dan izin tool untuk
+agent sebelum menjalankan ulang task yang sama.
+
 ## Batas kepercayaan
 
 Bearer token ini memberi akses ke MCP Dojo sebagai satu identitas server; ia

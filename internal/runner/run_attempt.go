@@ -362,6 +362,9 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		env["CUAN_TASK_CAPABILITY_JSON"] = string(encoded)
 		if claim.TaskAgent.ArtifactsDir != "" {
 			env["CUAN_TASK_ARTIFACTS_DIR"] = claim.TaskAgent.ArtifactsDir
+			if lane == task.ExecutionCategoryOps || lane == task.ExecutionCategoryReadOnly {
+				prompt += "\nWhen the requested outcome depends on an external account or service, start with the tools available in this task session and the project's registered integration. If access is missing, report the specific service and permission or connection that is missing. Confirm the intended account and resource and check existing state before making any authorized change. Save the relevant observations as you go in CUAN_TASK_ARTIFACTS_DIR, such as the operation, observed status, external record IDs and observation time. Omit credentials and unrelated customer data. Attach the evidence using session:PATH in the task report so review or recovery can start from it. If a change may already have happened, check the current state and available audit history before attempting it again.\n"
+			}
 		}
 		if claim.TaskAgent.ReportFile != "" {
 			env["CUAN_TASK_REPORT_FILE"] = claim.TaskAgent.ReportFile
