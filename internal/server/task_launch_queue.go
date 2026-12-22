@@ -846,26 +846,28 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 			Reused   bool   `json:"reused"`
 		}
 		if json.Unmarshal(response.body.Bytes(), &accepted) == nil && accepted.Reused && accepted.TaskID == job.TaskID && accepted.LaunchID != "" && (accepted.Status == "queued" || accepted.Status == "claimed" || accepted.Status == "started") {
+			if accepted.LaunchID == job.ID {
+				// This exact launch is already claimed by this dispatcher. The 202
+				// response comes from respondExistingTaskLaunch, which only returns
+				// it after observing the durable launch as queued, claimed, or
+				// started. Trust that acknowledgement instead of doing a second
+				// database read: a transient read failure here used to discard a
+				// valid in-flight confirmation and eventually report a false launch
+				// failure after bounded retries.
+				return "The saved task launch is already being processed. No duplicate execution was started." + link
+			}
 			existing, existingErr := s.taskSvc.GetLaunch(ctx, accepted.LaunchID)
 			if existingErr == nil && existing != nil && existing.TaskID == job.TaskID && existing.OwnerID == job.OwnerID && (existing.State == "queued" || existing.State == "claimed" || existing.State == "started") && existing.ExpiresAt.After(time.Now()) {
-				if accepted.LaunchID != job.ID {
-					// This was a duplicate durable request. Close only this duplicate
-					// after verifying the other owner's active launch; keep the
-					// conversational result calm because approved work is underway.
-					saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-					_ = s.taskSvc.FinishLaunch(saveCtx, job.ID, job.LeaseToken, "stopped", time.Now().UTC(), "Another saved execution is already handling this task.")
-					cancel()
-				}
+				// This was a duplicate durable request. Close only this duplicate
+				// after verifying the other owner's active launch; keep the
+				// conversational result calm because approved work is underway.
+				saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				_ = s.taskSvc.FinishLaunch(saveCtx, job.ID, job.LeaseToken, "stopped", time.Now().UTC(), "Another saved execution is already handling this task.")
+				cancel()
 				if s.resolveOwnerLocale(ctx, job.OwnerID) == "id" {
 					return "Pekerjaan ini sudah ditangani oleh peluncuran tersimpan. Tidak ada duplikat yang dijalankan." + link
 				}
 				return "This work is already being handled by a saved launch. No duplicate execution was started." + link
-			}
-			if accepted.LaunchID == job.ID {
-				// A concurrent handler already owns this durable launch. Its 202
-				// response confirms that the start is in flight, so keep the claim
-				// available for the owner and avoid a false stopped/error reply.
-				return "The saved task launch is already being processed. No duplicate execution was started." + link
 			}
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -321,6 +322,11 @@ func TestTaskLaunchQueue_CutoverToCuanRunner(t *testing.T) {
 func TestTaskLaunchQueueTreatsReusedInFlightLaunchAsAccepted(t *testing.T) {
 	srv, _ := setupTestChatServer(t)
 	ctx := context.Background()
+	baseStore := srv.taskSvc.Store()
+	launchStore, ok := baseStore.(task.LaunchStore)
+	if !ok {
+		t.Fatal("task store does not support durable launches")
+	}
 	now := time.Now().UTC()
 	taskID := "task-launch-already-in-flight"
 	requestID := cuanDB.GenerateUUID()
@@ -339,6 +345,11 @@ func TestTaskLaunchQueueTreatsReusedInFlightLaunchAsAccepted(t *testing.T) {
 	if err != nil || claimed == nil {
 		t.Fatalf("could not claim launch: launch=%+v err=%v", claimed, err)
 	}
+	// The internal 202 response itself confirms that this exact claimed launch
+	// is active. A second read is unnecessary and can turn a transient database
+	// read failure into an unconfirmed-launch error bubble.
+	faultStore := &failRepeatedLaunchReadStore{Store: baseStore, LaunchStore: launchStore}
+	srv.taskSvc = task.NewService(faultStore, nil)
 	// Model another same-task handler holding the process-start lock. The route
 	// returns 202 with this exact durable launch; that is pending work, not a
 	// launch failure and not permission to create a second attempt.
@@ -350,15 +361,29 @@ func TestTaskLaunchQueueTreatsReusedInFlightLaunchAsAccepted(t *testing.T) {
 	if !strings.Contains(result, "already being processed") && !strings.Contains(result, "already being handled by a saved launch") {
 		t.Fatalf("expected a pending launch response, got: %s", result)
 	}
-	current, err := srv.taskSvc.GetLaunch(ctx, saved.ID)
-	if err != nil || (current.State != "claimed" && current.State != "stopped") {
+	current, err := launchStore.GetLaunch(ctx, saved.ID)
+	if err != nil || current.State != "claimed" {
 		t.Fatalf("in-flight launch was left in an invalid state: launch=%+v err=%v", current, err)
 	}
-	if current.State == "stopped" && !strings.Contains(current.SafeError, "Another saved execution is already handling this task") {
-		t.Fatalf("duplicate launch did not record the active equivalent as its reason: %+v", current)
+	if faultStore.getLaunchCalls != 1 {
+		t.Fatalf("same-claim acceptance should not require a second launch read, got %d reads", faultStore.getLaunchCalls)
 	}
 	detail, err := srv.taskSvc.GetTaskDetail(ctx, taskID)
 	if err != nil || detail.LatestAttempt != nil {
 		t.Fatalf("reused in-flight launch created another attempt: detail=%+v err=%v", detail, err)
 	}
+}
+
+type failRepeatedLaunchReadStore struct {
+	task.Store
+	task.LaunchStore
+	getLaunchCalls int
+}
+
+func (s *failRepeatedLaunchReadStore) GetLaunch(ctx context.Context, id string) (*task.TaskLaunch, error) {
+	s.getLaunchCalls++
+	if s.getLaunchCalls > 1 {
+		return nil, errors.New("transient launch read failure")
+	}
+	return s.LaunchStore.GetLaunch(ctx, id)
 }
