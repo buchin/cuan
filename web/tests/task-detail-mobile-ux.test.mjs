@@ -138,7 +138,7 @@ test('4. Agent Checklist & Interactive Progress Bar: Visual progress bar and int
     'Progress bar must bind aria-valuenow to percentage'
   )
   assert.ok(
-    sidePeekSource.includes('aria-label="Agent checklist progress"'),
+    sidePeekSource.includes('aria-label="Acceptance criteria progress"'),
     'Progress bar must have accessible aria-label'
   )
 

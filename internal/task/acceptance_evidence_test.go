@@ -43,6 +43,24 @@ func TestAcceptanceGapsForStillRequiresReportEvidence(t *testing.T) {
 	}
 }
 
+func TestAcceptanceGapsForNotApplicableRequiresReasonAndNoConflictingState(t *testing.T) {
+	task := &Task{Summary: "Audit selesai", CompleteNote: "Hasil dibandingkan dengan ruang lingkup read-only.", DoDChecklist: []DoDItem{{
+		Text: "Publish perubahan kode", NotApplicable: true, Evidence: "Audit bersifat read-only dan tidak menghasilkan perubahan kode.",
+	}}}
+	if gaps := AcceptanceGaps(task); len(gaps) != 0 {
+		t.Fatalf("reasoned not-applicable criterion should be satisfied: %v", gaps)
+	}
+	task.DoDChecklist[0].Evidence = "  "
+	if gaps := AcceptanceGaps(task); len(gaps) != 1 {
+		t.Fatalf("not-applicable criterion without a reason must remain a gap: %v", gaps)
+	}
+	task.DoDChecklist[0].Completed = true
+	task.DoDChecklist[0].Evidence = "Observed"
+	if gaps := AcceptanceGaps(task); len(gaps) != 1 {
+		t.Fatalf("conflicting completed and not-applicable state must remain a gap: %v", gaps)
+	}
+}
+
 func TestPublicationOwnedByCoordinatorUsesScopeAndAttemptPolicy(t *testing.T) {
 	permitted := &Task{Instructions: "Implementasikan fitur lalu push ke branch task."}
 	restricted := &Task{Instructions: "Audit read-only. Jangan push atau deploy."}

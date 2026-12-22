@@ -44,7 +44,11 @@ func AcceptanceGapsFor(t *Task, own AcceptanceOwnership) []string {
 		if own.CoordinatorOwnsPublication && executionpolicy.RequiresPublication(item.Text) {
 			continue
 		}
-		if !item.Completed || strings.TrimSpace(item.Evidence) == "" {
+		if item.Completed && item.NotApplicable {
+			gaps = append(gaps, "Acceptance criterion has conflicting verified and not-applicable states: "+item.Text)
+			continue
+		}
+		if (!item.Completed && !item.NotApplicable) || strings.TrimSpace(item.Evidence) == "" {
 			gaps = append(gaps, "Acceptance criterion needs verification evidence: "+item.Text)
 		}
 	}

@@ -462,6 +462,8 @@ func (m *MemoryStore) createAttempt(ctx context.Context, a *TaskAttempt, predece
 			item.Summary, item.CompleteNote = "", ""
 			for i := range item.DoDChecklist {
 				item.DoDChecklist[i].Completed = false
+				item.DoDChecklist[i].NotApplicable = false
+				item.DoDChecklist[i].Evidence = ""
 			}
 		}
 		m.tasks[item.ID] = &item

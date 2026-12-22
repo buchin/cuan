@@ -45,6 +45,8 @@ const FULL_CAPTURE_NAMES = [
   'mobile-navigation-active-studio.png',
   'mobile-navigation-hover.png',
   'mobile-390-bottom-nav-symmetrical.png',
+  'audit-task-peek-390.png',
+  'audit-task-peek-1440.png',
 ]
 
 // Curated evidence per area. Single lists stay below the native receipt
@@ -104,6 +106,8 @@ const AREA_CAPTURES = {
     'answered-by-footer-1440.png',
   ],
   session: [
+    'audit-task-peek-390.png',
+    'audit-task-peek-1440.png',
     'remote-terminal-watch-390.png',
     'remote-terminal-watch-1440.png',
     'project-terminal-first-open-390.png',

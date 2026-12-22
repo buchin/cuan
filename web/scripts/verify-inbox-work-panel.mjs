@@ -360,7 +360,8 @@ function Scene({projects,projectFilter,onProjectFilterChange,createBrainRequeste
     return React.createElement(ContactsView,{refreshKey:0,onNewContact:noop})
   }
   if(location.pathname.startsWith('/audit-peek')){
-    const peekTask=${JSON.stringify(baseTask)};
+    const peekTask={...${JSON.stringify(baseTask)},id:'audit-readonly-peek',dod_checklist:[...${JSON.stringify(baseTask.dod_checklist)},
+      {id:'scope-note',text:'Publikasikan perubahan kode hasil audit',completed:false,not_applicable:true,evidence:'Audit ini read-only dan tidak menghasilkan perubahan kode untuk dipublikasikan.'}]};
     return React.createElement(TaskSidePeek,{task:peekTask,projects:projects,isOpen:true,onClose:noop,onUpdate:async()=>{},onDelete:async()=>{},onRunAgent:async()=>{}})
   }
   if(parts[0]==='projects' && parts[2]==='deployments'){
@@ -669,7 +670,11 @@ try{
    const pathname=new URL(route.request().url()).pathname
    if(!pathname.startsWith('/api/'))return route.continue()
    let data={}
-   if(pathname==='/api/v1/apps/connect-remote'&&route.request().method()==='POST'){
+   if(pathname==='/api/v1/tasks/audit-readonly-peek'&&route.request().method()==='GET'){
+    data={...baseTask,id:'audit-readonly-peek',dod_checklist:[...baseTask.dod_checklist,
+      {id:'scope-note',text:'Publikasikan perubahan kode hasil audit',completed:false,not_applicable:true,evidence:'Audit ini read-only dan tidak menghasilkan perubahan kode untuk dipublikasikan.'}]}
+   }
+   else if(pathname==='/api/v1/apps/connect-remote'&&route.request().method()==='POST'){
     lastRemoteMCPPayload=route.request().postDataJSON()
     data={status:'success',app:{id:'remote-mcp-example',name:lastRemoteMCPPayload.name,description:'Fixture MCP connector',status:'connected',is_custom:true,base_url:lastRemoteMCPPayload.base_url,transport:lastRemoteMCPPayload.transport,capabilities:[]},tools:[]}
    }
@@ -3943,9 +3948,18 @@ try{
    await page.getByText('0a6eef84',{exact:false}).first().waitFor({state:'visible',timeout:setupTimeoutMs})
    assert.ok((await page.locator('body').innerText()).includes('Deployment'),'deployments view must render its tab')
    await page.screenshot({path:path.join(output,`audit-deployments-${width}.png`)})
+  }
+  if(!selectedAreaSet||wantsArea('tasks','inbox','session')){
    await page.goto(new URL('/audit-peek',origin).href,{waitUntil:'domcontentloaded'})
    await page.locator('[aria-label="Task detail"]').waitFor({state:'visible',timeout:setupTimeoutMs})
    await page.screenshot({path:path.join(output,`audit-task-peek-${width}.png`)})
+   try{
+    await page.getByText(/Tidak berlaku|Not applicable/).first().waitFor({state:'visible',timeout:10000})
+   }catch(error){
+    throw new Error(`not-applicable criterion did not render: ${errors.slice(-5).join('\n')}\n${(await page.locator('body').innerText()).slice(-2400)}`,{cause:error})
+   }
+   const peekText=await page.locator('body').innerText()
+   assert.ok(peekText.includes('tidak menghasilkan perubahan kode'),`not-applicable criteria must show its recorded reason; visible text: ${peekText.slice(-2400)}`)
   }
   checks.push({
    width,

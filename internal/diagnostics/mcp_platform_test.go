@@ -139,6 +139,18 @@ func TestMergeTaskChecklistEvidencePreservesApprovedCriteria(t *testing.T) {
 	}
 }
 
+func TestMergeTaskChecklistEvidencePreservesNotApplicableReason(t *testing.T) {
+	current := []task.DoDItem{{ID: "k1", Text: "Publish code changes"}}
+	proposed := []task.DoDItem{{ID: "k1", Text: "Publish code changes", NotApplicable: true, Evidence: "The audit was read-only and produced no code changes."}}
+	got, err := mergeTaskChecklistEvidence(current, proposed)
+	if err != nil {
+		t.Fatalf("mergeTaskChecklistEvidence returned an error: %v", err)
+	}
+	if len(got) != 1 || !got[0].NotApplicable || got[0].Completed || got[0].Evidence != proposed[0].Evidence {
+		t.Fatalf("not-applicable status and reason were not preserved: %+v", got)
+	}
+}
+
 func TestMergeTaskChecklistEvidenceRejectsScopeChangesAndMissingEvidence(t *testing.T) {
 	current := []task.DoDItem{{ID: "k1", Text: "Verify the result"}}
 	cases := []struct {
@@ -149,6 +161,8 @@ func TestMergeTaskChecklistEvidenceRejectsScopeChangesAndMissingEvidence(t *test
 		{name: "changed criterion text", items: []task.DoDItem{{ID: "k1", Text: "Skip the verification", Completed: true, Evidence: "Observed"}}},
 		{name: "wrong criterion id", items: []task.DoDItem{{ID: "other", Text: "Verify the result", Completed: true, Evidence: "Observed"}}},
 		{name: "missing evidence", items: []task.DoDItem{{ID: "k1", Text: "Verify the result", Completed: false}}},
+		{name: "not applicable without reason", items: []task.DoDItem{{ID: "k1", Text: "Verify the result", NotApplicable: true}}},
+		{name: "conflicting criterion states", items: []task.DoDItem{{ID: "k1", Text: "Verify the result", Completed: true, NotApplicable: true, Evidence: "Observed"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

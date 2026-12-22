@@ -101,6 +101,31 @@ func TestTaskWorkspacePersistsReviewFieldsAndRequiresEvidence(t *testing.T) {
 	}
 }
 
+func TestTaskWorkspaceAllowsReasonedNotApplicableAcceptance(t *testing.T) {
+	ctx := context.Background()
+	svc := NewService(NewMemoryStore(), nil)
+	created, err := svc.CreateTask(ctx, "owner", CreateTaskRequest{Title: "Read-only audit", Instructions: "Inspect without publishing", DoDChecklist: []DoDItem{{Text: "Publish code changes"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, note, review, done := "Audit complete", "Verified the audit findings", TaskStatusReview, TaskStatusDone
+	withoutReason := []DoDItem{{Text: "Publish code changes", NotApplicable: true}}
+	if _, err = svc.UpdateTask(ctx, created.ID, "owner", UpdateTaskRequest{Summary: &summary, CompleteNote: &note, DoDChecklist: &withoutReason, Status: &done}); !errors.Is(err, ErrInvalidTaskInput) {
+		t.Fatalf("not-applicable criterion without reason should be rejected: %v", err)
+	}
+	conflicting := []DoDItem{{Text: "Publish code changes", Completed: true, NotApplicable: true, Evidence: "Audit was read-only"}}
+	if _, err = svc.UpdateTask(ctx, created.ID, "owner", UpdateTaskRequest{DoDChecklist: &conflicting}); !errors.Is(err, ErrInvalidTaskInput) {
+		t.Fatalf("conflicting criterion states should be rejected: %v", err)
+	}
+	accepted := []DoDItem{{Text: "Publish code changes", NotApplicable: true, Evidence: "Audit was read-only and produced no code changes to publish."}}
+	if _, err = svc.UpdateTask(ctx, created.ID, "owner", UpdateTaskRequest{Summary: &summary, CompleteNote: &note, DoDChecklist: &accepted, Status: &review}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.UpdateTask(ctx, created.ID, "owner", UpdateTaskRequest{Status: &done}); err != nil {
+		t.Fatalf("reasoned not-applicable criterion should allow owner approval: %v", err)
+	}
+}
+
 func TestTaskWorkspaceAllowsApprovalWhenPriorAttemptSucceeded(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryStore()

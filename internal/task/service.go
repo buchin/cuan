@@ -770,8 +770,14 @@ func (s *Service) updateTask(ctx context.Context, id string, author string, req 
 						return nil, fmt.Errorf("%w: add completion notes and verification evidence before approval", ErrInvalidTaskInput)
 					}
 					for _, item := range t.DoDChecklist {
-						if !item.Completed {
+						if item.Completed && item.NotApplicable {
+							return nil, fmt.Errorf("%w: an acceptance criterion cannot be both completed and not applicable", ErrInvalidTaskInput)
+						}
+						if !item.Completed && !item.NotApplicable {
 							return nil, fmt.Errorf("%w: verify every acceptance criterion before approval", ErrInvalidTaskInput)
+						}
+						if item.NotApplicable && strings.TrimSpace(item.Evidence) == "" {
+							return nil, fmt.Errorf("%w: a not-applicable criterion requires a reason", ErrInvalidTaskInput)
 						}
 					}
 					if archiveVerified && latest != nil && (latest.CancelRequested || latest.CanceledAt != nil || latest.Status == AttemptStatusCanceled) {
@@ -920,6 +926,12 @@ func validateChecklist(items []DoDItem) error {
 		items[i].Text = strings.TrimSpace(items[i].Text)
 		if len([]rune(items[i].Evidence)) > 4000 {
 			return fmt.Errorf("%w: criterion evidence must be at most 4000 characters", ErrInvalidTaskInput)
+		}
+		if items[i].Completed && items[i].NotApplicable {
+			return fmt.Errorf("%w: an acceptance criterion cannot be both completed and not applicable", ErrInvalidTaskInput)
+		}
+		if items[i].NotApplicable && strings.TrimSpace(items[i].Evidence) == "" {
+			return fmt.Errorf("%w: a not-applicable criterion requires a reason", ErrInvalidTaskInput)
 		}
 		if items[i].Text == "" || len([]rune(items[i].Text)) > 500 {
 			return fmt.Errorf("%w: acceptance criteria must contain 1–500 characters", ErrInvalidTaskInput)

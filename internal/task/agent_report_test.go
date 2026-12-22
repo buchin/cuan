@@ -270,6 +270,13 @@ func TestAgentReportCannotCompleteOrReplaceUnverifiedCriteria(t *testing.T) {
 	if _, err = svc.StageAgentReport(ctx, created.ID, a.ID, "fixture", AgentReport{State: "done", Summary: &summary, CompleteNote: &note, Checklist: &changed}); err == nil {
 		t.Fatal("staging changed approved scope")
 	}
+	notApplicable := []DoDItem{{ID: "approved", Text: "Original requirement", NotApplicable: true, Evidence: "The agent decided this did not apply"}}
+	if _, err = svc.ReportAgent(ctx, created.ID, a.ID, "fixture", AgentReport{State: "review", Summary: &summary, CompleteNote: &note, Checklist: &notApplicable}); err == nil {
+		t.Fatal("agent waived an acceptance criterion instead of asking the coordinator to review it")
+	}
+	if _, err = svc.StageAgentReport(ctx, created.ID, a.ID, "fixture", AgentReport{State: "review", Summary: &summary, CompleteNote: &note, Checklist: &notApplicable}); err == nil {
+		t.Fatal("staging allowed an agent to waive an acceptance criterion")
+	}
 	verified := []DoDItem{{ID: "approved", Text: "Original requirement", Completed: true, Evidence: "Fixture output matched original expected value"}}
 	if _, err = svc.ReportAgent(ctx, created.ID, a.ID, "fixture", AgentReport{State: "done", Summary: &summary, CompleteNote: &note, Checklist: &verified}); err != nil {
 		t.Fatal(err)

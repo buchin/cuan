@@ -204,7 +204,7 @@ function TaskDetailView({
     )
   const assistantName = agents.find((a) => a.id === 'agent_cuan')?.name || '@cuan'
   const hasReviewEvidence = Boolean(detail.summary?.trim() && detail.complete_note?.trim() &&
-    checklist.every((item) => item.completed && 'evidence' in item && String(item.evidence || '').trim()))
+    checklist.every((item) => (item.completed || item.not_applicable) && 'evidence' in item && String(item.evidence || '').trim()))
 
   const attemptError = detail.latest_attempt?.error_message || ''
   const timedOut = detail.latest_attempt?.status === 'failed' && (
@@ -1130,7 +1130,7 @@ function TaskDetailView({
                 })()}
 
                 {checklist.length > 0 && (() => {
-                  const completedCount = checklist.filter((i) => i.completed).length
+                  const completedCount = checklist.filter((i) => i.completed || i.not_applicable).length
                   const totalCount = checklist.length
                   const percent = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0
                   const isAllDone = totalCount > 0 && completedCount === totalCount
@@ -1179,7 +1179,7 @@ function TaskDetailView({
                           aria-valuenow={percent}
                           aria-valuemin={0}
                           aria-valuemax={100}
-                          aria-label="Agent checklist progress"
+                          aria-label="Acceptance criteria progress"
                         >
                           <div
                             className={cn(
@@ -1194,14 +1194,26 @@ function TaskDetailView({
 
                         <p className="text-xs text-muted-foreground">
                           {isAllDone
-                            ? 'Semua kriteria selesai terverifikasi oleh agen.'
-                            : `${completedCount} dari ${totalCount} kriteria dilaporkan agen.`}
+                          ? (id ? 'Semua kriteria sudah diverifikasi atau dinyatakan tidak berlaku dengan alasan.' : 'Each criterion is verified or marked not applicable with a reason.')
+                            : (id ? `${completedCount} dari ${totalCount} kriteria sudah terpenuhi.` : `${completedCount} of ${totalCount} criteria are satisfied.`)}
                         </p>
                       </div>
 
                       {/* Checklist items with min-44px touch targets and markdown formatting */}
                       <div className="divide-y divide-border/40 pt-1">
-                        {checklist.map((item, index) => (
+                        {checklist.map((item, index) => item.not_applicable ? (
+                          <div
+                            key={item.id || index}
+                            className="flex min-h-11 items-start gap-3 rounded-lg px-2.5 py-2.5"
+                          >
+                            <span aria-hidden className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center text-xs text-muted-foreground">—</span>
+                            <span className="min-w-0 flex-1 break-words text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                              <span className="mb-1 block text-xs font-medium">{id ? 'Tidak berlaku' : 'Not applicable'}</span>
+                              {renderChecklistText(item.text)}
+                              {item.evidence && <span className="mt-1 block text-xs normal-case tracking-normal text-muted-foreground">{String(item.evidence)}</span>}
+                            </span>
+                          </div>
+                        ) : (
                           <label
                             key={item.id || index}
                             className={cn(

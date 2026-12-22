@@ -64,6 +64,7 @@ export interface DoDItem {
   id?: string
   text: string
   completed?: boolean
+  not_applicable?: boolean
 }
 
 export interface TaskAttempt {

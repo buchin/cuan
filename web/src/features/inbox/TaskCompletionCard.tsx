@@ -81,11 +81,12 @@ export const TaskCompletionCard = memo(function TaskCompletionCard({
       if (typeof item === 'string') {
         const checked = item.startsWith('[x]') || item.startsWith('[X]') || item.startsWith('✓')
         const text = item.replace(/^(\[[ xX]\]|✓)\s*/, '').trim()
-        return { text, completed: checked }
+        return { text, completed: checked, not_applicable: false }
       }
       return {
         text: item.text,
         completed: !!item.completed,
+        not_applicable: !!item.not_applicable,
       }
     })
   }, [currentTask.dod_checklist])
@@ -317,7 +318,7 @@ export const TaskCompletionCard = memo(function TaskCompletionCard({
           {/* Accessibility & test requirement compatibility: keep DoD criteria count */}
           {dodItems.length > 0 && (
             <span className="text-[11px] font-mono text-muted-foreground/80">
-              {t('Kriteria Selesai (DoD)')}: {dodItems.filter((i) => i.completed).length}/{dodItems.length} {t('Terpenuhi')}
+              {t('Kriteria Selesai (DoD)')}: {dodItems.filter((i) => i.completed || i.not_applicable).length}/{dodItems.length} {t('Terpenuhi')}
             </span>
           )}
         </div>

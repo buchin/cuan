@@ -1821,6 +1821,9 @@ func UpdateTaskStatus(ctx context.Context, taskID, status, summary, completeNote
 			if len([]rune(item.Evidence)) > 4000 {
 				return nil, fmt.Errorf("dod_checklist[%d].evidence must be at most 4000 characters", i)
 			}
+			if item.Completed && item.NotApplicable {
+				return nil, fmt.Errorf("dod_checklist[%d] cannot be both completed and not applicable", i)
+			}
 		}
 	}
 
@@ -1918,7 +1921,11 @@ func mergeTaskChecklistEvidence(current, proposed []task.DoDItem) ([]task.DoDIte
 		if len([]rune(item.Evidence)) > 4000 {
 			return nil, fmt.Errorf("dod_checklist[%d].evidence must be at most 4000 characters", i)
 		}
+		if item.Completed && item.NotApplicable {
+			return nil, fmt.Errorf("dod_checklist[%d] cannot be both completed and not applicable", i)
+		}
 		merged[i].Completed = item.Completed
+		merged[i].NotApplicable = item.NotApplicable
 		merged[i].Evidence = strings.TrimSpace(item.Evidence)
 	}
 	return merged, nil

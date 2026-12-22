@@ -224,6 +224,11 @@ func (s *Service) reportAgent(ctx context.Context, taskID, attemptID, author str
 		if e = validateChecklist(*r.Checklist); e != nil {
 			return nil, e
 		}
+		for _, item := range *r.Checklist {
+			if item.NotApplicable {
+				return bad("agents cannot waive acceptance criteria; report the unmet criterion with evidence for coordinator review")
+			}
+		}
 		if len(t.DoDChecklist) > 0 {
 			if len(*r.Checklist) != len(t.DoDChecklist) {
 				return bad("report evidence against the original criteria; do not add or remove approved scope")

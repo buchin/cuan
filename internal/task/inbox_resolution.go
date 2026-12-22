@@ -16,7 +16,7 @@ func (s *Service) AcceptInboxResolution(ctx context.Context, item *Task, receipt
 		return nil, fmt.Errorf("%w: expected a blocked or reviewable Inbox operation", ErrInvalidTaskInput)
 	}
 	for _, criterion := range item.DoDChecklist {
-		if !criterion.Completed {
+		if !criterion.Completed && !criterion.NotApplicable {
 			return nil, fmt.Errorf("%w: Inbox operation still has unchecked criteria", ErrInvalidTaskInput)
 		}
 	}

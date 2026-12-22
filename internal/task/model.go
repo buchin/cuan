@@ -75,10 +75,11 @@ const (
 
 // DoDItem accepts legacy string checklists as well as editable structured items.
 type DoDItem struct {
-	Evidence  string `json:"evidence,omitempty"`
-	ID        string `json:"id,omitempty"`
-	Text      string `json:"text"`
-	Completed bool   `json:"completed"`
+	Evidence      string `json:"evidence,omitempty"`
+	ID            string `json:"id,omitempty"`
+	Text          string `json:"text"`
+	Completed     bool   `json:"completed"`
+	NotApplicable bool   `json:"not_applicable,omitempty"`
 }
 
 func (d *DoDItem) UnmarshalJSON(data []byte) error {

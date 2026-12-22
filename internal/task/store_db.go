@@ -733,6 +733,8 @@ func (s *DBStore) createAttempt(ctx context.Context, a *TaskAttempt, predecessor
 				}
 				for i := range criteria {
 					criteria[i].Completed = false
+					criteria[i].NotApplicable = false
+					criteria[i].Evidence = ""
 				}
 				checklist, err = json.Marshal(criteria)
 				if err != nil {
