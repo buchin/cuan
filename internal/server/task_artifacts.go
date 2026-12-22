@@ -193,6 +193,26 @@ func (s *Server) publishTaskArtifacts(ctx context.Context, d *task.TaskDetailRes
 	return s.publishTaskArtifactsWithKey(ctx, d, owner, files, "task-delivery:"+d.LatestAttempt.ID)
 }
 
+// taskActivityDeliveryAttachmentIDs recovers files recorded while a task had
+// no Inbox room. A task can be linked to a room later, so its output may live
+// in the task timeline instead of a project_messages delivery. Match the
+// deterministic activity ID for the exact attempt and delivery kind; this
+// keeps ordinary deliverables separate from native visual-verifier captures.
+func taskActivityDeliveryAttachmentIDs(d *task.TaskDetailResponse, attemptID, deliveryKind string) []string {
+	if d == nil || d.ID == "" || attemptID == "" || (deliveryKind != "task-delivery:" && deliveryKind != "task-visual-delivery:") {
+		return nil
+	}
+	wantedID := taskActivityID("task-files", d.ID, deliveryKind+attemptID)
+	for _, activity := range d.Activities {
+		if activity == nil || activity.ID != wantedID || activity.TaskID != d.ID || activity.AttemptID == nil || *activity.AttemptID != attemptID || activity.ActivityType != "work_files" || activity.Author != "Cuan" {
+			continue
+		}
+		_, ids := decodeAttachmentMessage(activity.Message)
+		return ids
+	}
+	return nil
+}
+
 func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDetailResponse, owner string, files []preparedTaskArtifact, key string) error {
 	if len(files) == 0 {
 		return nil

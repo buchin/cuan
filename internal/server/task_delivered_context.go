@@ -30,22 +30,32 @@ func (s *Server) taskDeliveredContext(ctx context.Context, d *task.TaskDetailRes
 	})
 	budget := 12000
 	var result []map[string]string
+	seen := map[string]bool{}
 	for _, attempt := range attempts {
 		if attempt == nil || attempt.TaskID != d.ID {
 			continue
 		}
+		var ids []string
 		message, err := s.projectStudioRepo.GetMessageByID(ctx, delegationMessageID("task-delivery:"+attempt.ID))
-		if err != nil || message == nil || message.RoomID != d.SourceRoomID || message.AuthorType != "agent" || !matchesTaskSourceMessage(message.ReplyToID, d.SourceMessageID) {
-			continue
+		if err == nil && message != nil && message.RoomID == d.SourceRoomID && message.AuthorType == "agent" && matchesTaskSourceMessage(message.ReplyToID, d.SourceMessageID) {
+			_, attached := decodeAttachmentMessage(message.Content)
+			ids = append(ids, attached...)
 		}
-		_, ids := decodeAttachmentMessage(message.Content)
+		// A standalone task may have recorded its output in TaskActivity before
+		// an Inbox room was linked. Recover only this attempt's deliverables so
+		// later task workers receive the same verified files and provenance.
+		ids = append(ids, taskActivityDeliveryAttachmentIDs(d, attempt.ID, "task-delivery:")...)
 		for _, id := range ids {
-			if len(result) >= 8 {
-				return result
+			if seen[id] {
+				continue
 			}
 			attachment, path, err := loadAttachment(owner, id)
 			if err != nil {
 				continue
+			}
+			seen[id] = true
+			if len(result) >= 8 {
+				return result
 			}
 			row := map[string]string{"source_attempt_id": attempt.ID, "attachment_id": attachment.ID, "name": attachment.Name, "media_type": attachment.Type}
 			if reviewableTextMediaType(attachment.Type) && budget > 0 {

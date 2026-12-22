@@ -69,6 +69,17 @@ func (s *Server) inboxReviewImages(ctx context.Context, d *task.TaskDetailRespon
 			}
 		}
 	}
+	// If an output was saved while the task had no Inbox room, its immutable
+	// file list lives in the task timeline. A later room link must not make the
+	// verifier lose the exact files from that attempt.
+	for _, kind := range []string{"task-delivery:", "task-visual-delivery:"} {
+		for _, id := range taskActivityDeliveryAttachmentIDs(d, d.LatestAttempt.ID, kind) {
+			if !seen[id] {
+				ids = append(ids, id)
+				seen[id] = true
+			}
+		}
+	}
 	receipt := task.VisualVerificationForAttempt(d.Activities, d.ID, d.LatestAttempt.ID, d.LatestAttempt.RunnerID)
 	var images []reviewImage
 	for _, id := range ids {

@@ -900,7 +900,7 @@ func TestTaskDeliveredImageAttachmentIDs_ExcludesVisualCaptures(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	ctx := context.Background()
 	dir := t.TempDir()
-	for _, name := range []string{"visual-a.png", "visual-b.png", "preview.png"} {
+	for _, name := range []string{"visual-a.png", "visual-b.png", "preview.png", "activity-visual.png", "activity-preview.png"} {
 		file, err := os.Create(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)
@@ -930,10 +930,37 @@ func TestTaskDeliveredImageAttachmentIDs_ExcludesVisualCaptures(t *testing.T) {
 	if err := s.publishTaskArtifacts(ctx, d, "owner", previewFiles); err != nil {
 		t.Fatal(err)
 	}
+	// Files saved before an Inbox room is linked live in the task timeline.
+	// Once the task gets a room, retain ordinary deliverables while keeping
+	// native verifier captures out of the user-facing completion bubble.
+	roomless := *d
+	roomless.SourceRoomID = ""
+	activityVisualFiles, err := readTaskArtifacts(root, d.ID, d.LatestAttempt.ID, []string{"activity-visual.png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.publishTaskArtifactsWithKey(ctx, &roomless, "owner", activityVisualFiles, "task-visual-delivery:"+d.LatestAttempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	activityPreviewFiles, err := readTaskArtifacts(root, d.ID, d.LatestAttempt.ID, []string{"activity-preview.png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.publishTaskArtifactsWithKey(ctx, &roomless, "owner", activityPreviewFiles, "task-delivery:"+d.LatestAttempt.ID); err != nil {
+		t.Fatal(err)
+	}
 
-	ids := s.taskDeliveredImageAttachmentIDs(ctx, &d.Task, d)
-	if len(ids) != 1 || ids[0] != previewFiles[0].attachment.ID {
-		t.Fatalf("expected only the genuine deliverable image inline, got %v (preview %s)", ids, previewFiles[0].attachment.ID)
+	linked, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := s.taskDeliveredImageAttachmentIDs(ctx, &linked.Task, linked)
+	if len(ids) != 2 || ids[0] != previewFiles[0].attachment.ID || ids[1] != activityPreviewFiles[0].attachment.ID {
+		t.Fatalf("expected only genuine deliverable images inline across Inbox and task timeline, got %v (previews %s, %s)", ids, previewFiles[0].attachment.ID, activityPreviewFiles[0].attachment.ID)
+	}
+	reviewImages := s.inboxReviewImages(ctx, linked)
+	if len(reviewImages) != 5 {
+		t.Fatalf("review lost files saved before room linking: got %d images, want 5", len(reviewImages))
 	}
 }
 

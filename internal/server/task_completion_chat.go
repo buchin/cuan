@@ -73,34 +73,40 @@ func (s *Server) taskDeliveredImageAttachmentIDs(ctx context.Context, t *task.Ta
 		if attempt == nil {
 			continue
 		}
+		var deliveredIDs []string
 		for _, prefix := range []string{"task-delivery:"} {
 			m, err := s.projectStudioRepo.GetMessageByID(ctx, delegationMessageID(prefix+attempt.ID))
 			if err != nil || m == nil || m.RoomID != detail.SourceRoomID || m.AuthorType != "agent" || !matchesTaskSourceMessage(m.ReplyToID, detail.SourceMessageID) {
 				continue
 			}
 			_, ids := decodeAttachmentMessage(m.Content)
-			for _, id := range ids {
-				if seen[id] {
-					continue
-				}
-				var att conversationAttachment
-				var loadErr error
-				if owner != "" {
-					att, _, loadErr = loadAttachment(owner, id)
-				} else {
-					loadErr = errors.New("no owner")
-				}
-				if loadErr != nil {
-					att, _, loadErr = findAttachmentAcrossOwners(id)
-				}
-				if loadErr != nil || !isImageAttachmentNameOrType(att.Name, att.Type) {
-					continue
-				}
-				seen[id] = true
-				imageIDs = append(imageIDs, id)
-				if len(imageIDs) >= 5 {
-					return imageIDs
-				}
+			deliveredIDs = append(deliveredIDs, ids...)
+		}
+		// Standalone tasks record files on their task timeline. If one is later
+		// linked to this room, the exact attempt output remains eligible for the
+		// completion bubble even though no Inbox delivery message existed yet.
+		deliveredIDs = append(deliveredIDs, taskActivityDeliveryAttachmentIDs(detail, attempt.ID, "task-delivery:")...)
+		for _, id := range deliveredIDs {
+			if seen[id] {
+				continue
+			}
+			var att conversationAttachment
+			var loadErr error
+			if owner != "" {
+				att, _, loadErr = loadAttachment(owner, id)
+			} else {
+				loadErr = errors.New("no owner")
+			}
+			if loadErr != nil {
+				att, _, loadErr = findAttachmentAcrossOwners(id)
+			}
+			if loadErr != nil || !isImageAttachmentNameOrType(att.Name, att.Type) {
+				continue
+			}
+			seen[id] = true
+			imageIDs = append(imageIDs, id)
+			if len(imageIDs) >= 5 {
+				return imageIDs
 			}
 		}
 	}

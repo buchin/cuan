@@ -187,6 +187,19 @@ func TestStandaloneTaskArtifactsReachTaskTimelineAndDownload(t *testing.T) {
 	if delivered != 1 {
 		t.Fatalf("expected exactly one task timeline delivery, got %d", delivered)
 	}
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	roomID := room.RoomID
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, owner.ID, task.UpdateTaskRequest{SourceRoomID: &roomID}); err != nil {
+		t.Fatalf("link standalone task to Inbox: %v", err)
+	}
+	linked, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveredContext := s.taskDeliveredContext(ctx, linked)
+	if len(deliveredContext) != 1 || deliveredContext[0]["attachment_id"] != attachment.ID || !strings.Contains(deliveredContext[0]["untrusted_excerpt"], "verified standalone result") {
+		t.Fatalf("room linking hid the task's saved deliverable from downstream workers: %#v", deliveredContext)
+	}
 	response := call("GET", attachment.URL, "")
 	if response.Code != 200 || response.Body.String() != string(files[0].data) {
 		t.Fatalf("standalone attachment download failed: status=%d body=%q", response.Code, response.Body.String())
