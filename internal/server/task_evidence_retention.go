@@ -13,6 +13,7 @@ import (
 )
 
 func (s *Server) forgetTaskGrant(digest [32]byte) {
+	_ = os.RemoveAll(taskAgentMCPCheckpointDir(digest))
 	if value, ok := s.taskAgentGrants.LoadAndDelete(digest); ok {
 		grant := value.(taskAgentGrant)
 		if grant.ArtifactRoot != nil {

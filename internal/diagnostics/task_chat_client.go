@@ -169,6 +169,9 @@ func executeTaskSessionRemoteMCPTool(ctx context.Context, name string, args map[
 		"name":      name,
 		"arguments": args,
 	}
+	if invocationID := remoteMCPInvocationID(ctx); invocationID != "" {
+		payload["invocation_id"] = invocationID
+	}
 	if strings.TrimSpace(requestState) != "" {
 		payload["request_state"] = requestState
 	}

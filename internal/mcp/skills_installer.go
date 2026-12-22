@@ -1214,6 +1214,35 @@ func (r *Registry) ExecuteRemoteMCPToolForAgentInProject(ctx context.Context, ag
 	return r.ExecuteRemoteMCPToolWithInputForAgentInProject(ctx, agentID, projectID, toolName, args, "", nil)
 }
 
+// ValidateRemoteMCPToolForAgentInProject checks connector resolution and
+// permissions without invoking the provider. Callers that persist an
+// irreversible-action reservation can use it to avoid poisoning retries when
+// a tool is missing, disabled, ambiguous, or disconnected.
+func (r *Registry) ValidateRemoteMCPToolForAgentInProject(agentID, projectID, toolName string) error {
+	normAgent := NormalizeSkillAgentID(agentID)
+	projectID = strings.TrimSpace(projectID)
+	r.mu.RLock()
+	match, known, resolveErr := r.resolveRemoteMCPToolLocked(normAgent, projectID, toolName)
+	r.mu.RUnlock()
+
+	if !known {
+		return fmt.Errorf("remote MCP tool not found or connector disconnected: %s", toolName)
+	}
+	if resolveErr != nil {
+		return resolveErr
+	}
+	if !match.allowed {
+		if normAgent == "" {
+			return fmt.Errorf("%w: skill for tool %q is disabled", ErrPermissionDenied, toolName)
+		}
+		return fmt.Errorf("%w: agent %q is not permitted to use %q", ErrPermissionDenied, normAgent, toolName)
+	}
+	if match.client == nil {
+		return fmt.Errorf("remote MCP client unavailable for connector %s", match.app.ID)
+	}
+	return nil
+}
+
 // ExecuteRemoteMCPToolWithInputForAgentInProject resumes a server-requested
 // MCP multi-roundtrip while keeping the usual agent, project, and tool checks.
 func (r *Registry) ExecuteRemoteMCPToolWithInputForAgentInProject(ctx context.Context, agentID, projectID, toolName string, args map[string]any, requestState string, inputResponses map[string]any) (*ToolCallResponse, error) {

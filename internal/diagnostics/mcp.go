@@ -2201,6 +2201,7 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 		default:
 			if boundTaskSession() {
 				remoteCtx, cancelRemote := remoteMCPToolExecutionContext(parent)
+				remoteCtx = withRemoteMCPInvocationID(remoteCtx, req.ID)
 				callResp, callErr := executeTaskSessionRemoteMCPTool(remoteCtx, callParams.Name, callParams.Arguments, callParams.RequestState, callParams.InputResponses)
 				cancelRemote()
 				if callErr != nil {

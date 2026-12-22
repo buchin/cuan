@@ -1,0 +1,303 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/buchin/cuan/internal/mcp"
+	"github.com/buchin/cuan/internal/task"
+)
+
+func TestTaskAgentRemoteMCPResumesSavedTaskAfterStatusReadError(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID: "default", Title: "Resume remote MCP task", Instructions: "Resume the saved provider task without repeating its action.", AssignedAgent: "agent_cuan",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := s.taskSvc.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "agent_cuan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing := task.TaskStatusDoing
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "owner", task.UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+
+	var toolCalls, taskReads atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode remote MCP request: %v", err)
+			return
+		}
+		var result any
+		switch request.Method {
+		case "server/discover":
+			result = map[string]any{"supportedVersions": []string{"2026-07-28"}, "capabilities": map[string]any{"extensions": map[string]any{"io.modelcontextprotocol/tasks": map[string]any{}}}}
+		case "tools/list":
+			result = map[string]any{"tools": []any{map[string]any{"name": "start_job", "inputSchema": map[string]any{"type": "object"}}}}
+		case "tools/call":
+			toolCalls.Add(1)
+			result = map[string]any{"resultType": "task", "taskId": "resume-task-1", "status": "working", "pollIntervalMs": 1}
+		case "tasks/get":
+			if taskReads.Add(1) == 1 {
+				http.Error(w, "temporary provider authorization failure", http.StatusForbidden)
+				return
+			}
+			result = map[string]any{"resultType": "complete", "status": "completed", "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": "job finished"}}}}
+		default:
+			t.Errorf("unexpected remote MCP method %q", request.Method)
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(request.ID), "result": result})
+	}))
+	defer remote.Close()
+	s.MCPRegistry().SetAllowPrivateRemoteMCP(true)
+	_, tools, err := s.MCPRegistry().RegisterRemoteMCP(ctx, mcp.ServerConfig{
+		ID: "task-checkpoint-fixture", Name: "Task Checkpoint Fixture", BaseURL: remote.URL + "/mcp", Transport: mcp.TransportHTTP, Enabled: true, AllowPrivateNetwork: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) != 1 {
+		t.Fatalf("registered remote tools = %d, want 1", len(tools))
+	}
+
+	_, _, token, cleanup, err := s.issueTaskAgent(ctx, created.ID, attempt.ID, "agent_cuan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	digest := sha256.Sum256([]byte(token))
+	arguments := map[string]any{"job": "export-1"}
+	invoke := func(invocationID string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, marshalErr := json.Marshal(map[string]any{"name": tools[0].Name, "arguments": arguments, "invocation_id": invocationID})
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/mcp/remote-tools/call", strings.NewReader(string(body)))
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		s.Router().ServeHTTP(w, req)
+		return w
+	}
+
+	first := invoke("jsonrpc-call-1")
+	if first.Code != http.StatusBadGateway {
+		t.Fatalf("first task call status=%d body=%s; want provider status error", first.Code, first.Body.String())
+	}
+	checkpoint, err := s.findTaskAgentMCPCheckpoint(digest, taskAgentGrant{TaskID: created.ID, AttemptID: attempt.ID}, "agent_cuan", "default", tools[0].Name, "jsonrpc-call-1", arguments)
+	if err != nil || checkpoint == nil || !strings.HasPrefix(checkpoint.Checkpoint.RequestState, "mcp-task:") {
+		t.Fatalf("provider task handle was not durably checkpointed: checkpoint=%+v err=%v", checkpoint, err)
+	}
+	checkpointBytes, err := os.ReadFile(checkpoint.Path)
+	if err != nil || strings.Contains(string(checkpointBytes), "resume-task-1") {
+		t.Fatalf("provider task handle was not kept encrypted: err=%v", err)
+	}
+
+	// Drop the in-memory capability so the retry has to restore the saved grant
+	// and task checkpoint just as it would after a server restart.
+	if value, ok := s.taskAgentGrants.Load(digest); ok {
+		grant := value.(taskAgentGrant)
+		if grant.ArtifactRoot != nil {
+			_ = grant.ArtifactRoot.Close()
+		}
+		if grant.EvidenceRoot != nil {
+			_ = grant.EvidenceRoot.Close()
+		}
+	}
+	s.taskAgentGrants.Delete(digest)
+	resumed := invoke("jsonrpc-call-2")
+	if resumed.Code != http.StatusOK || !strings.Contains(resumed.Body.String(), "job finished") {
+		t.Fatalf("saved provider task did not resume: status=%d body=%s", resumed.Code, resumed.Body.String())
+	}
+	if toolCalls.Load() != 1 || taskReads.Load() != 2 {
+		t.Fatalf("provider execution was repeated: tools/call=%d tasks/get=%d", toolCalls.Load(), taskReads.Load())
+	}
+
+	// A transport retry with the original JSON-RPC invocation ID receives the
+	// saved result and does not poll or execute the provider again.
+	replayed := invoke("jsonrpc-call-1")
+	if replayed.Code != http.StatusOK || !strings.Contains(replayed.Body.String(), "job finished") {
+		t.Fatalf("completed MCP result was not replayable: status=%d body=%s", replayed.Code, replayed.Body.String())
+	}
+	if toolCalls.Load() != 1 || taskReads.Load() != 2 {
+		t.Fatalf("replay touched provider again: tools/call=%d tasks/get=%d", toolCalls.Load(), taskReads.Load())
+	}
+}
+
+func TestTaskAgentRemoteMCPReservesInvocationBeforeProviderCall(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID: "default", Title: "Reserve remote MCP call", Instructions: "Do one remote tool call.", AssignedAgent: "agent_cuan",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := s.taskSvc.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "agent_cuan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing := task.TaskStatusDoing
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "owner", task.UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	providerStarted, releaseProvider := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseProvider) }) }
+	defer release()
+	var toolCalls atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode remote MCP request: %v", err)
+			return
+		}
+		var result any
+		switch request.Method {
+		case "server/discover":
+			result = map[string]any{"supportedVersions": []string{"2026-07-28"}, "capabilities": map[string]any{}}
+		case "tools/list":
+			result = map[string]any{"tools": []any{map[string]any{"name": "send_message", "inputSchema": map[string]any{"type": "object"}}}}
+		case "tools/call":
+			if toolCalls.Add(1) == 1 {
+				close(providerStarted)
+			}
+			select {
+			case <-releaseProvider:
+			case <-time.After(5 * time.Second):
+				t.Error("test did not release provider call")
+			}
+			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": "sent"}}}
+		default:
+			t.Errorf("unexpected remote MCP method %q", request.Method)
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(request.ID), "result": result})
+	}))
+	defer remote.Close()
+	s.MCPRegistry().SetAllowPrivateRemoteMCP(true)
+	_, tools, err := s.MCPRegistry().RegisterRemoteMCP(ctx, mcp.ServerConfig{
+		ID: "task-checkpoint-race-fixture", Name: "Task Checkpoint Race Fixture", BaseURL: remote.URL + "/mcp", Transport: mcp.TransportHTTP, Enabled: true, AllowPrivateNetwork: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, token, cleanup, err := s.issueTaskAgent(ctx, created.ID, attempt.ID, "agent_cuan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	makeRequest := func(invocationID string) *http.Request {
+		t.Helper()
+		body, marshalErr := json.Marshal(map[string]any{"name": tools[0].Name, "arguments": map[string]any{"to": "owner"}, "invocation_id": invocationID})
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/mcp/remote-tools/call", strings.NewReader(string(body)))
+		req.Header.Set("Authorization", "Bearer "+token)
+		return req
+	}
+	firstResult := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		s.Router().ServeHTTP(w, makeRequest("jsonrpc-call-1"))
+		firstResult <- w
+	}()
+	select {
+	case <-providerStarted:
+	case <-time.After(5 * time.Second):
+		release()
+		t.Fatal("provider did not receive the first call")
+	}
+
+	duplicate := httptest.NewRecorder()
+	s.Router().ServeHTTP(duplicate, makeRequest("jsonrpc-call-2"))
+	if duplicate.Code != http.StatusConflict {
+		t.Fatalf("concurrent duplicate status=%d body=%s; want conflict", duplicate.Code, duplicate.Body.String())
+	}
+	release()
+	select {
+	case first := <-firstResult:
+		if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), "sent") {
+			t.Fatalf("first provider call status=%d body=%s", first.Code, first.Body.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first provider call did not finish")
+	}
+	if toolCalls.Load() != 1 {
+		t.Fatalf("provider received %d calls for one reserved invocation", toolCalls.Load())
+	}
+}
+
+func TestTaskAgentRemoteMCPPrerequisiteErrorDoesNotReserveInvocation(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID: "default", Title: "Reject missing MCP tool", Instructions: "A missing remote tool must not reserve an action.", AssignedAgent: "agent_cuan",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := s.taskSvc.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "agent_cuan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing := task.TaskStatusDoing
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "owner", task.UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, token, cleanup, err := s.issueTaskAgent(ctx, created.ID, attempt.ID, "agent_cuan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	digest := sha256.Sum256([]byte(token))
+	for i := 0; i < 2; i++ {
+		body := `{"name":"missing_remote_tool","arguments":{},"invocation_id":"missing-tool-call"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/mcp/remote-tools/call", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		s.Router().ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("missing tool attempt %d status=%d body=%s; want 404 both times", i+1, w.Code, w.Body.String())
+		}
+		checkpoint, findErr := s.findTaskAgentMCPCheckpoint(digest, taskAgentGrant{TaskID: created.ID, AttemptID: attempt.ID}, "agent_cuan", "default", "missing_remote_tool", "missing-tool-call", map[string]any{})
+		if findErr != nil || checkpoint != nil {
+			t.Fatalf("missing tool left a poisoned invocation checkpoint: checkpoint=%+v err=%v", checkpoint, findErr)
+		}
+	}
+}

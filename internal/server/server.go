@@ -112,6 +112,7 @@ type Server struct {
 	taskLaunches                  sync.Map
 	brainHandoffs                 sync.Map
 	taskAgentGrants               sync.Map
+	taskAgentMCPCheckpointMu      sync.Mutex
 	taskAgentURL                  string
 	inboxCancels                  sync.Map
 	messageGrounding              sync.Map
