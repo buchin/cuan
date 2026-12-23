@@ -673,6 +673,8 @@ try{
   let connectedContextApp=null
   let lastRemoteMCPOAuthPayload=null
   let lastSkillInstallPayload=null
+  let lastGoogleOAuthConfigPayload=null
+  let googleOAuthConfigStored=null
   let remoteMCPOAuthStatusCalls=0
   const taskRefreshStateRequests=[]
   const taskDetailRequests=new Map()
@@ -724,6 +726,20 @@ try{
    else if(pathname==='/api/v1/apps/connect-remote/oauth/cancel/fixture-oauth-flow'&&route.request().method()==='POST'){
     data={status:'cancelled'}
    }
+   else if(pathname==='/api/v1/integrations/google-workspace/oauth/config'&&route.request().method()==='GET'){
+     data=googleOAuthConfigStored||{
+       configured:false,source:'unconfigured',client_id:'',
+       redirect_url:new URL('/api/v1/integrations/google-workspace/oauth/callback',origin).href,has_client_secret:false,
+     }
+   }
+   else if(pathname==='/api/v1/integrations/google-workspace/oauth/config'&&route.request().method()==='PUT'){
+     lastGoogleOAuthConfigPayload=route.request().postDataJSON()
+     googleOAuthConfigStored={
+       configured:true,source:'stored',client_id:lastGoogleOAuthConfigPayload.client_id,
+       redirect_url:lastGoogleOAuthConfigPayload.redirect_url,has_client_secret:true,
+     }
+     data=googleOAuthConfigStored
+   }
    else if(pathname==='/api/v1/apps'){
      data={status:'success',total:connectedContextApp?9:8,apps:[
        ...(connectedContextApp?[connectedContextApp]:[]),
@@ -738,25 +754,25 @@ try{
      ]}
    }
    else if(pathname==='/api/v1/apps/google-sheets/oauth'){
-     data={configured:false,connected:false}
+     data={configured:Boolean(googleOAuthConfigStored),connected:false}
    }
    else if(pathname==='/api/v1/apps/google-drive/oauth'){
-     data={configured:false,connected:false}
+     data={configured:Boolean(googleOAuthConfigStored),connected:false}
    }
    else if(pathname==='/api/v1/apps/google-tasks/oauth'){
-     data={configured:false,connected:false}
+     data={configured:Boolean(googleOAuthConfigStored),connected:false}
    }
    else if(pathname==='/api/v1/apps/google-gmail/oauth'){
-     data={configured:false,connected:false}
+     data={configured:Boolean(googleOAuthConfigStored),connected:false}
    }
    else if(pathname==='/api/v1/apps/google-calendar/oauth'){
-     data={configured:false,connected:false}
+     data={configured:Boolean(googleOAuthConfigStored),connected:false}
    }
    else if(pathname==='/api/v1/apps/google-docs/oauth'){
-     data={configured:false,connected:false}
+     data={configured:Boolean(googleOAuthConfigStored),connected:false}
    }
    else if(pathname==='/api/v1/apps/google-chat/oauth'){
-     data={configured:false,connected:false}
+     data={configured:Boolean(googleOAuthConfigStored),connected:false}
    }
    else if(pathname==='/api/v1/skills'){
      data={status:'success',total:7,skills:[
@@ -2951,29 +2967,38 @@ try{
     const setupNotice=page.getByTestId('google-oauth-setup-required')
     await setupNotice.waitFor({state:'visible'})
     await setupNotice.getByText('Google Workspace perlu disiapkan sekali sebelum bisa disambungkan.',{exact:true}).waitFor({state:'visible'})
-    const googleAdminSetup=setupNotice.getByTestId('google-oauth-admin-setup')
+    const googleAdminSetup=page.getByTestId('google-oauth-admin-setup')
     const googleAdminSummary=googleAdminSetup.locator('summary')
     await googleAdminSummary.waitFor({state:'visible'})
-    assert.equal(await googleAdminSummary.innerText(),'Untuk administrator Cuan','Google setup instructions must stay behind one clear administrator disclosure')
-    assert.equal(await googleAdminSetup.getByText('Buat klien web OAuth Google dan atur nilai berikut hanya di lingkungan server Cuan yang terlindungi:',{exact:true}).isVisible(),false,'Protected setup details must stay collapsed until requested')
-    await googleAdminSummary.click()
-    await googleAdminSetup.getByText('Buat klien web OAuth Google dan atur nilai berikut hanya di lingkungan server Cuan yang terlindungi:',{exact:true}).waitFor({state:'visible'})
-    for (const setting of ['CUAN_GOOGLE_WORKSPACE_CLIENT_ID','CUAN_GOOGLE_WORKSPACE_CLIENT_SECRET','CUAN_GOOGLE_WORKSPACE_REDIRECT_URL']) {
-      await googleAdminSetup.getByText(setting,{exact:true}).waitFor({state:'visible'})
-    }
+    assert.equal(await googleAdminSummary.innerText(),'Pengaturan OAuth Google Workspace','Google setup should be one calm progressive disclosure')
+    assert.equal(await googleAdminSetup.locator('form').count(),1,'Owner setup must expose a real saved-configuration form')
+    await googleAdminSetup.getByText('Buat klien OAuth aplikasi Web di Google Cloud, lalu masukkan ID dan rahasianya di sini. Cuan mengenkripsi rahasia dan tidak akan menampilkannya lagi.',{exact:true}).waitFor({state:'visible'})
     const googleRedirectURI=new URL('/api/v1/integrations/google-workspace/oauth/callback',origin).href
-    await googleAdminSetup.getByText(googleRedirectURI,{exact:true}).waitFor({state:'visible'})
-    await googleAdminSetup.getByText('Simpan rahasia klien di lingkungan server yang terlindungi. Jangan tempelkan ke halaman ini atau repository.',{exact:true}).waitFor({state:'visible'})
-    await googleAdminSetup.getByText('Mulai ulang Cuan melalui proses rilis terkelola, lalu muat ulang halaman ini.',{exact:true}).waitFor({state:'visible'})
+    assert.equal(await googleAdminSetup.getByTestId('google-oauth-redirect-url').inputValue(),googleRedirectURI,'Google callback must be generated from the active Cuan origin')
+    for (const appId of ['google_sheets','google_drive','google_tasks','google_gmail','google_calendar','google_docs','google_chat']) {
+      assert.equal(await page.getByTestId(`connect-btn-${appId}`).count(),0,`${appId} must not offer a dead-end connect action before Google setup is saved`)
+    }
     checks.push({width,apps_skills_google_oauth_setup_details:true})
     if (shouldCapture(path.join(output,`apps-skills-${width}.png`))) {
       await page.screenshot({path:path.join(output,`apps-skills-${width}.png`),fullPage:true})
     }
-    await googleAdminSummary.click()
-    await page.getByText('Google Sheets',{exact:true}).first().waitFor({state:'visible'})
+    await googleAdminSetup.getByTestId('google-oauth-client-id').fill('fixture-google-client.apps.googleusercontent.com')
+    await googleAdminSetup.getByTestId('google-oauth-client-secret').fill('fixture-google-client-secret')
+    const saveGoogleOAuthResponse=page.waitForResponse(response=>response.url().includes('/api/v1/integrations/google-workspace/oauth/config')&&response.request().method()==='PUT')
+    await googleAdminSetup.getByTestId('save-google-oauth-setup').click()
+    const savedGoogleOAuthResponse=await saveGoogleOAuthResponse
+    assert.equal(savedGoogleOAuthResponse.status(),200,'Google OAuth settings must save through the owner settings API')
+    assert.deepEqual(lastGoogleOAuthConfigPayload,{
+      client_id:'fixture-google-client.apps.googleusercontent.com',
+      client_secret:'fixture-google-client-secret',
+      redirect_url:googleRedirectURI,
+    },'Google setup must save its client values and canonical callback URL')
+    assert.equal(await googleAdminSetup.getByTestId('google-oauth-client-secret').inputValue(),'','Saved client secret must be cleared from the form')
+    assert.equal((await page.locator('body').innerText()).includes('fixture-google-client-secret'),false,'Client secret must not be echoed by the page after saving')
     for (const appId of ['google_sheets','google_drive','google_tasks','google_gmail','google_calendar','google_docs','google_chat']) {
-      assert.equal(await page.getByTestId(`connect-btn-${appId}`).count(),0,`${appId} must not offer a dead-end connect action while platform OAuth is unavailable`)
+      assert.equal(await page.getByTestId(`connect-btn-${appId}`).count(),1,`${appId} must become connectable after shared setup is saved`)
     }
+    await page.getByText('Google Sheets',{exact:true}).first().waitFor({state:'visible'})
     await page.getByTestId('app-card-google_sheets').evaluate((el) => {
       let scroller = el.parentElement
       while (scroller && scroller !== document.documentElement) {

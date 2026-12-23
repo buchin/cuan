@@ -55,6 +55,14 @@ export interface AgentToolPermissionView {
   enabled: boolean
 }
 
+export interface GoogleWorkspaceOAuthConfig {
+  configured: boolean
+  source: 'unconfigured' | 'stored' | 'environment' | 'legacy_environment'
+  client_id: string
+  redirect_url: string
+  has_client_secret: boolean
+}
+
 export interface AgentSkillInput {
   skill_id: string
   enabled: boolean
@@ -110,6 +118,21 @@ export const appsSkillsApi = {
     return apiFetch<{ authorize_url: string }>(`/api/v1/apps/${slug}/oauth`, {
       method: 'POST',
       body: JSON.stringify({}),
+    })
+  },
+
+  async getGoogleWorkspaceOAuthConfig(): Promise<GoogleWorkspaceOAuthConfig> {
+    return apiFetch<GoogleWorkspaceOAuthConfig>('/api/v1/integrations/google-workspace/oauth/config')
+  },
+
+  async saveGoogleWorkspaceOAuthConfig(config: {
+    client_id: string
+    client_secret?: string
+    redirect_url: string
+  }): Promise<GoogleWorkspaceOAuthConfig> {
+    return apiFetch<GoogleWorkspaceOAuthConfig>('/api/v1/integrations/google-workspace/oauth/config', {
+      method: 'PUT',
+      body: JSON.stringify(config),
     })
   },
 

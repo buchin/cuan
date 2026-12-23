@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -63,28 +62,15 @@ func googleWorkspaceOAuthConfig(serviceID string) (clientID, clientSecret, callb
 	if _, exists := googleWorkspaceServices[serviceID]; !exists {
 		return "", "", "", false
 	}
-	clientID = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_WORKSPACE_CLIENT_ID"))
-	clientSecret = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_WORKSPACE_CLIENT_SECRET"))
-	callback = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_WORKSPACE_REDIRECT_URL"))
-	// Keep the already documented Sheets variables working during migration.
-	if serviceID == mcp.AppGoogleSheetsID {
-		if clientID == "" {
-			clientID = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_SHEETS_CLIENT_ID"))
-		}
-		if clientSecret == "" {
-			clientSecret = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_SHEETS_CLIENT_SECRET"))
-		}
-		if callback == "" {
-			callback = strings.TrimSpace(os.Getenv("CUAN_GOOGLE_SHEETS_REDIRECT_URL"))
-		}
+	config, source, present := googleWorkspaceEnvironmentConfig(serviceID)
+	if !present {
+		return "", "", "", false
 	}
-	u, err := url.Parse(callback)
 	expectedPath := googleWorkspaceCallbackPath
-	if serviceID == mcp.AppGoogleSheetsID && strings.TrimSpace(os.Getenv("CUAN_GOOGLE_WORKSPACE_REDIRECT_URL")) == "" {
+	if source == "legacy_environment" {
 		expectedPath = googleSheetsLegacyCallback
 	}
-	valid := err == nil && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && u.Path == expectedPath && (u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))
-	return clientID, clientSecret, callback, valid && clientID != "" && clientSecret != ""
+	return config.ClientID, config.ClientSecret, config.RedirectURL, googleWorkspaceOAuthConfigValid(config, expectedPath)
 }
 
 func (s *Server) handleGoogleSheetsOAuth(w http.ResponseWriter, r *http.Request) {
@@ -126,7 +112,15 @@ func (s *Server) handleGoogleWorkspaceOAuth(w http.ResponseWriter, r *http.Reque
 		respondJSONError(w, http.StatusNotFound, "Google Workspace service is not supported.")
 		return
 	}
-	clientID, _, callback, configured := googleWorkspaceOAuthConfig(serviceID)
+	credentials, source, configErr := s.loadGoogleWorkspaceOAuthCredentials(r.Context(), serviceID)
+	configured := configErr == nil && googleWorkspaceOAuthConfigValid(credentials, googleWorkspaceCallbackPath)
+	if source == "legacy_environment" {
+		configured = configErr == nil && googleWorkspaceOAuthConfigValid(credentials, googleSheetsLegacyCallback)
+	}
+	if configErr != nil {
+		respondJSONError(w, http.StatusServiceUnavailable, service.Name+" sign-in settings are temporarily unavailable.")
+		return
+	}
 	if r.Method == http.MethodGet {
 		s.syncMCPRegistryState(r.Context())
 		connected := false
@@ -174,12 +168,12 @@ func (s *Server) handleGoogleWorkspaceOAuth(w http.ResponseWriter, r *http.Reque
 	googleWorkspaceOAuthFlows.flows[oauthHash(state)] = googleWorkspaceOAuthFlow{Owner: owner, AppID: serviceID, CookieHash: oauthHash(cookie), CodeVerifier: verifier, Expires: time.Now().Add(10 * time.Minute)}
 	googleWorkspaceOAuthFlows.Unlock()
 	cookieName := googleWorkspaceCookieName(serviceID)
-	callbackURL, _ := url.Parse(callback)
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: cookie, Path: callbackURL.Path, HttpOnly: true, Secure: strings.HasPrefix(callback, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: 600})
+	callbackURL, _ := url.Parse(credentials.RedirectURL)
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: cookie, Path: callbackURL.Path, HttpOnly: true, Secure: strings.HasPrefix(credentials.RedirectURL, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: 600})
 	challenge := sha256.Sum256([]byte(verifier))
 	values := url.Values{
-		"client_id":              {clientID},
-		"redirect_uri":           {callback},
+		"client_id":              {credentials.ClientID},
+		"redirect_uri":           {credentials.RedirectURL},
 		"response_type":          {"code"},
 		"scope":                  {"openid email " + service.Scope},
 		"state":                  {state},
@@ -227,13 +221,17 @@ func (s *Server) handleGoogleWorkspaceOAuthCallback(w http.ResponseWriter, r *ht
 		redirect("expired")
 		return
 	}
-	_, clientSecret, callback, configured := googleWorkspaceOAuthConfig(flow.AppID)
+	credentials, source, configErr := s.loadGoogleWorkspaceOAuthCredentials(r.Context(), flow.AppID)
+	configured := configErr == nil && googleWorkspaceOAuthConfigValid(credentials, googleWorkspaceCallbackPath)
+	if source == "legacy_environment" {
+		configured = configErr == nil && googleWorkspaceOAuthConfigValid(credentials, googleSheetsLegacyCallback)
+	}
 	if !configured {
 		redirect("unavailable")
 		return
 	}
-	callbackURL, _ := url.Parse(callback)
-	http.SetCookie(w, &http.Cookie{Name: googleWorkspaceCookieName(flow.AppID), Value: "", Path: callbackURL.Path, HttpOnly: true, Secure: strings.HasPrefix(callback, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	callbackURL, _ := url.Parse(credentials.RedirectURL)
+	http.SetCookie(w, &http.Cookie{Name: googleWorkspaceCookieName(flow.AppID), Value: "", Path: callbackURL.Path, HttpOnly: true, Secure: strings.HasPrefix(credentials.RedirectURL, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	if r.URL.Query().Get("error") != "" || code == "" {
 		redirect("cancelled")
@@ -244,8 +242,7 @@ func (s *Server) handleGoogleWorkspaceOAuthCallback(w http.ResponseWriter, r *ht
 		redirect("expired")
 		return
 	}
-	clientID, _, _, _ := googleWorkspaceOAuthConfig(flow.AppID)
-	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {clientID}, "client_secret": {clientSecret}, "redirect_uri": {callback}, "code_verifier": {flow.CodeVerifier}}
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {credentials.ClientID}, "client_secret": {credentials.ClientSecret}, "redirect_uri": {credentials.RedirectURL}, "code_verifier": {flow.CodeVerifier}}
 	request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, googleWorkspaceOAuthTokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		redirect("failed")
@@ -275,7 +272,7 @@ func (s *Server) handleGoogleWorkspaceOAuthCallback(w http.ResponseWriter, r *ht
 		redirect("failed")
 		return
 	}
-	env := map[string]string{"MCP_OAUTH_CLIENT_ID": clientID, "MCP_OAUTH_CLIENT_SECRET": clientSecret, "MCP_OAUTH_REFRESH_TOKEN": token.RefreshToken, "MCP_OAUTH_TOKEN_URL": googleWorkspaceOAuthTokenURL}
+	env := map[string]string{"MCP_OAUTH_CLIENT_ID": credentials.ClientID, "MCP_OAUTH_CLIENT_SECRET": credentials.ClientSecret, "MCP_OAUTH_REFRESH_TOKEN": token.RefreshToken, "MCP_OAUTH_TOKEN_URL": googleWorkspaceOAuthTokenURL}
 	cfg := mcp.ServerConfig{ID: service.ID, Name: service.Name, Description: service.Name + " MCP, connected with your Google account.", BaseURL: service.URL, Transport: mcp.TransportHTTP, Env: env, Enabled: true}
 	if _, _, _, err := s.upsertAndPersistRemoteMCP(r.Context(), cfg, true); err != nil {
 		redirect("failed")

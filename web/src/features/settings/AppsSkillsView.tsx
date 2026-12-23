@@ -1,6 +1,6 @@
 import { ListTabs, ListTab } from '../../components/layout/ListControls'
 import { IconButton } from '../../components/ui/IconButton'
-import { useRef, useState, useEffect } from 'react'
+import { useRef, useState, useEffect, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Boxes,
@@ -28,10 +28,12 @@ import {
   ChevronRight,
 } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
+import { ApiError } from '../../api/client'
 import {
   appsSkillsApi,
   type App,
   type Skill,
+  type GoogleWorkspaceOAuthConfig,
 } from '../../api/appsSkills'
 import { GroupedSection } from '../../components/layout/GroupedSection'
 import { SlideDrawer } from '../../components/layout/SlideDrawer'
@@ -68,6 +70,12 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   const [apps, setApps] = useState<App[]>([])
   const [projects, setProjects] = useState<Project[]>([])
   const [googleWorkspaceConfigured, setGoogleWorkspaceConfigured] = useState<Record<string, boolean | undefined>>({})
+  const [googleWorkspaceOAuthConfig, setGoogleWorkspaceOAuthConfig] = useState<GoogleWorkspaceOAuthConfig | null>(null)
+  const [googleWorkspaceOAuthConfigFailure, setGoogleWorkspaceOAuthConfigFailure] = useState<'forbidden' | 'unavailable' | null>(null)
+  const [googleWorkspaceClientID, setGoogleWorkspaceClientID] = useState('')
+  const [googleWorkspaceClientSecret, setGoogleWorkspaceClientSecret] = useState('')
+  const [googleWorkspaceRedirectURL, setGoogleWorkspaceRedirectURL] = useState('')
+  const [savingGoogleWorkspaceConfig, setSavingGoogleWorkspaceConfig] = useState(false)
   const [skills, setSkills] = useState<Skill[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -125,6 +133,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   // App & capabilities detail drawer
   const [detailAppId, setDetailAppId] = useState<string | null>(null)
   const detailApp = apps.find((a) => a.id === detailAppId) ?? null
+  const googleWorkspaceSetupRequired = apps.some((app) => app.id in googleWorkspaceServices && googleWorkspaceConfigured[app.id] === false)
 
   const loadData = async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true)
@@ -132,9 +141,15 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
     setError(null)
 
     try {
-      const [appsRes, skillsRes] = await Promise.all([
+      const [appsRes, skillsRes, adminOAuthConfigResult] = await Promise.all([
         appsSkillsApi.listApps(),
         appsSkillsApi.listSkills(),
+        appsSkillsApi.getGoogleWorkspaceOAuthConfig()
+          .then((config) => ({ config, failure: null }))
+          .catch((err: unknown) => ({
+            config: null,
+            failure: err instanceof ApiError && err.status === 403 ? 'forbidden' as const : 'unavailable' as const,
+          })),
       ])
       const googleSetup = await Promise.all(
         (Object.keys(googleWorkspaceServices) as Array<keyof typeof googleWorkspaceServices>).map(async (appId) => {
@@ -148,6 +163,13 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       )
       setApps(appsRes.apps || [])
       setSkills(skillsRes.skills || [])
+      setGoogleWorkspaceOAuthConfig(adminOAuthConfigResult.config)
+      setGoogleWorkspaceOAuthConfigFailure(adminOAuthConfigResult.failure)
+      const adminOAuthConfig = adminOAuthConfigResult.config
+      if (adminOAuthConfig) {
+        setGoogleWorkspaceClientID(adminOAuthConfig.client_id)
+        setGoogleWorkspaceRedirectURL(adminOAuthConfig.redirect_url || new URL('/api/v1/integrations/google-workspace/oauth/callback', window.location.origin).href)
+      }
       try {
         const availableProjects = await projectsApi.list()
         setProjects(availableProjects.filter((project) => !project.is_archived))
@@ -210,6 +232,30 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       window.location.assign(url.href)
     } catch {
       setActionFeedback({ type: 'error', message: t('{service} could not connect. Check access and try again.').replace('{service}', appName) })
+    }
+  }
+
+  const handleSaveGoogleWorkspaceConfig = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setSavingGoogleWorkspaceConfig(true)
+    setActionFeedback(null)
+    try {
+      const config = await appsSkillsApi.saveGoogleWorkspaceOAuthConfig({
+        client_id: googleWorkspaceClientID.trim(),
+        client_secret: googleWorkspaceClientSecret,
+        redirect_url: googleWorkspaceRedirectURL,
+      })
+      setGoogleWorkspaceOAuthConfig(config)
+      setGoogleWorkspaceClientID(config.client_id)
+      setGoogleWorkspaceClientSecret('')
+      setGoogleWorkspaceConfigured(Object.fromEntries(
+        Object.keys(googleWorkspaceServices).map((appId) => [appId, config.configured]),
+      ))
+      setActionFeedback({ type: 'success', message: t('Google Workspace setup saved.') })
+    } catch {
+      setActionFeedback({ type: 'error', message: t('Google Workspace setup could not be saved. Check the values and try again.') })
+    } finally {
+      setSavingGoogleWorkspaceConfig(false)
     }
   }
 
@@ -634,34 +680,97 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
             <GroupedSection
               title={t('Connected Apps')}
             >
-              {apps.some((app) => app.id in googleWorkspaceServices && googleWorkspaceConfigured[app.id] === false) && (
-                <div
-                  className="px-3.5 pt-3 text-xs leading-relaxed text-muted-foreground sm:px-4"
-                  data-testid="google-oauth-setup-required"
-                >
-                  <p>{t('Google Workspace needs one-time setup before you can connect it.')}</p>
-                  <details className="mt-1.5" data-testid="google-oauth-admin-setup">
-                    <summary className="cursor-pointer font-medium text-foreground">
-                      {t('For the Cuan administrator')}
-                    </summary>
-                    <div className="mt-2 max-w-2xl space-y-1.5 text-[11px]">
-                      <p>{t("Create a Google OAuth web client and configure these values only in Cuan's protected server environment:")}</p>
-                      <ul className="list-disc space-y-0.5 break-all pl-4 font-mono">
-                        <li>CUAN_GOOGLE_WORKSPACE_CLIENT_ID</li>
-                        <li>CUAN_GOOGLE_WORKSPACE_CLIENT_SECRET</li>
-                        <li>CUAN_GOOGLE_WORKSPACE_REDIRECT_URL</li>
-                      </ul>
-                      <p>
-                        {t('Register this redirect URI in Google Cloud:')}{' '}
-                        <code className="break-all font-mono text-foreground">
-                          {`${window.location.origin}/api/v1/integrations/google-workspace/oauth/callback`}
-                        </code>
+              {(googleWorkspaceSetupRequired || googleWorkspaceOAuthConfig) && (
+                  <div className="border-b border-border/50 px-3.5 py-3.5 text-xs leading-relaxed text-muted-foreground sm:px-4">
+                    {googleWorkspaceSetupRequired && (
+                      <p data-testid="google-oauth-setup-required">
+                        {t('Google Workspace needs one-time setup before you can connect it.')}
                       </p>
-                      <p>{t('Keep the client secret in the protected server environment. Never paste it into this page or the repository.')}</p>
-                      <p>{t('Restart Cuan through its managed release process, then reload this page.')}</p>
-                    </div>
-                  </details>
-                </div>
+                    )}
+                    {googleWorkspaceOAuthConfig ? (
+                      <details className={googleWorkspaceSetupRequired ? 'mt-2' : ''} open={!googleWorkspaceOAuthConfig.configured} data-testid="google-oauth-admin-setup">
+                        <summary className="min-h-11 cursor-pointer font-medium text-foreground">
+                          {t('Google Workspace OAuth setup')}
+                        </summary>
+                        {googleWorkspaceOAuthConfig.source === 'environment' || googleWorkspaceOAuthConfig.source === 'legacy_environment' ? (
+                          <p className="mt-2 max-w-2xl" role="status">
+                            {t('Google Workspace setup is managed through the server environment and cannot be changed here.')}
+                          </p>
+                        ) : (
+                          <form
+                            className="mt-3 max-w-2xl space-y-3.5"
+                            data-testid="google-oauth-setup-form"
+                            onSubmit={handleSaveGoogleWorkspaceConfig}
+                          >
+                            <p>{t('Create a Web application OAuth client in Google Cloud, then enter its client ID and secret here. Cuan encrypts the secret and never shows it again.')}</p>
+                            <div className="grid gap-3.5 sm:grid-cols-2">
+                              <label className="block space-y-1.5 sm:col-span-2" htmlFor="google-workspace-client-id">
+                                <span className="font-medium text-foreground">{t('Google OAuth client ID')}</span>
+                                <input
+                                  id="google-workspace-client-id"
+                                  className="min-h-11 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+                                  value={googleWorkspaceClientID}
+                                  onChange={(event) => setGoogleWorkspaceClientID(event.target.value)}
+                                  autoComplete="off"
+                                  required
+                                  data-testid="google-oauth-client-id"
+                                />
+                              </label>
+                              <label className="block space-y-1.5 sm:col-span-2" htmlFor="google-workspace-client-secret">
+                                <span className="font-medium text-foreground">{t('Google OAuth client secret')}</span>
+                                <input
+                                  id="google-workspace-client-secret"
+                                  type="password"
+                                  className="min-h-11 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+                                  value={googleWorkspaceClientSecret}
+                                  onChange={(event) => setGoogleWorkspaceClientSecret(event.target.value)}
+                                  autoComplete="new-password"
+                                  aria-describedby="google-workspace-client-secret-help"
+                                  required={!googleWorkspaceOAuthConfig.has_client_secret}
+                                  data-testid="google-oauth-client-secret"
+                                />
+                                <span id="google-workspace-client-secret-help" className="block text-muted-foreground">
+                                  {googleWorkspaceOAuthConfig.has_client_secret
+                                    ? t('Leave blank to keep the saved secret.')
+                                    : t('The secret is encrypted when saved and is never returned to this page.')}
+                                </span>
+                              </label>
+                              <label className="block space-y-1.5 sm:col-span-2" htmlFor="google-workspace-redirect-url">
+                                <span className="font-medium text-foreground">{t('Google OAuth redirect URL')}</span>
+                                <input
+                                  id="google-workspace-redirect-url"
+                                  className="min-h-11 w-full rounded-md border border-border bg-muted/40 px-3 text-sm text-foreground"
+                                  value={googleWorkspaceRedirectURL}
+                                  readOnly
+                                  aria-readonly="true"
+                                  data-testid="google-oauth-redirect-url"
+                                />
+                                <span className="block text-muted-foreground">
+                                  {t('Register this exact URL as an authorized redirect URI for the Google OAuth client.')}
+                                </span>
+                              </label>
+                            </div>
+                            <button
+                              type="submit"
+                              disabled={savingGoogleWorkspaceConfig || !googleWorkspaceClientID.trim() || (!googleWorkspaceOAuthConfig.has_client_secret && !googleWorkspaceClientSecret.trim())}
+                              className="min-h-11 inline-flex items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50"
+                              data-testid="save-google-oauth-setup"
+                            >
+                              {savingGoogleWorkspaceConfig ? t('Saving...') : t('Save Google Workspace setup')}
+                            </button>
+                          </form>
+                        )}
+                      </details>
+                    ) : googleWorkspaceSetupRequired ? (
+                      <p className="mt-2">
+                        {googleWorkspaceOAuthConfigFailure === 'forbidden'
+                          ? t('Ask the Cuan owner to complete the one-time Google Workspace setup.')
+                          : googleWorkspaceOAuthConfigFailure === 'unavailable'
+                            ? t('Google Workspace setup could not be loaded. Refresh this page and try again.')
+                            : null}
+                      </p>
+                    ) : null}
+                  </div>
               )}
               {apps.map((app) => {
                 const isConnected = app.status === 'connected'

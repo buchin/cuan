@@ -8,7 +8,8 @@ calendar events the selected service can access.
 
 ## Configure Cuan once
 
-The Cuan server needs a Google OAuth web client before an Owner can connect:
+The Cuan Owner sets up one Google OAuth web client before connecting any of
+these services:
 
 1. Create or choose a Google Cloud project and enable the APIs for services
    Cuan will use: Google Sheets API and Sheets MCP API, Google Drive API and
@@ -17,14 +18,20 @@ The Cuan server needs a Google OAuth web client before an Owner can connect:
    and Chat MCP API. The Google Tasks API is not required.
 2. Create a web OAuth client and enable **Use this client for an AI-powered
    agent** in Google Auth Platform.
-3. Add the exact callback URL for this Cuan installation as an authorized
-   redirect URI:
-   `/api/v1/integrations/google-workspace/oauth/callback` on the Cuan origin.
-4. Configure these values in the Cuan server's protected runtime environment:
-   `CUAN_GOOGLE_WORKSPACE_CLIENT_ID`, `CUAN_GOOGLE_WORKSPACE_CLIENT_SECRET`,
-   and `CUAN_GOOGLE_WORKSPACE_REDIRECT_URL` (the complete HTTPS callback URL).
-5. Restart Cuan through its managed release process. The Apps & Skills page
-   reports whether sign-in is configured.
+3. In **Settings → Apps & Skills**, open **Google Workspace OAuth setup**.
+   Copy the callback URL shown there and add it as an authorized redirect URI
+   for the OAuth client.
+4. Enter the client ID and secret on that page and save. Cuan encrypts the
+   credentials before storing them; the secret is never returned to the page.
+   Only the Cuan Owner can change this installation-wide setup.
+
+Self-hosted installations can still provide
+`CUAN_GOOGLE_WORKSPACE_CLIENT_ID`, `CUAN_GOOGLE_WORKSPACE_CLIENT_SECRET`, and
+`CUAN_GOOGLE_WORKSPACE_REDIRECT_URL` in their protected server environment.
+Environment values take precedence and the UI shows them as read-only. The
+older `CUAN_GOOGLE_SHEETS_*` variables remain supported for Sheets during
+migration; remove them before switching that installation to the shared UI
+configuration.
 
 Google currently lists Sheets MCP as a Developer Preview service. Google may
 change its availability or behavior while it remains in preview. Drive MCP is

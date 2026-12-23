@@ -1020,6 +1020,8 @@ func (s *Server) routes() {
 			pr.Get("/integrations/github/pulls", s.handleGitHubPullRequests)
 			pr.Post("/integrations/github/pulls/close", s.handleGitHubPullRequestClose)
 			pr.Get("/integrations/github/open-issues", s.handleGitHubIssuesList)
+			pr.With(auth.RequireOwner()).Get("/integrations/google-workspace/oauth/config", s.handleGoogleWorkspaceOAuthConfig)
+			pr.With(auth.RequireOwner()).Put("/integrations/google-workspace/oauth/config", s.handleGoogleWorkspaceOAuthConfig)
 			pr.Post("/apps/connect-remote/oauth/start", s.handleStartRemoteMCPOAuth)
 			pr.Get("/apps/connect-remote/oauth/status/{flowID}", s.handleRemoteMCPOAuthStatus)
 			pr.Post("/apps/connect-remote/oauth/cancel/{flowID}", s.handleCancelRemoteMCPOAuth)
