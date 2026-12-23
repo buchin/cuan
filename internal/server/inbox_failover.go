@@ -120,6 +120,20 @@ func inboxRouteLess(left, right inboxAccountRoute) bool {
 	return left.primary && !right.primary
 }
 
+func inboxRouteSelectionReason(route inboxAccountRoute, attempts int) string {
+	if attempts > 1 {
+		return "An earlier provider route did not complete; Cuan is continuing with the next permitted route."
+	}
+	switch {
+	case route.costPriority <= 0:
+		return "Using an included subscription route before free or metered account routes."
+	case route.costPriority == 1:
+		return "No eligible included subscription route can handle this request; using a free connected provider route."
+	default:
+		return "No eligible included or free route can handle this request; using the metered model saved for this account."
+	}
+}
+
 // filterVisionCapableRoutes keeps only routes that can read an image. Each route
 // is judged by its own provider: asking the "agy" table about a CommandCode model
 // applied Gemini rules to a different provider, so vision-capable models were
@@ -438,6 +452,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		attempts++
 		triedAccounts[route.accountID] = true
 		if step != nil {
+			routeReason := inboxRouteSelectionReason(route, attempts)
 			// A lower-ranked route can legitimately be first: the pool spends an
 			// included brain before a metered key, and that brain may not be the
 			// nominal primary. Only a change after a failed attempt is a failover.
@@ -445,15 +460,15 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				step("account_failover", "Continuing the reply with available AI capacity.")
 			}
 			if route.model == "" {
-				step("model_auto", "Using Auto: the AI provider chooses its default model.")
+				step("model_auto", "Using Auto: the AI provider chooses its default model. "+routeReason)
 			}
 			if route.model != "" {
 				if registered.FallbackModelID != "" && route.model == registered.FallbackModelID && route.model != registered.ModelID {
-					step("model_fallback", fmt.Sprintf("Using fallback model %s based on agent configuration.", route.model))
+					step("model_fallback", fmt.Sprintf("Using fallback model %s based on agent configuration. %s", route.model, routeReason))
 				} else if route.remaining == -1 {
-					step("model_selected", fmt.Sprintf("Using supported model %s; remaining usage has not been verified.", route.model))
+					step("model_selected", fmt.Sprintf("Using supported model %s; remaining usage has not been verified. %s", route.model, routeReason))
 				} else {
-					step("model_selected", fmt.Sprintf("Using model %s based on the allowed model policy and available usage evidence.", route.model))
+					step("model_selected", fmt.Sprintf("Using model %s based on the allowed model policy and available usage evidence. %s", route.model, routeReason))
 				}
 			}
 		}

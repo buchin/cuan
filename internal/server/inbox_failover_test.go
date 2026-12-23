@@ -1281,3 +1281,41 @@ func TestReplyContractFailureDemotesRouteWithoutCrossingCostClass(t *testing.T) 
 		t.Fatal("a free route should remain ahead of metered API capacity")
 	}
 }
+
+func TestInboxRouteSelectionReasonExplainsProviderFallback(t *testing.T) {
+	cases := []struct {
+		name     string
+		route    inboxAccountRoute
+		attempts int
+		want     string
+	}{
+		{
+			name:  "included route",
+			route: inboxAccountRoute{costPriority: 0},
+			want:  "Using an included subscription route before free or metered account routes.",
+		},
+		{
+			name:  "free route after included capacity",
+			route: inboxAccountRoute{costPriority: 1},
+			want:  "No eligible included subscription route can handle this request; using a free connected provider route.",
+		},
+		{
+			name:  "metered route after lower cost capacity",
+			route: inboxAccountRoute{costPriority: 3},
+			want:  "No eligible included or free route can handle this request; using the metered model saved for this account.",
+		},
+		{
+			name:     "later route after failure",
+			route:    inboxAccountRoute{costPriority: 1},
+			attempts: 2,
+			want:     "An earlier provider route did not complete; Cuan is continuing with the next permitted route.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := inboxRouteSelectionReason(tc.route, tc.attempts); got != tc.want {
+				t.Fatalf("route selection reason = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
