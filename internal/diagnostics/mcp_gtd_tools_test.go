@@ -180,6 +180,8 @@ func TestOwnerOnlyGTDToolsRejectBoundTaskSession(t *testing.T) {
 		{"retry_task", map[string]any{"task_id": "task_1"}},
 		{"steer_task", map[string]any{"task_id": "task_1", "prompt": "x"}},
 		{"delete_task", map[string]any{"task_id": "task_1"}},
+		{"get_task_diff", map[string]any{"task_id": "task_1"}},
+		{"get_task_logs", map[string]any{"task_id": "task_1"}},
 		{"add_contact_memory", map[string]any{"contact_id": "c_1", "body": "x"}},
 	} {
 		_, err, handled := handleGTDMCPTool(ctx, tc.name, tc.args)

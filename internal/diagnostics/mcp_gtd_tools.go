@@ -445,7 +445,7 @@ var gtdMCPToolDefinitions = []mcpToolDefinition{
 
 func isOwnerOnlyGTDTool(name string) bool {
 	switch name {
-	case "update_task", "cancel_task", "retry_task", "steer_task", "delete_task", "add_contact_memory":
+	case "update_task", "cancel_task", "retry_task", "steer_task", "delete_task", "get_task_diff", "get_task_logs", "add_contact_memory":
 		return true
 	default:
 		return false
