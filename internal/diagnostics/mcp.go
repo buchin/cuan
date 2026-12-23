@@ -1541,9 +1541,10 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 		resp.Result = map[string]any{}
 
 	case "tools/list":
-		tools := make([]mcpToolDefinition, len(nativeMCPTools))
+		tools := make([]mcpToolDefinition, 0, len(nativeMCPTools)+len(gtdMCPToolDefinitions))
 		var discoveryWarnings []any
-		copy(tools, nativeMCPTools)
+		tools = append(tools, nativeMCPTools...)
+		tools = append(tools, gtdMCPToolDefinitions...)
 		if projectTerminalID() != "" {
 			tools = append(tools, projectTerminalPushDefinition)
 		}
@@ -1561,10 +1562,13 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			break
 		}
 		if boundTaskSession() {
-			filtered := make([]mcpToolDefinition, 0, len(nativeMCPTools))
-			for _, tool := range nativeMCPTools {
+			filtered := make([]mcpToolDefinition, 0, len(tools))
+			for _, tool := range tools {
 				switch tool.Name {
 				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "reassign_task_project", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task", "create_github_issue", "close_github_issue", "create_github_repository", "close_github_pull_request", "read_inbox_attachment":
+					continue
+				}
+				if isOwnerOnlyGTDTool(tool.Name) {
 					continue
 				}
 				filtered = append(filtered, tool)
@@ -2199,6 +2203,10 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			toolResult, toolErr = GetCuanClient().RotateProjectTerminalGitToken(ctx, projectID)
 		default:
+			if res, err, handled := handleGTDMCPTool(ctx, callParams.Name, callParams.Arguments); handled {
+				toolResult, toolErr = res, err
+				break
+			}
 			if boundTaskSession() {
 				remoteCtx, cancelRemote := remoteMCPToolExecutionContext(parent)
 				remoteCtx = withRemoteMCPInvocationID(remoteCtx, req.ID)

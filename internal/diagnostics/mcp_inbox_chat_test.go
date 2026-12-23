@@ -45,8 +45,9 @@ func TestInboxChatMCP_ExposesAllNativeToolsAndValidSchemas(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
 		t.Fatalf("invalid tools/list JSON: %v (%s)", err, out.String())
 	}
-	if len(resp.Result.Tools) != len(nativeMCPTools) {
-		t.Fatalf("expected %d tools, got %d", len(nativeMCPTools), len(resp.Result.Tools))
+	wantCount := len(nativeMCPTools) + len(gtdMCPToolDefinitions)
+	if len(resp.Result.Tools) != wantCount {
+		t.Fatalf("expected %d tools, got %d", wantCount, len(resp.Result.Tools))
 	}
 
 	seen := map[string]bool{}
@@ -59,7 +60,7 @@ func TestInboxChatMCP_ExposesAllNativeToolsAndValidSchemas(t *testing.T) {
 			t.Fatalf("tool %s schema type = %q, want object", tool.Name, typ)
 		}
 	}
-	for _, expected := range []string{"list_inbox_conversations", "get_inbox_messages", "read_inbox_attachment", "resolve_inbox_conversation", "list_tasks", "get_task", "list_projects", "get_contact"} {
+	for _, expected := range []string{"list_inbox_conversations", "get_inbox_messages", "read_inbox_attachment", "resolve_inbox_conversation", "list_tasks", "get_task", "update_task", "cancel_task", "retry_task", "steer_task", "delete_task", "get_task_diff", "get_task_logs", "list_github_issues", "list_github_pull_requests", "add_contact_memory", "list_projects", "get_contact"} {
 		if !seen[expected] {
 			t.Fatalf("missing expected tool %s", expected)
 		}
