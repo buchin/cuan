@@ -146,6 +146,7 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 		Command     string            `json:"command"`
 		Args        []string          `json:"args"`
 		Env         map[string]string `json:"env"`
+		SecretFiles map[string]string `json:"secret_files"`
 		WorkingDir  string            `json:"working_dir"`
 		APIKey      string            `json:"api_key"`
 		Headers     map[string]string `json:"headers"`
@@ -180,6 +181,7 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 		Command:     strings.TrimSpace(req.Command),
 		Args:        req.Args,
 		Env:         req.Env,
+		SecretFiles: req.SecretFiles,
 		WorkingDir:  strings.TrimSpace(req.WorkingDir),
 		APIKey:      strings.TrimSpace(req.APIKey),
 		Headers:     req.Headers,
@@ -252,9 +254,10 @@ func (s *Server) remoteMCPSecret() (string, error) {
 }
 
 type remoteMCPSecretPayload struct {
-	APIKey  string            `json:"api_key,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-	Headers map[string]string `json:"headers,omitempty"`
+	APIKey      string            `json:"api_key,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	SecretFiles map[string]string `json:"secret_files,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
 }
 
 func (s *Server) persistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, app *mcp.App) error {
@@ -263,17 +266,18 @@ func (s *Server) persistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, app
 	}
 	var encKey string
 	trimmedKey := strings.TrimSpace(cfg.APIKey)
-	if trimmedKey != "" || len(cfg.Env) > 0 || len(cfg.Headers) > 0 {
+	if trimmedKey != "" || len(cfg.Env) > 0 || len(cfg.SecretFiles) > 0 || len(cfg.Headers) > 0 {
 		secret, err := s.remoteMCPSecret()
 		if err != nil {
 			return err
 		}
 		rawSecret := trimmedKey
-		if len(cfg.Env) > 0 || len(cfg.Headers) > 0 {
+		if len(cfg.Env) > 0 || len(cfg.SecretFiles) > 0 || len(cfg.Headers) > 0 {
 			b, mErr := json.Marshal(remoteMCPSecretPayload{
-				APIKey:  trimmedKey,
-				Env:     cfg.Env,
-				Headers: cfg.Headers,
+				APIKey:      trimmedKey,
+				Env:         cfg.Env,
+				SecretFiles: cfg.SecretFiles,
+				Headers:     cfg.Headers,
 			})
 			if mErr != nil {
 				return mErr
@@ -426,15 +430,15 @@ func (s *Server) decryptRemoteMCPKey(id, encrypted string) string {
 	return decrypted
 }
 
-func (s *Server) decryptRemoteMCPConfigSecrets(id, encrypted string) (string, map[string]string, map[string]string) {
+func (s *Server) decryptRemoteMCPConfigSecrets(id, encrypted string) (string, map[string]string, map[string]string, map[string]string) {
 	decrypted := s.decryptRemoteMCPKey(id, encrypted)
 	if strings.HasPrefix(strings.TrimSpace(decrypted), "{") {
 		var payload remoteMCPSecretPayload
 		if err := json.Unmarshal([]byte(decrypted), &payload); err == nil {
-			return payload.APIKey, payload.Env, payload.Headers
+			return payload.APIKey, payload.Env, payload.Headers, payload.SecretFiles
 		}
 	}
-	return decrypted, nil, nil
+	return decrypted, nil, nil, nil
 }
 
 type syncedRemoteMCPRecord struct {
@@ -556,7 +560,7 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			apiKey, envMap, headers := s.decryptRemoteMCPConfigSecrets(c.ID, c.APIKeyEncrypted)
+			apiKey, envMap, headers, secretFiles := s.decryptRemoteMCPConfigSecrets(c.ID, c.APIKeyEncrypted)
 			// The registry is shared across requests. A caller that times out
 			// waiting for tools should not turn restoration into a connector
 			// failure and start the retry cooldown for everyone.
@@ -571,6 +575,7 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 				BaseURL:     c.BaseURL,
 				Transport:   mcp.TransportType(c.Transport),
 				Env:         envMap,
+				SecretFiles: secretFiles,
 				APIKey:      apiKey,
 				Headers:     headers,
 				Enabled:     c.Enabled,
@@ -687,7 +692,7 @@ func (s *Server) upsertAndPersistRemoteMCP(ctx context.Context, cfg mcp.ServerCo
 			cfg.Description = existingDesc
 		}
 		if existingEncKey != "" {
-			decKey, decEnv, decHeaders := s.decryptRemoteMCPConfigSecrets(cfg.ID, existingEncKey)
+			decKey, decEnv, decHeaders, decSecretFiles := s.decryptRemoteMCPConfigSecrets(cfg.ID, existingEncKey)
 			if !clearAPIKey && cfg.APIKey == "" {
 				cfg.APIKey = decKey
 			}
@@ -696,6 +701,20 @@ func (s *Server) upsertAndPersistRemoteMCP(ctx context.Context, cfg mcp.ServerCo
 			}
 			if len(cfg.Headers) == 0 && len(decHeaders) > 0 {
 				cfg.Headers = decHeaders
+			}
+			if len(decSecretFiles) > 0 {
+				if len(cfg.SecretFiles) == 0 {
+					cfg.SecretFiles = decSecretFiles
+				} else {
+					merged := make(map[string]string, len(decSecretFiles)+len(cfg.SecretFiles))
+					for name, contents := range decSecretFiles {
+						merged[name] = contents
+					}
+					for name, contents := range cfg.SecretFiles {
+						merged[name] = contents
+					}
+					cfg.SecretFiles = merged
+				}
 			}
 		}
 	}
@@ -726,7 +745,7 @@ func (s *Server) disconnectAndPersistRemoteMCP(ctx context.Context, id string) (
 	if (app.IsCustom || mcp.IsGoogleWorkspaceAppID(id)) && s.remoteMCPRepo != nil {
 		if existing, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(ctx, id); getErr == nil && existing != nil {
 			if mcp.IsGoogleWorkspaceAppID(id) {
-				_, env, _ := s.decryptRemoteMCPConfigSecrets(existing.ID, existing.APIKeyEncrypted)
+				_, env, _, _ := s.decryptRemoteMCPConfigSecrets(existing.ID, existing.APIKeyEncrypted)
 				if refresh := strings.TrimSpace(env["MCP_OAUTH_REFRESH_TOKEN"]); refresh != "" {
 					if err := revokeGoogleWorkspaceToken(ctx, refresh); err != nil {
 						log.Printf("[Apps] Google Workspace token revocation could not be confirmed for %s", id)
@@ -1085,6 +1104,7 @@ type installMCPConnectorRequest struct {
 	Command     string            `json:"command"`
 	Args        []string          `json:"args"`
 	Env         map[string]string `json:"env"`
+	SecretFiles map[string]string `json:"secret_files"`
 	WorkingDir  string            `json:"working_dir"`
 	APIKey      string            `json:"api_key"`
 	Headers     map[string]string `json:"headers"`
@@ -1182,6 +1202,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 			Command:     strings.TrimSpace(connReq.Command),
 			Args:        connReq.Args,
 			Env:         connReq.Env,
+			SecretFiles: connReq.SecretFiles,
 			WorkingDir:  strings.TrimSpace(connReq.WorkingDir),
 			APIKey:      strings.TrimSpace(connReq.APIKey),
 			Headers:     connReq.Headers,

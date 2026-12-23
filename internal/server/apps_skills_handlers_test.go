@@ -568,12 +568,37 @@ func TestRemoteMCPOAuthRefreshRotationIsPersistedEncrypted(t *testing.T) {
 	if strings.Contains(saved.APIKeyEncrypted, "refresh-new") {
 		t.Fatalf("rotated refresh token leaked in stored ciphertext: %q", saved.APIKeyEncrypted)
 	}
-	_, env, _ := s.decryptRemoteMCPConfigSecrets(cfg.ID, saved.APIKeyEncrypted)
+	_, env, _, _ := s.decryptRemoteMCPConfigSecrets(cfg.ID, saved.APIKeyEncrypted)
 	if got := env["MCP_OAUTH_REFRESH_TOKEN"]; got != "refresh-new" {
 		t.Fatalf("saved refresh token = %q, want rotated token", got)
 	}
 	if err := s.persistRemoteMCPRefreshToken(context.Background(), cfg.ID, "refresh-old", "stale-token"); err == nil {
 		t.Fatal("stale concurrent token rotation unexpectedly overwrote the saved credential")
+	}
+}
+
+func TestRemoteMCPPrivateCredentialFilesAreStoredEncrypted(t *testing.T) {
+	s := setupTestServerForAppsSkills(t)
+	s.remoteMCPRepo = cuanDB.NewMemoryRemoteMCPConnectorRepository()
+	const privateKey = "fixture-private-signing-key-material"
+	cfg := mcp.ServerConfig{
+		ID: "mcp_signing", Name: "Signing MCP", BaseURL: "stdio://fixture", Transport: mcp.TransportStdio,
+		SecretFiles: map[string]string{"SIGNING_KEY_FILE": privateKey},
+	}
+	app := &mcp.App{ID: cfg.ID, Name: cfg.Name, BaseURL: cfg.BaseURL, Transport: string(cfg.Transport)}
+	if err := s.persistRemoteMCP(context.Background(), cfg, app); err != nil {
+		t.Fatalf("persist connector: %v", err)
+	}
+	saved, err := s.remoteMCPRepo.GetRemoteMCPConnector(context.Background(), cfg.ID)
+	if err != nil {
+		t.Fatalf("read saved connector: %v", err)
+	}
+	if saved.APIKeyEncrypted == "" || strings.Contains(saved.APIKeyEncrypted, privateKey) {
+		t.Fatalf("private file contents must only appear in encrypted connector storage: %q", saved.APIKeyEncrypted)
+	}
+	_, _, _, secretFiles := s.decryptRemoteMCPConfigSecrets(cfg.ID, saved.APIKeyEncrypted)
+	if got := secretFiles["SIGNING_KEY_FILE"]; got != privateKey {
+		t.Fatalf("decrypted private file = %q, want saved value", got)
 	}
 }
 

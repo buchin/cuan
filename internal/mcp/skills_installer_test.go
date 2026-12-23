@@ -8,9 +8,64 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestValidateStdioSecretFiles(t *testing.T) {
+	tests := []struct {
+		name  string
+		env   map[string]string
+		files map[string]string
+		want  string
+	}{
+		{name: "valid key file", files: map[string]string{"SIGNING_KEY_FILE": "private-key\n"}},
+		{name: "invalid env name", files: map[string]string{"9KEY": "private-key"}, want: "valid environment variable name"},
+		{name: "reserved home", files: map[string]string{"home": "private-key"}, want: "reserved"},
+		{name: "task env is reserved", files: map[string]string{"CUAN_TASK_KEY_FILE": "private-key"}, want: "reserved"},
+		{name: "plain env collision", env: map[string]string{"SIGNING_KEY_FILE": "already-set"}, files: map[string]string{"SIGNING_KEY_FILE": "private-key"}, want: "both a plain value"},
+		{name: "empty content", files: map[string]string{"SIGNING_KEY_FILE": ""}, want: "cannot be empty"},
+		{name: "individual size limit", files: map[string]string{"SIGNING_KEY_FILE": strings.Repeat("x", maxStdioSecretFileBytes+1)}, want: "exceeds"},
+		{name: "total size limit", files: map[string]string{"FIRST_FILE": strings.Repeat("x", maxStdioSecretFileBytes), "SECOND_FILE": strings.Repeat("y", maxStdioSecretFileBytes), "THIRD_FILE": strings.Repeat("z", maxStdioSecretFileBytes), "FOURTH_FILE": strings.Repeat("w", maxStdioSecretFileBytes), "FIFTH_FILE": strings.Repeat("v", maxStdioSecretFileBytes), "SIXTH_FILE": strings.Repeat("u", maxStdioSecretFileBytes), "SEVENTH_FILE": strings.Repeat("t", maxStdioSecretFileBytes), "EIGHTH_FILE": strings.Repeat("s", maxStdioSecretFileBytes), "NINTH_FILE": strings.Repeat("r", maxStdioSecretFileBytes)}, want: "total limit"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateStdioSecretFiles(tc.env, tc.files)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("valid private file config rejected: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected validation error containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+
+	tooMany := make(map[string]string, maxStdioSecretFiles+1)
+	for i := 0; i <= maxStdioSecretFiles; i++ {
+		tooMany["KEY_FILE_"+strconv.Itoa(i)] = "x"
+	}
+	if err := validateStdioSecretFiles(nil, tooMany); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("expected file count limit error, got %v", err)
+	}
+}
+
+func TestNormalizeRemoteMCPConfigRejectsSecretFilesForRemoteTransports(t *testing.T) {
+	for _, transport := range []TransportType{TransportHTTP, TransportSSE} {
+		t.Run(string(transport), func(t *testing.T) {
+			_, err := normalizeRemoteMCPConfig(ServerConfig{
+				ID: "remote", Name: "Remote", BaseURL: "https://mcp.example.test", Transport: transport,
+				SecretFiles: map[string]string{"SIGNING_KEY_FILE": "private-key"},
+			})
+			if err == nil || !strings.Contains(err.Error(), "only supported for local stdio") {
+				t.Fatalf("expected remote secret-file rejection, got %v", err)
+			}
+		})
+	}
+}
 
 func TestParseSkillMarkdown(t *testing.T) {
 	raw := `---

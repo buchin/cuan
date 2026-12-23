@@ -556,6 +556,9 @@ func normalizeRemoteMCPConfig(cfg ServerConfig) (ServerConfig, error) {
 	}
 	switch cfg.Transport {
 	case TransportHTTP, TransportSSE:
+		if len(cfg.SecretFiles) > 0 {
+			return cfg, errors.New("private credential files are only supported for local stdio MCP servers")
+		}
 		cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
 		if cfg.BaseURL == "" {
 			return cfg, errors.New("base_url is required for remote MCP server")
@@ -582,6 +585,9 @@ func normalizeRemoteMCPConfig(cfg ServerConfig) (ServerConfig, error) {
 		if cfg.Command == "" {
 			return cfg, errors.New("command is required for stdio MCP server")
 		}
+		if err := validateStdioSecretFiles(cfg.Env, cfg.SecretFiles); err != nil {
+			return cfg, err
+		}
 		if strings.TrimSpace(cfg.BaseURL) == "" {
 			cfg.BaseURL = EncodeStdioBaseURL(cfg)
 		}
@@ -589,6 +595,55 @@ func normalizeRemoteMCPConfig(cfg ServerConfig) (ServerConfig, error) {
 		return cfg, fmt.Errorf("unsupported MCP transport %q (expected http, sse, or stdio)", cfg.Transport)
 	}
 	return cfg, nil
+}
+
+const (
+	maxStdioSecretFiles      = 16
+	maxStdioSecretFileBytes  = 64 << 10
+	maxStdioSecretTotalBytes = 512 << 10
+)
+
+func validateStdioSecretFiles(env, files map[string]string) error {
+	if len(files) > maxStdioSecretFiles {
+		return fmt.Errorf("at most %d private credential files are supported", maxStdioSecretFiles)
+	}
+	total := 0
+	for name, contents := range files {
+		if !validStdioEnvName(name) {
+			return fmt.Errorf("private credential file variable %q must be a valid environment variable name", name)
+		}
+		upper := strings.ToUpper(name)
+		if upper == "PATH" || upper == "HOME" || upper == "TMPDIR" || upper == "LANG" || upper == "SSH_AUTH_SOCK" || upper == "SSH_AGENT_PID" || strings.HasPrefix(upper, "CUAN_TASK_") {
+			return fmt.Errorf("private credential file variable %q is reserved", name)
+		}
+		if _, exists := env[name]; exists {
+			return fmt.Errorf("environment variable %q cannot be both a plain value and a private credential file", name)
+		}
+		if contents == "" {
+			return fmt.Errorf("private credential file %q cannot be empty", name)
+		}
+		if len(contents) > maxStdioSecretFileBytes {
+			return fmt.Errorf("private credential file %q exceeds the %d-byte limit", name, maxStdioSecretFileBytes)
+		}
+		total += len(contents)
+	}
+	if total > maxStdioSecretTotalBytes {
+		return fmt.Errorf("private credential files exceed the %d-byte total limit", maxStdioSecretTotalBytes)
+	}
+	return nil
+}
+
+func validStdioEnvName(name string) bool {
+	if name == "" || !((name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= 'a' && name[0] <= 'z') || name[0] == '_') {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Registry) removeRemoteConnectorFlatToolsLocked(appID string, caps []string) {

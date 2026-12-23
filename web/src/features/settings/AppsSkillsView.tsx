@@ -105,6 +105,8 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   const [remoteMCPCommand, setRemoteMCPCommand] = useState('')
   const [remoteMCPArgs, setRemoteMCPArgs] = useState('')
   const [remoteMCPEnv, setRemoteMCPEnv] = useState<Array<{ name: string; value: string }>>([{ name: '', value: '' }])
+  const [remoteMCPSecretFiles, setRemoteMCPSecretFiles] = useState<Array<{ name: string; fileName: string; value: string }>>([{ name: '', fileName: '', value: '' }])
+  const remoteMCPSecretFileInputs = useRef<Array<HTMLInputElement | null>>([])
   const [remoteMCPAuthMode, setRemoteMCPAuthMode] = useState<'manual' | 'oauth'>('manual')
   const [remoteMCPAPIKey, setRemoteMCPAPIKey] = useState('')
   const [remoteMCPHeaders, setRemoteMCPHeaders] = useState<Array<{ name: string; value: string }>>([{ name: '', value: '' }])
@@ -323,6 +325,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setRemoteMCPCommand('')
       setRemoteMCPArgs('')
       setRemoteMCPEnv([{ name: '', value: '' }])
+      setRemoteMCPSecretFiles([{ name: '', fileName: '', value: '' }])
       setRemoteMCPAuthMode('manual')
       setRemoteMCPAPIKey('')
       setRemoteMCPHeaders([{ name: '', value: '' }])
@@ -335,11 +338,17 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setRemoteMCPCommand('')
       setRemoteMCPArgs('')
       setRemoteMCPEnv([{ name: '', value: '' }])
+      setRemoteMCPSecretFiles([{ name: '', fileName: '', value: '' }])
       setRemoteMCPAuthMode('manual')
       setRemoteMCPAPIKey('')
       setRemoteMCPHeaders([{ name: '', value: '' }])
     }
     setIsRemoteMCPModalOpen(true)
+  }
+
+  const handleCloseRemoteMCPModal = () => {
+    setRemoteMCPSecretFiles([{ name: '', fileName: '', value: '' }])
+    setIsRemoteMCPModalOpen(false)
   }
 
   const handleConnectRemoteMCP = async () => {
@@ -381,6 +390,36 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
     }
     if (isStdio && nonEmptyEnv.some(({ name }) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))) {
       setRemoteMCPError(t('Environment variable names can use letters, numbers, and underscores, and cannot start with a number.'))
+      return
+    }
+    const configuredSecretFiles = remoteMCPSecretFiles.map(({ name, value }) => ({ name: name.trim(), value }))
+    if (isStdio && configuredSecretFiles.some(({ name, value }) => Boolean(name) !== Boolean(value))) {
+      setRemoteMCPError(t('Enter both the environment variable name and private file contents for each row.'))
+      return
+    }
+    const nonEmptySecretFiles = configuredSecretFiles.filter(({ name, value }) => name && value)
+    const secretFileNames = new Set(nonEmptySecretFiles.map(({ name }) => name))
+    if (isStdio && secretFileNames.size !== nonEmptySecretFiles.length) {
+      setRemoteMCPError(t('Each private credential file must have a unique environment variable name.'))
+      return
+    }
+    if (isStdio && nonEmptySecretFiles.some(({ name }) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))) {
+      setRemoteMCPError(t('Environment variable names can use letters, numbers, and underscores, and cannot start with a number.'))
+      return
+    }
+    const reservedSecretFileNames = new Set(['PATH', 'HOME', 'TMPDIR', 'LANG', 'SSH_AUTH_SOCK', 'SSH_AGENT_PID'])
+    if (isStdio && nonEmptySecretFiles.some(({ name }) => reservedSecretFileNames.has(name.toUpperCase()) || name.toUpperCase().startsWith('CUAN_TASK_'))) {
+      setRemoteMCPError(t('This environment variable name is reserved by Cuan. Choose another name.'))
+      return
+    }
+    const plainEnvNames = new Set(nonEmptyEnv.map(({ name }) => name))
+    if (isStdio && nonEmptySecretFiles.some(({ name }) => plainEnvNames.has(name))) {
+      setRemoteMCPError(t('A variable cannot be both a plain value and a private file path.'))
+      return
+    }
+    const secretFileBytes = nonEmptySecretFiles.reduce((total, { value }) => total + new TextEncoder().encode(value).byteLength, 0)
+    if (secretFileBytes > 512 * 1024) {
+      setRemoteMCPError(t('Private credential files together must be 512 KB or smaller.'))
       return
     }
     setConnectingRemoteMCP(true)
@@ -439,6 +478,9 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
           env: isStdio && nonEmptyEnv.length > 0
             ? Object.fromEntries(nonEmptyEnv.map(({ name, value }) => [name, value]))
             : undefined,
+          secret_files: isStdio && nonEmptySecretFiles.length > 0
+            ? Object.fromEntries(nonEmptySecretFiles.map(({ name, value }) => [name, value]))
+            : undefined,
           api_key: remoteMCPAPIKey.trim() || undefined,
           headers: nonEmptyHeaders.length > 0
             ? Object.fromEntries(nonEmptyHeaders.map(({ name, value }) => [name, value]))
@@ -455,7 +497,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
           ? t('MCP connector reconnected.')
           : t('MCP connector connected.'),
       })
-      setIsRemoteMCPModalOpen(false)
+      handleCloseRemoteMCPModal()
       setEditingRemoteMCPId(null)
       loadData(true)
     } catch (err: unknown) {
@@ -481,7 +523,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
     remoteMCPOAuthPopup.current = null
     setRemoteMCPOAuthFlowID(null)
     setConnectingRemoteMCP(false)
-    setIsRemoteMCPModalOpen(false)
+    handleCloseRemoteMCPModal()
   }
 
   const handleConfirmUnregisterRemoteMCP = async () => {
@@ -1336,7 +1378,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               </div>
               <button
                 type="button"
-                onClick={() => connectingRemoteMCP && remoteMCPAuthMode === 'oauth' ? void handleCancelRemoteMCPConnect() : setIsRemoteMCPModalOpen(false)}
+                onClick={() => connectingRemoteMCP && remoteMCPAuthMode === 'oauth' ? void handleCancelRemoteMCPConnect() : handleCloseRemoteMCPModal()}
                 disabled={connectingRemoteMCP && remoteMCPAuthMode === 'manual'}
                 className="p-1 rounded text-muted-foreground hover:text-foreground cursor-pointer"
                 aria-label={t('Close')}
@@ -1577,6 +1619,103 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                       </p>
                     )}
                   </div>
+                  <div className="space-y-2 border-t border-border/60 pt-3" data-testid="stdio-mcp-secret-files">
+                    <p className="text-xs font-semibold text-foreground">{t('Private credential files')}</p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      {t('Some tools need a key or certificate as a file. Choose a text file from your device. Cuan stores its contents encrypted, creates a private temporary file for this local process, and sets the matching environment variable to its path.')}
+                    </p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      {t('Each file is limited to 64 KB; all files together may use up to 512 KB.')}
+                    </p>
+                    {remoteMCPSecretFiles.map((file, index) => (
+                      <div key={index} className="space-y-2" data-testid="stdio-mcp-secret-file-row">
+                        <div className="flex items-start gap-2">
+                          <input
+                            id={`stdio-mcp-secret-file-name-${index}`}
+                            type="text"
+                            value={file.name}
+                            onChange={(e) => setRemoteMCPSecretFiles((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, name: e.target.value } : item))}
+                            placeholder={t('Variable name for file path, for example SIGNING_KEY_FILE')}
+                            disabled={connectingRemoteMCP}
+                            autoComplete="off"
+                            aria-label={t('Private file path environment variable name')}
+                            className="min-w-0 flex-1 min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
+                          />
+                          {remoteMCPSecretFiles.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setRemoteMCPSecretFiles((current) => current.filter((_, itemIndex) => itemIndex !== index))}
+                              disabled={connectingRemoteMCP}
+                              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                              aria-label={t('Remove private credential file row')}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <input
+                            id={`stdio-mcp-secret-file-value-${index}`}
+                            type="file"
+                            accept=".pem,.key,.pub,.crt,.cer,text/plain"
+                            ref={(input) => { remoteMCPSecretFileInputs.current[index] = input }}
+                            onClick={(event) => { event.currentTarget.value = '' }}
+                            onChange={async (event) => {
+                              const input = event.currentTarget
+                              const selected = input.files?.[0]
+                              if (!selected) return
+                              if (selected.size > 64 * 1024) {
+                                setRemoteMCPError(t('Private credential files must be 64 KB or smaller.'))
+                                input.value = ''
+                                return
+                              }
+                              try {
+                                const value = await selected.text()
+                                setRemoteMCPSecretFiles((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, fileName: selected.name, value } : item))
+                                setRemoteMCPError(null)
+                              } catch {
+                                setRemoteMCPSecretFiles((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, fileName: '', value: '' } : item))
+                                setRemoteMCPError(t('Cuan could not read this private file. Choose a text file and try again.'))
+                              }
+                            }}
+                            disabled={connectingRemoteMCP}
+                            aria-label={t('Choose private credential file')}
+                            className="w-full min-w-0 text-xs text-muted-foreground file:mr-2 file:min-h-10 file:rounded-lg file:border-0 file:bg-muted file:px-3 file:text-xs file:font-medium file:text-foreground hover:file:bg-muted/70 disabled:opacity-50"
+                          />
+                        </div>
+                        {file.fileName && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const input = remoteMCPSecretFileInputs.current[index]
+                              if (input) input.value = ''
+                              setRemoteMCPSecretFiles((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, fileName: '', value: '' } : item))
+                            }}
+                            disabled={connectingRemoteMCP}
+                            className="inline-flex min-h-9 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground disabled:opacity-50"
+                            aria-label={t('Clear selected private file')}
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            {t('Clear selected private file')}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setRemoteMCPSecretFiles((current) => current.length < 16 ? [...current, { name: '', fileName: '', value: '' }] : current)}
+                      disabled={connectingRemoteMCP || remoteMCPSecretFiles.length >= 16}
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {t('Add private credential file')}
+                    </button>
+                    {editingRemoteMCPId && (
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {t('Saved private files stay hidden. Leave a row unchanged to keep its saved value; deleting the connector removes its saved files.')}
+                      </p>
+                    )}
+                  </div>
                 </>
               ) : null}
 
@@ -1702,7 +1841,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
             <div className="z-10 -mx-5 -mb-5 flex shrink-0 flex-col-reverse items-center justify-end gap-2 border-t border-border/60 bg-card px-5 pb-5 pt-3 sm:flex-row">
               <button
                 type="button"
-                onClick={() => connectingRemoteMCP && remoteMCPAuthMode === 'oauth' ? void handleCancelRemoteMCPConnect() : setIsRemoteMCPModalOpen(false)}
+                onClick={() => connectingRemoteMCP && remoteMCPAuthMode === 'oauth' ? void handleCancelRemoteMCPConnect() : handleCloseRemoteMCPModal()}
                 disabled={connectingRemoteMCP && remoteMCPAuthMode === 'manual'}
                 className="w-full sm:w-auto inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-4 py-2 text-xs font-medium text-foreground hover:bg-muted transition-colors disabled:opacity-50 cursor-pointer"
               >

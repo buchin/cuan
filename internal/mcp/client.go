@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,15 +50,18 @@ const (
 
 // ServerConfig defines an external MCP server connection (e.g. tebar.app or local stdio).
 type ServerConfig struct {
-	ID                       string                                            `json:"id"`
-	ProjectID                string                                            `json:"project_id,omitempty"`
-	Name                     string                                            `json:"name"`
-	Description              string                                            `json:"description,omitempty"`
-	BaseURL                  string                                            `json:"base_url"`
-	Transport                TransportType                                     `json:"transport"`
-	Command                  string                                            `json:"command,omitempty"`
-	Args                     []string                                          `json:"args,omitempty"`
-	Env                      map[string]string                                 `json:"env,omitempty"`
+	ID          string            `json:"id"`
+	ProjectID   string            `json:"project_id,omitempty"`
+	Name        string            `json:"name"`
+	Description string            `json:"description,omitempty"`
+	BaseURL     string            `json:"base_url"`
+	Transport   TransportType     `json:"transport"`
+	Command     string            `json:"command,omitempty"`
+	Args        []string          `json:"args,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	// SecretFiles maps a child environment variable to private file contents.
+	// The subprocess receives a path under its isolated HOME, not the contents.
+	SecretFiles              map[string]string                                 `json:"secret_files,omitempty"`
 	WorkingDir               string                                            `json:"working_dir,omitempty"`
 	APIKey                   string                                            `json:"api_key,omitempty"`
 	Headers                  map[string]string                                 `json:"headers,omitempty"`
@@ -2188,12 +2192,52 @@ func (c *Client) ensureStdioStarted(ctx context.Context) error {
 
 	isolatedHome, err := os.MkdirTemp("", "cuan-mcp-stdio-*")
 	if err != nil {
+		if len(c.cfg.SecretFiles) > 0 {
+			c.stdioMu.Unlock()
+			return fmt.Errorf("create private MCP credential directory: %w", err)
+		}
 		isolatedHome = os.TempDir()
+	}
+	launchEnv := c.cfg.Env
+	if len(c.cfg.SecretFiles) > 0 {
+		launchEnv = make(map[string]string, len(c.cfg.Env)+len(c.cfg.SecretFiles))
+		for key, value := range c.cfg.Env {
+			launchEnv[key] = value
+		}
+		secretDir := filepath.Join(isolatedHome, ".cuan-secrets")
+		if err := os.Mkdir(secretDir, 0o700); err != nil {
+			if isolatedHome != os.TempDir() {
+				_ = os.RemoveAll(isolatedHome)
+			}
+			c.stdioMu.Unlock()
+			return errors.New("create private MCP credential directory")
+		}
+		for name, contents := range c.cfg.SecretFiles {
+			path := filepath.Join(secretDir, name)
+			file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err != nil {
+				if isolatedHome != os.TempDir() {
+					_ = os.RemoveAll(isolatedHome)
+				}
+				c.stdioMu.Unlock()
+				return errors.New("materialize private MCP credential file")
+			}
+			_, writeErr := file.WriteString(contents)
+			closeErr := file.Close()
+			if writeErr != nil || closeErr != nil {
+				if isolatedHome != os.TempDir() {
+					_ = os.RemoveAll(isolatedHome)
+				}
+				c.stdioMu.Unlock()
+				return errors.New("write private MCP credential file")
+			}
+			launchEnv[name] = path
+		}
 	}
 
 	procCtx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(procCtx, command, c.cfg.Args...)
-	cmd.Env = buildSandboxedStdioEnv(c.cfg.Env, isolatedHome)
+	cmd.Env = buildSandboxedStdioEnv(launchEnv, isolatedHome)
 	if strings.TrimSpace(c.cfg.WorkingDir) != "" {
 		cmd.Dir = strings.TrimSpace(c.cfg.WorkingDir)
 	} else {
@@ -2282,6 +2326,17 @@ func (c *Client) ensureStdioStarted(ctx context.Context) error {
 			errMsg += ": " + snippet
 		}
 		c.stdioMu.Lock()
+		homeDir := ""
+		var stdin io.WriteCloser
+		if c.stdioCmd == cmd && c.stdioClosed == closedCh {
+			homeDir = c.stdioHomeDir
+			stdin = c.stdioStdin
+			c.stdioHomeDir = ""
+			c.stdioStdin = nil
+			c.stdioCancel = nil
+			c.stdioCmd = nil
+			c.stdioClosed = nil
+		}
 		for id, ch := range c.stdioPending {
 			select {
 			case ch <- sseRPCResult{err: errors.New(errMsg)}:
@@ -2290,6 +2345,12 @@ func (c *Client) ensureStdioStarted(ctx context.Context) error {
 			delete(c.stdioPending, id)
 		}
 		c.stdioMu.Unlock()
+		if stdin != nil {
+			_ = stdin.Close()
+		}
+		if homeDir != "" && homeDir != os.TempDir() {
+			_ = os.RemoveAll(homeDir)
+		}
 	}()
 
 	select {

@@ -202,7 +202,22 @@ export const appsSkillsApi = {
     category?: string
     content?: string
     bound_agents?: string[]
-    mcp_connector?: { app_id: string }
+    mcp_connector?: {
+      app_id?: string
+      id?: string
+      name?: string
+      description?: string
+      base_url?: string
+      transport?: string
+      command?: string
+      args?: string[]
+      env?: Record<string, string>
+      /** Maps a subprocess environment variable to encrypted private file content. */
+      secret_files?: Record<string, string>
+      working_dir?: string
+      api_key?: string
+      headers?: Record<string, string>
+    }
   }): Promise<{ status: string; skill: Skill }> {
     return apiFetch<{ status: string; skill: Skill }>(`/api/v1/skills/install`, {
       method: 'POST',
@@ -231,6 +246,8 @@ export const appsSkillsApi = {
     command?: string
     args?: string[]
     env?: Record<string, string>
+    /** Maps a subprocess environment variable to encrypted private file content. */
+    secret_files?: Record<string, string>
     api_key?: string
     headers?: Record<string, string>
     description?: string

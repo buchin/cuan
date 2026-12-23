@@ -51,6 +51,25 @@ For an optional first-party example, see [Connecting Dojo's MCP
 server](dojo-mcp-integration.md). It uses the same generic connector and keeps
 the Dojo endpoint and bearer token under each operator's control.
 
+### Local stdio credentials that must be files
+
+A local stdio MCP server can receive a credential as a file when its CLI or
+SDK requires a file path, such as an SSH signing key. In **Settings → Apps &
+Skills → Add MCP server**, choose **stdio**, add an environment variable name
+for the file path, and select a text key or certificate file. The file contents
+are encrypted in the connector's saved credentials. When the connector starts,
+Cuan creates the file inside that process's private temporary home directory
+with owner-only read and write permission, then sets the selected environment
+variable to the path. Cuan removes the temporary directory when the process
+stops. A local stdio process can read the credential while it is running, so
+only connect tools you trust. This does not pass the host's SSH agent or reuse
+ambient developer credentials.
+
+Each file is limited to 64 KiB; a connector can save up to 16 files and 512 KiB
+in total. This is for text credentials. The file picker reads the selected file
+in the browser and sends its contents to this Cuan installation over the normal
+authenticated connection.
+
 ## Private MCP servers on self-hosted installations
 
 Remote MCP connectors cannot reach loopback, private, or link-local network

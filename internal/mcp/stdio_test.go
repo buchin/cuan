@@ -82,9 +82,19 @@ func TestHelperProcessStdioMCP(t *testing.T) {
 			_ = json.Unmarshal(req.Params, &params)
 			if params.Name == "stdio_env_audit" {
 				wd, _ := os.Getwd()
+				secretPath := os.Getenv("MCP_SIGNING_KEY_FILE")
+				secretContents, _ := os.ReadFile(secretPath)
+				secretInfo, _ := os.Stat(secretPath)
+				secretMode := ""
+				if secretInfo != nil {
+					secretMode = secretInfo.Mode().String()
+				}
 				audit, _ := json.Marshal(map[string]any{
-					"env": os.Environ(),
-					"cwd": wd,
+					"env":                 os.Environ(),
+					"cwd":                 wd,
+					"secret_file_matches": string(secretContents) == "fixture-private-signing-key\n",
+					"secret_file_mode":    secretMode,
+					"secret_file_path":    secretPath,
 				})
 				result = map[string]any{
 					"content": []ToolContent{{Type: "text", Text: string(audit)}},
@@ -104,6 +114,9 @@ func TestHelperProcessStdioMCP(t *testing.T) {
 			"id":      req.ID,
 			"result":  result,
 		})
+		if os.Getenv("GO_STDIO_MCP_EXIT_AFTER_CALL") == "1" && req.Method == "tools/call" {
+			os.Exit(0)
+		}
 	}
 	os.Exit(0)
 }
@@ -214,6 +227,79 @@ func TestClient_TransportStdio_SandboxedAndJSONRPC(t *testing.T) {
 	if len(echoResp.Content) == 0 || echoResp.Content[0].Text != "echo:hello-stdio" {
 		t.Fatalf("unexpected echo response: %+v", echoResp)
 	}
+}
+
+func TestClient_TransportStdio_MaterializesPrivateCredentialFileAndRemovesIt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client := NewClient(ServerConfig{
+		ID: "mcp_stdio_secret_file_test", Name: "Stdio secret file test", Transport: TransportStdio,
+		Command: os.Args[0], Args: []string{"-test.run=^TestHelperProcessStdioMCP$"},
+		Env:         map[string]string{"GO_WANT_STDIO_MCP_HELPER": "1"},
+		SecretFiles: map[string]string{"MCP_SIGNING_KEY_FILE": "fixture-private-signing-key\n"},
+	})
+	response, err := client.ExecuteTool(ctx, "stdio_env_audit", nil)
+	if err != nil || response.IsError || len(response.Content) == 0 {
+		t.Fatalf("private credential file call failed: response=%+v err=%v", response, err)
+	}
+	var audit struct {
+		Env               []string `json:"env"`
+		SecretFileMatches bool     `json:"secret_file_matches"`
+		SecretFileMode    string   `json:"secret_file_mode"`
+		SecretFilePath    string   `json:"secret_file_path"`
+	}
+	if err := json.Unmarshal([]byte(response.Content[0].Text), &audit); err != nil {
+		t.Fatalf("decode stdio audit: %v", err)
+	}
+	if !audit.SecretFileMatches || audit.SecretFileMode != "-rw-------" {
+		t.Fatalf("private credential file contents or permissions are wrong: matches=%v mode=%q", audit.SecretFileMatches, audit.SecretFileMode)
+	}
+	if audit.SecretFilePath == "" || !strings.HasPrefix(audit.SecretFilePath, filepath.Join(os.TempDir(), "cuan-mcp-stdio-")) {
+		t.Fatalf("private credential file escaped its isolated process home: %q", audit.SecretFilePath)
+	}
+	for _, entry := range audit.Env {
+		if strings.Contains(entry, "fixture-private-signing-key") {
+			t.Fatal("private file contents were copied into the child environment")
+		}
+	}
+	client.Close()
+	if _, err := os.Stat(audit.SecretFilePath); !os.IsNotExist(err) {
+		t.Fatalf("private credential file should be removed when the MCP process closes, stat err=%v", err)
+	}
+}
+
+func TestClient_TransportStdio_RemovesCredentialFileWhenChildExits(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client := NewClient(ServerConfig{
+		ID: "mcp_stdio_secret_file_exit_test", Name: "Stdio secret file exit test", Transport: TransportStdio,
+		Command: os.Args[0], Args: []string{"-test.run=^TestHelperProcessStdioMCP$"},
+		Env:         map[string]string{"GO_WANT_STDIO_MCP_HELPER": "1", "GO_STDIO_MCP_EXIT_AFTER_CALL": "1"},
+		SecretFiles: map[string]string{"MCP_SIGNING_KEY_FILE": "fixture-private-signing-key\n"},
+	})
+	defer client.Close()
+	response, err := client.ExecuteTool(ctx, "stdio_env_audit", nil)
+	if err != nil || response.IsError || len(response.Content) == 0 {
+		t.Fatalf("private credential file call failed: response=%+v err=%v", response, err)
+	}
+	var audit struct {
+		SecretFileMatches bool   `json:"secret_file_matches"`
+		SecretFilePath    string `json:"secret_file_path"`
+	}
+	if err := json.Unmarshal([]byte(response.Content[0].Text), &audit); err != nil {
+		t.Fatalf("decode stdio audit: %v", err)
+	}
+	if !audit.SecretFileMatches || audit.SecretFilePath == "" {
+		t.Fatalf("child did not receive the private file: %+v", audit)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(audit.SecretFilePath); os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("private credential file remained after its MCP process exited: %q", audit.SecretFilePath)
 }
 
 func TestRegistry_RegisterStdioMCP_And_ActiveDiskSkills(t *testing.T) {
