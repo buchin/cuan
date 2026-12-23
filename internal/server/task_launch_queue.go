@@ -480,6 +480,13 @@ func isRetryableTaskLaunchProblem(code string) bool {
 	}
 }
 
+func normalizedTaskLaunchRetryReason(code, reason string) string {
+	if code == "execution_storage" || code == taskLaunchStorageUnavailableCode {
+		return taskLaunchStorageUnavailableText
+	}
+	return reason
+}
+
 func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch, background bool, state, reason string) string {
 	if state == "stopped" && isConcurrentTaskLaunchResponse("", reason) {
 		// Another request may win attempt or launch admission after this
@@ -924,6 +931,7 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 		Code  string `json:"code"`
 	}
 	json.Unmarshal(response.body.Bytes(), &problem)
+	problem.Error = normalizedTaskLaunchRetryReason(problem.Code, problem.Error)
 	if isConcurrentTaskLaunchResponse(problem.Code, problem.Error) {
 		reason := problem.Error
 		if reason == "" {

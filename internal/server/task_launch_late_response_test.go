@@ -63,6 +63,14 @@ func TestTaskLaunchStorageFailureRemainsRetryable(t *testing.T) {
 	if isRetryableTaskLaunchProblem("task_launch_conflict") {
 		t.Fatal("a changed or conflicting request must not be retried as transient storage")
 	}
+	for _, code := range []string{"execution_storage", taskLaunchStorageUnavailableCode} {
+		if got := normalizedTaskLaunchRetryReason(code, "Server storage is temporarily full. Saved work will continue after space is available."); got != taskLaunchStorageUnavailableText {
+			t.Fatalf("%s retry was not presented as a storage wait: %q", code, got)
+		}
+	}
+	if got := normalizedTaskLaunchRetryReason("provider_capacity", "AI capacity is temporarily full."); got != "AI capacity is temporarily full." {
+		t.Fatalf("non-storage retry lost its specific reason: %q", got)
+	}
 }
 
 func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
