@@ -178,3 +178,77 @@ func TestInboxLaunchProjectionPostgres(t *testing.T) {
 		}
 	})
 }
+
+func TestInboxLaunchFailureIsSupersededAfterSuccessfulRetry(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	item, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		Title: "Approved work", SourceRoomID: "room", SourceMessageID: "source", Instructions: "Complete the approved work.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := s.taskSvc.Store().(task.LaunchStore)
+	launch, err := store.SaveLaunch(ctx, task.TaskLaunch{
+		TaskID: item.ID, ProjectID: "project", RequestID: "first-request", OwnerID: "owner", RoomID: "room",
+		SourceRequestID: "owner-approval", AgentID: "agent", InstructionsHash: task.LaunchInstructionsHash(item.Instructions),
+		CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.ClaimLaunch(ctx, now, "first-worker", launch.ID)
+	if err != nil || claimed == nil {
+		t.Fatal("could not claim failed launch", claimed, err)
+	}
+	if err := store.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "stopped", now, task.ConcurrentTaskLaunchError); err != nil {
+		t.Fatal(err)
+	}
+	ref := task.InboxLaunchRef{ID: launch.ID, TaskID: item.ID, RequestID: launch.RequestID, State: "stopped", SafeError: task.ConcurrentTaskLaunchError, CreatedAt: now}
+	initial, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !launchFailureSupersededByAttempt(ref, initial) {
+		// With no later attempt, the launch failure is still current and visible.
+		if initial.LatestAttempt != nil {
+			t.Fatal("unexpected attempt before retry")
+		}
+	} else {
+		t.Fatal("unresolved launch failure was treated as superseded")
+	}
+
+	later := now.Add(time.Second)
+	if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{
+		ID: "successful-retry", TaskID: item.ID, RunnerID: "runner", AgentName: "agent",
+		Status: task.AttemptStatusSucceeded, AttemptNumber: 1, CreatedAt: later,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	completed, err := s.taskSvc.Store().GetTask(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed.Status = task.TaskStatusDone
+	completed.UpdatedAt = later
+	if err := s.taskSvc.Store().UpdateTask(ctx, completed); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.projectInboxLaunchDiagnostics(ctx, detail)
+	for _, activity := range detail.Activities {
+		if activity.ID == "launch:"+launch.ID && strings.Contains(activity.Message, task.ConcurrentTaskLaunchError) {
+			t.Fatal("superseded launch error remained in the user-facing task detail")
+		}
+	}
+
+	outcome := db.ProjectMessage{ID: delegationMessageID("launch-outcome:" + launch.ID + ":stopped"), RoomID: "room", AuthorType: "agent", Content: task.ConcurrentTaskLaunchError}
+	projected := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{outcome})
+	if update := projected[outcome.ID]; update == nil || update.TaskID != item.ID {
+		t.Fatal("superseded launch error remained as a chat failure bubble", projected)
+	}
+}

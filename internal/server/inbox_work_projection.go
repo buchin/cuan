@@ -93,7 +93,8 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 				launchMessages[delegationMessageID(l.RequestID+":notice")] = l.TaskID
 				obsolete := continuing[l.TaskID] || latest[l.TaskID].Status == task.TaskStatusDone
 				internalRecovery := l.SafeError == staleInspectionLaunchReason || l.SafeError == supersededRecoveryLaunchReason || task.IsInspectionPreparationStop(l.State, l.SafeError)
-				if l.State == "started" || l.State == "stopped" && internalRecovery && obsolete {
+				settled := latest[l.TaskID].Status == task.TaskStatusReview || latest[l.TaskID].Status == task.TaskStatusDone
+				if l.State == "started" || l.State == "stopped" && (internalRecovery && obsolete || settled) {
 					launchMessages[delegationMessageID("launch-outcome:"+l.ID+":"+l.State)] = l.TaskID
 				}
 			}
@@ -176,10 +177,27 @@ func (s *Server) projectInboxLaunchDiagnostics(ctx context.Context, detail *task
 		if ref.TaskID != detail.ID {
 			continue
 		}
+		if ref.SafeError != "" && launchFailureSupersededByAttempt(ref, detail) {
+			continue
+		}
 		body := "State: " + ref.State
 		if ref.SafeError != "" {
 			body += "\n" + ref.SafeError
 		}
 		detail.Activities = append(detail.Activities, &task.TaskActivity{ID: "launch:" + ref.ID, TaskID: detail.ID, ActivityType: "launch_diagnostic", Author: "system", Message: body, CreatedAt: ref.UpdatedAt})
 	}
+}
+
+// A stopped launch error remains useful while it is the latest explanation for
+// why approved work did not start. Once a newer attempt exists, or the task has
+// reached a completed status, that old admission error is historical evidence
+// rather than a current blocker and should not be projected as an active error.
+func launchFailureSupersededByAttempt(ref task.InboxLaunchRef, detail *task.TaskDetailResponse) bool {
+	if detail == nil {
+		return false
+	}
+	if detail.Status == task.TaskStatusDone {
+		return true
+	}
+	return detail.LatestAttempt != nil && detail.LatestAttempt.CreatedAt.After(ref.CreatedAt)
 }
