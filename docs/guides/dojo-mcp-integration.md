@@ -39,6 +39,27 @@ endpoint `/mcp/dojo`, dan kecocokan token di server Dojo. Jangan mengaktifkan
 akses ke jaringan privat Cuan secara global hanya untuk melewati kegagalan
 koneksi; atur jaringan agar host Dojo dapat dijangkau secara aman.
 
+## Alternatif proses lokal
+
+Gunakan opsi ini hanya jika proses Cuan dapat membaca checkout Dojo yang
+terpasang, dependensinya, dan konfigurasi runtime untuk lingkungan yang memang
+dituju. Server Cuan menjalankan proses stdio sebagai user servicenya; periksa
+akses file dan database yang dimiliki user itu sebelum menghubungkannya.
+
+Di **Settings → Apps & Skills → Tambah server MCP**, pilih **Local process
+(stdio)**. Isi:
+
+- **Command:** `php`
+- **Arguments**, satu per baris: path absolut ke `artisan` pada checkout Dojo,
+  `mcp:start`, lalu `dojo`
+- **Project:** `dojo`
+
+Server Dojo mendaftarkan transport lokal melalui `Mcp::local('dojo', ...)`.
+Laravel memuat konfigurasi dari instalasi Dojo yang dijalankan, jadi tidak perlu
+menyalin bearer token ke Cuan. Jangan gunakan jalur ini jika checkout atau
+konfigurasi yang bisa dibaca proses Cuan bukan milik lingkungan target; gunakan
+koneksi HTTP di atas sebagai gantinya. Jangan menaruh rahasia di argumen.
+
 ## Mulai dengan akses baca
 
 Kode MCP Dojo saat ini mendaftarkan tool berikut. Tool yang benar-benar tersedia
