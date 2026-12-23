@@ -1134,7 +1134,11 @@ try{
    assert.ok(projectTerminalCreated,'Clicking the project terminal must exercise task creation')
    const projectBootLoader=page.locator('[data-terminal-booting]')
    await projectBootLoader.waitFor({state:'visible'})
-   for(let waited=0;!releaseProjectTerminalOutput&&waited<16000;waited+=100)await page.waitForTimeout(100)
+   // The first cold socket closes, the second can handshake without paint,
+   // then the terminal waits 8 seconds before replaying. A 16 second wall
+   // budget made this assertion race loaded browser hosts before that third
+   // dial ran; keep the same recovery assertion with room for delayed timers.
+   for(let waited=0;!releaseProjectTerminalOutput&&waited<30000;waited+=100)await page.waitForTimeout(100)
    assert.equal(projectTerminalDials.length,3,'Project terminal must retry a connected socket that never painted')
    assert.ok(projectTerminalDials.slice(1).every(url=>!url.searchParams.has('skip_seed')),'Cold retries must request the initial TUI output')
    await page.locator('.xterm-helper-textarea:not([readonly])').waitFor({state:'attached'})
