@@ -269,45 +269,76 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		// label used the older Antigravity-only predicate.
 		harness, harnessInteractive := interactiveHarnessForBrain(brain, nextPrompt, workingDir)
 		openCodeSessionID := ""
-		if harnessInteractive && strings.EqualFold(strings.TrimSpace(brain.Provider), agent.ProviderOpenCode) {
-			// These names are runner-owned. A project environment must not be able
-			// to redirect the plugin's checkpoint or claim another task session.
-			delete(childEnv, "CUAN_OPENCODE_SESSION_FILE")
-			delete(childEnv, "CUAN_OPENCODE_WORKSPACE")
-			delete(childEnv, "CUAN_OPENCODE_ACCOUNT_ID")
-			// The interactive TUI has no --model flag, so the generated brain
-			// config is the only thing pinning provider, endpoint and model.
-			// Prepare it (and the task MCP tools) here, on the same terms the
-			// print-mode path in executeBrainTask always did, or the terminal
-			// would silently run whatever model the brain HOME defaults to.
+		commandCodeSessionID := ""
+		providerName := strings.ToLower(strings.TrimSpace(brain.Provider))
+		if harnessInteractive && (providerName == agent.ProviderOpenCode || providerName == agent.ProviderCommandCode) {
 			if strings.TrimSpace(childEnv["HOME"]) == "" && strings.TrimSpace(home) != "" {
 				childEnv["HOME"] = home
 			}
-			prepareOpenCodeBrainEnv(brain, childEnv)
 			brainHome := strings.TrimSpace(childEnv["HOME"])
-			if brainHome != "" {
-				_ = agent.EnsureHarnessMCPConfig(agent.HarnessOpenCode, brainHome, agent.ResolveCuanMCPBinary(), []string{"mcp"}, extractTaskMCPEnv(childEnv))
-				if err := agent.EnsureOpenCodeTaskSessionPlugin(brainHome); err == nil {
-					if checkpointPath, eligible := openCodeTaskSessionCheckpointPath(r.cfg.WorkspacesDir, claim, t, att, workingDir, childEnv, brain.ID); eligible {
-						childEnv["CUAN_OPENCODE_SESSION_FILE"] = checkpointPath
-						childEnv["CUAN_OPENCODE_WORKSPACE"] = workingDir
-						childEnv["CUAN_OPENCODE_ACCOUNT_ID"] = brain.ID
-						if shouldContinueTaskConversation(r.cfg.WorkspacesDir, claim, t, att, workingDir, childEnv) {
-							if sessionID, found := readOpenCodeTaskSessionCheckpoint(checkpointPath, brain.ID, workingDir); found {
-								openCodeSessionID = sessionID
-								r.streamLogLine(routed, att.ID, "system", "Resuming the prior OpenCode session bound to this task and AI account; saved task context remains authoritative.")
-							} else {
-								r.streamLogLine(routed, att.ID, "system", "No matching OpenCode session was saved for this task and AI account; starting a new session with the complete saved task context.")
+			if providerName == agent.ProviderOpenCode {
+				// These names are runner-owned. A project environment must not be able
+				// to redirect the plugin's checkpoint or claim another task session.
+				delete(childEnv, "CUAN_OPENCODE_SESSION_FILE")
+				delete(childEnv, "CUAN_OPENCODE_WORKSPACE")
+				delete(childEnv, "CUAN_OPENCODE_ACCOUNT_ID")
+				// The interactive TUI has no --model flag, so the generated brain
+				// config is the only thing pinning provider, endpoint and model.
+				prepareOpenCodeBrainEnv(brain, childEnv)
+				brainHome = strings.TrimSpace(childEnv["HOME"])
+				if brainHome != "" {
+					_ = agent.EnsureHarnessMCPConfig(agent.HarnessOpenCode, brainHome, agent.ResolveCuanMCPBinary(), []string{"mcp"}, extractTaskMCPEnv(childEnv))
+					if err := agent.EnsureOpenCodeTaskSessionPlugin(brainHome); err == nil {
+						if checkpointPath, eligible := openCodeTaskSessionCheckpointPath(r.cfg.WorkspacesDir, claim, t, att, workingDir, childEnv, brain.ID); eligible {
+							childEnv["CUAN_OPENCODE_SESSION_FILE"] = checkpointPath
+							childEnv["CUAN_OPENCODE_WORKSPACE"] = workingDir
+							childEnv["CUAN_OPENCODE_ACCOUNT_ID"] = brain.ID
+							if shouldContinueTaskConversation(r.cfg.WorkspacesDir, claim, t, att, workingDir, childEnv) {
+								if sessionID, found := readOpenCodeTaskSessionCheckpoint(checkpointPath, brain.ID, workingDir); found {
+									openCodeSessionID = sessionID
+									r.streamLogLine(routed, att.ID, "system", "Resuming the prior OpenCode session bound to this task and AI account; saved task context remains authoritative.")
+								} else {
+									r.streamLogLine(routed, att.ID, "system", "No matching OpenCode session was saved for this task and AI account; starting a new session with the complete saved task context.")
+								}
 							}
 						}
+					} else if shouldContinueTaskConversation(r.cfg.WorkspacesDir, claim, t, att, workingDir, childEnv) {
+						r.streamLogLine(routed, att.ID, "system", "OpenCode session continuation is unavailable; starting a new session with the complete saved task context.")
 					}
-				} else if shouldContinueTaskConversation(r.cfg.WorkspacesDir, claim, t, att, workingDir, childEnv) {
-					r.streamLogLine(routed, att.ID, "system", "OpenCode session continuation is unavailable; starting a new session with the complete saved task context.")
+				}
+			} else if brainHome != "" {
+				// CommandCode's MCP config lives in the per-brain HOME. Install the
+				// task server for the interactive PTY as well as the print-mode path.
+				delete(childEnv, "CUAN_COMMANDCODE_SESSION_FILE")
+				delete(childEnv, "CUAN_COMMANDCODE_WORKSPACE")
+				delete(childEnv, "CUAN_COMMANDCODE_ACCOUNT_ID")
+				if err := agent.EnsureHarnessMCPConfig(agent.HarnessCommandCode, brainHome, agent.ResolveCuanMCPBinary(), []string{"mcp"}, extractTaskMCPEnv(childEnv)); err != nil {
+					r.streamLogLine(routed, att.ID, "system", "CommandCode Cuan MCP setup failed: "+err.Error())
+				}
+				if checkpointPath, eligible := commandCodeTaskSessionCheckpointPath(r.cfg.WorkspacesDir, claim, t, att, workingDir, childEnv, brain.ID); eligible {
+					if err := agent.EnsureCommandCodeTaskSessionHook(brainHome); err == nil {
+						childEnv["CUAN_COMMANDCODE_SESSION_FILE"] = checkpointPath
+						childEnv["CUAN_COMMANDCODE_WORKSPACE"] = workingDir
+						childEnv["CUAN_COMMANDCODE_ACCOUNT_ID"] = brain.ID
+						if shouldContinueTaskConversation(r.cfg.WorkspacesDir, claim, t, att, workingDir, childEnv) {
+							if sessionID, found := readCommandCodeTaskSessionCheckpoint(checkpointPath, brain.ID, workingDir); found {
+								commandCodeSessionID = sessionID
+								r.streamLogLine(routed, att.ID, "system", "Resuming the prior CommandCode session bound to this task and AI account; saved task context remains authoritative.")
+							} else {
+								r.streamLogLine(routed, att.ID, "system", "No matching CommandCode session was saved for this task and AI account; starting a new session with the complete saved task context.")
+							}
+						}
+					} else if shouldContinueTaskConversation(r.cfg.WorkspacesDir, claim, t, att, workingDir, childEnv) {
+						r.streamLogLine(routed, att.ID, "system", "CommandCode session continuation is unavailable; starting a new session with the complete saved task context.")
+					}
 				}
 			}
 		}
-		if openCodeSessionID != "" {
-			harness, harnessInteractive = interactiveHarnessForBrain(brain, nextPrompt, workingDir, openCodeSessionID)
+		if openCodeSessionID != "" || commandCodeSessionID != "" {
+			harness, harnessInteractive = interactiveHarnessForBrain(brain, nextPrompt, workingDir, interactiveHarnessOptions{
+				openCodeSessionID:    openCodeSessionID,
+				commandCodeSessionID: commandCodeSessionID,
+			})
 		}
 		routeLabel, interactive := describeBrainRoute(brain, activeModel)
 		interactive = interactive || harnessInteractive

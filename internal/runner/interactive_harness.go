@@ -6,6 +6,11 @@ import (
 	"github.com/buchin/cuan/internal/agent"
 )
 
+type interactiveHarnessOptions struct {
+	openCodeSessionID    string
+	commandCodeSessionID string
+}
+
 // interactiveHarnessForBrain returns the CLI arguments that let this brain run as
 // an interactive task terminal instead of a print-mode one-shot.
 //
@@ -25,9 +30,13 @@ import (
 // The turn budget is explicit for the same reason as print mode: the CLI's own
 // default is small, so a long task stops mid-work once it runs out of turns
 // instead of finishing.
-func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir string, openCodeSessionID ...string) (ptyHarness, bool) {
+func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir string, options ...interactiveHarnessOptions) (ptyHarness, bool) {
 	if brain == nil {
 		return ptyHarness{}, false
+	}
+	var option interactiveHarnessOptions
+	if len(options) > 0 {
+		option = options[0]
 	}
 	switch strings.ToLower(strings.TrimSpace(brain.Provider)) {
 	case agent.HarnessCodex, agent.ProviderOpenAI:
@@ -45,6 +54,9 @@ func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir
 			return ptyHarness{}, false
 		}
 		args := []string{"--trust", "--yolo", "--max-turns", "1000"}
+		if validCommandCodeSessionID(option.commandCodeSessionID) {
+			args = append(args, "--resume", option.commandCodeSessionID)
+		}
 		if model := strings.TrimSpace(brain.ExecutionModelID()); model != "" && model != "commandcode-default" && model != "default" {
 			args = append(args, "-m", model)
 		}
@@ -70,8 +82,8 @@ func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir
 		// service, whose port-ensure race killed terminals with "Is port N
 		// in use?" whenever sessions overlapped or restarted.
 		args := []string{"--standalone", "--auto"}
-		if len(openCodeSessionID) > 0 && validOpenCodeSessionID(openCodeSessionID[0]) {
-			args = append(args, "--session", openCodeSessionID[0])
+		if validOpenCodeSessionID(option.openCodeSessionID) {
+			args = append(args, "--session", option.openCodeSessionID)
 		}
 		if p := strings.TrimSpace(prompt); p != "" {
 			args = append(args, "--prompt", p)

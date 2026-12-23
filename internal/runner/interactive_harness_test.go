@@ -89,7 +89,7 @@ func TestOpenCodeBrainResumesOnlyTheSuppliedNativeSession(t *testing.T) {
 	installHarnessStatus(t, true)
 	brain := &agent.ProviderAccount{ID: "brain_opencode", Provider: agent.ProviderOpenCode, ModelID: "openrouter/free"}
 	const sessionID = "ses_01J7exampleSession_123"
-	harness, ok := interactiveHarnessForBrain(brain, "continue the task", "/workspace", sessionID)
+	harness, ok := interactiveHarnessForBrain(brain, "continue the task", "/workspace", interactiveHarnessOptions{openCodeSessionID: sessionID})
 	if !ok {
 		t.Fatal("opencode must be able to run as an interactive terminal")
 	}
@@ -99,12 +99,38 @@ func TestOpenCodeBrainResumesOnlyTheSuppliedNativeSession(t *testing.T) {
 			t.Fatalf("interactive OpenCode retry lost %q: %q", required, joined)
 		}
 	}
-	if _, ok := interactiveHarnessForBrain(brain, "continue the task", "/workspace", "ses_bad/id"); !ok {
+	if _, ok := interactiveHarnessForBrain(brain, "continue the task", "/workspace", interactiveHarnessOptions{openCodeSessionID: "ses_bad/id"}); !ok {
 		t.Fatal("an invalid optional session ID should fall back to a new interactive session")
 	}
-	invalid, _ := interactiveHarnessForBrain(brain, "continue the task", "/workspace", "ses_bad/id")
+	invalid, _ := interactiveHarnessForBrain(brain, "continue the task", "/workspace", interactiveHarnessOptions{openCodeSessionID: "ses_bad/id"})
 	if strings.Contains(strings.Join(invalid.Args, " "), "ses_bad/id") {
 		t.Fatal("an invalid session ID was passed to OpenCode")
+	}
+}
+
+func TestCommandCodeBrainResumesOnlyTheSuppliedNativeSession(t *testing.T) {
+	installHarnessStatus(t, true)
+	brain := &agent.ProviderAccount{ID: "acct_commandcode", Provider: agent.ProviderCommandCode, ModelID: "deepseek/deepseek-v4.1-flash"}
+	const sessionID = "9f4e1c0a-1234-4abc-9def-0123456789ab"
+	harness, ok := interactiveHarnessForBrain(brain, "continue the approved task", "/workspace", interactiveHarnessOptions{commandCodeSessionID: sessionID})
+	if !ok {
+		t.Fatal("CommandCode must be able to resume an interactive task session")
+	}
+	joined := " " + strings.Join(harness.Args, " ") + " "
+	for _, required := range []string{" --resume " + sessionID + " ", " --trust ", " --yolo ", " --max-turns 1000 ", " --add-dir /workspace ", " continue the approved task "} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("interactive CommandCode retry lost %q: %q", required, joined)
+		}
+	}
+	for _, forbidden := range []string{" -p ", " --print ", " --continue "} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("interactive CommandCode resume must use the exact saved session ID, not %q: %q", forbidden, joined)
+		}
+	}
+
+	invalid, ok := interactiveHarnessForBrain(brain, "continue the approved task", "/workspace", interactiveHarnessOptions{commandCodeSessionID: "../../other-task"})
+	if !ok || strings.Contains(strings.Join(invalid.Args, " "), "../../other-task") {
+		t.Fatalf("an invalid session ID must fall back to a fresh task session: %q", invalid.Args)
 	}
 }
 

@@ -2,13 +2,17 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
+
+var commandCodeSettingsMu sync.Mutex
 
 // ResolveCuanMCPBinary finds the executable to launch `cuan mcp`, preferring PATH
 // ("cuan") or standard server install locations, falling back to "cuan".
@@ -152,21 +156,31 @@ func upsertMCPServersJSON(path, serverName string, entry map[string]any) error {
 }
 
 func ensureCommandCodeAllowRule(settingsPath, rule string) error {
+	commandCodeSettingsMu.Lock()
+	defer commandCodeSettingsMu.Unlock()
+
 	if err := os.MkdirAll(filepath.Dir(settingsPath), 0700); err != nil {
 		return err
 	}
-	obj := map[string]any{}
-	if raw, err := os.ReadFile(settingsPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
-		_ = json.Unmarshal(raw, &obj)
+	obj, err := readCommandCodeSettings(settingsPath)
+	if err != nil {
+		return err
 	}
 	perms, _ := obj["permissions"].(map[string]any)
 	if perms == nil {
+		if _, exists := obj["permissions"]; exists {
+			return errors.New("CommandCode settings permissions must be an object")
+		}
 		perms = map[string]any{}
 	}
 	var allowList []string
 	hasRule := false
-	if rawAllow, ok := perms["allow"].([]any); ok {
-		for _, item := range rawAllow {
+	if rawAllow, exists := perms["allow"]; exists {
+		items, ok := rawAllow.([]any)
+		if !ok {
+			return errors.New("CommandCode settings permissions.allow must be an array")
+		}
+		for _, item := range items {
 			if s, ok := item.(string); ok {
 				allowList = append(allowList, s)
 				if s == rule {
@@ -177,15 +191,12 @@ func ensureCommandCodeAllowRule(settingsPath, rule string) error {
 	}
 	if !hasRule {
 		allowList = append(allowList, rule)
+	} else {
+		return nil
 	}
 	perms["allow"] = allowList
 	obj["permissions"] = perms
-
-	data, err := json.MarshalIndent(obj, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(settingsPath, append(data, '\n'), 0600)
+	return writeCommandCodeSettings(settingsPath, obj)
 }
 
 func upsertOpenCodeMCPConfig(cfgPath, serverName, command string, args []string, extraEnv map[string]string) error {
