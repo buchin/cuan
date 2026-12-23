@@ -99,10 +99,15 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 				settled := latest[l.TaskID].Status == task.TaskStatusReview || latest[l.TaskID].Status == task.TaskStatusDone
 				attemptSupersedes := latest[l.TaskID].AttemptCreatedAt.After(l.CreatedAt)
 				superseded := internalRecovery && obsolete || settled || attemptSupersedes
-				if l.State == "started" || l.State == "stopped" && superseded {
+				currentLaunch := current[l.TaskID].ID == l.ID
+				active := currentLaunch && (l.State == "queued" || l.State == "claimed" || l.State == "started")
+				if active || l.State == "stopped" && superseded {
 					launchMessages[delegationMessageID("launch-outcome:"+l.ID+":"+l.State)] = l.TaskID
 					if l.RequestID != "" {
 						launchReplies[l.RequestID] = l.TaskID
+					}
+					if l.SourceRequestID != "" {
+						launchReplies[l.SourceRequestID] = l.TaskID
 					}
 				}
 			}

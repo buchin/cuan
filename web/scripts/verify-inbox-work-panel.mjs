@@ -145,7 +145,7 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
    }},
  }),
  message('reply-out','Sudut bubble chat diperbarui dengan lengkungan yang halus.',{sender_type:'operator',author_type:'operator',author_id:'operator_user',author_name:'You',is_internal:false}),
- message('old','Hasil perlu diperiksa lagi. [View work](/tasks/work)',{work_update:{task_id:'work',kind:'progress'}}),
+ message('old','The task launch is already being handled. Check the existing task run before trying again.',{work_update:{task_id:'work',kind:'progress'}}),
  message('room-ref','Berikut ruang chat agen terkait: [Penyederhanaan Timeline Task Chat](/inbox/c-agent) untuk konteks tambahan.'),
   message('reply-draft','Instalasi tahap 3 belum terverifikasi. [View work](/tasks/work)',{reply_draft:'Halo, boleh kirim versi paket yang dipakai dan pesan error yang muncul di tahap 3? Mohon hapus kata sandi atau token dari pesan error sebelum mengirimnya.',is_internal:true}),
  message('files','Files from this work session',{work_update:{task_id:'work',attempt_id:'attempt',kind:'files'},attachments:[{id:'file',name:'report.txt',type:'text/plain',size:10,url:'/api/v1/chat/attachments/file'}]}),

@@ -164,7 +164,7 @@ func TestInboxLaunchProjectionPostgres(t *testing.T) {
 		for _, ref := range refs {
 			if ref.TaskID == child.ID {
 				found = true
-				if ref.ID == "" || ref.RequestID == "" || ref.CreatedAt.IsZero() {
+				if ref.ID == "" || ref.RequestID == "" || ref.SourceRequestID == "" || ref.CreatedAt.IsZero() {
 					t.Fatal("incomplete ref", ref)
 				}
 			}
@@ -312,5 +312,105 @@ func TestInboxLaunchFailureIsSupersededAfterSuccessfulRetry(t *testing.T) {
 	}
 	if update := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{sourceReply})[sourceReply.ID]; update == nil || update.TaskID != item.ID {
 		t.Fatal("superseded source-linked launch reply remained as a chat failure bubble", update)
+	}
+}
+
+func TestInboxReplyForActiveLaunchIsProjectedAsProgress(t *testing.T) {
+	for _, launchState := range []string{"queued", "claimed", "started"} {
+		t.Run(launchState, func(t *testing.T) {
+			s, _, _, _ := inboxFixture(t)
+			ctx := context.Background()
+			now := time.Now().UTC()
+			item, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+				Title: "Approved work", SourceRoomID: "room", SourceMessageID: "source", Instructions: "Complete the approved work.",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := s.taskSvc.Store().(task.LaunchStore)
+			launch, err := store.SaveLaunch(ctx, task.TaskLaunch{
+				TaskID: item.ID, ProjectID: "project", RequestID: "durable-run", OwnerID: "owner", RoomID: "room",
+				SourceRequestID: "owner-approval", AgentID: "agent", InstructionsHash: task.LaunchInstructionsHash(item.Instructions),
+				CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if launchState != "queued" {
+				claimed, claimErr := store.ClaimLaunch(ctx, now, "worker", launch.ID)
+				if claimErr != nil || claimed == nil {
+					t.Fatalf("claim active launch: launch=%+v err=%v", claimed, claimErr)
+				}
+				if launchState == "started" {
+					if err := store.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "started", now, ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			input := db.ProjectMessage{ID: item.SourceMessageID, RoomID: "room", AuthorType: "user", Content: "Start the approved work.", CreatedAt: now}
+			reply := db.ProjectMessage{ID: "launch-reply", RoomID: "room", AuthorType: "agent", Content: "The task launch is already being handled. Check the existing task run before trying again.", CreatedAt: now}
+			request := db.InboxRequest{RequestID: "owner-approval", OwnerID: "owner", AgentID: "agent", RoomID: "room", MessageID: input.ID, ReplyID: reply.ID, PayloadHash: "launch-reply-hash", State: "completed", CreatedAt: now, Deadline: now.Add(time.Hour)}
+			repo := s.projectStudioRepo.(db.InboxRequestRepository)
+			if _, _, err := repo.AcceptInboxRequest(ctx, request, &input); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.FinishInboxRequest(ctx, request, &reply); err != nil {
+				t.Fatal(err)
+			}
+			update := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{input, reply})[reply.ID]
+			if update == nil || update.TaskID != item.ID || update.Kind != "progress" {
+				t.Fatalf("reply to an active durable launch remained a failure bubble: %+v", update)
+			}
+		})
+	}
+}
+
+func TestOlderActiveLaunchDoesNotHideCurrentStoppedFailure(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	item, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		Title: "Approved work", SourceRoomID: "room", SourceMessageID: "source", Instructions: "Complete the approved work.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := s.taskSvc.Store().(task.LaunchStore)
+	older, err := store.SaveLaunch(ctx, task.TaskLaunch{
+		TaskID: item.ID, ProjectID: "project", RequestID: "older-run", OwnerID: "owner", RoomID: "room",
+		SourceRequestID: "owner-approval", AgentID: "agent", InstructionsHash: task.LaunchInstructionsHash(item.Instructions),
+		CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := store.SaveLaunch(ctx, task.TaskLaunch{
+		TaskID: item.ID, ProjectID: "project", RequestID: "current-run", OwnerID: "owner", RoomID: "room",
+		SourceRequestID: "owner-approval", AgentID: "agent", InstructionsHash: task.LaunchInstructionsHash(item.Instructions),
+		CreatedAt: now.Add(time.Second), AvailableAt: now.Add(time.Second), ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.ClaimLaunch(ctx, now.Add(time.Second), "worker", current.ID)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim current launch: launch=%+v err=%v", claimed, err)
+	}
+	if err := store.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "stopped", now.Add(time.Second), task.ConcurrentTaskLaunchError); err != nil {
+		t.Fatal(err)
+	}
+	input := db.ProjectMessage{ID: item.SourceMessageID, RoomID: "room", AuthorType: "user", Content: "Start the approved work.", CreatedAt: now}
+	reply := db.ProjectMessage{ID: "launch-reply", RoomID: "room", AuthorType: "agent", Content: task.ConcurrentTaskLaunchError, CreatedAt: now}
+	request := db.InboxRequest{RequestID: "owner-approval", OwnerID: "owner", AgentID: "agent", RoomID: "room", MessageID: input.ID, ReplyID: reply.ID, PayloadHash: "launch-reply-hash", State: "completed", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	repo := s.projectStudioRepo.(db.InboxRequestRepository)
+	if _, _, err := repo.AcceptInboxRequest(ctx, request, &input); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FinishInboxRequest(ctx, request, &reply); err != nil {
+		t.Fatal(err)
+	}
+	projected := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{input, reply})
+	if projected[reply.ID] != nil {
+		t.Fatalf("older active launch hid the current stopped launch error: older=%s current=%s update=%+v", older.ID, current.ID, projected[reply.ID])
 	}
 }
