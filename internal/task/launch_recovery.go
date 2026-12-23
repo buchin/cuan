@@ -18,6 +18,7 @@ const StandaloneArtifactRecoveryKind = "standalone-artifact-workspace-v1"
 const InvalidRepositoryLaunchError = "invalid GitHub repository URL. Use format 'https://github.com/owner/repo' or 'owner/repo'"
 const ActiveAttemptLaunchError = "This task already has an active attempt. Check the session before retrying."
 const ConcurrentTaskLaunchError = "The task launch is already being handled. Check the existing task run before trying again."
+const SessionStartingLaunchError = "A session is starting for this task. Open the existing session."
 const TaskAuthorizationRecordLaunchError = "The task authorization could not be recorded. No execution was started."
 const UnconfirmedExecutionLaunchError = "Execution could not be confirmed after automatic checks. Check the saved attempt before trying again."
 const StrandedBlockedLaunchError = "Launch stranded on a blocked task; recovery review supersedes it."
@@ -31,7 +32,7 @@ func UnstartedLaunchRecoveryKind(j TaskLaunch, tasks ...*Task) string {
 	if j.SafeError == ActiveAttemptLaunchError {
 		return "active-attempt-admission-v1"
 	}
-	if j.SafeError == ConcurrentTaskLaunchError {
+	if j.SafeError == ConcurrentTaskLaunchError || j.SafeError == SessionStartingLaunchError {
 		return ConcurrentTaskLaunchRecoveryKind
 	}
 	// A blocked task can strand a queued launch before it reserves an attempt.

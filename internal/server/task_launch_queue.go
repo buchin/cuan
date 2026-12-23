@@ -449,7 +449,7 @@ const (
 	taskExecutionActiveCode          = "task_execution_active"
 	taskLaunchStorageUnavailableCode = "task_launch_storage"
 	taskLaunchStorageUnavailableText = "Task launch storage is temporarily unavailable. No execution was started."
-	taskSessionStartingLaunchError   = "A session is starting for this task. Open the existing session."
+	taskSessionStartingLaunchError   = task.SessionStartingLaunchError
 	taskActiveExecutionLaunchError   = "This work still has an active process. No replacement was started."
 	unconfirmedLaunchResponseReason  = "Execution confirmation is temporarily unavailable; the saved request is being checked again."
 	baseUnconfirmedLaunchRetryDelay  = 5 * time.Second

@@ -140,6 +140,8 @@ func TestAmbiguousLaunchRecoveryRequiresExecutionApproval(t *testing.T) {
 	}{
 		{"concurrent_approved", "Gas", task.ConcurrentTaskLaunchError, true},
 		{"concurrent_status_question", "Kenapa task-nya belum jalan?", task.ConcurrentTaskLaunchError, false},
+		{"session_starting_approved", "Gas", task.SessionStartingLaunchError, true},
+		{"session_starting_status_question", "Kenapa task-nya belum jalan?", task.SessionStartingLaunchError, false},
 		{"stranded_blocked_approved", "Gas", task.StrandedBlockedLaunchError, true},
 		{"stranded_blocked_status_question", "Kenapa task-nya belum jalan?", task.StrandedBlockedLaunchError, false},
 		{"unconfirmed_approved", "Gas", task.UnconfirmedExecutionLaunchError, true},
@@ -305,6 +307,9 @@ func TestStartAuthorizedLaunchRecoversStoppedApprovedLaunch(t *testing.T) {
 		reason string
 	}{
 		{name: "concurrent launch", reason: task.ConcurrentTaskLaunchError},
+		{name: "session starting", reason: task.SessionStartingLaunchError},
+		{name: "authorization unrecorded", reason: task.TaskAuthorizationRecordLaunchError},
+		{name: "unconfirmed execution", reason: task.UnconfirmedExecutionLaunchError},
 		{name: "stranded blocked launch", reason: task.StrandedBlockedLaunchError},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
