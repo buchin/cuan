@@ -26,6 +26,9 @@ func TestApprovalInstructionDescribesStageDeclaration(t *testing.T) {
 	if !strings.Contains(inboxApprovalInstruction, "Only set allow_push=false or allow_deploy=false when the user explicitly asks") {
 		t.Fatal("prompt lacks opt-out guidance for publication restrictions")
 	}
+	if !strings.Contains(inboxApprovalInstruction, "bounded index of files shared earlier") || !strings.Contains(inboxApprovalInstruction, "Never claim an earlier file will be available") {
+		t.Fatal("prompt does not require exact file IDs for approved task handoff")
+	}
 }
 
 // The approval payload must support what the prompt asks for.
