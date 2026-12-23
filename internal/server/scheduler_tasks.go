@@ -14,7 +14,8 @@ import (
 
 // executeScheduledTask is the callback invoked whenever a ScheduledTask routine is triggered.
 // It creates a real Cuan task bound to the specified project, and initiates execution via an agent.
-const devNullShipLogDelivery = "Simpan naskah lengkap dan blok cuan-approval dalam summary laporan task. Lampirkan gambar yang dipakai melalui task report. Cuan membuat dan mengirim kartu persetujuan ke Inbox dari laporan yang diterima. Jangan mencoba mengirim pesan atau kartu langsung dari sesi task. Selesaikan laporan setelah naskah dan data persetujuan siap. Publikasi ke dev-null.sh memerlukan persetujuan Owner atas kartu tersebut."
+const devNullShipLogPreflight = "Sebelum menyiapkan kartu persetujuan, pastikan sesi ini memiliki koneksi penandatanganan dev-null.sh yang eksplisit dan bisa diverifikasi. OAuth GitHub Cuan, script di repo, atau SSH agent/berkas ~/.ssh pada host bukan koneksi publikasi. Jika koneksi tidak tersedia, jangan buat kartu yang menjanjikan publikasi satu klik; laporkan bahwa draft siap tetapi publikasi memerlukan koneksi DevNull milik Owner di Integrations."
+const devNullShipLogDelivery = devNullShipLogPreflight + " Simpan naskah lengkap dan blok cuan-approval dalam summary laporan task. Lampirkan paling banyak tiga gambar JPEG, PNG, atau WebP yang dipilih dari bukti yang valid melalui task report; setiap gambar maksimal 10 MB. Cuan membuat dan mengirim kartu persetujuan ke Inbox dari laporan yang diterima. Jangan mencoba mengirim pesan atau kartu langsung dari sesi task. Selesaikan laporan setelah naskah dan data persetujuan siap. Publikasi ke dev-null.sh memerlukan persetujuan Owner atas kartu tersebut."
 
 func (s *Server) executeScheduledTask(ctx context.Context, schedTask *scheduler.ScheduledTask) error {
 	if schedTask == nil {
