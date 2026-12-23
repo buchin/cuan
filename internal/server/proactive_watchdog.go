@@ -217,12 +217,12 @@ func (s *Server) ownsStorageMaintenanceScheduler() bool {
 	return s != nil && s.scheduler != nil && (s.cfg == nil || s.cfg.InboxExecutionRole != "worker")
 }
 
-const storageMaintenancePressureThreshold = 4 * 1024 * 1024 * 1024
+const storageMaintenancePressureThreshold = 16 * 1024 * 1024 * 1024
 const storageMaintenancePressureInterval = 5 * time.Minute
 
-// requestStorageMaintenanceForPressure shortens the existing maintenance
-// cadence only when the host is close to its task-admission floor. It still
-// coalesces requests through the single registered worker.
+// requestStorageMaintenanceForPressure shortens the maintenance cadence below
+// the free-space reserve, before the host approaches its smaller task-admission
+// floor. It still coalesces requests through the single registered worker.
 func (s *Server) requestStorageMaintenanceForPressure(resources ServerTelemetry) {
 	if s.scheduler == nil {
 		return

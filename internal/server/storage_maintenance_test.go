@@ -62,7 +62,7 @@ func TestStorageMaintenanceUsesExistingSchedulerAndCompletedEventBus(t *testing.
 	}
 }
 
-func TestStorageMaintenancePressureShortensRequestCooldownNearAdmissionFloor(t *testing.T) {
+func TestStorageMaintenancePressureShortensRequestCooldownBelowReserve(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		resources ServerTelemetry
@@ -75,7 +75,7 @@ func TestStorageMaintenancePressureShortensRequestCooldownNearAdmissionFloor(t *
 		},
 		{
 			name:      "low free space retries sooner",
-			resources: ServerTelemetry{DiskTotalBytes: 80 << 30, DiskFreeBytes: storageMaintenancePressureThreshold - 1},
+			resources: ServerTelemetry{DiskTotalBytes: 80 << 30, DiskFreeBytes: 12 << 30},
 			interval:  storageMaintenancePressureInterval,
 		},
 		{
