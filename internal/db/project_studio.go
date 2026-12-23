@@ -382,6 +382,15 @@ type ProjectStudioRepository interface {
 	DeleteTask(ctx context.Context, id string) error
 }
 
+// ProjectStudioMessagePageRepository provides bounded, chronological Inbox
+// history reads. VisibleBefore is the number of visible messages before the
+// cursor (or the visible room total when the cursor is empty), preserving the
+// historical numeric DTO IDs without loading every message body into Go.
+type ProjectStudioMessagePageRepository interface {
+	ListVisibleMessagesByRoomIDPage(ctx context.Context, roomID string, limit int, beforeID string, fileDeliveryReplyTo map[string]string) (messages []ProjectMessage, visibleBefore int64, hasMore bool, err error)
+	ListInboxMessageStateCandidates(ctx context.Context, roomID string, replyToIDs []string, contentNeedle string) ([]ProjectMessage, error)
+}
+
 // SQLProjectStudioRepository implements ProjectStudioRepository using PostgreSQL.
 type SQLProjectStudioRepository struct {
 	db *sql.DB

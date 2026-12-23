@@ -190,6 +190,13 @@ func TestChatMessages_GetFormattedMessagesResultPaged(t *testing.T) {
 	if page2[0].ID != 5 || page2[1].ID != 6 || page2[2].ID != 7 {
 		t.Errorf("expected IDs 5, 6, 7, got %d, %d, %d", page2[0].ID, page2[1].ID, page2[2].ID)
 	}
+	pageByNumericCursor, hasMoreNumericCursor, err := srv.getFormattedMessagesResultPaged(ctx, roomID, "", 3, "8")
+	if err != nil {
+		t.Fatalf("numeric cursor page failed: %v", err)
+	}
+	if len(pageByNumericCursor) != 3 || !hasMoreNumericCursor || pageByNumericCursor[0].ID != 5 || pageByNumericCursor[2].ID != 7 {
+		t.Fatalf("numeric cursor page=%+v hasMore=%v", pageByNumericCursor, hasMoreNumericCursor)
+	}
 
 	// 3. Fetch page before message 2 (boundary reaching top)
 	page3, hasMore3, err := srv.getFormattedMessagesResultPaged(ctx, roomID, "", 3, msgIDs[1])
@@ -221,6 +228,61 @@ func TestChatMessages_GetFormattedMessagesResultPaged(t *testing.T) {
 		if m.ID != int64(i+1) {
 			t.Errorf("expected msg[%d].ID = %d, got %d", i, i+1, m.ID)
 		}
+	}
+}
+
+func TestChatMessagesPagedLoadsOnlyVisiblePageStateCandidates(t *testing.T) {
+	srv, _ := setupTestChatServer(t)
+	repo := cuanDB.NewMemoryProjectStudioRepository()
+	srv.SetProjectStudioRepository(repo)
+	roomID := "770e8400-e29b-41d4-a716-446655440000"
+	if err := repo.CreateRoom(context.Background(), &cuanDB.ProjectRoom{ID: roomID, ProjectID: "default", Title: "State paging"}); err != nil {
+		t.Fatal(err)
+	}
+	approvedMessageID := "11111111-1111-4111-8111-111111111111"
+	secretMessageID := "22222222-2222-4222-8222-222222222222"
+	decisionID := "33333333-3333-4333-8333-333333333333"
+	receiptID := "44444444-4444-4444-8444-444444444444"
+	secretReplyTo := secretMessageID
+	decision := inboxPlanDecisionContent(&approvedInboxPlan{MessageID: approvedMessageID, Action: "approve"}, "Approved")
+	secretInput, err := json.Marshal(InboxSecretInput{Label: "Access token", Target: "vault"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretReceipt, err := json.Marshal(inboxSecretReceipt{MessageID: secretMessageID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	messages := []cuanDB.ProjectMessage{
+		{ID: approvedMessageID, RoomID: roomID, AuthorType: "agent", Content: "Review the approved plan.", CreatedAt: now.Add(time.Second)},
+		{ID: secretMessageID, RoomID: roomID, AuthorType: "agent", Content: secretInputMarker + string(secretInput) + "\n```", CreatedAt: now.Add(2 * time.Second)},
+		{ID: decisionID, RoomID: roomID, AuthorType: "user", Content: decision, CreatedAt: now.Add(3 * time.Second)},
+		{ID: receiptID, RoomID: roomID, AuthorType: "system", Content: "Credential saved.\n" + secretReceiptMarker + string(secretReceipt) + "\n```", ReplyToID: &secretReplyTo, CreatedAt: now.Add(4 * time.Second)},
+	}
+	for i := range messages {
+		if err := repo.CreateMessage(context.Background(), &messages[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dtos, _, err := srv.getFormattedMessagesResultPaged(context.Background(), roomID, "", 10, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var approval, secret *ChatMessageDTO
+	for i := range dtos {
+		switch dtos[i].UUID {
+		case approvedMessageID:
+			approval = &dtos[i]
+		case secretMessageID:
+			secret = &dtos[i]
+		}
+	}
+	if approval == nil || !approval.ApprovalAccepted {
+		t.Fatalf("approval receipt state missing from paged DTO: %+v", approval)
+	}
+	if secret == nil || secret.SecretInput == nil || !secret.SecretInput.Submitted {
+		t.Fatalf("secret receipt state missing from paged DTO: %+v", secret)
 	}
 }
 

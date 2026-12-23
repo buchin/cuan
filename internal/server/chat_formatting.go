@@ -135,17 +135,6 @@ func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, pr
 		return []ChatMessageDTO{}, false, nil
 	}
 
-	rawMsgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
-	if err != nil {
-		return nil, false, err
-	}
-	if len(rawMsgs) == 0 {
-		return []ChatMessageDTO{}, false, nil
-	}
-	if ctx.Value(customerCredentialProjectionKey{}) == true && s.isCustomerRoom(ctx, roomID) {
-		rawMsgs = redactCustomerCredentialContext(rawMsgs)
-	}
-
 	type indexedMsg struct {
 		msg   db.ProjectMessage
 		dtoID int64
@@ -156,68 +145,98 @@ func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, pr
 	// Retain exactly the messages inboxWorkUpdates will project as "files";
 	// every other internal review input stays filtered out.
 	fileDeliveries := s.inboxFileDeliveryRefs(ctx, roomID)
-	filtered := make([]indexedMsg, 0, len(rawMsgs))
-	for _, m := range rawMsgs {
-		if internalInboxReviewInput(m) || isTransientSystemUpdateNotice(m) {
-			ref, isDelivery := fileDeliveries[m.ID]
-			if !isDelivery || m.AuthorType != "agent" || !matchesTaskSourceMessage(m.ReplyToID, ref.SourceMessageID) {
-				continue
-			}
-		}
-		filtered = append(filtered, indexedMsg{
-			msg:   m,
-			dtoID: int64(len(filtered) + 1),
-		})
+	fileDeliveryReplyTo := make(map[string]string, len(fileDeliveries))
+	for id, ref := range fileDeliveries {
+		fileDeliveryReplyTo[id] = ref.SourceMessageID
 	}
-	if len(filtered) == 0 {
-		return []ChatMessageDTO{}, false, nil
-	}
-
-	hasMore := false
-	var target []indexedMsg
-
-	if limit > 0 && len(filtered) > limit {
-		if beforeID != "" {
-			idx := -1
-			for i, item := range filtered {
-				if item.msg.ID == beforeID || strconv.FormatInt(item.dtoID, 10) == beforeID {
-					idx = i
-					break
-				}
-			}
-			if idx > 0 {
-				start := idx - limit
-				if start < 0 {
-					start = 0
-				}
-				hasMore = start > 0
-				target = filtered[start:idx]
-			} else {
-				hasMore = false
-				target = nil
-			}
-		} else {
-			hasMore = true
-			target = filtered[len(filtered)-limit:]
-		}
-	} else {
-		hasMore = false
-		target = filtered
-	}
-
-	if len(target) == 0 {
-		return []ChatMessageDTO{}, hasMore, nil
-	}
-
 	isCustomer := false
 	if len(isCustomerOpt) > 0 {
 		isCustomer = isCustomerOpt[0]
 	} else {
 		isCustomer = s.isCustomerRoom(ctx, roomID)
 	}
+	redactCredentials := ctx.Value(customerCredentialProjectionKey{}) == true && s.isCustomerRoom(ctx, roomID)
+	var err error
+	rawMsgs := []db.ProjectMessage{}
+	hasMore := false
+	var target []indexedMsg
+	pageOptimized := false
+	var pageRepository db.ProjectStudioMessagePageRepository
+	if limit > 0 && (beforeID == "" || db.IsValidUUID(beforeID)) {
+		if repository, ok := s.projectStudioRepo.(db.ProjectStudioMessagePageRepository); ok {
+			pageRepository = repository
+			messages, visibleBefore, more, err := pageRepository.ListVisibleMessagesByRoomIDPage(ctx, roomID, limit, beforeID, fileDeliveryReplyTo)
+			if err != nil {
+				return nil, false, err
+			}
+			rawMsgs = messages
+			if redactCredentials {
+				rawMsgs = redactCustomerCredentialContext(rawMsgs)
+			}
+			hasMore = more
+			pageOptimized = true
+			firstDTOID := visibleBefore - int64(len(messages)) + 1
+			target = make([]indexedMsg, len(messages))
+			for i, message := range messages {
+				target[i] = indexedMsg{msg: message, dtoID: firstDTOID + int64(i)}
+			}
+		}
+	}
+	if !pageOptimized {
+		rawMsgs, err = s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+		if err != nil {
+			return nil, false, err
+		}
+		if redactCredentials {
+			rawMsgs = redactCustomerCredentialContext(rawMsgs)
+		}
+		filtered := make([]indexedMsg, 0, len(rawMsgs))
+		for _, message := range rawMsgs {
+			if internalInboxReviewInput(message) || isTransientSystemUpdateNotice(message) {
+				ref, isDelivery := fileDeliveries[message.ID]
+				if !isDelivery || message.AuthorType != "agent" || !matchesTaskSourceMessage(message.ReplyToID, ref.SourceMessageID) {
+					continue
+				}
+			}
+			filtered = append(filtered, indexedMsg{msg: message, dtoID: int64(len(filtered) + 1)})
+		}
+		if len(filtered) == 0 {
+			return []ChatMessageDTO{}, false, nil
+		}
+		if limit > 0 && len(filtered) > limit {
+			if beforeID != "" {
+				idx := -1
+				for i, item := range filtered {
+					if item.msg.ID == beforeID || strconv.FormatInt(item.dtoID, 10) == beforeID {
+						idx = i
+						break
+					}
+				}
+				if idx > 0 {
+					start := idx - limit
+					if start < 0 {
+						start = 0
+					}
+					hasMore = start > 0
+					target = filtered[start:idx]
+				}
+			} else {
+				hasMore = true
+				target = filtered[len(filtered)-limit:]
+			}
+		} else {
+			target = filtered
+		}
+	}
+
+	if len(target) == 0 {
+		return []ChatMessageDTO{}, hasMore, nil
+	}
 	targetMsgs := make([]db.ProjectMessage, len(target))
+	targetMessageIDs := make([]string, len(target))
 	for i, item := range target {
 		targetMsgs[i] = item.msg
+		targetMessageIDs[i] = item.msg.ID
 	}
 	workUpdates := s.inboxWorkUpdates(ctx, roomID, targetMsgs)
 
@@ -225,7 +244,14 @@ func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, pr
 	deferred := map[string]bool{}
 	secretSubmitted := map[string]bool{}
 	mcpInputSubmitted := map[string]bool{}
-	for _, m := range rawMsgs {
+	stateMessages := rawMsgs
+	if pageOptimized {
+		stateMessages, err = pageRepository.ListInboxMessageStateCandidates(ctx, roomID, targetMessageIDs, `"approval":`)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	for _, m := range stateMessages {
 		if m.AuthorType == "user" {
 			if p := decodeInboxPlanDecision(m.Content); p != nil {
 				if p.Action == "defer" {

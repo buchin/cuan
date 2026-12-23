@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS idx_project_messages_room_created_at_id;
