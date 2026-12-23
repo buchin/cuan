@@ -137,9 +137,23 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 			if q.RoomID != room {
 				continue
 			}
-			if taskID, ok := launchReplies[q.RequestID]; ok {
-				if reply, exists := byID[q.ReplyID]; exists && reply.RoomID == room && reply.AuthorType == "agent" {
+			if reply, exists := byID[q.ReplyID]; exists && reply.RoomID == room && reply.AuthorType == "agent" {
+				if taskID, ok := launchReplies[q.RequestID]; ok {
 					result[q.ReplyID] = &inboxWorkUpdate{TaskID: taskID, Kind: "progress"}
+				}
+				// A newly created task uses a deterministic task-run request ID,
+				// not q.RequestID. Its launch reply still points at the exact task
+				// sourced from q.MessageID; a later attempt makes that old reply
+				// historical progress rather than a current failure.
+				for _, match := range workLink.FindAllStringSubmatch(reply.Content, -1) {
+					if len(match) != 2 {
+						continue
+					}
+					ref, ok := latest[match[1]]
+					if ok && ref.SourceMessageID == q.MessageID && ref.AttemptCreatedAt.After(q.CreatedAt) {
+						result[q.ReplyID] = &inboxWorkUpdate{TaskID: ref.TaskID, Kind: "progress"}
+						break
+					}
 				}
 			}
 			input, ok := byID[q.MessageID]
