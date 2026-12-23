@@ -67,6 +67,49 @@ type InboxRequestRepository interface {
 
 const interruptedInbox = "The process was interrupted or timed out. Your message is saved, but the provider's result is unknown. Refresh history to check. This request was not rerun."
 
+// effectiveInboxRequest applies deadline semantics to a read snapshot without
+// mutating the durable row. Lifecycle writes materialize the same transition
+// before they admit new work, so polling history stays read-only without
+// leaving expired requests blocking the room queue.
+func effectiveInboxRequest(q InboxRequest, now time.Time) InboxRequest {
+	if !q.Deadline.IsZero() && now.After(q.Deadline) {
+		switch q.State {
+		case "running":
+			q.State = "interrupted"
+			q.SafeError = interruptedInbox
+		case "cancelling":
+			q.State = "cancelled"
+		}
+	}
+	return q
+}
+
+func expireInboxRequestMap(requests map[string]InboxRequest, room string, now time.Time) {
+	for key, q := range requests {
+		if q.RoomID != room {
+			continue
+		}
+		effective := effectiveInboxRequest(q, now)
+		if effective.State != q.State || effective.SafeError != q.SafeError {
+			requests[key] = effective
+		}
+	}
+}
+
+func expireInboxRequestsTx(ctx context.Context, tx *sql.Tx, room, requestID string) error {
+	query := `UPDATE inbox_requests
+SET state=CASE WHEN state='cancelling' THEN 'cancelled' ELSE 'interrupted' END,
+    safe_error=CASE WHEN state='cancelling' THEN safe_error ELSE $2 END
+WHERE room_id=$1 AND state IN ('running','cancelling') AND deadline<NOW()`
+	args := []any{room, interruptedInbox}
+	if requestID != "" {
+		query += ` AND request_id=$3`
+		args = append(args, requestID)
+	}
+	_, err := tx.ExecContext(ctx, query, args...)
+	return err
+}
+
 func (r *SQLProjectStudioRepository) AcceptInboxRequest(ctx context.Context, q InboxRequest, m *ProjectMessage) (InboxRequest, bool, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -74,6 +117,9 @@ func (r *SQLProjectStudioRepository) AcceptInboxRequest(ctx context.Context, q I
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "inbox:"+q.RoomID); err != nil {
+		return q, false, err
+	}
+	if err = expireInboxRequestsTx(ctx, tx, q.RoomID, ""); err != nil {
 		return q, false, err
 	}
 	saved, fresh, err := acceptInboxRequestTx(ctx, tx, q, m)
@@ -148,6 +194,9 @@ func (r *SQLProjectStudioRepository) finishInboxRequest(ctx context.Context, q I
 			return err
 		}
 	}
+	if err = expireInboxRequestsTx(ctx, tx, q.RoomID, q.RequestID); err != nil {
+		return err
+	}
 	var finalState string
 	var raw []byte
 	var archived int
@@ -211,11 +260,11 @@ func (r *SQLProjectStudioRepository) finishInboxRequest(ctx context.Context, q I
 }
 
 func (r *SQLProjectStudioRepository) ListInboxRequests(ctx context.Context, room string) ([]InboxRequest, error) {
-	_, err := r.db.ExecContext(ctx, `UPDATE inbox_requests SET state=CASE WHEN state='cancelling' THEN 'cancelled' ELSE 'interrupted' END,safe_error=CASE WHEN state='cancelling' THEN safe_error ELSE $2 END WHERE room_id=$1 AND state IN ('running','cancelling') AND deadline < NOW()`, room, interruptedInbox)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := r.db.QueryContext(ctx, `SELECT room_id,request_id,payload_hash,message_id,reply_id,state,safe_error,created_at,deadline,started_at,steps,owner_id,agent_id FROM inbox_requests WHERE room_id=$1 ORDER BY created_at,request_id`, room)
+	rows, err := r.db.QueryContext(ctx, `SELECT room_id,request_id,payload_hash,message_id,reply_id,
+CASE WHEN state='cancelling' AND deadline<NOW() THEN 'cancelled' WHEN state='running' AND deadline<NOW() THEN 'interrupted' ELSE state END,
+CASE WHEN state='running' AND deadline<NOW() THEN $2 ELSE safe_error END,
+created_at,deadline,started_at,steps,owner_id,agent_id
+FROM inbox_requests WHERE room_id=$1 ORDER BY created_at,request_id`, room, interruptedInbox)
 	if err != nil {
 		return nil, err
 	}
@@ -243,6 +292,7 @@ func (r *MemoryProjectStudioRepository) AcceptInboxRequest(ctx context.Context, 
 }
 
 func (r *MemoryProjectStudioRepository) acceptInboxRequest(q InboxRequest, m *ProjectMessage) (InboxRequest, bool, error) {
+	expireInboxRequestMap(r.requests, q.RoomID, time.Now())
 	key := q.RoomID + q.RequestID
 	if old, ok := r.requests[key]; ok {
 		if old.PayloadHash != q.PayloadHash {
@@ -274,6 +324,7 @@ func (r *MemoryProjectStudioRepository) FinishInboxRequestWithFollowup(ctx conte
 func (r *MemoryProjectStudioRepository) finishInboxRequest(q InboxRequest, m *ProjectMessage, follow InboxRequest, followMessage *ProjectMessage) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	expireInboxRequestMap(r.requests, q.RoomID, time.Now())
 	key := q.RoomID + q.RequestID
 	if old, ok := r.requests[key]; ok && old.State == "interrupted" {
 		if !inboxHasExecutionReturn(old.Steps) {
@@ -313,19 +364,11 @@ func (r *MemoryProjectStudioRepository) ListInboxRequests(ctx context.Context, r
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := []InboxRequest{}
-	for key, q := range r.requests {
+	for _, q := range r.requests {
 		if q.RoomID != room {
 			continue
 		}
-		if (q.State == "running" || q.State == "cancelling") && time.Now().After(q.Deadline) {
-			if q.State == "cancelling" {
-				q.State = "cancelled"
-			} else {
-				q.State = "interrupted"
-				q.SafeError = interruptedInbox
-			}
-			r.requests[key] = q
-		}
+		q = effectiveInboxRequest(q, time.Now())
 		q.Steps = compactInboxSteps(append([]InboxStep(nil), q.Steps...))
 		out = append(out, q)
 	}
@@ -347,6 +390,9 @@ func (r *SQLProjectStudioRepository) ClaimInboxRequest(ctx context.Context, room
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "inbox:"+room); err != nil {
+		return InboxRequest{}, false, err
+	}
+	if err = expireInboxRequestsTx(ctx, tx, room, ""); err != nil {
 		return InboxRequest{}, false, err
 	}
 	var q InboxRequest
@@ -375,7 +421,7 @@ func (r *SQLProjectStudioRepository) AppendInboxStep(ctx context.Context, room, 
 	defer tx.Rollback()
 	var raw []byte
 	var archived int
-	err = tx.QueryRowContext(ctx, `SELECT steps,COALESCE((SELECT MAX(seq) FROM inbox_request_steps s WHERE s.room_id=q.room_id AND s.request_id=q.request_id),0) FROM inbox_requests q WHERE room_id=$1 AND request_id=$2 AND state IN ('running','queued') FOR UPDATE`, room, id).Scan(&raw, &archived)
+	err = tx.QueryRowContext(ctx, `SELECT steps,COALESCE((SELECT MAX(seq) FROM inbox_request_steps s WHERE s.room_id=q.room_id AND s.request_id=q.request_id),0) FROM inbox_requests q WHERE room_id=$1 AND request_id=$2 AND state IN ('running','queued') AND (state='queued' OR deadline>=NOW()) FOR UPDATE`, room, id).Scan(&raw, &archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -403,7 +449,7 @@ func (r *SQLProjectStudioRepository) CancelInboxRequest(ctx context.Context, roo
 
 func (r *SQLProjectStudioRepository) GetInboxRequestState(ctx context.Context, room, id string) (string, error) {
 	var state string
-	err := r.db.QueryRowContext(ctx, `SELECT state FROM inbox_requests WHERE room_id=$1 AND request_id=$2`, room, id).Scan(&state)
+	err := r.db.QueryRowContext(ctx, `SELECT CASE WHEN state='cancelling' AND deadline<NOW() THEN 'cancelled' WHEN state='running' AND deadline<NOW() THEN 'interrupted' ELSE state END FROM inbox_requests WHERE room_id=$1 AND request_id=$2`, room, id).Scan(&state)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil
@@ -415,6 +461,7 @@ func (r *SQLProjectStudioRepository) GetInboxRequestState(ctx context.Context, r
 func (r *MemoryProjectStudioRepository) ClaimInboxRequest(ctx context.Context, room, id string) (InboxRequest, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	expireInboxRequestMap(r.requests, room, time.Now())
 	key := room + id
 	q, ok := r.requests[key]
 	if !ok || q.State != "queued" {
@@ -441,7 +488,7 @@ func (r *MemoryProjectStudioRepository) AppendInboxStep(ctx context.Context, roo
 	defer r.mu.Unlock()
 	key := room + id
 	q, ok := r.requests[key]
-	if ok && (q.State == "running" || q.State == "queued") {
+	if ok && (q.State == "queued" || q.State == "running" && (q.Deadline.IsZero() || !time.Now().After(q.Deadline))) {
 		r.recordInboxStep(key, &q, kind, text)
 		r.requests[key] = q
 	}
@@ -470,7 +517,7 @@ func (r *MemoryProjectStudioRepository) GetInboxRequestState(ctx context.Context
 	defer r.mu.RUnlock()
 	key := room + id
 	if q, ok := r.requests[key]; ok {
-		return q.State, nil
+		return effectiveInboxRequest(q, time.Now()).State, nil
 	}
 	return "", nil
 }

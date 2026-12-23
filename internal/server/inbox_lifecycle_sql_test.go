@@ -122,6 +122,48 @@ func TestInboxLifecyclePostgres(t *testing.T) {
 	if _, ok, e := repo.ClaimInboxRequest(ctx, room, second.RequestID); e != nil || !ok {
 		t.Fatal("SQL did not continue", e)
 	}
+	deadlineRoom := db.GenerateUUID()
+	if e = repo.CreateRoom(ctx, &db.ProjectRoom{ID: deadlineRoom, ProjectID: "default", Title: "Deadline projection SQL fixture", CreatedAt: now, UpdatedAt: now}); e != nil {
+		t.Fatal(e)
+	}
+	deadlineRunning := db.InboxRequest{RoomID: deadlineRoom, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), OwnerID: "owner_fixture", AgentID: "agent_fixture", PayloadHash: "deadline-running", State: "running", SafeError: "original", CreatedAt: now.Add(-time.Minute), Deadline: now.Add(time.Hour)}
+	if _, fresh, e := repo.AcceptInboxRequest(ctx, deadlineRunning, &db.ProjectMessage{ID: deadlineRunning.MessageID, RoomID: deadlineRoom, AuthorType: "user", CreatedAt: deadlineRunning.CreatedAt}); e != nil || !fresh {
+		t.Fatal("accept deadline fixture", fresh, e)
+	}
+	deadlineQueued := db.InboxRequest{RoomID: deadlineRoom, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), OwnerID: "owner_fixture", AgentID: "agent_fixture", PayloadHash: "deadline-queued", State: "queued", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	if _, fresh, e := repo.AcceptInboxRequest(ctx, deadlineQueued, &db.ProjectMessage{ID: deadlineQueued.MessageID, RoomID: deadlineRoom, AuthorType: "user", CreatedAt: now}); e != nil || !fresh {
+		t.Fatal("accept queued deadline fixture", fresh, e)
+	}
+	if _, e = database.ExecContext(ctx, `UPDATE inbox_requests SET deadline=NOW()-INTERVAL '1 second' WHERE room_id=$1 AND request_id=$2`, deadlineRoom, deadlineRunning.RequestID); e != nil {
+		t.Fatal(e)
+	}
+	deadlineRows, e := repo.ListInboxRequests(ctx, deadlineRoom)
+	if e != nil || len(deadlineRows) != 2 || deadlineRows[0].State != "interrupted" || deadlineRows[0].SafeError == "original" {
+		t.Fatal("SQL list failed to project timeout", deadlineRows, e)
+	}
+	var storedState, storedError string
+	if e = database.QueryRowContext(ctx, `SELECT state,safe_error FROM inbox_requests WHERE room_id=$1 AND request_id=$2`, deadlineRoom, deadlineRunning.RequestID).Scan(&storedState, &storedError); e != nil || storedState != "running" || storedError != "original" {
+		t.Fatal("SQL list mutated timeout state", storedState, storedError, e)
+	}
+	if e = repo.AppendInboxStep(ctx, deadlineRoom, deadlineRunning.RequestID, "provider", "after deadline"); e != nil {
+		t.Fatal(e)
+	}
+	if _, claimed, e := repo.ClaimInboxRequest(ctx, deadlineRoom, deadlineQueued.RequestID); e != nil || !claimed {
+		t.Fatal("SQL claim did not reconcile timeout", claimed, e)
+	}
+	if e = database.QueryRowContext(ctx, `SELECT state,safe_error FROM inbox_requests WHERE room_id=$1 AND request_id=$2`, deadlineRoom, deadlineRunning.RequestID).Scan(&storedState, &storedError); e != nil || storedState != "interrupted" || storedError == "original" {
+		t.Fatal("SQL claim did not materialize timeout before admission", storedState, storedError, e)
+	}
+	deadlineNext := db.InboxRequest{RoomID: deadlineRoom, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), OwnerID: "owner_fixture", AgentID: "agent_fixture", PayloadHash: "deadline-next", State: "queued", CreatedAt: now.Add(time.Second), Deadline: now.Add(time.Hour)}
+	if _, e = database.ExecContext(ctx, `UPDATE inbox_requests SET deadline=NOW()-INTERVAL '1 second' WHERE room_id=$1 AND request_id=$2`, deadlineRoom, deadlineQueued.RequestID); e != nil {
+		t.Fatal(e)
+	}
+	if _, fresh, e := repo.AcceptInboxRequest(ctx, deadlineNext, &db.ProjectMessage{ID: deadlineNext.MessageID, RoomID: deadlineRoom, AuthorType: "user", CreatedAt: deadlineNext.CreatedAt}); e != nil || !fresh {
+		t.Fatal("SQL accept did not reconcile timeout", fresh, e)
+	}
+	if e = database.QueryRowContext(ctx, `SELECT state FROM inbox_requests WHERE room_id=$1 AND request_id=$2`, deadlineRoom, deadlineQueued.RequestID).Scan(&storedState); e != nil || storedState != "interrupted" {
+		t.Fatal("SQL accept did not materialize timeout before queue admission", storedState, e)
+	}
 	// Canonical task idempotency and local-attempt reservation use the real store.
 	svc := task.NewService(task.NewDBStore(database), nil)
 	var createdID string
