@@ -15,6 +15,7 @@ export interface App {
   base_url?: string
   project_id?: string
   transport?: string
+  allow_private_network?: boolean
   is_custom?: boolean
 }
 
@@ -241,6 +242,7 @@ export const appsSkillsApi = {
     id?: string
     project_id?: string
     name: string
+    allow_private_network?: boolean
     base_url?: string
     transport?: string
     command?: string
@@ -264,6 +266,7 @@ export const appsSkillsApi = {
     project_id?: string
     name: string
     base_url: string
+    allow_private_network?: boolean
     transport?: string
     description?: string
   }): Promise<{ status: string; flow_id: string }> {

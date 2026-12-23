@@ -24,6 +24,79 @@ func setupTestServerForAppsSkills(t *testing.T) *Server {
 	return NewServer(cfg, nil)
 }
 
+func TestRemoteMCPPrivateNetworkOptInPersistsAndRestoresPerConnector(t *testing.T) {
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/mcp/tools" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"tools": []map[string]any{{"name": "read_private_status"}}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer remote.Close()
+
+	s := setupTestServerForAppsSkills(t)
+	s.MCPRegistry().SetAllowPrivateRemoteMCP(false)
+
+	connect := func(payload string) (*httptest.ResponseRecorder, mcp.App) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/apps/connect-remote", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.router.ServeHTTP(w, req)
+		var response struct {
+			App mcp.App `json:"app"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil && w.Code == http.StatusOK {
+			t.Fatalf("decode connect response: %v", err)
+		}
+		return w, response.App
+	}
+
+	base := `{"id":"mcp_private_fixture","name":"Private fixture","base_url":"` + remote.URL + `","transport":"http"`
+	w, app := connect(base + `,"allow_private_network":true}`)
+	if w.Code != http.StatusOK || !app.AllowPrivateNetwork {
+		t.Fatalf("per-connector opt-in did not connect or appear in response: status=%d app=%+v body=%s", w.Code, app, w.Body.String())
+	}
+	saved, err := s.remoteMCPRepo.GetRemoteMCPConnector(context.Background(), app.ID)
+	if err != nil || !saved.AllowPrivateNetwork {
+		t.Fatalf("per-connector opt-in was not persisted: saved=%+v err=%v", saved, err)
+	}
+
+	// Older API clients omit the new setting during edits. Preserve the saved
+	// choice so an unrelated update does not break a private endpoint.
+	w, app = connect(base + `}`)
+	if w.Code != http.StatusOK || !app.AllowPrivateNetwork {
+		t.Fatalf("omitting the setting cleared the saved opt-in: status=%d app=%+v body=%s", w.Code, app, w.Body.String())
+	}
+
+	// The installation-wide override remains compatible and does not turn a
+	// connector-level opt-in on in storage or in the settings response.
+	s.MCPRegistry().SetAllowPrivateRemoteMCP(true)
+	w, app = connect(base + `,"allow_private_network":false}`)
+	if w.Code != http.StatusOK || app.AllowPrivateNetwork {
+		t.Fatalf("global override changed the explicit connector setting: status=%d app=%+v body=%s", w.Code, app, w.Body.String())
+	}
+	saved, err = s.remoteMCPRepo.GetRemoteMCPConnector(context.Background(), app.ID)
+	if err != nil || saved.AllowPrivateNetwork {
+		t.Fatalf("explicit opt-out was not persisted under global override: saved=%+v err=%v", saved, err)
+	}
+
+	s.MCPRegistry().SetAllowPrivateRemoteMCP(false)
+	w, app = connect(base + `,"allow_private_network":true}`)
+	if w.Code != http.StatusOK || !app.AllowPrivateNetwork {
+		t.Fatalf("private endpoint could not be re-enabled per connector: status=%d app=%+v body=%s", w.Code, app, w.Body.String())
+	}
+
+	restored := NewServer(&config.Config{AuthSecret: "test-auth-secret-key-cuan-32b-length"}, nil)
+	restored.mcpRegistry = mcp.NewRegistry()
+	restored.remoteMCPRepo = s.remoteMCPRepo
+	restored.RestoreRemoteMCPConnectors(context.Background())
+	restoredApp, err := restored.MCPRegistry().GetApp("mcp_private_fixture")
+	if err != nil || restoredApp.Status != "connected" || !restoredApp.AllowPrivateNetwork {
+		t.Fatalf("private connector did not restore without global opt-in: app=%+v err=%v", restoredApp, err)
+	}
+}
+
 func TestAppsAndSkills_EndToEndEndpoints(t *testing.T) {
 	s := setupTestServerForAppsSkills(t)
 

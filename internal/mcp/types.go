@@ -15,6 +15,7 @@ type App struct {
 	BaseURL             string     `json:"base_url,omitempty"`
 	ProjectID           string     `json:"project_id,omitempty"`
 	Transport           string     `json:"transport,omitempty"` // "http", "sse"
+	AllowPrivateNetwork bool       `json:"allow_private_network,omitempty"`
 	IsCustom            bool       `json:"is_custom,omitempty"`
 	ConnectedAt         *time.Time `json:"connected_at,omitempty"`
 	Capabilities        []string   `json:"capabilities"`

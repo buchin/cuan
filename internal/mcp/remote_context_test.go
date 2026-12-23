@@ -13,27 +13,54 @@ import (
 	"time"
 )
 
-func TestRemoteMCPPrivateNetworkRequiresInstallationPolicyForRegisterAndRestore(t *testing.T) {
+func TestRemoteMCPPrivateNetworkCanBeEnabledPerConnector(t *testing.T) {
 	ctx := context.Background()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/mcp/tools" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"tools": []map[string]any{{"name": "read_private_status"}}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
 	for _, operation := range []struct {
 		name string
-		run  func(*Registry, ServerConfig) error
+		run  func(*Registry, ServerConfig) (*App, error)
 	}{
-		{name: "register", run: func(r *Registry, cfg ServerConfig) error {
-			_, _, err := r.RegisterRemoteMCP(ctx, cfg)
-			return err
+		{name: "register", run: func(r *Registry, cfg ServerConfig) (*App, error) {
+			app, _, err := r.RegisterRemoteMCP(ctx, cfg)
+			return app, err
 		}},
-		{name: "restore", run: func(r *Registry, cfg ServerConfig) error {
-			_, _, err := r.RestoreRemoteMCP(ctx, cfg)
-			return err
+		{name: "restore", run: func(r *Registry, cfg ServerConfig) (*App, error) {
+			app, _, err := r.RestoreRemoteMCP(ctx, cfg)
+			return app, err
 		}},
 	} {
 		t.Run(operation.name, func(t *testing.T) {
-			registry := NewRegistry()
-			cfg := ServerConfig{ID: "mcp_private_fixture", Name: "Private fixture", BaseURL: "http://127.0.0.1:8080/mcp", Transport: TransportHTTP, AllowPrivateNetwork: true}
-			err := operation.run(registry, cfg)
-			if err == nil || !strings.Contains(err.Error(), "loopback, private") {
-				t.Fatalf("connector-level setting bypassed the disabled installation policy: %v", err)
+			cfg := ServerConfig{ID: "mcp_private_fixture", Name: "Private fixture", BaseURL: server.URL, Transport: TransportHTTP, Enabled: true}
+			if _, err := operation.run(NewRegistry(), cfg); err == nil || !strings.Contains(err.Error(), "loopback, private") {
+				t.Fatalf("private endpoint connected without an explicit opt-in: %v", err)
+			}
+
+			cfg.AllowPrivateNetwork = true
+			app, err := operation.run(NewRegistry(), cfg)
+			if err != nil {
+				t.Fatalf("connector opt-in did not permit private endpoint: %v", err)
+			}
+			if app == nil || !app.AllowPrivateNetwork || app.Status != "connected" {
+				t.Fatalf("explicit connector permission was not reflected in the app: %+v", app)
+			}
+
+			globalRegistry := NewRegistry()
+			globalRegistry.SetAllowPrivateRemoteMCP(true)
+			cfg.AllowPrivateNetwork = false
+			app, err = operation.run(globalRegistry, cfg)
+			if err != nil {
+				t.Fatalf("installation-wide compatibility override stopped working: %v", err)
+			}
+			if app == nil || app.AllowPrivateNetwork {
+				t.Fatalf("installation override rewrote connector's explicit setting: %+v", app)
 			}
 		})
 	}

@@ -18,16 +18,17 @@ var (
 
 // RemoteMCPConnector represents a persisted external MCP server configuration.
 type RemoteMCPConnector struct {
-	ID              string    `json:"id"`
-	ProjectID       string    `json:"project_id,omitempty"`
-	Name            string    `json:"name"`
-	Description     string    `json:"description"`
-	BaseURL         string    `json:"base_url"`
-	Transport       string    `json:"transport"`
-	APIKeyEncrypted string    `json:"-"`
-	Enabled         bool      `json:"enabled"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID                  string    `json:"id"`
+	ProjectID           string    `json:"project_id,omitempty"`
+	Name                string    `json:"name"`
+	Description         string    `json:"description"`
+	BaseURL             string    `json:"base_url"`
+	Transport           string    `json:"transport"`
+	APIKeyEncrypted     string    `json:"-"`
+	Enabled             bool      `json:"enabled"`
+	AllowPrivateNetwork bool      `json:"allow_private_network,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 // RemoteMCPConnectorRepository defines persistence operations for Remote MCP connectors.
@@ -63,8 +64,8 @@ func (r *SQLRemoteMCPConnectorRepository) UpsertRemoteMCPConnector(ctx context.C
 
 	query := `
 		INSERT INTO remote_mcp_connectors (
-			id, project_id, name, description, base_url, transport, api_key_encrypted, enabled, created_at, updated_at
-		) VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8, $9, $10)
+			id, project_id, name, description, base_url, transport, api_key_encrypted, enabled, allow_private_network, created_at, updated_at
+		) VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		ON CONFLICT (id) DO UPDATE SET
 			name = EXCLUDED.name,
 			project_id = EXCLUDED.project_id,
@@ -73,6 +74,7 @@ func (r *SQLRemoteMCPConnectorRepository) UpsertRemoteMCPConnector(ctx context.C
 			transport = EXCLUDED.transport,
 			api_key_encrypted = EXCLUDED.api_key_encrypted,
 			enabled = EXCLUDED.enabled,
+			allow_private_network = EXCLUDED.allow_private_network,
 			updated_at = EXCLUDED.updated_at
 	`
 	_, err := r.db.ExecContext(ctx, query,
@@ -84,6 +86,7 @@ func (r *SQLRemoteMCPConnectorRepository) UpsertRemoteMCPConnector(ctx context.C
 		strings.TrimSpace(c.Transport),
 		c.APIKeyEncrypted,
 		c.Enabled,
+		c.AllowPrivateNetwork,
 		c.CreatedAt,
 		c.UpdatedAt,
 	)
@@ -95,7 +98,7 @@ func (r *SQLRemoteMCPConnectorRepository) UpsertRemoteMCPConnector(ctx context.C
 
 func (r *SQLRemoteMCPConnectorRepository) ListRemoteMCPConnectors(ctx context.Context) ([]*RemoteMCPConnector, error) {
 	query := `
-		SELECT id, COALESCE(project_id, ''), name, description, base_url, transport, api_key_encrypted, enabled, created_at, updated_at
+		SELECT id, COALESCE(project_id, ''), name, description, base_url, transport, api_key_encrypted, enabled, allow_private_network, created_at, updated_at
 		FROM remote_mcp_connectors
 		ORDER BY created_at ASC, id ASC
 	`
@@ -117,6 +120,7 @@ func (r *SQLRemoteMCPConnectorRepository) ListRemoteMCPConnectors(ctx context.Co
 			&c.Transport,
 			&c.APIKeyEncrypted,
 			&c.Enabled,
+			&c.AllowPrivateNetwork,
 			&c.CreatedAt,
 			&c.UpdatedAt,
 		); err != nil {
@@ -136,7 +140,7 @@ func (r *SQLRemoteMCPConnectorRepository) GetRemoteMCPConnector(ctx context.Cont
 		return nil, ErrRemoteMCPInvalidInput
 	}
 	query := `
-		SELECT id, COALESCE(project_id, ''), name, description, base_url, transport, api_key_encrypted, enabled, created_at, updated_at
+		SELECT id, COALESCE(project_id, ''), name, description, base_url, transport, api_key_encrypted, enabled, allow_private_network, created_at, updated_at
 		FROM remote_mcp_connectors
 		WHERE id = $1
 	`
@@ -150,6 +154,7 @@ func (r *SQLRemoteMCPConnectorRepository) GetRemoteMCPConnector(ctx context.Cont
 		&c.Transport,
 		&c.APIKeyEncrypted,
 		&c.Enabled,
+		&c.AllowPrivateNetwork,
 		&c.CreatedAt,
 		&c.UpdatedAt,
 	)

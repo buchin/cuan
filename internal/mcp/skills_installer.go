@@ -721,6 +721,7 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		Status:              status,
 		BaseURL:             cfg.BaseURL,
 		Transport:           string(cfg.Transport),
+		AllowPrivateNetwork: cfg.AllowPrivateNetwork,
 		IsCustom:            !IsGoogleWorkspaceAppID(cfg.ID),
 		ConnectionSupported: true,
 		ConnectedAt:         connectedAt,
@@ -888,8 +889,9 @@ func discoverRemoteMCPConnector(ctx context.Context, client *Client) ([]ToolDefi
 
 // RegisterRemoteMCP connects to an external MCP server and verifies its capabilities.
 func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*App, []ToolDefinition, error) {
+	connectorAllowsPrivateNetwork := cfg.AllowPrivateNetwork
 	r.mu.RLock()
-	cfg.AllowPrivateNetwork = r.allowPrivateRemoteMCP
+	cfg.AllowPrivateNetwork = connectorAllowsPrivateNetwork || r.allowPrivateRemoteMCP
 	r.mu.RUnlock()
 
 	cfg, err := normalizeRemoteMCPConfig(cfg)
@@ -912,7 +914,9 @@ func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*Ap
 	if prevClient, ok := r.remoteClients[cfg.ID]; ok && prevClient != nil && prevClient != client {
 		prevClient.Close()
 	}
-	app := r.storeRemoteMCPAppLocked(cfg, client, tools, "connected", "")
+	appCfg := cfg
+	appCfg.AllowPrivateNetwork = connectorAllowsPrivateNetwork
+	app := r.storeRemoteMCPAppLocked(appCfg, client, tools, "connected", "")
 	r.mu.Unlock()
 
 	return app, tools, nil
@@ -921,8 +925,9 @@ func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*Ap
 // RestoreRemoteMCP reloads a persisted remote MCP connector at startup.
 // If the remote endpoint is unreachable, it records the connector with status "error" instead of omitting it.
 func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App, []ToolDefinition, error) {
+	connectorAllowsPrivateNetwork := cfg.AllowPrivateNetwork
 	r.mu.RLock()
-	cfg.AllowPrivateNetwork = r.allowPrivateRemoteMCP
+	cfg.AllowPrivateNetwork = connectorAllowsPrivateNetwork || r.allowPrivateRemoteMCP
 	r.mu.RUnlock()
 
 	cfg, err := normalizeRemoteMCPConfig(cfg)
@@ -935,7 +940,9 @@ func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App
 
 	if !cfg.Enabled {
 		r.mu.Lock()
-		app := r.storeRemoteMCPAppLocked(cfg, nil, nil, "disconnected", "")
+		appCfg := cfg
+		appCfg.AllowPrivateNetwork = connectorAllowsPrivateNetwork
+		app := r.storeRemoteMCPAppLocked(appCfg, nil, nil, "disconnected", "")
 		r.mu.Unlock()
 		return app, nil, nil
 	}
@@ -945,12 +952,16 @@ func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App
 	if err != nil {
 		client.Close()
 		r.mu.Lock()
-		app := r.storeRemoteMCPAppLocked(cfg, nil, nil, "error", err.Error())
+		appCfg := cfg
+		appCfg.AllowPrivateNetwork = connectorAllowsPrivateNetwork
+		app := r.storeRemoteMCPAppLocked(appCfg, nil, nil, "error", err.Error())
 		r.mu.Unlock()
 		return app, nil, err
 	}
 	r.mu.Lock()
-	app := r.storeRemoteMCPAppLocked(cfg, client, tools, "connected", "")
+	appCfg := cfg
+	appCfg.AllowPrivateNetwork = connectorAllowsPrivateNetwork
+	app := r.storeRemoteMCPAppLocked(appCfg, client, tools, "connected", "")
 	r.mu.Unlock()
 
 	return app, tools, nil

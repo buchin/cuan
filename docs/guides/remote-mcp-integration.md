@@ -73,11 +73,18 @@ authenticated connection.
 ## Private MCP servers on self-hosted installations
 
 Remote MCP connectors cannot reach loopback, private, or link-local network
-addresses by default. A self-hosted operator can explicitly enable them by
-setting `CUAN_MCP_ALLOW_PRIVATE_NETWORK=true` in the installation environment.
-Docker Compose passes this setting to the app container. Leave it `false` for
-the normal public-endpoint policy, and recreate or restart the app service after
-changing it.
+addresses by default. When an endpoint is intentionally hosted on a private
+network, open that connector's advanced connection settings and enable private
+network access for that connector. Keep its project scope as narrow as the work
+requires. This permission is stored with the connector and is checked again
+when Cuan restores it after a restart.
+
+A self-hosted operator may instead set `CUAN_MCP_ALLOW_PRIVATE_NETWORK=true`
+in the installation environment as a broad compatibility override for every
+remote MCP connector. Docker Compose passes this setting to the app container.
+Leave it `false` for the default public-endpoint policy, and recreate or restart
+the app service after changing it. The per-connector setting remains visible as
+the owner's explicit choice; the operator override does not rewrite it.
 
 This setting applies to every remote MCP connector in that Cuan installation.
 When enabled, connectors can reach services available from the Cuan host,

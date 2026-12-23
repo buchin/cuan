@@ -700,7 +700,7 @@ try{
    }
    else if(pathname==='/api/v1/apps/connect-remote'&&route.request().method()==='POST'){
     lastRemoteMCPPayload=route.request().postDataJSON()
-    const app={id:'remote-mcp-example',name:lastRemoteMCPPayload.name,description:'Fixture MCP connector',status:'connected',is_custom:true,base_url:lastRemoteMCPPayload.base_url,transport:lastRemoteMCPPayload.transport,capabilities:[]}
+    const app={id:'remote-mcp-example',name:lastRemoteMCPPayload.name,description:'Fixture MCP connector',status:'connected',is_custom:true,base_url:lastRemoteMCPPayload.base_url,transport:lastRemoteMCPPayload.transport,allow_private_network:lastRemoteMCPPayload.allow_private_network,capabilities:[]}
     if (lastRemoteMCPPayload.name === 'Catatan proyek') {
       connectedContextApp={...app,description:'Menyediakan sumber informasi atau prompt bagi agen.'}
       data={status:'success',app:connectedContextApp,tools:[]}
@@ -721,7 +721,7 @@ try{
     remoteMCPOAuthStatusCalls+=1
     data=remoteMCPOAuthStatusCalls===1
       ? {status:'authorizing',authorization_url:'https://auth.example.test/authorize?state=fixture'}
-      : {status:'connected',app:{id:'remote-mcp-oauth-example',name:lastRemoteMCPOAuthPayload?.name,description:'Fixture MCP connector',status:'connected',is_custom:true,base_url:lastRemoteMCPOAuthPayload?.base_url,transport:lastRemoteMCPOAuthPayload?.transport,capabilities:[]},tools:[]}
+      : {status:'connected',app:{id:'remote-mcp-oauth-example',name:lastRemoteMCPOAuthPayload?.name,description:'Fixture MCP connector',status:'connected',is_custom:true,base_url:lastRemoteMCPOAuthPayload?.base_url,transport:lastRemoteMCPOAuthPayload?.transport,allow_private_network:lastRemoteMCPOAuthPayload?.allow_private_network,capabilities:[]},tools:[]}
    }
    else if(pathname==='/api/v1/apps/connect-remote/oauth/cancel/fixture-oauth-flow'&&route.request().method()==='POST'){
     data={status:'cancelled'}
@@ -3024,11 +3024,16 @@ try{
     assert.equal(await mcpModal.locator('#remote-mcp-project').count(), 1, 'Project scope must stay visible in the simple setup')
     assert.equal(await mcpModal.locator('#remote-mcp-transport').count(), 0, 'Transport details must be hidden until advanced settings are opened')
     assert.equal(await mcpModal.locator('#remote-mcp-apikey').count(), 0, 'Credentials must be hidden until advanced settings are opened')
-    await mcpModal.getByText('Tambahkan alat dari layanan lain lewat URL server. Minta alamatnya kepada pengelola layanan, lalu pilih proyek Cuan yang membutuhkan alat tersebut. Pengaturan masuk dan akses tambahan ada di opsi lanjutan.', { exact: true }).waitFor({ state: 'visible' })
+    await mcpModal.getByText('Hubungkan server MCP, lalu pilih proyek Cuan yang dapat memakai alatnya. Opsi masuk dan akses jaringan privat ada di pengaturan lanjutan.', { exact: true }).waitFor({ state: 'visible' })
     await page.screenshot({ path: path.join(output, `apps-skills-mcp-connection-${width}.png`), fullPage: true })
     await advancedMCPSettings.click()
     assert.equal(await advancedMCPSettings.getAttribute('aria-expanded'), 'true', 'The advanced disclosure must expose its open state')
     await mcpModal.locator('#remote-mcp-transport').waitFor({ state: 'visible' })
+    const privateNetworkToggle = mcpModal.locator('#remote-mcp-private-network')
+    await privateNetworkToggle.waitFor({ state: 'visible' })
+    await mcpModal.getByText('Konektor ini dapat menjangkau alamat privat di host Cuan. Aktifkan hanya untuk server MCP tepercaya.', { exact: true }).waitFor({ state: 'visible' })
+    assert.equal(await privateNetworkToggle.isChecked(), false, 'Private network access must remain off by default for a new connector')
+    await privateNetworkToggle.check()
     const headerName = mcpModal.locator('#remote-mcp-header-name-0')
     const headerValue = mcpModal.locator('#remote-mcp-header-value-0')
     await mcpName.fill('Catatan proyek')
@@ -3050,7 +3055,7 @@ try{
     await mcpModal.getByRole('button', { name: 'Tambah header lain', exact: true }).waitFor({ state: 'visible' })
     await mcpModal.getByTestId('submit-remote-mcp-btn').waitFor({ state: 'visible' })
     await mcpModal.getByRole('button', { name: 'Batal', exact: true }).waitFor({ state: 'visible' })
-    await mcpModal.getByText('Tambahkan alat dari layanan lain lewat URL server. Minta alamatnya kepada pengelola layanan, lalu pilih proyek Cuan yang membutuhkan alat tersebut. Pengaturan masuk dan akses tambahan ada di opsi lanjutan.', { exact: true }).waitFor({ state: 'visible' })
+    await mcpModal.getByText('Hubungkan server MCP, lalu pilih proyek Cuan yang dapat memakai alatnya. Opsi masuk dan akses jaringan privat ada di pengaturan lanjutan.', { exact: true }).waitFor({ state: 'visible' })
     await headerName.waitFor({ state: 'visible' })
     await headerValue.waitFor({ state: 'visible' })
     const modalBox = await mcpModal.boundingBox()
@@ -3061,6 +3066,7 @@ try{
     await connectMCPResponse
     await mcpModal.waitFor({ state: 'detached' })
     assert.deepEqual(lastRemoteMCPPayload?.headers, {'X-API-Key':'fixture-secret-value','X-Tenant-ID':'fixture-tenant-value'}, 'Connector request must submit every custom authentication header')
+    assert.equal(lastRemoteMCPPayload?.allow_private_network, true, 'Manual MCP connections must submit the explicit per-connector network permission')
     await page.getByRole('status').getByText('Konektor MCP berhasil terhubung.', { exact: true }).waitFor({ state: 'visible' })
     const contextCard = page.getByTestId('app-card-remote-mcp-example')
     await contextCard.getByText('Catatan proyek', { exact: true }).waitFor({ state: 'visible' })
@@ -3083,6 +3089,9 @@ try{
     await oauthMCPModal.locator('#remote-mcp-url').fill('https://oauth-mcp.example.test/mcp')
     await oauthMCPModal.getByTestId('remote-mcp-advanced-toggle').click()
     await oauthMCPModal.locator('#remote-mcp-auth-mode').selectOption('oauth')
+    const oauthPrivateNetworkToggle = oauthMCPModal.locator('#remote-mcp-private-network')
+    await oauthPrivateNetworkToggle.waitFor({ state: 'visible' })
+    await oauthPrivateNetworkToggle.check()
     await oauthMCPModal.getByText('Cuan akan membuka halaman masuk penyedia. Akses disimpan dengan aman di instalasi Cuan ini.', { exact: true }).waitFor({ state: 'visible' })
     assert.equal(await oauthMCPModal.locator('#remote-mcp-transport option[value="sse"]').isDisabled(), true, 'OAuth sign-in must keep the standard Streamable HTTP transport selected')
     assert.equal(await oauthMCPModal.locator('#remote-mcp-apikey').count(), 0, 'OAuth sign-in must not ask users to paste a token')
@@ -3096,7 +3105,7 @@ try{
     const signInPopup = await signInPopupPromise
     await oauthMCPModal.waitFor({ state: 'detached' })
     assert.deepEqual(lastRemoteMCPOAuthPayload, {
-      name: 'OAuth connector', base_url: 'https://oauth-mcp.example.test/mcp', transport: 'http',
+      name: 'OAuth connector', base_url: 'https://oauth-mcp.example.test/mcp', transport: 'http', allow_private_network: true,
     }, 'OAuth flow must submit only the generic MCP server configuration')
     await signInPopup.close().catch(() => undefined)
     checks.push({width,apps_skills_mcp_oauth_sign_in:true})
@@ -3106,6 +3115,7 @@ try{
     await stdioMCPModal.getByRole('heading', { name: 'Hubungkan alat dari layanan lain', exact: true }).waitFor({ state: 'visible' })
     await stdioMCPModal.getByTestId('remote-mcp-advanced-toggle').click()
     await stdioMCPModal.locator('#remote-mcp-transport').selectOption('stdio')
+    assert.equal(await stdioMCPModal.locator('#remote-mcp-private-network').count(), 0, 'Local stdio connections must not expose a remote-network permission')
     await stdioMCPModal.getByText('Jalankan layanan alat yang sudah terpasang di server Cuan.', { exact: true }).waitFor({ state: 'visible' })
     const stdioScopeAtTop = await stdioMCPModal.locator('#remote-mcp-project').boundingBox()
     const stdioModalAtTop = await stdioMCPModal.boundingBox()
@@ -3156,6 +3166,7 @@ try{
     await connectStdioMCPResponse
     await stdioMCPModal.waitFor({ state: 'detached' })
     assert.equal(lastRemoteMCPPayload?.transport, 'stdio', 'Local process connector must select the stdio transport')
+    assert.equal(lastRemoteMCPPayload?.allow_private_network, false, 'Local stdio connections must not submit remote-network access')
     assert.equal(lastRemoteMCPPayload?.command, 'npx', 'Local process connector must pass a command separately')
     assert.deepEqual(lastRemoteMCPPayload?.args, ['-y', '@fixture/example-mcp'], 'Local process connector must preserve one argument per line')
     assert.deepEqual(lastRemoteMCPPayload?.env, { API_KEY: 'fixture-private-value' }, 'Local process credentials must be passed as environment variables')

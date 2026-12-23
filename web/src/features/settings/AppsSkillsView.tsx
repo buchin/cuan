@@ -102,6 +102,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   const [remoteMCPProjectID, setRemoteMCPProjectID] = useState('')
   const [remoteMCPAdvancedOpen, setRemoteMCPAdvancedOpen] = useState(false)
   const [remoteMCPTransport, setRemoteMCPTransport] = useState<'http' | 'sse' | 'stdio'>('http')
+  const [remoteMCPAllowPrivateNetwork, setRemoteMCPAllowPrivateNetwork] = useState(false)
   const [remoteMCPCommand, setRemoteMCPCommand] = useState('')
   const [remoteMCPArgs, setRemoteMCPArgs] = useState('')
   const [remoteMCPEnv, setRemoteMCPEnv] = useState<Array<{ name: string; value: string }>>([{ name: '', value: '' }])
@@ -322,6 +323,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setRemoteMCPProjectID(existingApp.project_id || '')
       const transport = existingApp.transport === 'sse' || existingApp.transport === 'stdio' ? existingApp.transport : 'http'
       setRemoteMCPTransport(transport)
+      setRemoteMCPAllowPrivateNetwork(Boolean(existingApp.allow_private_network))
       setRemoteMCPCommand('')
       setRemoteMCPArgs('')
       setRemoteMCPEnv([{ name: '', value: '' }])
@@ -335,6 +337,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setRemoteMCPBaseURL('')
       setRemoteMCPProjectID('')
       setRemoteMCPTransport('http')
+      setRemoteMCPAllowPrivateNetwork(false)
       setRemoteMCPCommand('')
       setRemoteMCPArgs('')
       setRemoteMCPEnv([{ name: '', value: '' }])
@@ -348,6 +351,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
 
   const handleCloseRemoteMCPModal = () => {
     setRemoteMCPSecretFiles([{ name: '', fileName: '', value: '' }])
+    setRemoteMCPAllowPrivateNetwork(false)
     setIsRemoteMCPModalOpen(false)
   }
 
@@ -435,6 +439,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
           project_id: remoteMCPProjectID || undefined,
           name: remoteMCPName.trim(),
           base_url: remoteMCPBaseURL.trim(),
+          allow_private_network: remoteMCPAllowPrivateNetwork,
           transport: remoteMCPTransport,
         })
         setRemoteMCPOAuthFlowID(started.flow_id)
@@ -473,6 +478,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
             ? encodeStdioMCPBaseURL(remoteMCPCommand.trim(), stdioArgs)
             : remoteMCPBaseURL.trim(),
           transport: remoteMCPTransport,
+          allow_private_network: !isStdio && remoteMCPAllowPrivateNetwork,
           command: isStdio ? remoteMCPCommand.trim() || undefined : undefined,
           args: isStdio && remoteMCPCommand.trim() ? stdioArgs : undefined,
           env: isStdio && nonEmptyEnv.length > 0
@@ -1402,7 +1408,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               <p className="text-xs text-muted-foreground leading-relaxed">
                 {remoteMCPTransport === 'stdio'
                   ? t('Run a local tool service already installed on the Cuan server.')
-                  : t('Connect tools from another service using its server URL. Ask the service administrator for the address, then choose the Cuan project that needs these tools. Sign-in and access details are in advanced settings.')}
+                  : t('Connect an MCP server and choose which Cuan project can use it. Sign-in and private network access are in advanced settings.')}
               </p>
 
               <div className="space-y-1.5">
@@ -1455,7 +1461,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                   {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
                 </select>
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  {t('Choose one project to keep this connector available only for its work. All projects keeps it shared.')}
+                  {t('Choose one project to limit access, or all projects to share the connector.')}
                 </p>
               </div>
 
@@ -1477,6 +1483,25 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               {remoteMCPAdvancedOpen && (
                 <div id="remote-mcp-advanced-settings" data-testid="remote-mcp-advanced-settings" className="space-y-3 border-t border-border/60 pt-3">
 
+              {remoteMCPTransport !== 'stdio' && (
+                <div className="space-y-1.5">
+                  <label htmlFor="remote-mcp-private-network" className="inline-flex min-h-11 items-center gap-2 text-sm text-foreground">
+                    <input
+                      id="remote-mcp-private-network"
+                      type="checkbox"
+                      checked={remoteMCPAllowPrivateNetwork}
+                      onChange={(event) => setRemoteMCPAllowPrivateNetwork(event.target.checked)}
+                      disabled={connectingRemoteMCP}
+                      className="h-4 w-4 rounded border-border text-primary focus:ring-primary/20 disabled:opacity-50"
+                    />
+                    {t('Allow private network access')}
+                  </label>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    {t('This lets the connector reach private addresses on the Cuan host. Enable only for a trusted MCP server.')}
+                  </p>
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <label
                   htmlFor="remote-mcp-transport"
@@ -1491,6 +1516,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                     const nextTransport = e.target.value as 'http' | 'sse' | 'stdio'
                     if (nextTransport === 'stdio') {
                       setRemoteMCPAuthMode('manual')
+                      setRemoteMCPAllowPrivateNetwork(false)
                       if (remoteMCPTransport !== 'stdio') {
                         setRemoteMCPBaseURL('')
                         setRemoteMCPCommand('')

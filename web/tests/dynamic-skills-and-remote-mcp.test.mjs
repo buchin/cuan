@@ -61,7 +61,7 @@ test('Dynamic Skills & Remote MCP: Settings UI Modals & Actions', () => {
 test('Dynamic Skills & Remote MCP: Advanced connection settings are progressively disclosed', () => {
   const viewSrc = fs.readFileSync(appsSkillsViewPath, 'utf8')
   const advancedStart = viewSrc.indexOf('{remoteMCPAdvancedOpen && (')
-  const advancedEnd = viewSrc.indexOf('\n              )}', advancedStart)
+  const advancedEnd = viewSrc.indexOf('data-testid="submit-remote-mcp-btn"', advancedStart)
   assert.ok(advancedStart >= 0 && advancedEnd > advancedStart, 'Advanced MCP settings must have a conditional disclosure region')
 
   const primaryFields = viewSrc.slice(viewSrc.indexOf('data-testid="remote-mcp-modal-content"'), advancedStart)
@@ -70,6 +70,8 @@ test('Dynamic Skills & Remote MCP: Advanced connection settings are progressivel
   assert.match(primaryFields, /id="remote-mcp-project"/, 'Project scope must stay visible in the simple setup')
   assert.match(primaryFields, /aria-expanded=\{remoteMCPAdvancedOpen\}/, 'The advanced disclosure must expose its state accessibly')
   assert.match(advancedFields, /id="remote-mcp-transport"/, 'Transport selection must live in advanced settings')
+  assert.match(advancedFields, /id="remote-mcp-private-network"/, 'Private network permission must live in advanced settings')
+  assert.match(advancedFields, /Allow private network access/, 'Private network permission must be clearly labeled')
   assert.match(advancedFields, /id="remote-mcp-apikey"/, 'Credential entry must live in advanced settings')
 })
 

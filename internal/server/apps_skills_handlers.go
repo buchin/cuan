@@ -136,21 +136,22 @@ func (s *Server) handleDisconnectApp(w http.ResponseWriter, r *http.Request) {
 // Alias: POST /api/apps/connect-remote
 func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ID          string            `json:"id"`
-		ProjectID   string            `json:"project_id"`
-		ExtensionID string            `json:"extension_id"`
-		Name        string            `json:"name"`
-		Description string            `json:"description"`
-		BaseURL     string            `json:"base_url"`
-		Transport   string            `json:"transport"`
-		Command     string            `json:"command"`
-		Args        []string          `json:"args"`
-		Env         map[string]string `json:"env"`
-		SecretFiles map[string]string `json:"secret_files"`
-		WorkingDir  string            `json:"working_dir"`
-		APIKey      string            `json:"api_key"`
-		Headers     map[string]string `json:"headers"`
-		ClearAPIKey bool              `json:"clear_api_key"`
+		ID                  string            `json:"id"`
+		ProjectID           string            `json:"project_id"`
+		ExtensionID         string            `json:"extension_id"`
+		Name                string            `json:"name"`
+		Description         string            `json:"description"`
+		BaseURL             string            `json:"base_url"`
+		Transport           string            `json:"transport"`
+		Command             string            `json:"command"`
+		Args                []string          `json:"args"`
+		Env                 map[string]string `json:"env"`
+		SecretFiles         map[string]string `json:"secret_files"`
+		WorkingDir          string            `json:"working_dir"`
+		APIKey              string            `json:"api_key"`
+		Headers             map[string]string `json:"headers"`
+		AllowPrivateNetwork *bool             `json:"allow_private_network"`
+		ClearAPIKey         bool              `json:"clear_api_key"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
@@ -186,6 +187,16 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 		APIKey:      strings.TrimSpace(req.APIKey),
 		Headers:     req.Headers,
 		Enabled:     true,
+	}
+	if req.AllowPrivateNetwork != nil {
+		cfg.AllowPrivateNetwork = *req.AllowPrivateNetwork
+	} else if cfg.ID != "" && s.remoteMCPRepo != nil {
+		if existing, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(r.Context(), cfg.ID); getErr == nil && existing != nil {
+			cfg.AllowPrivateNetwork = existing.AllowPrivateNetwork
+		} else if getErr != nil && !errors.Is(getErr, cuanDB.ErrRemoteMCPNotFound) {
+			respondJSONError(w, http.StatusServiceUnavailable, "saved MCP connection settings are unavailable")
+			return
+		}
 	}
 
 	// Extension-backed stdio launch: decrypt the persisted extension secret
@@ -290,14 +301,15 @@ func (s *Server) persistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, app
 		}
 	}
 	return s.remoteMCPRepo.UpsertRemoteMCPConnector(ctx, &cuanDB.RemoteMCPConnector{
-		ID:              app.ID,
-		ProjectID:       strings.TrimSpace(cfg.ProjectID),
-		Name:            app.Name,
-		Description:     app.Description,
-		BaseURL:         app.BaseURL,
-		Transport:       app.Transport,
-		APIKeyEncrypted: encKey,
-		Enabled:         true,
+		ID:                  app.ID,
+		ProjectID:           strings.TrimSpace(cfg.ProjectID),
+		Name:                app.Name,
+		Description:         app.Description,
+		BaseURL:             app.BaseURL,
+		Transport:           app.Transport,
+		APIKeyEncrypted:     encKey,
+		Enabled:             true,
+		AllowPrivateNetwork: cfg.AllowPrivateNetwork,
 	})
 }
 
@@ -442,16 +454,17 @@ func (s *Server) decryptRemoteMCPConfigSecrets(id, encrypted string) (string, ma
 }
 
 type syncedRemoteMCPRecord struct {
-	UpdatedAt       time.Time
-	ProjectID       string
-	Name            string
-	Description     string
-	BaseURL         string
-	Transport       string
-	APIKeyEncrypted string
-	Enabled         bool
-	LastStatus      string
-	LastAttemptAt   time.Time
+	UpdatedAt           time.Time
+	ProjectID           string
+	Name                string
+	Description         string
+	BaseURL             string
+	Transport           string
+	APIKeyEncrypted     string
+	Enabled             bool
+	AllowPrivateNetwork bool
+	LastStatus          string
+	LastAttemptAt       time.Time
 }
 
 func (s *Server) recordSyncedRemoteMCP(c *cuanDB.RemoteMCPConnector, status string) {
@@ -464,16 +477,17 @@ func (s *Server) recordSyncedRemoteMCP(c *cuanDB.RemoteMCPConnector, status stri
 		s.syncedRemoteMCP = make(map[string]syncedRemoteMCPRecord)
 	}
 	s.syncedRemoteMCP[c.ID] = syncedRemoteMCPRecord{
-		UpdatedAt:       c.UpdatedAt,
-		ProjectID:       c.ProjectID,
-		Name:            c.Name,
-		Description:     c.Description,
-		BaseURL:         c.BaseURL,
-		Transport:       c.Transport,
-		APIKeyEncrypted: c.APIKeyEncrypted,
-		Enabled:         c.Enabled,
-		LastStatus:      status,
-		LastAttemptAt:   time.Now(),
+		UpdatedAt:           c.UpdatedAt,
+		ProjectID:           c.ProjectID,
+		Name:                c.Name,
+		Description:         c.Description,
+		BaseURL:             c.BaseURL,
+		Transport:           c.Transport,
+		APIKeyEncrypted:     c.APIKeyEncrypted,
+		Enabled:             c.Enabled,
+		AllowPrivateNetwork: c.AllowPrivateNetwork,
+		LastStatus:          status,
+		LastAttemptAt:       time.Now(),
 	}
 }
 
@@ -533,7 +547,8 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 			prev.Transport == c.Transport &&
 			prev.Name == c.Name &&
 			prev.Description == c.Description &&
-			prev.APIKeyEncrypted == c.APIKeyEncrypted
+			prev.APIKeyEncrypted == c.APIKeyEncrypted &&
+			prev.AllowPrivateNetwork == c.AllowPrivateNetwork
 		if unchanged {
 			if prev.LastStatus != "error" || time.Since(prev.LastAttemptAt) < 30*time.Second {
 				continue
@@ -568,18 +583,19 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 			defer cancel()
 
 			cfg := mcp.ServerConfig{
-				ID:          c.ID,
-				ProjectID:   c.ProjectID,
-				Name:        c.Name,
-				Description: c.Description,
-				BaseURL:     c.BaseURL,
-				Transport:   mcp.TransportType(c.Transport),
-				Env:         envMap,
-				SecretFiles: secretFiles,
-				APIKey:      apiKey,
-				Headers:     headers,
-				Enabled:     c.Enabled,
-				Timeout:     5 * time.Second,
+				ID:                  c.ID,
+				ProjectID:           c.ProjectID,
+				Name:                c.Name,
+				Description:         c.Description,
+				BaseURL:             c.BaseURL,
+				Transport:           mcp.TransportType(c.Transport),
+				Env:                 envMap,
+				SecretFiles:         secretFiles,
+				APIKey:              apiKey,
+				Headers:             headers,
+				Enabled:             c.Enabled,
+				AllowPrivateNetwork: c.AllowPrivateNetwork,
+				Timeout:             5 * time.Second,
 			}
 			s.attachRemoteMCPOAuthPersistence(&cfg)
 			app, _, restoreErr := reg.RestoreRemoteMCP(connCtx, cfg)

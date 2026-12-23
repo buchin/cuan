@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/mcp"
 	"github.com/go-chi/chi/v5"
 	mcpAuth "github.com/modelcontextprotocol/go-sdk/auth"
@@ -121,7 +122,8 @@ func (s *Server) newRemoteMCPOAuthHandler(flow *remoteMCPOAuthFlow, cfg *mcp.Ser
 	if cfg.Env == nil {
 		cfg.Env = make(map[string]string)
 	}
-	client := mcp.NewOAuthHTTPClient(cfg.AllowPrivateNetwork)
+	allowPrivateNetwork := cfg.AllowPrivateNetwork || (s.cfg != nil && s.cfg.MCPAllowPrivateNetwork)
+	client := mcp.NewOAuthHTTPClient(allowPrivateNetwork)
 	return mcpAuth.NewAuthorizationCodeHandler(&mcpAuth.AuthorizationCodeHandlerConfig{
 		ClientIDMetadataDocumentConfig: &mcpAuth.ClientIDMetadataDocumentConfig{URL: metadataURL},
 		DynamicClientRegistrationConfig: &mcpAuth.DynamicClientRegistrationConfig{Metadata: &oauthex.ClientRegistrationMetadata{
@@ -268,12 +270,13 @@ func (s *Server) handleStartRemoteMCPOAuth(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req struct {
-		ID          string `json:"id"`
-		ProjectID   string `json:"project_id"`
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		BaseURL     string `json:"base_url"`
-		Transport   string `json:"transport"`
+		ID                  string `json:"id"`
+		ProjectID           string `json:"project_id"`
+		Name                string `json:"name"`
+		Description         string `json:"description"`
+		BaseURL             string `json:"base_url"`
+		Transport           string `json:"transport"`
+		AllowPrivateNetwork *bool  `json:"allow_private_network"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
@@ -282,6 +285,16 @@ func (s *Server) handleStartRemoteMCPOAuth(w http.ResponseWriter, r *http.Reques
 	cfg := mcp.ServerConfig{
 		ID: strings.TrimSpace(req.ID), ProjectID: strings.TrimSpace(req.ProjectID), Name: strings.TrimSpace(req.Name), Description: strings.TrimSpace(req.Description),
 		BaseURL: strings.TrimSpace(req.BaseURL), Transport: mcp.TransportType(strings.TrimSpace(req.Transport)), Enabled: true,
+	}
+	if req.AllowPrivateNetwork != nil {
+		cfg.AllowPrivateNetwork = *req.AllowPrivateNetwork
+	} else if cfg.ID != "" && s.remoteMCPRepo != nil {
+		if existing, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(r.Context(), cfg.ID); getErr == nil && existing != nil {
+			cfg.AllowPrivateNetwork = existing.AllowPrivateNetwork
+		} else if getErr != nil && !errors.Is(getErr, cuanDB.ErrRemoteMCPNotFound) {
+			respondJSONError(w, http.StatusServiceUnavailable, "saved MCP connection settings are unavailable")
+			return
+		}
 	}
 	if cfg.Name == "" || cfg.BaseURL == "" {
 		respondJSONError(w, http.StatusBadRequest, "connector name and MCP server URL are required")

@@ -38,6 +38,16 @@ func TestRemoteMCPConnectorMigrationLoaded(t *testing.T) {
 	if scoped == nil || !strings.Contains(scoped.UpSQL, "ADD COLUMN IF NOT EXISTS project_id") {
 		t.Fatal("expected migration 000065 to add project scope to remote MCP connectors")
 	}
+	var privateNetwork *Migration
+	for i := range migs {
+		if migs[i].Version == "000069" {
+			privateNetwork = &migs[i]
+			break
+		}
+	}
+	if privateNetwork == nil || !strings.Contains(privateNetwork.UpSQL, "allow_private_network BOOLEAN NOT NULL DEFAULT FALSE") || !strings.Contains(privateNetwork.DownSQL, "DROP COLUMN IF EXISTS allow_private_network") {
+		t.Fatal("expected migration 000069 to persist per-connector private-network permission")
+	}
 }
 
 func TestMemoryRemoteMCPConnectorRepository_CRUD(t *testing.T) {
@@ -49,14 +59,15 @@ func TestMemoryRemoteMCPConnectorRepository_CRUD(t *testing.T) {
 	}
 
 	c := &RemoteMCPConnector{
-		ID:              "mcp_tebar",
-		ProjectID:       "proj_1",
-		Name:            "Tebar",
-		Description:     "Tebar MCP",
-		BaseURL:         "https://api.tebar.app/mcp",
-		Transport:       "http",
-		APIKeyEncrypted: "enc-secret",
-		Enabled:         true,
+		ID:                  "mcp_tebar",
+		ProjectID:           "proj_1",
+		Name:                "Tebar",
+		Description:         "Tebar MCP",
+		BaseURL:             "https://api.tebar.app/mcp",
+		Transport:           "http",
+		APIKeyEncrypted:     "enc-secret",
+		Enabled:             true,
+		AllowPrivateNetwork: true,
 	}
 	if err := repo.UpsertRemoteMCPConnector(ctx, c); err != nil {
 		t.Fatalf("UpsertRemoteMCPConnector failed: %v", err)
@@ -66,13 +77,14 @@ func TestMemoryRemoteMCPConnectorRepository_CRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRemoteMCPConnector failed: %v", err)
 	}
-	if got.Name != "Tebar" || got.ProjectID != "proj_1" || got.BaseURL != "https://api.tebar.app/mcp" || !got.Enabled {
+	if got.Name != "Tebar" || got.ProjectID != "proj_1" || got.BaseURL != "https://api.tebar.app/mcp" || !got.Enabled || !got.AllowPrivateNetwork {
 		t.Fatalf("unexpected connector: %+v", got)
 	}
 
 	// Update existing
 	c.Name = "Tebar Updated"
 	c.Enabled = false
+	c.AllowPrivateNetwork = false
 	if err := repo.UpsertRemoteMCPConnector(ctx, c); err != nil {
 		t.Fatalf("UpsertRemoteMCPConnector update failed: %v", err)
 	}
@@ -81,7 +93,7 @@ func TestMemoryRemoteMCPConnectorRepository_CRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListRemoteMCPConnectors failed: %v", err)
 	}
-	if len(list) != 1 || list[0].Name != "Tebar Updated" || list[0].Enabled {
+	if len(list) != 1 || list[0].Name != "Tebar Updated" || list[0].Enabled || list[0].AllowPrivateNetwork {
 		t.Fatalf("unexpected list result: %+v", list)
 	}
 

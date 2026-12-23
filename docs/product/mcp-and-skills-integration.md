@@ -101,9 +101,11 @@ agents receive each connector.
   still held by the Cuan installation and are not separate per-project
   accounts.
 - Private or local network endpoints are rejected by default for remote
-  connections. Self-hosted operators can explicitly opt in with
-  `CUAN_MCP_ALLOW_PRIVATE_NETWORK=true`; this applies to all remote MCP
-  connectors in that installation and requires trusting their owners with the
+  connections. An owner can opt in per HTTP/SSE connector in its advanced
+  connection settings. The connector's project scope still controls which
+  project work can use it. Self-hosted operators may also set
+  `CUAN_MCP_ALLOW_PRIVATE_NETWORK=true` as a broad installation-wide override;
+  this applies to every remote connector and trusts connector owners with the
   Cuan host's reachable network.
 - A successful connection and tool listing confirm protocol availability, not
   that a tool is safe for every task or that a requested side effect completed.
