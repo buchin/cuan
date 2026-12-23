@@ -244,6 +244,37 @@ func (c *CuanClient) IsConfigured() bool {
 	return c != nil && c.BaseURL != "" && c.AuthToken != ""
 }
 
+type CuanSystemMode struct {
+	AppMode     string `json:"app_mode"`
+	Version     string `json:"version"`
+	BaseDomain  string `json:"base_domain"`
+	Environment string `json:"environment"`
+}
+
+// GetSystemMode reads identity and environment from the connected Cuan server.
+func (c *CuanClient) GetSystemMode(ctx context.Context) (CuanSystemMode, error) {
+	if c == nil || strings.TrimSpace(c.BaseURL) == "" {
+		return CuanSystemMode{}, fmt.Errorf("Cuan API URL is not configured")
+	}
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/system/mode", nil)
+	if err != nil {
+		return CuanSystemMode{}, fmt.Errorf("read Cuan system mode: %w", err)
+	}
+	if resp == nil {
+		return CuanSystemMode{}, fmt.Errorf("read Cuan system mode: empty response")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return CuanSystemMode{}, fmt.Errorf("read Cuan system mode: HTTP %d", resp.StatusCode)
+	}
+	var mode CuanSystemMode
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&mode); err != nil {
+		return CuanSystemMode{}, fmt.Errorf("decode Cuan system mode: %w", err)
+	}
+	return mode, nil
+}
+
 func (c *CuanClient) doRequest(ctx context.Context, method, endpoint string, body any) (*http.Response, error) {
 	return c.doRequestWithHTTPClient(ctx, method, endpoint, body, c.HTTPClient)
 }

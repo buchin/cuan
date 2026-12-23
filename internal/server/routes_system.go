@@ -181,6 +181,7 @@ func (s *Server) handleGetSystemMode(w http.ResponseWriter, r *http.Request) {
 	mode := "marketing"
 	version := "0.1.0"
 	baseDomain := ""
+	environment := "development"
 
 	if s.cfg != nil {
 		if s.cfg.AppMode != "" {
@@ -192,12 +193,16 @@ func (s *Server) handleGetSystemMode(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.BaseDomain != "" {
 			baseDomain = s.cfg.BaseDomain
 		}
+		if strings.TrimSpace(s.cfg.Environment) != "" {
+			environment = strings.TrimSpace(s.cfg.Environment)
+		}
 	}
 
 	respondJSON(w, http.StatusOK, map[string]interface{}{
 		"app_mode":    mode,
 		"version":     version,
 		"base_domain": baseDomain,
+		"environment": environment,
 	})
 }
 

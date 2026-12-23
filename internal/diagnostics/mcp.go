@@ -881,7 +881,7 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "get_system_settings",
-		Description: "Get platform overview: server version, license, registered agent accounts, telemetry, database connection, and environment.",
+		Description: "Get the connected Cuan platform overview. When no Cuan API connection is configured, report the MCP runtime environment and its database separately with source labels.",
 		InputSchema: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{},

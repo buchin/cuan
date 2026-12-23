@@ -1210,7 +1210,7 @@ func ListScheduledJobs(ctx context.Context) (any, error) {
 	return map[string]any{"jobs": jobs, "total": len(jobs)}, nil
 }
 
-// GetSystemSettings returns platform telemetry, version, active agents, and environment.
+// GetSystemSettings reports connected platform settings separately from the MCP runtime database.
 func GetSystemSettings(ctx context.Context) (any, error) {
 	version := os.Getenv("CUAN_APP_VERSION")
 	if version == "" {
@@ -1224,41 +1224,62 @@ func GetSystemSettings(ctx context.Context) (any, error) {
 	if baseDomain == "" {
 		baseDomain = "localhost"
 	}
+	appMode := os.Getenv("APP_MODE")
+	if appMode == "" {
+		appMode = "marketing"
+	}
+	platformSource := "mcp_runtime"
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		remote, err := client.GetSystemMode(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("read connected Cuan platform settings: %w", err)
+		}
+		version = remote.Version
+		env = remote.Environment
+		baseDomain = remote.BaseDomain
+		appMode = remote.AppMode
+		platformSource = "connected_cuan_api"
+	}
 
 	db := getPlatformDB()
 	dbConnected := false
-	var agentCount int
-	var projectCount int
-	var taskCount int
+	var counts map[string]any
 
 	if db != nil {
 		if err := db.PingContext(ctx); err == nil {
 			dbConnected = true
-			_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM agents").Scan(&agentCount)
-			_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM projects").Scan(&projectCount)
-			_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks").Scan(&taskCount)
+			var agentCount, projectCount, taskCount int
+			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM agents").Scan(&agentCount); err == nil {
+				if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM projects").Scan(&projectCount); err == nil {
+					if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks").Scan(&taskCount); err == nil {
+						counts = map[string]any{"projects": projectCount, "tasks": taskCount, "agents": agentCount}
+					}
+				}
+			}
 		}
 	}
 
-	return map[string]any{
+	result := map[string]any{
 		"platform": map[string]any{
 			"name":        "Cuan Server",
 			"version":     version,
+			"app_mode":    appMode,
 			"environment": env,
 			"base_domain": baseDomain,
+			"source":      platformSource,
 			"license":     "Apache-2.0",
 			"repository":  "https://github.com/buchin/cuan",
 		},
 		"database": map[string]any{
 			"connected": dbConnected,
 			"engine":    "PostgreSQL",
+			"source":    "mcp_runtime_database",
 		},
-		"counts": map[string]any{
-			"projects": projectCount,
-			"tasks":    taskCount,
-			"agents":   agentCount,
-		},
-	}, nil
+	}
+	if counts != nil {
+		result["counts"] = counts
+	}
+	return result, nil
 }
 
 // InspectDatabaseQuery executes a bounded, strictly read-only SQL query against the platform PostgreSQL database.

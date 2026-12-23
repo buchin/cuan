@@ -13,9 +13,10 @@ import (
 
 func TestSystemMode_DefaultMarketing(t *testing.T) {
 	cfg := &config.Config{
-		AppMode:    "marketing",
-		AppVersion: "0.1.0",
-		BaseDomain: "cuan.dojo.cc",
+		AppMode:     "marketing",
+		AppVersion:  "0.1.0",
+		BaseDomain:  "cuan.dojo.cc",
+		Environment: "production",
 	}
 	srv := server.NewServer(cfg, nil)
 
@@ -28,9 +29,10 @@ func TestSystemMode_DefaultMarketing(t *testing.T) {
 	}
 
 	var resp struct {
-		AppMode    string `json:"app_mode"`
-		Version    string `json:"version"`
-		BaseDomain string `json:"base_domain"`
+		AppMode     string `json:"app_mode"`
+		Version     string `json:"version"`
+		BaseDomain  string `json:"base_domain"`
+		Environment string `json:"environment"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
@@ -45,13 +47,17 @@ func TestSystemMode_DefaultMarketing(t *testing.T) {
 	if resp.BaseDomain != "cuan.dojo.cc" {
 		t.Errorf("expected base_domain 'cuan.dojo.cc', got %q", resp.BaseDomain)
 	}
+	if resp.Environment != "production" {
+		t.Errorf("expected environment 'production', got %q", resp.Environment)
+	}
 }
 
 func TestSystemMode_StudioMode(t *testing.T) {
 	cfg := &config.Config{
-		AppMode:    "studio",
-		AppVersion: "0.2.0-beta",
-		BaseDomain: "custom.domain.com",
+		AppMode:     "studio",
+		AppVersion:  "0.2.0-beta",
+		BaseDomain:  "custom.domain.com",
+		Environment: "staging",
 	}
 	srv := server.NewServer(cfg, nil)
 
@@ -64,9 +70,10 @@ func TestSystemMode_StudioMode(t *testing.T) {
 	}
 
 	var resp struct {
-		AppMode    string `json:"app_mode"`
-		Version    string `json:"version"`
-		BaseDomain string `json:"base_domain"`
+		AppMode     string `json:"app_mode"`
+		Version     string `json:"version"`
+		BaseDomain  string `json:"base_domain"`
+		Environment string `json:"environment"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
@@ -80,6 +87,9 @@ func TestSystemMode_StudioMode(t *testing.T) {
 	}
 	if resp.BaseDomain != "custom.domain.com" {
 		t.Errorf("expected base_domain 'custom.domain.com', got %q", resp.BaseDomain)
+	}
+	if resp.Environment != "staging" {
+		t.Errorf("expected environment 'staging', got %q", resp.Environment)
 	}
 
 	// Test V1 alias
@@ -188,4 +198,3 @@ func TestSystemMode_SubpageNavigationIntegrity(t *testing.T) {
 		}
 	}
 }
-
