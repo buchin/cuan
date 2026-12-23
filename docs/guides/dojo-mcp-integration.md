@@ -17,6 +17,11 @@ Endpoint memakai autentikasi `Authorization: Bearer`. Permintaan tanpa token
 yang cocok ditolak. Untuk instalasi self-hosted, gunakan hostname Dojo milik
 operator, misalnya `https://dojo.example.com/mcp/dojo`.
 
+Endpoint ini menerima permintaan MCP JSON-RPC melalui POST. Membuka URL di
+browser atau memeriksanya dengan GET/HEAD tanpa autentikasi bukan uji koneksi
+yang valid. Setelah kredensial disimpan, verifikasi koneksi dengan discovery
+tool di Apps & Skills; pastikan hasilnya memuat daftar tool yang diharapkan.
+
 ## Sambungkan
 
 1. Di Cuan, buka **Settings → Apps & Skills → Tambah server MCP**.
@@ -36,7 +41,9 @@ koneksi; atur jaringan agar host Dojo dapat dijangkau secara aman.
 
 ## Mulai dengan akses baca
 
-Server Dojo saat ini mengekspos tool berikut:
+Kode MCP Dojo saat ini mendaftarkan tool berikut. Tool yang benar-benar tersedia
+di server tujuan tetap ditentukan oleh versi Dojo yang terpasang dan harus
+diverifikasi melalui discovery konektor di Cuan:
 
 | Tool | Dampak |
 | --- | --- |
