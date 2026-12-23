@@ -452,6 +452,10 @@ func isConcurrentTaskLaunchResponse(code, reason string) bool {
 	return reason == task.ConcurrentTaskLaunchError || reason == task.ActiveAttemptLaunchError || reason == taskSessionStartingLaunchError || reason == taskActiveExecutionLaunchError
 }
 
+func isAmbiguousTaskLaunchFailure(reason string) bool {
+	return task.UnstartedLaunchRecoveryKind(task.TaskLaunch{SafeError: reason}) == task.AmbiguousLaunchAdmissionRecoveryKind
+}
+
 func unconfirmedTaskLaunchResponse() (string, string) {
 	// An inconclusive runner response does not prove that no attempt was
 	// reserved. Keep the same durable request queued until its normal expiry;
@@ -493,6 +497,13 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 		// dispatcher reads the task. Neither conflict proves the approved work
 		// failed: preserve its durable intent and retry after the competing
 		// start has had time to publish its attempt.
+		state = "queued"
+	}
+	if state == "stopped" && isAmbiguousTaskLaunchFailure(reason) {
+		// A failed authorization write or missing runner receipt does not prove
+		// the approved request is terminal. Keep this same durable launch queued
+		// so the idempotent admission check can settle it without asking the user
+		// to create a duplicate task.
 		state = "queued"
 	}
 	link := "\n\n[View work](" + taskWebPath(job.ProjectID, job.TaskID) + ")"
@@ -580,7 +591,7 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 	if state == "queued" && (strings.Contains(reason, "Another task is actively running") || strings.Contains(reason, "waiting for the active project task") || strings.Contains(reason, "waiting for its project lane")) {
 		nextAvailable = time.Now().UTC()
 	}
-	if state == "queued" && reason == unconfirmedLaunchResponseReason {
+	if state == "queued" && (reason == unconfirmedLaunchResponseReason || isAmbiguousTaskLaunchFailure(reason)) {
 		// Ambiguous responses retry on the same idempotent request, with a
 		// bounded backoff so a prolonged runner outage cannot spin the lane.
 		nextAvailable = time.Now().UTC().Add(unconfirmedTaskLaunchRetryDelay(job.Checks))
@@ -606,7 +617,13 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 		} else {
 			text = "The work is waiting for an available AI session. I’ll start it automatically and report progress here." + link
 		}
-		if reason == taskLaunchStorageUnavailableText {
+		if isAmbiguousTaskLaunchFailure(reason) {
+			if isID {
+				text = "Saya sedang memastikan apakah pekerjaan ini sudah mulai. Kalau belum, Cuan akan mencoba lagi otomatis dan mengabarkan progresnya di sini." + link
+			} else {
+				text = "I’m checking whether this work has started. If it hasn’t, Cuan will retry automatically and report progress here." + link
+			}
+		} else if reason == taskLaunchStorageUnavailableText {
 			if isID {
 				text = "Penyimpanan eksekusi sedang tidak tersedia. Pekerjaan tersimpan dan akan dicoba lagi otomatis." + link
 			} else {

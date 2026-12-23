@@ -17,6 +17,12 @@ func TestLateLaunchErrorPreservesRecordedExecution(t *testing.T) {
 	}
 }
 
+func TestAmbiguousAdmissionFailuresRemainQueued(t *testing.T) {
+	for _, state := range []string{"authorization-unrecorded", "unconfirmed-stopped", "legacy-unconfirmed-stopped"} {
+		t.Run(state, func(t *testing.T) { lateLaunchResponseContract(t, nil, state) })
+	}
+}
+
 func TestLateLaunchErrorPreservesRecordedExecutionPostgres(t *testing.T) {
 	for _, state := range []string{task.AttemptStatusRunning, task.AttemptStatusFailed, "unbound", "busy", "launch-busy"} {
 		t.Run(state, func(t *testing.T) {
@@ -108,7 +114,7 @@ func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 			status = task.AttemptStatusRunning
 		}
 		must(s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: "other-launch-attempt-" + item.ID, TaskID: item.ID, RunnerID: "competing-launch", AgentName: item.AssignedAgent, Status: status, CreatedAt: now}))
-	} else if state != "unbound" && state != "busy" && state != "launch-busy" && state != "session-starting" && state != "active-process" && state != "inconclusive" && state != "inconclusive-exhausted" {
+	} else if state != "unbound" && state != "busy" && state != "launch-busy" && state != "session-starting" && state != "active-process" && state != "inconclusive" && state != "inconclusive-exhausted" && state != "authorization-unrecorded" && state != "unconfirmed-stopped" && state != "legacy-unconfirmed-stopped" {
 		a, err := s.taskSvc.CreateAttempt(ctx, item.ID, j.OwnerID, task.CreateAttemptRequest{RunnerID: "fixture", AgentName: item.AssignedAgent, RequestID: j.RequestID})
 		must(err)
 		a.Status = state
@@ -139,6 +145,12 @@ func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 		reason = taskSessionStartingLaunchError
 	} else if state == "active-process" {
 		reason = taskActiveExecutionLaunchError
+	} else if state == "authorization-unrecorded" {
+		reason = task.TaskAuthorizationRecordLaunchError
+	} else if state == "unconfirmed-stopped" {
+		reason = task.UnconfirmedExecutionLaunchError
+	} else if state == "legacy-unconfirmed-stopped" {
+		reason = "Execution could not be confirmed. Check the saved attempt before continuing."
 	}
 	launchState := "stopped"
 	if state == "inconclusive" {
@@ -157,7 +169,7 @@ func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 	if len(before.Attempts) != len(after.Attempts) || (state != "unbound" && before.Status != after.Status) {
 		t.Fatal("late response changed execution or task")
 	}
-	if state == "busy" || state == "launch-busy" || state == "session-starting" || state == "active-process" || state == "inconclusive" || state == "inconclusive-exhausted" || state == "other-queued" || state == "other-running" {
+	if state == "busy" || state == "launch-busy" || state == "session-starting" || state == "active-process" || state == "inconclusive" || state == "inconclusive-exhausted" || state == "other-queued" || state == "other-running" || state == "authorization-unrecorded" || state == "unconfirmed-stopped" || state == "legacy-unconfirmed-stopped" {
 		if state == "other-queued" || state == "other-running" {
 			if saved.State != "queued" || after.LatestAttempt == nil || after.LatestAttempt.Status != strings.TrimPrefix(state, "other-") || after.Status != before.Status {
 				t.Fatal("active attempt owned by another launch did not keep this intent queued", saved, after.LatestAttempt)
@@ -168,7 +180,7 @@ func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 		if strings.Contains(strings.ToLower(out), "could not start") || strings.Contains(out, "Execution could not be confirmed") {
 			t.Fatalf("temporary admission conflict was reported as a failed launch: %s", out)
 		}
-		if state == "inconclusive" || state == "inconclusive-exhausted" {
+		if state == "inconclusive" || state == "inconclusive-exhausted" || state == "authorization-unrecorded" || state == "unconfirmed-stopped" || state == "legacy-unconfirmed-stopped" {
 			wantDelay := unconfirmedTaskLaunchRetryDelay(1)
 			if state == "inconclusive-exhausted" {
 				wantDelay = unconfirmedTaskLaunchRetryDelay(100)
