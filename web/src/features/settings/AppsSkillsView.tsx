@@ -620,7 +620,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               data-testid="add-remote-mcp-btn"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>{t('Add MCP server')}</span>
+              <span>{t('Connect tools')}</span>
             </button>
           </div>
 
@@ -1200,8 +1200,8 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                 <Plug className="h-4 w-4 text-primary" />
                 <h3 className="text-sm font-bold text-foreground">
                   {editingRemoteMCPId
-                    ? t('Edit & Reconnect MCP Server')
-                    : t('Add MCP server')}
+                    ? t('Edit tool connection')
+                    : t('Connect tools from another service')}
                 </h3>
               </div>
               <button
@@ -1229,8 +1229,8 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
 
               <p className="text-xs text-muted-foreground leading-relaxed">
                 {remoteMCPTransport === 'stdio'
-                  ? t('Run a local MCP process on the Cuan host.')
-                  : t('Connect your MCP server. Open advanced connection settings if it needs sign-in, a token, custom headers, or a local process.')}
+                  ? t('Run a local tool service already installed on the Cuan server.')
+                  : t('Connect tools from another service using its server URL. Ask the service administrator for the address, then choose the Cuan project that needs these tools. Sign-in and access details are in advanced settings.')}
               </p>
 
               <div className="space-y-1.5">
@@ -1238,7 +1238,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                   htmlFor="remote-mcp-name"
                   className="block text-xs font-semibold text-foreground"
                 >
-                  {t('Connector Name')}
+                  {t('Service name')}
                 </label>
                 <input
                   id="remote-mcp-name"
@@ -1254,7 +1254,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               {remoteMCPTransport !== 'stdio' && (
                 <div className="space-y-1.5">
                   <label htmlFor="remote-mcp-url" className="block text-xs font-semibold text-foreground">
-                    {t('Base URL')}
+                    {t('Server URL')}
                   </label>
                   <input
                     id="remote-mcp-url"
@@ -1590,7 +1590,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                 {connectingRemoteMCP ? (
                   <>
                     <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                    <span>{t('Connecting MCP Server...')}</span>
+                    <span>{t('Connecting...')}</span>
                   </>
                 ) : (
                   <>
@@ -1600,7 +1600,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                         ? t('Sign in and connect')
                         : editingRemoteMCPId
                           ? t('Save & Reconnect')
-                          : t('Connect MCP Server')}
+                          : t('Connect service')}
                     </span>
                   </>
                 )}
@@ -2030,7 +2030,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                 )}
                 {detailApp.base_url && (
                   <div className="flex items-start justify-between gap-4 py-2.5">
-                    <dt className="text-muted-foreground shrink-0">{t('Base URL')}</dt>
+                    <dt className="text-muted-foreground shrink-0">{t('Server URL')}</dt>
                     <dd className="font-mono text-foreground break-all text-right">
                       {detailApp.base_url}
                     </dd>
