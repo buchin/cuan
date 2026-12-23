@@ -140,6 +140,8 @@ func TestAmbiguousLaunchRecoveryRequiresExecutionApproval(t *testing.T) {
 	}{
 		{"concurrent_approved", "Gas", task.ConcurrentTaskLaunchError, true},
 		{"concurrent_status_question", "Kenapa task-nya belum jalan?", task.ConcurrentTaskLaunchError, false},
+		{"stranded_blocked_approved", "Gas", task.StrandedBlockedLaunchError, true},
+		{"stranded_blocked_status_question", "Kenapa task-nya belum jalan?", task.StrandedBlockedLaunchError, false},
 		{"unconfirmed_approved", "Gas", task.UnconfirmedExecutionLaunchError, true},
 		{"unconfirmed_status_question", "Kenapa task-nya belum jalan?", task.UnconfirmedExecutionLaunchError, false},
 		{"authorization_unrecorded_approved", "Gas", task.TaskAuthorizationRecordLaunchError, true},
@@ -226,6 +228,74 @@ func TestDuplicateTaskLaunchReportsExistingDurableLaunch(t *testing.T) {
 				t.Fatalf("incorrect existing launch receipt: %#v %v", response, err)
 			}
 		})
+	}
+}
+
+func TestDuplicateTaskLaunchRecoversApprovedStrandedBlockedLaunch(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Gas")
+	now := time.Now().UTC()
+	item := &task.Task{
+		ID: "task_stranded_launch", ProjectID: "p1", SourceRoomID: room,
+		SourceMessageID: q.MessageID, Title: "Approved work", Instructions: "Complete and verify the approved work.",
+		Status: task.TaskStatusQueued, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	launch, err := s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{
+		TaskID: item.ID, ProjectID: item.ProjectID, RequestID: "request-stranded-launch",
+		OwnerID: ownerID, RoomID: room, SourceRequestID: q.RequestID, AgentID: "agent_cuan",
+		InstructionsHash: task.LaunchInstructionsHash(item.Instructions), CreatedAt: now,
+		AvailableAt: now, ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.taskSvc.ClaimLaunch(ctx, now, "fixture-launch-worker", launch.ID)
+	if err != nil || claimed == nil {
+		t.Fatal("could not claim fixture launch", claimed, err)
+	}
+	if err := s.taskSvc.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "stopped", now, task.StrandedBlockedLaunchError); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := s.taskSvc.Store().GetTask(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked.Status = task.TaskStatusBlocked
+	if err := s.taskSvc.Store().UpdateTask(ctx, blocked); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	if !s.respondExistingTaskLaunch(w, ctx, item.ID, ownerID) || w.Code != 202 {
+		t.Fatalf("approved stranded launch was not recovered: %d %s", w.Code, w.Body.String())
+	}
+	var response map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response["status"] != "queued" || response["launch_id"] != launch.ID || response["reused"] != true {
+		t.Fatalf("duplicate request did not acknowledge the recovered launch: %#v %v", response, err)
+	}
+	current, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil || current.Status != task.TaskStatusQueued || len(current.Attempts) != 0 {
+		t.Fatalf("recovery must queue the existing task without starting an attempt: status=%s attempts=%d err=%v", current.Status, len(current.Attempts), err)
+	}
+	latest, err := s.taskSvc.LatestLaunch(ctx, item.ID)
+	if err != nil || latest.ID != launch.ID || latest.State != "queued" {
+		t.Fatalf("recovery replaced or lost the approved launch: launch=%+v err=%v", latest, err)
+	}
+	activities, err := s.taskSvc.Store().ListActivities(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveries := 0
+	for _, activity := range activities {
+		if activity.ActivityType == "execution_recovery" {
+			recoveries++
+		}
+	}
+	if recoveries != 1 {
+		t.Fatalf("expected one auditable launch recovery, got %d", recoveries)
 	}
 }
 

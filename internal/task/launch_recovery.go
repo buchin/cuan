@@ -3,10 +3,11 @@ package task
 import (
 	"context"
 	"database/sql"
-	"github.com/buchin/cuan/internal/db"
-	"github.com/buchin/cuan/internal/executionpolicy"
 	"strings"
 	"time"
+
+	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/executionpolicy"
 )
 
 const MissingWorkspaceLaunchError = "Original task workspace is missing; its branch was retained for recovery"
@@ -19,8 +20,11 @@ const ActiveAttemptLaunchError = "This task already has an active attempt. Check
 const ConcurrentTaskLaunchError = "The task launch is already being handled. Check the existing task run before trying again."
 const TaskAuthorizationRecordLaunchError = "The task authorization could not be recorded. No execution was started."
 const UnconfirmedExecutionLaunchError = "Execution could not be confirmed after automatic checks. Check the saved attempt before trying again."
+const StrandedBlockedLaunchError = "Launch stranded on a blocked task; recovery review supersedes it."
 
+const ConcurrentTaskLaunchRecoveryKind = "concurrent-launch-admission-v1"
 const AmbiguousLaunchAdmissionRecoveryKind = "ambiguous-launch-admission-v1"
+const StrandedBlockedLaunchRecoveryKind = "stranded-blocked-launch-v1"
 
 // Only known pre-reservation failures with a shipped repair are replayable.
 func UnstartedLaunchRecoveryKind(j TaskLaunch, tasks ...*Task) string {
@@ -28,7 +32,14 @@ func UnstartedLaunchRecoveryKind(j TaskLaunch, tasks ...*Task) string {
 		return "active-attempt-admission-v1"
 	}
 	if j.SafeError == ConcurrentTaskLaunchError {
-		return "concurrent-launch-admission-v1"
+		return ConcurrentTaskLaunchRecoveryKind
+	}
+	// A blocked task can strand a queued launch before it reserves an attempt.
+	// The Inbox coordinator still has to revalidate the original owner approval;
+	// the store then atomically refuses recovery if this launch already owns an
+	// attempt or a newer launch has superseded it.
+	if j.SafeError == StrandedBlockedLaunchError {
+		return StrandedBlockedLaunchRecoveryKind
 	}
 	// These failures happen before an execution attempt is confirmed. The
 	// durable launch must not stay stopped forever: the Inbox recovery path

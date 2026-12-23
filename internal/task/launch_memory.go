@@ -72,7 +72,7 @@ func (m *MemoryStore) ClaimLaunch(_ context.Context, now time.Time, token string
 			bound := m.attempts[attemptRequestID(j.TaskID, j.RequestID)]
 			if bound == nil || (bound.Status != AttemptStatusQueued && bound.Status != AttemptStatusRunning) {
 				j.State = "stopped"
-				j.SafeError = "Launch stranded on a blocked task; recovery review supersedes it."
+				j.SafeError = StrandedBlockedLaunchError
 				j.UpdatedAt = now
 				j.LeaseToken = ""
 				j.LeaseUntil = nil

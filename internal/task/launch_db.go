@@ -87,7 +87,7 @@ func (s *DBStore) ClaimLaunch(ctx context.Context, now time.Time, token string, 
 	// never start; left alone it also vetoes recovery review forever. The
 	// one-minute grace protects the creation window in which launch
 	// creators save the launch before flipping the task to queued.
-	if _, e := s.db.ExecContext(ctx, `UPDATE task_launches SET state='stopped',safe_error='Launch stranded on a blocked task; recovery review supersedes it.',lease_token='',lease_until=NULL,updated_at=$1 WHERE state IN ('queued','claimed') AND ($2 = '' OR id != $2) AND created_at < $1::timestamptz - INTERVAL '1 minute' AND task_id IN (SELECT id FROM tasks WHERE status='blocked') AND NOT EXISTS (SELECT 1 FROM task_attempts a WHERE a.id = task_launches.attempt_id AND a.task_id = task_launches.task_id AND a.status IN ('queued','running'))`, now, id); e != nil {
+	if _, e := s.db.ExecContext(ctx, `UPDATE task_launches SET state='stopped',safe_error=$3,lease_token='',lease_until=NULL,updated_at=$1 WHERE state IN ('queued','claimed') AND ($2 = '' OR id != $2) AND created_at < $1::timestamptz - INTERVAL '1 minute' AND task_id IN (SELECT id FROM tasks WHERE status='blocked') AND NOT EXISTS (SELECT 1 FROM task_attempts a WHERE a.id = task_launches.attempt_id AND a.task_id = task_launches.task_id AND a.status IN ('queued','running'))`, now, id, StrandedBlockedLaunchError); e != nil {
 		return nil, e
 	}
 	// Reconcile zombie started launches without any active running attempt.

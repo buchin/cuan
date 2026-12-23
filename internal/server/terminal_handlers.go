@@ -2369,6 +2369,18 @@ func (s *Server) respondExistingTaskLaunch(w http.ResponseWriter, ctx context.Co
 	if err != nil || launch == nil || (ownerID != "" && launch.OwnerID != ownerID) {
 		return false
 	}
+	if launch.State == "stopped" {
+		// A retry may arrive before the periodic Inbox recovery sweep. If the
+		// durable launch stopped before reserving an attempt, validate its saved
+		// owner approval and requeue that same launch now instead of returning a
+		// misleading concurrent-launch error or asking for a duplicate task.
+		if detail, detailErr := s.taskSvc.GetTaskDetail(ctx, taskID); detailErr == nil && detail != nil && s.recoverUnstartedInboxTask(ctx, detail, *launch) {
+			launch, err = s.taskSvc.LatestLaunch(ctx, taskID)
+			if err != nil || launch == nil || (ownerID != "" && launch.OwnerID != ownerID) {
+				return false
+			}
+		}
+	}
 	switch launch.State {
 	case "queued", "claimed":
 		if !launch.ExpiresAt.After(time.Now()) {

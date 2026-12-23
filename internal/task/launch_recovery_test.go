@@ -15,7 +15,7 @@ func unstartedWorkspaceRecoveryContract(t *testing.T, store Store, project strin
 	ctx := context.Background()
 	launches := store.(LaunchStore)
 	recovery := store.(launchRecoveryStore)
-	for _, scenario := range []string{"recover", "active-collision", "concurrent-launch", "unconfirmed-launch", "legacy-unconfirmed-launch", "unconfirmed-reserved", "authorization-unrecorded", "legacy-agent", "custom-agent-error", "no-revision", "scope-changed", "newer-intent", "already-reserved", "active-attempt", "cancelled", "done", "expired", "stale-observation", "wrong-blocker", "artifact", "artifact-no-scope", "artifact-reserved", "artifact-expired", "artifact-scope-changed", "artifact-cancelled"} {
+	for _, scenario := range []string{"recover", "active-collision", "concurrent-launch", "stranded-blocked-launch", "unconfirmed-launch", "legacy-unconfirmed-launch", "unconfirmed-reserved", "authorization-unrecorded", "legacy-agent", "custom-agent-error", "no-revision", "scope-changed", "newer-intent", "already-reserved", "active-attempt", "cancelled", "done", "expired", "stale-observation", "wrong-blocker", "artifact", "artifact-no-scope", "artifact-reserved", "artifact-expired", "artifact-scope-changed", "artifact-cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			svc := NewService(store, nil)
@@ -84,6 +84,9 @@ func unstartedWorkspaceRecoveryContract(t *testing.T, store Store, project strin
 			if scenario == "concurrent-launch" {
 				reason = ConcurrentTaskLaunchError
 			}
+			if scenario == "stranded-blocked-launch" {
+				reason = StrandedBlockedLaunchError
+			}
 			if scenario == "unconfirmed-launch" || scenario == "unconfirmed-reserved" {
 				reason = UnconfirmedExecutionLaunchError
 			}
@@ -108,6 +111,13 @@ func unstartedWorkspaceRecoveryContract(t *testing.T, store Store, project strin
 				}
 			} else if err = launches.FinishLaunch(ctx, j.ID, j.LeaseToken, "stopped", now, reason); err != nil {
 				t.Fatal(err)
+			}
+			if scenario == "stranded-blocked-launch" {
+				current, _ := store.GetTask(ctx, item.ID)
+				current.Status = TaskStatusBlocked
+				if err = store.UpdateTask(ctx, current); err != nil {
+					t.Fatal(err)
+				}
 			}
 			j, err = launches.GetLaunch(ctx, j.ID)
 			if err != nil {
@@ -142,7 +152,7 @@ func unstartedWorkspaceRecoveryContract(t *testing.T, store Store, project strin
 				expected = expected.Add(-time.Second)
 			}
 			recovered, err := recovery.RecoverUnstartedLaunch(ctx, j.ID, expected, at)
-			if err != nil || recovered != (scenario == "recover" || scenario == "active-collision" || scenario == "concurrent-launch" || scenario == "unconfirmed-launch" || scenario == "legacy-unconfirmed-launch" || scenario == "authorization-unrecorded" || scenario == "legacy-agent" || scenario == "artifact" || scenario == "no-revision") {
+			if err != nil || recovered != (scenario == "recover" || scenario == "active-collision" || scenario == "concurrent-launch" || scenario == "stranded-blocked-launch" || scenario == "unconfirmed-launch" || scenario == "legacy-unconfirmed-launch" || scenario == "authorization-unrecorded" || scenario == "legacy-agent" || scenario == "artifact" || scenario == "no-revision") {
 				t.Fatalf("recovery %v: %v", recovered, err)
 			}
 			if !recovered {
