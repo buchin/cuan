@@ -2330,12 +2330,40 @@ func (s *Server) handleRunTaskAgent(w http.ResponseWriter, r *http.Request) {
 	s.runTaskAgent(w, r, taskID, payload, ownerID)
 }
 
-// respondExistingTaskLaunch makes a duplicate run request observe the durable
-// launch already owned by another dispatcher instead of turning that race into
-// a retryable error. It never creates an attempt or changes the launch.
+type taskLaunchFlight struct {
+	OwnerID   string
+	RequestID string
+}
+
+// respondExistingTaskLaunch makes a duplicate run request observe a live
+// owner-bound attempt or durable launch instead of turning that race into a
+// retryable error. It never creates an attempt or changes the launch.
 func (s *Server) respondExistingTaskLaunch(w http.ResponseWriter, ctx context.Context, taskID, ownerID string) bool {
 	if s.taskSvc == nil {
 		return false
+	}
+	if detail, err := s.taskSvc.GetTaskDetail(ctx, taskID); err == nil && detail != nil && detail.LatestAttempt != nil {
+		attempt := detail.LatestAttempt
+		if !attempt.CancelRequested && attempt.CanceledAt == nil && (attempt.Status == task.AttemptStatusQueued || attempt.Status == task.AttemptStatusRunning) {
+			if launches, ok := s.taskSvc.Store().(task.AttemptLaunchStore); ok {
+				launch, launchErr := launches.LaunchForAttempt(ctx, attempt.ID)
+				if launchErr == nil && launch != nil && launch.TaskID == taskID && launch.OwnerID == ownerID {
+					status := "queued"
+					if attempt.Status == task.AttemptStatusRunning {
+						status = "started"
+					}
+					respondJSON(w, http.StatusAccepted, map[string]any{
+						"status":     status,
+						"task_id":    taskID,
+						"launch_id":  launch.ID,
+						"request_id": launch.RequestID,
+						"attempt_id": attempt.ID,
+						"reused":     true,
+					})
+					return true
+				}
+			}
+		}
 	}
 	launch, err := s.taskSvc.LatestLaunch(ctx, taskID)
 	if err != nil || launch == nil || (ownerID != "" && launch.OwnerID != ownerID) {
@@ -2421,9 +2449,24 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		}
 	}
 
-	if _, busy := s.taskLaunches.LoadOrStore(taskID, true); busy {
+	if _, busy := s.taskLaunches.LoadOrStore(taskID, taskLaunchFlight{OwnerID: ownerID, RequestID: payload.RequestID}); busy {
 		if s.respondExistingTaskLaunch(w, r.Context(), taskID, ownerID) {
 			return
+		}
+		if flight, ok := s.taskLaunches.Load(taskID); ok {
+			if active, ok := flight.(taskLaunchFlight); ok && active.OwnerID == ownerID && payload.RequestID != "" && active.RequestID == payload.RequestID {
+				// The first handler owns the process-local start lock before it has
+				// persisted its durable launch. A same-owner duplicate is therefore
+				// already being prepared, not a rejected task. Acknowledge that
+				// in-flight work so callers do not retry by creating another task.
+				response := map[string]any{"status": "starting", "task_id": taskID, "reused": true}
+				if payload.RequestID != "" {
+					response["request_id"] = payload.RequestID
+					response["launch_id"] = task.LaunchID(taskID, payload.RequestID)
+				}
+				respondJSON(w, http.StatusAccepted, response)
+				return
+			}
 		}
 		respondJSON(w, 409, map[string]string{"error": taskSessionStartingLaunchError, "code": taskLaunchBusyCode})
 		return

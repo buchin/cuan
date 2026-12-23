@@ -374,6 +374,157 @@ func TestTaskLaunchQueueTreatsReusedInFlightLaunchAsAccepted(t *testing.T) {
 	}
 }
 
+func TestDuplicateStartDuringPrelaunchLockIsAcknowledged(t *testing.T) {
+	srv, _ := setupTestChatServer(t)
+	ctx := context.Background()
+	ownerID, err := srv.authSvc.OwnerID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID := "task-prelaunch-lock-duplicate"
+	requestID := cuanDB.GenerateUUID()
+	srv.taskLaunches.Store(taskID, taskLaunchFlight{OwnerID: ownerID, RequestID: requestID})
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+taskID+"/run-agent", strings.NewReader(`{"request_id":"`+requestID+`","agent_id":"agent_cuan"}`))
+	response := httptest.NewRecorder()
+	srv.runTaskAgent(response, request, taskID, runTaskAgentPayload{RequestID: requestID, AgentID: "agent_cuan"}, ownerID)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("same-owner duplicate start returned %d: %s", response.Code, response.Body.String())
+	}
+	var accepted struct {
+		Status    string `json:"status"`
+		TaskID    string `json:"task_id"`
+		RequestID string `json:"request_id"`
+		LaunchID  string `json:"launch_id"`
+		Reused    bool   `json:"reused"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &accepted); err != nil {
+		t.Fatal(err)
+	}
+	if accepted.Status != "starting" || accepted.TaskID != taskID || accepted.RequestID != requestID || accepted.LaunchID != task.LaunchID(taskID, requestID) || !accepted.Reused {
+		t.Fatalf("duplicate start was not acknowledged as the same in-flight request: %+v", accepted)
+	}
+	otherRequest := httptest.NewRecorder()
+	otherRequestID := cuanDB.GenerateUUID()
+	srv.runTaskAgent(otherRequest, request, taskID, runTaskAgentPayload{RequestID: otherRequestID, AgentID: "agent_cuan"}, ownerID)
+	if otherRequest.Code != http.StatusConflict {
+		t.Fatalf("a distinct request was treated as the same in-flight start: %d %s", otherRequest.Code, otherRequest.Body.String())
+	}
+}
+
+func TestDuplicateStartFindsActiveAttemptWhenLatestLaunchStopped(t *testing.T) {
+	srv, _ := setupTestChatServer(t)
+	ctx := context.Background()
+	ownerID, err := srv.authSvc.OwnerID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	room := srv.resolveConversationContext(ctx, "agent_cuan", "")
+	taskID := "task-active-attempt-behind-stopped-launch"
+	instructions := "Complete the approved task once."
+	if err := srv.taskSvc.Store().CreateTask(ctx, &task.Task{ID: taskID, ProjectID: "default", SourceRoomID: room.RoomID, Title: "Existing active work", Instructions: instructions, Status: task.TaskStatusQueued, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	requestID := cuanDB.GenerateUUID()
+	launch, err := srv.taskSvc.SaveLaunch(ctx, task.TaskLaunch{TaskID: taskID, ProjectID: "default", RequestID: requestID, OwnerID: ownerID, RoomID: room.RoomID, SourceRequestID: requestID, AgentID: "agent_cuan", InstructionsHash: task.LaunchInstructionsHash(instructions), CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := srv.taskSvc.ClaimLaunch(ctx, now, "stopped-launch-lease", launch.ID)
+	if err != nil || claimed == nil {
+		t.Fatalf("could not claim fixture launch: launch=%+v err=%v", claimed, err)
+	}
+	attempt, err := srv.taskSvc.CreateAttempt(ctx, taskID, ownerID, task.CreateAttemptRequest{RunnerID: "cuan-runner", AgentName: "agent_cuan", RequestID: requestID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.taskSvc.FinishLaunch(ctx, launch.ID, claimed.LeaseToken, "stopped", now, task.ConcurrentTaskLaunchError); err != nil {
+		t.Fatal(err)
+	}
+
+	response := httptest.NewRecorder()
+	if !srv.respondExistingTaskLaunch(response, ctx, taskID, ownerID) {
+		t.Fatalf("active owner-bound attempt was hidden by the stopped latest launch: %s", response.Body.String())
+	}
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("existing active attempt returned %d: %s", response.Code, response.Body.String())
+	}
+	var accepted struct {
+		Status    string `json:"status"`
+		TaskID    string `json:"task_id"`
+		LaunchID  string `json:"launch_id"`
+		RequestID string `json:"request_id"`
+		AttemptID string `json:"attempt_id"`
+		Reused    bool   `json:"reused"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &accepted); err != nil {
+		t.Fatal(err)
+	}
+	if accepted.Status != "queued" || accepted.TaskID != taskID || accepted.LaunchID != launch.ID || accepted.RequestID != requestID || accepted.AttemptID != attempt.ID || !accepted.Reused {
+		t.Fatalf("active attempt acknowledgement lost its durable identity: %+v", accepted)
+	}
+}
+
+func TestQueuedLaunchWaitsForOwnerBoundAttemptFromAnotherLaunch(t *testing.T) {
+	srv, _ := setupTestChatServer(t)
+	ctx := context.Background()
+	ownerID, err := srv.authSvc.OwnerID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	room := srv.resolveConversationContext(ctx, "agent_cuan", "")
+	taskID := "task-second-launch-waits-for-active-attempt"
+	instructions := "Complete the approved task once."
+	if err := srv.taskSvc.Store().CreateTask(ctx, &task.Task{ID: taskID, ProjectID: "default", SourceRoomID: room.RoomID, Title: "Existing active work", Instructions: instructions, Status: task.TaskStatusQueued, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	createLaunch := func(requestID string, createdAt time.Time) *task.TaskLaunch {
+		t.Helper()
+		launch, err := srv.taskSvc.SaveLaunch(ctx, task.TaskLaunch{TaskID: taskID, ProjectID: "default", RequestID: requestID, OwnerID: ownerID, RoomID: room.RoomID, SourceRequestID: requestID, AgentID: "agent_cuan", InstructionsHash: task.LaunchInstructionsHash(instructions), CreatedAt: createdAt, AvailableAt: createdAt, ExpiresAt: createdAt.Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return launch
+	}
+	activeRequestID := cuanDB.GenerateUUID()
+	queuedRequestID := cuanDB.GenerateUUID()
+	queuedLaunch := createLaunch(queuedRequestID, now.Add(time.Second))
+	claimed, err := srv.taskSvc.ClaimLaunch(ctx, now.Add(2*time.Second), "second-launch-lease", queuedLaunch.ID)
+	if err != nil || claimed == nil {
+		t.Fatalf("could not claim the second launch: launch=%+v err=%v", claimed, err)
+	}
+	activeAttempt := &task.TaskAttempt{ID: task.AttemptRequestID(taskID, activeRequestID), TaskID: taskID, RunnerID: "cuan-runner", AgentName: "agent_cuan", Status: task.AttemptStatusQueued, CreatedAt: now.Add(3 * time.Second)}
+	if err := srv.taskSvc.Store().CreateAttempt(ctx, activeAttempt); err != nil {
+		t.Fatal(err)
+	}
+	activeLaunch := createLaunch(activeRequestID, now)
+	srv.taskLaunches.Store(taskID, taskLaunchFlight{OwnerID: ownerID})
+
+	out := srv.executeQueuedTaskLaunch(ctx, *claimed, false)
+	latest, err := srv.taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := srv.taskSvc.GetLaunch(ctx, queuedLaunch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(latest.Attempts) != 1 || latest.LatestAttempt.ID != activeAttempt.ID {
+		t.Fatalf("duplicate launch created another attempt: attempts=%d latest=%+v", len(latest.Attempts), latest.LatestAttempt)
+	}
+	if queued.State != "queued" || queued.SafeError != task.ActiveAttemptLaunchError {
+		t.Fatalf("second launch did not wait behind active owner work: %+v", queued)
+	}
+	if strings.Contains(strings.ToLower(out), "could not start") || strings.Contains(out, task.ConcurrentTaskLaunchError) {
+		t.Fatalf("active task execution was presented as a launch failure: %s", out)
+	}
+	if activeLaunch.ID == queued.ID {
+		t.Fatal("fixture launches unexpectedly share an identity")
+	}
+}
+
 type failRepeatedLaunchReadStore struct {
 	task.Store
 	task.LaunchStore
