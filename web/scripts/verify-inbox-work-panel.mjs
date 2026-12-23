@@ -311,12 +311,26 @@ import {ContactsView} from '/src/features/contacts/ContactsView.tsx';
 import {ProjectsWorkspace} from '/src/features/projects/ProjectsWorkspace.tsx';
 import {TaskSidePeek} from '/src/features/tasks/TaskSidePeek.tsx';
 import {ThemeProvider} from '/src/context/ThemeContext.tsx';
+import {useInboxContactsRefresh} from '/src/hooks/useInboxContactsRefresh.ts';
 import '/src/index.css';
 const contact=${JSON.stringify(contact)},agents=${JSON.stringify(agents)},contactsList=${JSON.stringify(contactsList)};
 const noop=()=>{};
+window.__cuanContactRefreshIntervals=[];
+const nativeSetInterval=window.setInterval.bind(window);
+window.setInterval=(handler,delay,...args)=>{
+ if(delay===15000||delay===30000)window.__cuanContactRefreshIntervals.push(delay);
+ return nativeSetInterval(handler,delay,...args);
+};
+function ContactsRefreshProbe(){
+ const [calls,setCalls]=React.useState(0);
+ const refresh=React.useCallback(async()=>{setCalls(value=>value+1)},[]);
+ useInboxContactsRefresh(true,refresh);
+ return React.createElement('main',{className:'p-4', 'data-testid':'contacts-refresh-probe'},React.createElement('output',{'data-testid':'contacts-refresh-count'},String(calls)));
+}
 function Scene({projects,projectFilter,onProjectFilterChange,createBrainRequested=false,onCreateBrainHandled=noop}){
   const location=useLocation();
   const parts=location.pathname.split('/').filter(Boolean);
+  if(new URLSearchParams(location.search).get('contacts-refresh-fixture')==='1')return React.createElement(ContactsRefreshProbe)
   if(location.pathname==='/fixture-schedules'){
     return React.createElement('main',{className:'h-full w-full overflow-auto px-4 py-6 sm:px-8'},React.createElement(SchedulesView,{embedded:true}))
   }
@@ -1199,6 +1213,25 @@ try{
   }
   let terminalBox=null,box=null,menuMetrics=null
   if(wantsArea('inbox')){
+  await page.goto(new URL('/inbox/work-fixture?contacts-refresh-fixture=1',origin).href,{waitUntil:'domcontentloaded'})
+  const refreshCount=page.getByTestId('contacts-refresh-count')
+  try{
+   await refreshCount.waitFor({state:'visible',timeout:setupTimeoutMs})
+  }catch(error){
+   console.log(JSON.stringify({contactRefreshErrors:errors,contactRefreshBody:(await page.locator('body').innerText()).slice(0,1800)}))
+   throw error
+  }
+  assert.equal(await refreshCount.textContent(),'0','the polling schedule must not trigger a duplicate immediate load')
+  assert.deepEqual(await page.evaluate(()=>window.__cuanContactRefreshIntervals),[15000],'Inbox contacts use one 15-second refresh interval')
+  await page.evaluate(()=>{
+   window.dispatchEvent(new Event('focus'))
+   document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.waitForFunction(()=>document.querySelector('[data-testid="contacts-refresh-count"]')?.textContent==='1',null,{timeout:setupTimeoutMs})
+  assert.equal(await refreshCount.textContent(),'1','simultaneous focus and visibility events coalesce into one refresh')
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+  await page.waitForFunction(()=>document.querySelector('[data-testid="contacts-refresh-count"]')?.textContent==='2',null,{timeout:setupTimeoutMs})
+  checks.push({width,inbox_contact_refresh_single_schedule:true,focus_and_visibility_refresh:true})
   await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
   await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)
   if(process.env.CUAN_MCP_INPUT_ONLY==='1'){

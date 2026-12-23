@@ -22,6 +22,7 @@ import { readInboxContactsCache, writeInboxContactsCache } from './features/inbo
 import { Project, Task, CreateTaskRequest, ProjectType } from './api/types'
 import { taskTargetUrl, taskTerminalUrl, taskProjectId } from './features/tasks/task-ui'
 import { useMediaQuery } from './hooks/useMediaQuery'
+import { useInboxContactsRefresh } from './hooks/useInboxContactsRefresh'
 import { Loader2, Plus } from 'lucide-react'
 
 // Code-splitting via dynamic imports for heavy routes and dialogs
@@ -520,39 +521,11 @@ export function App() {
     } catch {}
   }, [contactTab, hasMoreContacts])
 
-  // Inbox is a workflow board: work that finished, failed, or was resumed
-  // elsewhere changes a conversation's tab. Only the active conversation used
-  // to refresh, so a Done room stayed in Done after a customer or owner reply
-  // until the page was reloaded. Poll the list while visible and refresh as
-  // soon as the operator returns to the window.
-  useEffect(() => {
-    if (!isAuthenticated) return
-    const refreshIfVisible = () => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
-      void refreshContacts()
-    }
-    const timer = setInterval(refreshIfVisible, 30000)
-    const onVisible = () => refreshIfVisible()
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('focus', onVisible)
-    return () => {
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('focus', onVisible)
-    }
-  }, [isAuthenticated, refreshContacts])
-
   useEffect(() => {
     if (!isAuthenticated) return
     setHasMoreContacts(false)
     void refreshContacts(contactTab)
-  }, [contactTab, isAuthenticated, refreshContacts])
-
-  useEffect(() => {
-    if (!isAuthenticated) return
-    setHasMoreContacts(false)
-    void refreshContacts()
-  }, [inboxProjectFilter, isAuthenticated, refreshContacts])
+  }, [contactTab, inboxProjectFilter, isAuthenticated, refreshContacts])
 
   // Marking a conversation read/archived updates the server unread total; refresh
   // it so the sidebar badge reflects the change immediately.
@@ -633,28 +606,14 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    if (isAuthenticated) {
-      Promise.allSettled([refreshProjects(), refreshContacts(), refreshAgents()])
-      let refreshing = false
-      const refresh = async () => {
-        if (document.hidden || refreshing) return
-        refreshing = true
-        try {
-          await refreshContacts()
-        } finally {
-          refreshing = false
-        }
-      }
-      const interval = setInterval(() => void refresh(), 15000)
-      const agentInterval = setInterval(() => { if (!document.hidden) void refreshAgents() }, 60000)
-      document.addEventListener('visibilitychange', refresh)
-      return () => {
-        clearInterval(interval)
-        clearInterval(agentInterval)
-        document.removeEventListener('visibilitychange', refresh)
-      }
-    }
-  }, [isAuthenticated, refreshProjects, refreshContacts, refreshAgents])
+    if (!isAuthenticated) return
+    void refreshProjects()
+    void refreshAgents()
+    const agentInterval = window.setInterval(() => { if (!document.hidden) void refreshAgents() }, 60000)
+    return () => window.clearInterval(agentInterval)
+  }, [isAuthenticated, refreshProjects, refreshAgents])
+
+  useInboxContactsRefresh(isAuthenticated, refreshContacts)
 
   // Task/session completion must become visible without reopening the list.
   useEffect(() => {
