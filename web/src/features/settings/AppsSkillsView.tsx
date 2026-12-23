@@ -635,12 +635,33 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               title={t('Connected Apps')}
             >
               {apps.some((app) => app.id in googleWorkspaceServices && googleWorkspaceConfigured[app.id] === false) && (
-                <p
+                <div
                   className="px-3.5 pt-3 text-xs leading-relaxed text-muted-foreground sm:px-4"
                   data-testid="google-oauth-setup-required"
                 >
-                  {t('Google sign-in is not set up on this Cuan yet. Contact the Cuan administrator.')}
-                </p>
+                  <p>{t('Google Workspace needs one-time setup before you can connect it.')}</p>
+                  <details className="mt-1.5" data-testid="google-oauth-admin-setup">
+                    <summary className="cursor-pointer font-medium text-foreground">
+                      {t('For the Cuan administrator')}
+                    </summary>
+                    <div className="mt-2 max-w-2xl space-y-1.5 text-[11px]">
+                      <p>{t("Create a Google OAuth web client and configure these values only in Cuan's protected server environment:")}</p>
+                      <ul className="list-disc space-y-0.5 break-all pl-4 font-mono">
+                        <li>CUAN_GOOGLE_WORKSPACE_CLIENT_ID</li>
+                        <li>CUAN_GOOGLE_WORKSPACE_CLIENT_SECRET</li>
+                        <li>CUAN_GOOGLE_WORKSPACE_REDIRECT_URL</li>
+                      </ul>
+                      <p>
+                        {t('Register this redirect URI in Google Cloud:')}{' '}
+                        <code className="break-all font-mono text-foreground">
+                          {`${window.location.origin}/api/v1/integrations/google-workspace/oauth/callback`}
+                        </code>
+                      </p>
+                      <p>{t('Keep the client secret in the protected server environment. Never paste it into this page or the repository.')}</p>
+                      <p>{t('Restart Cuan through its managed release process, then reload this page.')}</p>
+                    </div>
+                  </details>
+                </div>
               )}
               {apps.map((app) => {
                 const isConnected = app.status === 'connected'

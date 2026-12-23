@@ -2950,6 +2950,26 @@ try{
     await page.goto(new URL('/settings/apps-skills', origin).href, { waitUntil: 'domcontentloaded' })
     const setupNotice=page.getByTestId('google-oauth-setup-required')
     await setupNotice.waitFor({state:'visible'})
+    await setupNotice.getByText('Google Workspace perlu disiapkan sekali sebelum bisa disambungkan.',{exact:true}).waitFor({state:'visible'})
+    const googleAdminSetup=setupNotice.getByTestId('google-oauth-admin-setup')
+    const googleAdminSummary=googleAdminSetup.locator('summary')
+    await googleAdminSummary.waitFor({state:'visible'})
+    assert.equal(await googleAdminSummary.innerText(),'Untuk administrator Cuan','Google setup instructions must stay behind one clear administrator disclosure')
+    assert.equal(await googleAdminSetup.getByText('Buat klien web OAuth Google dan atur nilai berikut hanya di lingkungan server Cuan yang terlindungi:',{exact:true}).isVisible(),false,'Protected setup details must stay collapsed until requested')
+    await googleAdminSummary.click()
+    await googleAdminSetup.getByText('Buat klien web OAuth Google dan atur nilai berikut hanya di lingkungan server Cuan yang terlindungi:',{exact:true}).waitFor({state:'visible'})
+    for (const setting of ['CUAN_GOOGLE_WORKSPACE_CLIENT_ID','CUAN_GOOGLE_WORKSPACE_CLIENT_SECRET','CUAN_GOOGLE_WORKSPACE_REDIRECT_URL']) {
+      await googleAdminSetup.getByText(setting,{exact:true}).waitFor({state:'visible'})
+    }
+    const googleRedirectURI=new URL('/api/v1/integrations/google-workspace/oauth/callback',origin).href
+    await googleAdminSetup.getByText(googleRedirectURI,{exact:true}).waitFor({state:'visible'})
+    await googleAdminSetup.getByText('Simpan rahasia klien di lingkungan server yang terlindungi. Jangan tempelkan ke halaman ini atau repository.',{exact:true}).waitFor({state:'visible'})
+    await googleAdminSetup.getByText('Mulai ulang Cuan melalui proses rilis terkelola, lalu muat ulang halaman ini.',{exact:true}).waitFor({state:'visible'})
+    checks.push({width,apps_skills_google_oauth_setup_details:true})
+    if (shouldCapture(path.join(output,`apps-skills-${width}.png`))) {
+      await page.screenshot({path:path.join(output,`apps-skills-${width}.png`),fullPage:true})
+    }
+    await googleAdminSummary.click()
     await page.getByText('Google Sheets',{exact:true}).first().waitFor({state:'visible'})
     for (const appId of ['google_sheets','google_drive','google_tasks','google_gmail','google_calendar','google_docs','google_chat']) {
       assert.equal(await page.getByTestId(`connect-btn-${appId}`).count(),0,`${appId} must not offer a dead-end connect action while platform OAuth is unavailable`)
@@ -2965,7 +2985,6 @@ try{
         scroller = scroller.parentElement
       }
     })
-    await page.screenshot({path:path.join(output,`apps-skills-${width}.png`),fullPage:true})
     const addMCPConnector = page.getByRole('button', { name: 'Hubungkan alat', exact: true })
     await addMCPConnector.waitFor({ state: 'visible' })
     await addMCPConnector.click()
