@@ -25,7 +25,7 @@ import (
 // The turn budget is explicit for the same reason as print mode: the CLI's own
 // default is small, so a long task stops mid-work once it runs out of turns
 // instead of finishing.
-func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir string) (ptyHarness, bool) {
+func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir string, openCodeSessionID ...string) (ptyHarness, bool) {
 	if brain == nil {
 		return ptyHarness{}, false
 	}
@@ -70,6 +70,9 @@ func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir
 		// service, whose port-ensure race killed terminals with "Is port N
 		// in use?" whenever sessions overlapped or restarted.
 		args := []string{"--standalone", "--auto"}
+		if len(openCodeSessionID) > 0 && validOpenCodeSessionID(openCodeSessionID[0]) {
+			args = append(args, "--session", openCodeSessionID[0])
+		}
 		if p := strings.TrimSpace(prompt); p != "" {
 			args = append(args, "--prompt", p)
 		}

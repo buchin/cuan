@@ -268,7 +268,13 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		// while the label still said "not an interactive terminal", because the
 		// label used the older Antigravity-only predicate.
 		harness, harnessInteractive := interactiveHarnessForBrain(brain, nextPrompt, workingDir)
-		if harnessInteractive && brain.Provider == agent.ProviderOpenCode {
+		openCodeSessionID := ""
+		if harnessInteractive && strings.EqualFold(strings.TrimSpace(brain.Provider), agent.ProviderOpenCode) {
+			// These names are runner-owned. A project environment must not be able
+			// to redirect the plugin's checkpoint or claim another task session.
+			delete(childEnv, "CUAN_OPENCODE_SESSION_FILE")
+			delete(childEnv, "CUAN_OPENCODE_WORKSPACE")
+			delete(childEnv, "CUAN_OPENCODE_ACCOUNT_ID")
 			// The interactive TUI has no --model flag, so the generated brain
 			// config is the only thing pinning provider, endpoint and model.
 			// Prepare it (and the task MCP tools) here, on the same terms the
@@ -278,9 +284,30 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 				childEnv["HOME"] = home
 			}
 			prepareOpenCodeBrainEnv(brain, childEnv)
-			if brainHome := strings.TrimSpace(childEnv["HOME"]); brainHome != "" {
+			brainHome := strings.TrimSpace(childEnv["HOME"])
+			if brainHome != "" {
 				_ = agent.EnsureHarnessMCPConfig(agent.HarnessOpenCode, brainHome, agent.ResolveCuanMCPBinary(), []string{"mcp"}, extractTaskMCPEnv(childEnv))
+				if err := agent.EnsureOpenCodeTaskSessionPlugin(brainHome); err == nil {
+					if checkpointPath, eligible := openCodeTaskSessionCheckpointPath(r.cfg.WorkspacesDir, claim, t, att, workingDir, childEnv, brain.ID); eligible {
+						childEnv["CUAN_OPENCODE_SESSION_FILE"] = checkpointPath
+						childEnv["CUAN_OPENCODE_WORKSPACE"] = workingDir
+						childEnv["CUAN_OPENCODE_ACCOUNT_ID"] = brain.ID
+						if shouldContinueTaskConversation(r.cfg.WorkspacesDir, claim, t, att, workingDir, childEnv) {
+							if sessionID, found := readOpenCodeTaskSessionCheckpoint(checkpointPath, brain.ID, workingDir); found {
+								openCodeSessionID = sessionID
+								r.streamLogLine(routed, att.ID, "system", "Resuming the prior OpenCode session bound to this task and AI account; saved task context remains authoritative.")
+							} else {
+								r.streamLogLine(routed, att.ID, "system", "No matching OpenCode session was saved for this task and AI account; starting a new session with the complete saved task context.")
+							}
+						}
+					}
+				} else if shouldContinueTaskConversation(r.cfg.WorkspacesDir, claim, t, att, workingDir, childEnv) {
+					r.streamLogLine(routed, att.ID, "system", "OpenCode session continuation is unavailable; starting a new session with the complete saved task context.")
+				}
 			}
+		}
+		if openCodeSessionID != "" {
+			harness, harnessInteractive = interactiveHarnessForBrain(brain, nextPrompt, workingDir, openCodeSessionID)
 		}
 		routeLabel, interactive := describeBrainRoute(brain, activeModel)
 		interactive = interactive || harnessInteractive
@@ -606,7 +633,7 @@ func (r *Runner) executeWithPTY(
 	if err != nil || agyBin == "" {
 		return nil, fmt.Errorf("resolve agy binary: %w", err)
 	}
-	resumeConversation := shouldContinueAGYTaskConversation(r.cfg.WorkspacesDir, claim, t, att, workingDir, env)
+	resumeConversation := shouldContinueTaskConversation(r.cfg.WorkspacesDir, claim, t, att, workingDir, env)
 	if resumeConversation {
 		r.streamLogLine(ctx, att.ID, "system", "Resuming the prior AGY conversation for this task workspace when available; saved task context remains authoritative.")
 	}

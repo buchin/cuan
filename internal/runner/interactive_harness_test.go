@@ -85,6 +85,29 @@ func TestOpenCodeBrainRunsInteractively(t *testing.T) {
 	}
 }
 
+func TestOpenCodeBrainResumesOnlyTheSuppliedNativeSession(t *testing.T) {
+	installHarnessStatus(t, true)
+	brain := &agent.ProviderAccount{ID: "brain_opencode", Provider: agent.ProviderOpenCode, ModelID: "openrouter/free"}
+	const sessionID = "ses_01J7exampleSession_123"
+	harness, ok := interactiveHarnessForBrain(brain, "continue the task", "/workspace", sessionID)
+	if !ok {
+		t.Fatal("opencode must be able to run as an interactive terminal")
+	}
+	joined := " " + strings.Join(harness.Args, " ") + " "
+	for _, required := range []string{" --session " + sessionID + " ", " --prompt continue the task "} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("interactive OpenCode retry lost %q: %q", required, joined)
+		}
+	}
+	if _, ok := interactiveHarnessForBrain(brain, "continue the task", "/workspace", "ses_bad/id"); !ok {
+		t.Fatal("an invalid optional session ID should fall back to a new interactive session")
+	}
+	invalid, _ := interactiveHarnessForBrain(brain, "continue the task", "/workspace", "ses_bad/id")
+	if strings.Contains(strings.Join(invalid.Args, " "), "ses_bad/id") {
+		t.Fatal("an invalid session ID was passed to OpenCode")
+	}
+}
+
 // A missing harness must fall back, not spawn an empty path.
 func TestInteractiveHarnessRequiresAnInstalledCLI(t *testing.T) {
 	installHarnessStatus(t, false)

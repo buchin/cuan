@@ -27,7 +27,7 @@ func TestShouldContinueAGYTaskConversationIsScopedToOwnedTaskWorkspace(t *testin
 	claim := ClaimTaskResponse{OwnerID: "owner"}
 	env := map[string]string{"HOME": filepath.Join(root, "account-profile")}
 
-	if !shouldContinueAGYTaskConversation(workspaces, claim, current, attempt, workspace, env) {
+	if !shouldContinueTaskConversation(workspaces, claim, current, attempt, workspace, env) {
 		t.Fatal("owned retry in its isolated task workspace did not qualify for AGY continuation")
 	}
 
@@ -53,7 +53,7 @@ func TestShouldContinueAGYTaskConversationIsScopedToOwnedTaskWorkspace(t *testin
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if shouldContinueAGYTaskConversation(workspaces, tc.claim, tc.current, tc.attempt, tc.working, tc.env) {
+			if shouldContinueTaskConversation(workspaces, tc.claim, tc.current, tc.attempt, tc.working, tc.env) {
 				t.Fatal("unsafe or unrelated execution inherited a native provider conversation")
 			}
 		})
