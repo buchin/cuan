@@ -609,7 +609,7 @@ func (s *Server) sendBusinessFriendlyReviewNotification(ctx context.Context, tas
 
 	for rID := range rooms {
 		// Single-bubble idempotency: do not create duplicate bubble if an identical message exists in room
-		if msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, rID); err == nil && len(msgs) > 0 {
+		if msgs, err := s.projectStudioRepo.ListRecentMessagesByRoomID(ctx, rID, 5); err == nil && len(msgs) > 0 {
 			alreadySent := false
 			for i := len(msgs) - 1; i >= 0 && i >= len(msgs)-5; i-- {
 				if msgs[i].Content == fullMsg || (strings.Contains(msgs[i].Content, taskID) && strings.Contains(msgs[i].Content, content)) {

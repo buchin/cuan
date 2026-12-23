@@ -1353,12 +1353,8 @@ func (s *Server) publishTaskLaunchOutcome(ctx context.Context, job task.TaskLaun
 						return
 					}
 					if request.State == "completed" && request.ReplyID != "" && job.SafeError != "" {
-						if messages, e := s.projectStudioRepo.ListMessagesByRoomID(ctx, job.RoomID); e == nil {
-							for _, message := range messages {
-								if message.ID == request.ReplyID && strings.Contains(message.Content, "/tasks/"+job.TaskID) && strings.Contains(message.Content, job.SafeError) {
-									return
-								}
-							}
+						if message, e := s.projectStudioRepo.GetMessageByID(ctx, request.ReplyID); e == nil && message.RoomID == job.RoomID && strings.Contains(message.Content, "/tasks/"+job.TaskID) && strings.Contains(message.Content, job.SafeError) {
+							return
 						}
 					}
 				}

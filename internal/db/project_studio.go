@@ -355,6 +355,9 @@ type ProjectStudioRepository interface {
 	CreateMessage(ctx context.Context, msg *ProjectMessage) error
 	GetMessageByID(ctx context.Context, id string) (*ProjectMessage, error)
 	ListMessagesByRoomID(ctx context.Context, roomID string) ([]ProjectMessage, error)
+	// ListRecentMessagesByRoomID returns at most limit newest messages in chronological order.
+	// A non-positive limit returns an empty list.
+	ListRecentMessagesByRoomID(ctx context.Context, roomID string, limit int) ([]ProjectMessage, error)
 	ListAllMessages(ctx context.Context) (map[string][]ProjectMessage, error)
 	ListRecentMessages(ctx context.Context, limitPerRoom int) (map[string][]ProjectMessage, error)
 	// SearchMessagesByContent returns newest-first visible matches containing
@@ -770,6 +773,62 @@ func (r *SQLProjectStudioRepository) ListMessagesByRoomID(ctx context.Context, r
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate project messages: %w", err)
+	}
+	return list, nil
+}
+
+// ListRecentMessagesByRoomID returns at most limit newest messages in chronological order.
+// The room/created_at/id index bounds the database read to the requested tail.
+func (r *SQLProjectStudioRepository) ListRecentMessagesByRoomID(ctx context.Context, roomID string, limit int) ([]ProjectMessage, error) {
+	if !IsValidUUID(roomID) {
+		return nil, fmt.Errorf("%w: room id %s", ErrInvalidUUID, roomID)
+	}
+	if limit <= 0 {
+		return []ProjectMessage{}, nil
+	}
+	if limit > 500 {
+		limit = 500
+	}
+
+	query := `
+		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
+		FROM project_messages
+		WHERE room_id = $1
+		ORDER BY created_at DESC, id DESC
+		LIMIT $2
+	`
+	rows, err := r.db.QueryContext(ctx, query, roomID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list recent project messages in room: %w", err)
+	}
+	defer rows.Close()
+
+	list := make([]ProjectMessage, 0, limit)
+	for rows.Next() {
+		var msg ProjectMessage
+		if err := rows.Scan(
+			&msg.ID,
+			&msg.RoomID,
+			&msg.AuthorType,
+			&msg.AuthorID,
+			&msg.AuthorName,
+			&msg.ActorType,
+			&msg.ActorHandle,
+			&msg.SourceTaskID,
+			&msg.Content,
+			&msg.ReplyToID,
+			&msg.CreatedAt,
+			&msg.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan recent project message: %w", err)
+		}
+		list = append(list, msg)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate recent project messages: %w", err)
+	}
+	for left, right := 0, len(list)-1; left < right; left, right = left+1, right-1 {
+		list[left], list[right] = list[right], list[left]
 	}
 	return list, nil
 }
@@ -1841,6 +1900,39 @@ func (m *MemoryProjectStudioRepository) ListMessagesByRoomID(ctx context.Context
 		}
 		return list[i].CreatedAt.Before(list[j].CreatedAt)
 	})
+	return list, nil
+}
+
+// ListRecentMessagesByRoomID returns at most limit newest messages in chronological order.
+func (m *MemoryProjectStudioRepository) ListRecentMessagesByRoomID(ctx context.Context, roomID string, limit int) ([]ProjectMessage, error) {
+	if !IsValidUUID(roomID) {
+		return nil, fmt.Errorf("%w: room id %s", ErrInvalidUUID, roomID)
+	}
+	if limit <= 0 {
+		return []ProjectMessage{}, nil
+	}
+	if limit > 500 {
+		limit = 500
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	list := make([]ProjectMessage, 0, limit)
+	for _, msg := range m.messages {
+		if msg.RoomID == roomID {
+			list = append(list, *cloneMessage(msg))
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].CreatedAt.Equal(list[j].CreatedAt) {
+			return list[i].ID < list[j].ID
+		}
+		return list[i].CreatedAt.Before(list[j].CreatedAt)
+	})
+	if len(list) > limit {
+		list = append([]ProjectMessage(nil), list[len(list)-limit:]...)
+	}
 	return list, nil
 }
 

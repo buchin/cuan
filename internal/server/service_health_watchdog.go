@@ -398,7 +398,7 @@ func (s *Server) resolveServiceHealthRooms(ctx context.Context, requireElapsedFr
 		return
 	}
 	for _, room := range unresolved {
-		messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, room.ID)
+		messages, err := s.projectStudioRepo.ListRecentMessagesByRoomID(ctx, room.ID, 1)
 		if err != nil || len(messages) == 0 {
 			continue
 		}
@@ -436,7 +436,7 @@ func (s *Server) postServiceHealthAlert(ctx context.Context, reason, content str
 	unresolved, resolved, err := s.findServiceHealthRooms(ctx)
 	if err == nil {
 		for _, r := range unresolved {
-			messages, msgErr := s.projectStudioRepo.ListMessagesByRoomID(ctx, r.ID)
+			messages, msgErr := s.projectStudioRepo.ListRecentMessagesByRoomID(ctx, r.ID, 1)
 			if msgErr == nil && len(messages) > 0 {
 				last := messages[len(messages)-1]
 				if last.AuthorID == "agent_cuan" && !isServiceHealthRecoveryMessage(last.Content) {

@@ -147,4 +147,8 @@ func TestProjectStudioMessagePagingPostgres(t *testing.T) {
 	if len(older) != 3 || olderBefore != 4 || !olderHasMore || older[0].ID != visibleIDs[1] || older[2].ID != visibleIDs[3] {
 		t.Fatalf("older SQL page=%+v visibleBefore=%d hasMore=%v", older, olderBefore, olderHasMore)
 	}
+	recent, err := repo.ListRecentMessagesByRoomID(ctx, roomID, 2)
+	if err != nil || len(recent) != 2 || recent[0].ID != visibleIDs[5] || recent[1].ID != visibleIDs[6] {
+		t.Fatalf("recent SQL messages=%+v err=%v", recent, err)
+	}
 }

@@ -172,7 +172,8 @@ func TestTaskLaunchQueuedNotificationLocalization(t *testing.T) {
 	}
 
 	// For locale = "en":
-	finishEn := s.finishQueuedTaskLaunch(ctx, *claimedLaunch, false, "queued", "active project task running")
+	laneBusyReason := "waiting for the active project task to complete"
+	finishEn := s.finishQueuedTaskLaunch(ctx, *claimedLaunch, false, "queued", laneBusyReason)
 	if !strings.Contains(finishEn, "The work is queued waiting for the active project task to complete") {
 		t.Fatalf("expected English finishQueuedTaskLaunch, got: %s", finishEn)
 	}
@@ -201,7 +202,7 @@ func TestTaskLaunchQueuedNotificationLocalization(t *testing.T) {
 	if err != nil || claimedLaunch3 == nil {
 		t.Fatalf("claim launch 3: %v", err)
 	}
-	finishID := s.finishQueuedTaskLaunch(ctx, *claimedLaunch3, false, "queued", "active project task running")
+	finishID := s.finishQueuedTaskLaunch(ctx, *claimedLaunch3, false, "queued", laneBusyReason)
 	if !strings.Contains(finishID, expectedIDMsg) {
 		t.Fatalf("expected Indonesian finishQueuedTaskLaunch, got: %s", finishID)
 	}

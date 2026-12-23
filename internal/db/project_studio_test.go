@@ -339,6 +339,19 @@ func TestMemoryProjectStudioRepository_Messages(t *testing.T) {
 		t.Errorf("unexpected message list order/content: %+v", list)
 	}
 
+	roomRecent, err := repo.ListRecentMessagesByRoomID(ctx, roomID, 1)
+	if err != nil || len(roomRecent) != 1 || roomRecent[0].ID != msgReply.ID {
+		t.Fatalf("expected the newest room message only, got messages=%+v err=%v", roomRecent, err)
+	}
+	roomRecent, err = repo.ListRecentMessagesByRoomID(ctx, roomID, 5)
+	if err != nil || len(roomRecent) != 2 || roomRecent[0].ID != msg1.ID || roomRecent[1].ID != msgReply.ID {
+		t.Fatalf("expected bounded recent messages in chronological order, got messages=%+v err=%v", roomRecent, err)
+	}
+	roomRecent, err = repo.ListRecentMessagesByRoomID(ctx, roomID, 0)
+	if err != nil || len(roomRecent) != 0 {
+		t.Fatalf("non-positive recent limit must return no messages, got messages=%+v err=%v", roomRecent, err)
+	}
+
 	// 5b. ListAllMessages batch query
 	all, err := repo.ListAllMessages(ctx)
 	if err != nil {
@@ -358,6 +371,23 @@ func TestMemoryProjectStudioRepository_Messages(t *testing.T) {
 	}
 	if recent[roomID][0].ID != msgReply.ID {
 		t.Fatalf("expected latest message %s, got %s", msgReply.ID, recent[roomID][0].ID)
+	}
+
+	tieRoomID := GenerateUUID()
+	tiedAt := time.Date(2026, time.December, 24, 0, 0, 0, 0, time.UTC)
+	tieMessages := []ProjectMessage{
+		{ID: "00000000-0000-4000-8000-000000000003", RoomID: tieRoomID, AuthorType: "user", Content: "third", CreatedAt: tiedAt},
+		{ID: "00000000-0000-4000-8000-000000000001", RoomID: tieRoomID, AuthorType: "user", Content: "first", CreatedAt: tiedAt},
+		{ID: "00000000-0000-4000-8000-000000000002", RoomID: tieRoomID, AuthorType: "user", Content: "second", CreatedAt: tiedAt},
+	}
+	for i := range tieMessages {
+		if err := repo.CreateMessage(ctx, &tieMessages[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tiedRecent, err := repo.ListRecentMessagesByRoomID(ctx, tieRoomID, 2)
+	if err != nil || len(tiedRecent) != 2 || tiedRecent[0].ID != tieMessages[2].ID || tiedRecent[1].ID != tieMessages[0].ID {
+		t.Fatalf("equal timestamps must use ascending message ID in chronological results: messages=%+v err=%v", tiedRecent, err)
 	}
 
 	// 6. Update message

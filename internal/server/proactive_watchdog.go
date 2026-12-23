@@ -1236,7 +1236,7 @@ func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry Serve
 	// The cooldown is the durable check: the newest card in the room must be
 	// older than it before another one is posted.
 	if targetRoomID != "" {
-		if messages, msgErr := s.projectStudioRepo.ListMessagesByRoomID(ctx, targetRoomID); msgErr == nil && len(messages) > 0 {
+		if messages, msgErr := s.projectStudioRepo.ListRecentMessagesByRoomID(ctx, targetRoomID, 1); msgErr == nil && len(messages) > 0 {
 			last := messages[len(messages)-1]
 			if last.AuthorID == "agent_cuan" && !isStorageRecoveryMessage(last.Content) && time.Since(last.CreatedAt) < storageAlertCooldown {
 				watchdogAlertMu.Lock()
@@ -1314,7 +1314,7 @@ func (s *Server) resolveStorageAlertRooms(ctx context.Context, telemetry ServerT
 		if r.ResolvedAt != nil || !isStorageAlertRoom(r) || s.isCustomerRoom(ctx, r.ID) {
 			continue
 		}
-		messages, msgErr := s.projectStudioRepo.ListMessagesByRoomID(ctx, r.ID)
+		messages, msgErr := s.projectStudioRepo.ListRecentMessagesByRoomID(ctx, r.ID, 1)
 		if msgErr != nil || len(messages) == 0 {
 			continue
 		}
