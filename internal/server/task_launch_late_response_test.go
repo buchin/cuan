@@ -12,7 +12,7 @@ import (
 )
 
 func TestLateLaunchErrorPreservesRecordedExecution(t *testing.T) {
-	for _, state := range []string{task.AttemptStatusQueued, task.AttemptStatusRunning, task.AttemptStatusFailed, task.AttemptStatusSucceeded, "unbound", "busy", "launch-busy", "session-starting", "active-process", "inconclusive", "other-queued", "other-running"} {
+	for _, state := range []string{task.AttemptStatusQueued, task.AttemptStatusRunning, task.AttemptStatusFailed, task.AttemptStatusSucceeded, "unbound", "busy", "launch-busy", "session-starting", "active-process", "inconclusive", "inconclusive-exhausted", "other-queued", "other-running"} {
 		t.Run(state, func(t *testing.T) { lateLaunchResponseContract(t, nil, state) })
 	}
 }
@@ -30,7 +30,7 @@ func TestSessionStartingLaunchConflictStaysQueued(t *testing.T) {
 		if !isConcurrentTaskLaunchResponse("", reason) {
 			t.Fatalf("launch contention was not recognized as retryable: %q", reason)
 		}
-		state, outcome := unconfirmedTaskLaunchResponse(1)
+		state, outcome := unconfirmedTaskLaunchResponse()
 		if state != "queued" || outcome != unconfirmedLaunchResponseReason {
 			t.Fatalf("inconclusive response should preserve a short retry: state=%q outcome=%q", state, outcome)
 		}
@@ -41,8 +41,18 @@ func TestSessionStartingLaunchConflictStaysQueued(t *testing.T) {
 	if !isConcurrentTaskLaunchResponse(taskExecutionActiveCode, "") {
 		t.Fatal("typed active execution code was not recognized")
 	}
-	if state, outcome := unconfirmedTaskLaunchResponse(maxUnconfirmedLaunchResponsePass); state != "stopped" || !strings.Contains(outcome, "after automatic checks") {
-		t.Fatalf("inconclusive response did not stop after bounded retries: state=%q outcome=%q", state, outcome)
+	for _, checks := range []int{1, 4, 20, 1000} {
+		if state, outcome := unconfirmedTaskLaunchResponse(); state != "queued" || outcome != unconfirmedLaunchResponseReason {
+			t.Fatalf("inconclusive response must remain recoverable after %d checks: state=%q outcome=%q", checks, state, outcome)
+		}
+	}
+	for _, tc := range []struct {
+		checks int
+		want   time.Duration
+	}{{1, 5 * time.Second}, {2, 10 * time.Second}, {3, 20 * time.Second}, {4, 40 * time.Second}, {1000, maxUnconfirmedLaunchRetryDelay}} {
+		if got := unconfirmedTaskLaunchRetryDelay(tc.checks); got != tc.want {
+			t.Fatalf("retry delay after %d checks = %s, want %s", tc.checks, got, tc.want)
+		}
 	}
 }
 
@@ -90,7 +100,7 @@ func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 			status = task.AttemptStatusRunning
 		}
 		must(s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: "other-launch-attempt-" + item.ID, TaskID: item.ID, RunnerID: "competing-launch", AgentName: item.AssignedAgent, Status: status, CreatedAt: now}))
-	} else if state != "unbound" && state != "busy" && state != "launch-busy" && state != "session-starting" && state != "active-process" && state != "inconclusive" {
+	} else if state != "unbound" && state != "busy" && state != "launch-busy" && state != "session-starting" && state != "active-process" && state != "inconclusive" && state != "inconclusive-exhausted" {
 		a, err := s.taskSvc.CreateAttempt(ctx, item.ID, j.OwnerID, task.CreateAttemptRequest{RunnerID: "fixture", AgentName: item.AssignedAgent, RequestID: j.RequestID})
 		must(err)
 		a.Status = state
@@ -124,7 +134,10 @@ func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 	}
 	launchState := "stopped"
 	if state == "inconclusive" {
-		launchState, reason = unconfirmedTaskLaunchResponse(1)
+		launchState, reason = unconfirmedTaskLaunchResponse()
+	} else if state == "inconclusive-exhausted" {
+		launchState, reason = unconfirmedTaskLaunchResponse()
+		lease.Checks = 100
 	}
 	out := s.finishQueuedTaskLaunch(ctx, *lease, true, launchState, reason)
 	after, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
@@ -136,7 +149,7 @@ func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 	if len(before.Attempts) != len(after.Attempts) || (state != "unbound" && before.Status != after.Status) {
 		t.Fatal("late response changed execution or task")
 	}
-	if state == "busy" || state == "launch-busy" || state == "session-starting" || state == "active-process" || state == "inconclusive" || state == "other-queued" || state == "other-running" {
+	if state == "busy" || state == "launch-busy" || state == "session-starting" || state == "active-process" || state == "inconclusive" || state == "inconclusive-exhausted" || state == "other-queued" || state == "other-running" {
 		if state == "other-queued" || state == "other-running" {
 			if saved.State != "queued" || after.LatestAttempt == nil || after.LatestAttempt.Status != strings.TrimPrefix(state, "other-") || after.Status != before.Status {
 				t.Fatal("active attempt owned by another launch did not keep this intent queued", saved, after.LatestAttempt)
@@ -147,7 +160,15 @@ func lateLaunchResponseContract(t *testing.T, database *sql.DB, state string) {
 		if strings.Contains(strings.ToLower(out), "could not start") || strings.Contains(out, "Execution could not be confirmed") {
 			t.Fatalf("temporary admission conflict was reported as a failed launch: %s", out)
 		}
-		if (state == "launch-busy" || state == "session-starting" || state == "inconclusive" || state == "other-queued" || state == "other-running") && (!saved.AvailableAt.After(time.Now()) || saved.AvailableAt.After(time.Now().Add(6*time.Second))) {
+		if state == "inconclusive" || state == "inconclusive-exhausted" {
+			wantDelay := unconfirmedTaskLaunchRetryDelay(1)
+			if state == "inconclusive-exhausted" {
+				wantDelay = unconfirmedTaskLaunchRetryDelay(100)
+			}
+			if !saved.AvailableAt.After(time.Now()) || saved.AvailableAt.After(time.Now().Add(wantDelay+time.Second)) {
+				t.Fatalf("ambiguous response should stay queued with bounded backoff: available_at=%s want_delay=%s", saved.AvailableAt, wantDelay)
+			}
+		} else if (state == "launch-busy" || state == "session-starting" || state == "other-queued" || state == "other-running") && (!saved.AvailableAt.After(time.Now()) || saved.AvailableAt.After(time.Now().Add(6*time.Second))) {
 			t.Fatalf("launch collision should retry shortly: available_at=%s", saved.AvailableAt)
 		}
 		if len(messagesAfter) != len(messagesBefore) {

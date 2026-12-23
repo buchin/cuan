@@ -441,7 +441,8 @@ const (
 	taskSessionStartingLaunchError   = "A session is starting for this task. Open the existing session."
 	taskActiveExecutionLaunchError   = "This work still has an active process. No replacement was started."
 	unconfirmedLaunchResponseReason  = "Execution confirmation is temporarily unavailable; the saved request is being checked again."
-	maxUnconfirmedLaunchResponsePass = 4
+	baseUnconfirmedLaunchRetryDelay  = 5 * time.Second
+	maxUnconfirmedLaunchRetryDelay   = 5 * time.Minute
 )
 
 func isConcurrentTaskLaunchResponse(code, reason string) bool {
@@ -451,11 +452,23 @@ func isConcurrentTaskLaunchResponse(code, reason string) bool {
 	return reason == task.ConcurrentTaskLaunchError || reason == task.ActiveAttemptLaunchError || reason == taskSessionStartingLaunchError || reason == taskActiveExecutionLaunchError
 }
 
-func unconfirmedTaskLaunchResponse(checks int) (string, string) {
-	if checks < maxUnconfirmedLaunchResponsePass {
-		return "queued", unconfirmedLaunchResponseReason
+func unconfirmedTaskLaunchResponse() (string, string) {
+	// An inconclusive runner response does not prove that no attempt was
+	// reserved. Keep the same durable request queued until its normal expiry;
+	// attempt creation is idempotent on the request ID, so retrying can safely
+	// reconcile a response that was lost after the reservation committed.
+	return "queued", unconfirmedLaunchResponseReason
+}
+
+func unconfirmedTaskLaunchRetryDelay(checks int) time.Duration {
+	delay := baseUnconfirmedLaunchRetryDelay
+	for retry := 1; retry < checks && delay < maxUnconfirmedLaunchRetryDelay; retry++ {
+		delay *= 2
+		if delay > maxUnconfirmedLaunchRetryDelay {
+			return maxUnconfirmedLaunchRetryDelay
+		}
 	}
-	return "stopped", task.UnconfirmedExecutionLaunchError
+	return delay
 }
 
 func isRetryableTaskLaunchProblem(code string) bool {
@@ -560,7 +573,11 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 	if state == "queued" && (strings.Contains(reason, "Another task is actively running") || strings.Contains(reason, "waiting for the active project task") || strings.Contains(reason, "waiting for its project lane")) {
 		nextAvailable = time.Now().UTC()
 	}
-	if state == "queued" && (reason == task.ConcurrentTaskLaunchError || reason == task.ActiveAttemptLaunchError || reason == taskSessionStartingLaunchError || reason == unconfirmedLaunchResponseReason) {
+	if state == "queued" && reason == unconfirmedLaunchResponseReason {
+		// Ambiguous responses retry on the same idempotent request, with a
+		// bounded backoff so a prolonged runner outage cannot spin the lane.
+		nextAvailable = time.Now().UTC().Add(unconfirmedTaskLaunchRetryDelay(job.Checks))
+	} else if state == "queued" && (reason == task.ConcurrentTaskLaunchError || reason == task.ActiveAttemptLaunchError || reason == taskSessionStartingLaunchError) {
 		// A competing launch claim is a short-lived admission race. Keep the
 		// existing approval queued and let the next dispatcher reconcile the
 		// winner before trying again; stopping here caused a false Inbox error
@@ -950,7 +967,7 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 	}
 	if problem.Error == "" {
 		log.Printf("[TaskLaunch] inconclusive runner response task=%s launch=%s status=%d body_bytes=%d check=%d", job.TaskID, job.ID, response.code, response.body.Len(), job.Checks)
-		state, reason := unconfirmedTaskLaunchResponse(job.Checks)
+		state, reason := unconfirmedTaskLaunchResponse()
 		return finish(state, reason)
 	}
 	return finish("stopped", problem.Error)
