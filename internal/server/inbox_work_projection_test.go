@@ -218,12 +218,38 @@ func TestInboxLaunchFailureIsSupersededAfterSuccessfulRetry(t *testing.T) {
 	} else {
 		t.Fatal("unresolved launch failure was treated as superseded")
 	}
+	outcome := db.ProjectMessage{ID: delegationMessageID("launch-outcome:" + launch.ID + ":stopped"), RoomID: "room", AuthorType: "agent", Content: task.ConcurrentTaskLaunchError}
+	if projected := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{outcome}); projected[outcome.ID] != nil {
+		t.Fatal("current launch failure was hidden before a replacement attempt existed", projected)
+	}
 
 	later := now.Add(time.Second)
-	if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{
+	attempt := &task.TaskAttempt{
 		ID: "successful-retry", TaskID: item.ID, RunnerID: "runner", AgentName: "agent",
-		Status: task.AttemptStatusSucceeded, AttemptNumber: 1, CreatedAt: later,
-	}); err != nil {
+		Status: task.AttemptStatusRunning, AttemptNumber: 1, CreatedAt: later,
+	}
+	if err := s.taskSvc.Store().CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	active, err := s.taskSvc.Store().GetTask(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active.Status = task.TaskStatusDoing
+	active.UpdatedAt = later
+	if err := s.taskSvc.Store().UpdateTask(ctx, active); err != nil {
+		t.Fatal(err)
+	}
+
+	projected := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{outcome})
+	if update := projected[outcome.ID]; update == nil || update.TaskID != item.ID || update.Kind != "progress" {
+		t.Fatal("superseded launch error remained visible while its replacement was running", projected)
+	}
+
+	finished := later.Add(time.Second)
+	attempt.Status = task.AttemptStatusSucceeded
+	attempt.FinishedAt = &finished
+	if err := s.taskSvc.Store().UpdateAttempt(ctx, attempt); err != nil {
 		t.Fatal(err)
 	}
 	completed, err := s.taskSvc.Store().GetTask(ctx, item.ID)
@@ -231,7 +257,7 @@ func TestInboxLaunchFailureIsSupersededAfterSuccessfulRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	completed.Status = task.TaskStatusDone
-	completed.UpdatedAt = later
+	completed.UpdatedAt = finished
 	if err := s.taskSvc.Store().UpdateTask(ctx, completed); err != nil {
 		t.Fatal(err)
 	}
@@ -246,8 +272,7 @@ func TestInboxLaunchFailureIsSupersededAfterSuccessfulRetry(t *testing.T) {
 		}
 	}
 
-	outcome := db.ProjectMessage{ID: delegationMessageID("launch-outcome:" + launch.ID + ":stopped"), RoomID: "room", AuthorType: "agent", Content: task.ConcurrentTaskLaunchError}
-	projected := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{outcome})
+	projected = s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{outcome})
 	if update := projected[outcome.ID]; update == nil || update.TaskID != item.ID {
 		t.Fatal("superseded launch error remained as a chat failure bubble", projected)
 	}

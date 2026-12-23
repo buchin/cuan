@@ -94,7 +94,8 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 				obsolete := continuing[l.TaskID] || latest[l.TaskID].Status == task.TaskStatusDone
 				internalRecovery := l.SafeError == staleInspectionLaunchReason || l.SafeError == supersededRecoveryLaunchReason || task.IsInspectionPreparationStop(l.State, l.SafeError)
 				settled := latest[l.TaskID].Status == task.TaskStatusReview || latest[l.TaskID].Status == task.TaskStatusDone
-				if l.State == "started" || l.State == "stopped" && (internalRecovery && obsolete || settled) {
+				attemptSupersedes := latest[l.TaskID].AttemptCreatedAt.After(l.CreatedAt)
+				if l.State == "started" || l.State == "stopped" && (internalRecovery && obsolete || settled || attemptSupersedes) {
 					launchMessages[delegationMessageID("launch-outcome:"+l.ID+":"+l.State)] = l.TaskID
 				}
 			}

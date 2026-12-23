@@ -10,13 +10,14 @@ import (
 type InboxWorkRef struct {
 	TaskID, AttemptID, SourceMessageID, Status string
 	AttemptNumber                              int
+	AttemptCreatedAt                           time.Time
 }
 type InboxWorkRefStore interface {
 	InboxWorkRefs(context.Context, string) ([]InboxWorkRef, error)
 }
 
 func (s *DBStore) InboxWorkRefs(ctx context.Context, room string) ([]InboxWorkRef, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT t.id,a.id,COALESCE(t.source_message_id::text,''),t.status,a.attempt_number FROM tasks t JOIN task_attempts a ON a.task_id=t.id WHERE t.source_room_id=$1::uuid`, room)
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id,a.id,COALESCE(t.source_message_id::text,''),t.status,a.attempt_number,a.created_at FROM tasks t JOIN task_attempts a ON a.task_id=t.id WHERE t.source_room_id=$1::uuid`, room)
 	if err != nil {
 		return nil, err
 	}
@@ -24,7 +25,7 @@ func (s *DBStore) InboxWorkRefs(ctx context.Context, room string) ([]InboxWorkRe
 	var refs []InboxWorkRef
 	for rows.Next() {
 		var ref InboxWorkRef
-		if err := rows.Scan(&ref.TaskID, &ref.AttemptID, &ref.SourceMessageID, &ref.Status, &ref.AttemptNumber); err != nil {
+		if err := rows.Scan(&ref.TaskID, &ref.AttemptID, &ref.SourceMessageID, &ref.Status, &ref.AttemptNumber, &ref.AttemptCreatedAt); err != nil {
 			return nil, err
 		}
 		refs = append(refs, ref)
@@ -37,7 +38,7 @@ func (m *MemoryStore) InboxWorkRefs(_ context.Context, room string) ([]InboxWork
 	var refs []InboxWorkRef
 	for _, a := range m.attempts {
 		if t := m.tasks[a.TaskID]; t != nil && t.SourceRoomID == room {
-			refs = append(refs, InboxWorkRef{TaskID: t.ID, AttemptID: a.ID, SourceMessageID: t.SourceMessageID, Status: t.Status, AttemptNumber: a.AttemptNumber})
+			refs = append(refs, InboxWorkRef{TaskID: t.ID, AttemptID: a.ID, SourceMessageID: t.SourceMessageID, Status: t.Status, AttemptNumber: a.AttemptNumber, AttemptCreatedAt: a.CreatedAt})
 		}
 	}
 	return refs, nil
