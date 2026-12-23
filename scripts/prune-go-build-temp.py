@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remove stale, unreferenced Go compiler temporary directories under pressure."""
+"""Remove stale, unreferenced Go temporary and Cuan Go cache trees under pressure."""
 import argparse
 import json
 import os
@@ -28,15 +28,32 @@ def directory(path):
 def referenced(root, proc=Path('/proc')):
     """Fail closed when a process environment, argument, cwd, exe or fd uses root."""
     prefix = os.fsencode(root)
+
+    def overlaps(left, right):
+        left = os.path.normpath(left)
+        right = os.path.normpath(right)
+        return (left == right or left.startswith(right.rstrip(b'/') + b'/') or
+                right.startswith(left.rstrip(b'/') + b'/'))
+
     for process in proc.glob('[0-9]*'):
         if process.name == str(os.getpid()):
             continue
         try:
-            for name in ('environ', 'cmdline'):
-                for entry in (process / name).read_bytes().split(b'\0'):
-                    value = entry.split(b'=', 1)[-1]
-                    if value == prefix or value.startswith(prefix + b'/'):
-                        return True
+            environment = (process / 'environ').read_bytes().split(b'\0')
+            for entry in environment:
+                key, separator, value = entry.partition(b'=')
+                if separator and (value == prefix or value.startswith(prefix + b'/')):
+                    return True
+                if key == b'GOPATH':
+                    # Go defaults GOMODCACHE to the first GOPATH entry's pkg/mod.
+                    # A process may use that nested cache without naming it in
+                    # GOMODCACHE or its command line.
+                    for gopath in value.split(os.fsencode(os.pathsep)):
+                        if gopath and overlaps(prefix, gopath.rstrip(b'/') + b'/pkg/mod'):
+                            return True
+            for entry in (process / 'cmdline').read_bytes().split(b'\0'):
+                if entry == prefix or entry.startswith(prefix + b'/'):
+                    return True
             for link in [process / 'cwd', process / 'exe', *(process / 'fd').iterdir()]:
                 try:
                     target = os.fsencode(os.readlink(link).removesuffix(' (deleted)'))
@@ -78,6 +95,79 @@ def safe_tree(root, device):
     return True
 
 
+def go_cache_kind(path, device):
+    """Recognize Go's own cache markers, never infer cache identity from size."""
+    try:
+        info = path.lstat()
+        if info.st_dev != device or not stat.S_ISDIR(info.st_mode):
+            return ''
+        marker = path / 'README'
+        if not marker.is_symlink() and marker.is_file() and marker.stat().st_size <= 4096:
+            if marker.read_text(errors='replace').startswith(
+                    'This directory holds cached build artifacts from the Go build system.'):
+                return 'go-build-cache'
+
+        download = path / 'cache' / 'download'
+        if not download.is_symlink() and directory(download) and download.stat().st_dev == device:
+            # Go module caches have a canonical cache/download tree. Require
+            # either a known module-cache name or extracted module namespaces
+            # so an unrelated project cache is not mistaken for GOMODCACHE.
+            module_name = path.name.lower()
+            named_cache = (module_name == 'mod' or 'modcache' in module_name or
+                           'gomod' in module_name or 'go-mod' in module_name)
+            has_module_namespace = False
+            if not named_cache:
+                with os.scandir(path) as entries:
+                    for entry in entries:
+                        if entry.name == 'cache' or entry.name.startswith('.'):
+                            continue
+                        if entry.is_dir(follow_symlinks=False) and '.' in entry.name:
+                            has_module_namespace = True
+                            break
+            if named_cache or has_module_namespace:
+                return 'go-module-cache'
+    except OSError:
+        return ''
+    return ''
+
+
+def cuan_go_caches(root, device, max_depth=8):
+    """Find marked caches inside Cuan-owned /tmp roots without walking their files."""
+    found = []
+    try:
+        roots = [path for path in root.iterdir() if path.name.startswith('cuan-')]
+    except OSError:
+        return found
+    pending = [(path, 1) for path in roots]
+    seen = set()
+    while pending:
+        path, depth = pending.pop()
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        identity = (info.st_dev, info.st_ino)
+        if identity in seen or info.st_dev != device or not stat.S_ISDIR(info.st_mode):
+            continue
+        seen.add(identity)
+        kind = go_cache_kind(path, device)
+        if kind:
+            found.append((kind, path, info))
+            continue
+        if depth >= max_depth:
+            continue
+        try:
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        child = entry.stat(follow_symlinks=False)
+                        if child.st_dev == device:
+                            pending.append((Path(entry.path), depth + 1))
+        except OSError:
+            continue
+    return found
+
+
 def prune(root, *, apply=False, min_free=8 * GIB, min_age=3600,
           free=available, in_use=referenced, now=None, remove=shutil.rmtree):
     now = time.time() if now is None else now
@@ -111,10 +201,19 @@ def prune(root, *, apply=False, min_free=8 * GIB, min_age=3600,
         age = now - info.st_mtime
         if age < min_age or info.st_mtime > now + 10:
             continue
-        candidates.append((info.st_mtime, path, info))
-    candidates.sort(key=lambda item: item[0])
+        candidates.append((0, info.st_mtime, path, info))
+    for kind, path, info in cuan_go_caches(root, root_info.st_dev):
+        age = now - info.st_mtime
+        if age < min_age or info.st_mtime > now + 10:
+            continue
+        priority = 1 if kind == 'go-build-cache' else 2
+        candidates.append((priority, info.st_mtime, path, info))
+    # Compiler temp trees are cheapest to recreate; reusable build caches come
+    # next, then module downloads/sources. Stop as soon as the free-space target
+    # is met so module caches survive whenever build caches are enough.
+    candidates.sort(key=lambda item: (item[0], item[1]))
     result['candidates'] = len(candidates)
-    for _, path, original in candidates:
+    for _, _, path, original in candidates:
         if free(root) >= min_free:
             break
         try:
@@ -130,10 +229,14 @@ def prune(root, *, apply=False, min_free=8 * GIB, min_age=3600,
                 result['unsafe'] += 1
                 continue
             if apply:
-                # Confirm the same directory is still at this exact direct-child path.
+                # Confirm identity and process inactivity again immediately
+                # before removal; a new Go process can start during tree checks.
                 final = path.lstat()
                 if final.st_dev != current.st_dev or final.st_ino != current.st_ino:
                     result['unsafe'] += 1
+                    continue
+                if in_use(path):
+                    result['busy'] += 1
                     continue
                 before = sum(item.stat(follow_symlinks=False).st_blocks * 512
                              for item in path.rglob('*') if item.is_file() and not item.is_symlink())
