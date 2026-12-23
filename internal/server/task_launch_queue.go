@@ -380,6 +380,17 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 		recordInboxReviewLaunchError(ctx, e)
 		return "The work is saved, but its launch could not be recorded. No new execution was started." + link
 	}
+	if job.State == "stopped" && t != nil && s.recoverUnstartedInboxTask(ctx, t, *job) {
+		// A repeated owner turn can arrive after the durable dispatcher has
+		// stopped a pre-attempt launch. Reuse the same approval recovery here;
+		// otherwise this direct Inbox path reports the stale stop even though the
+		// periodic recovery worker could safely resume the exact saved launch.
+		job.State = "queued"
+		job.SafeError = ""
+		job.LeaseToken = ""
+		job.LeaseUntil = nil
+		job.AvailableAt = time.Now().UTC()
+	}
 	handled := job.State == "started" || (job.State == "stopped" && t != nil && t.Status == task.TaskStatusDone)
 	if job.State == "stopped" && t != nil && t.LatestAttempt != nil && t.LatestAttempt.Status == task.AttemptStatusSucceeded {
 		if launches, ok := s.taskSvc.Store().(task.AttemptLaunchStore); ok {

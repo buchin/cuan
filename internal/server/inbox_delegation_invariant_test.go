@@ -299,6 +299,80 @@ func TestDuplicateTaskLaunchRecoversApprovedStrandedBlockedLaunch(t *testing.T) 
 	}
 }
 
+func TestStartAuthorizedLaunchRecoversStoppedApprovedLaunch(t *testing.T) {
+	for _, scenario := range []struct {
+		name   string
+		reason string
+	}{
+		{name: "concurrent launch", reason: task.ConcurrentTaskLaunchError},
+		{name: "stranded blocked launch", reason: task.StrandedBlockedLaunchError},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			s, ctx, room, ownerID := inboxInvariantFixture(t)
+			q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Gas")
+			now := time.Now().UTC()
+			item := &task.Task{
+				ID: "task_direct_stopped_launch", ProjectID: "p1", SourceRoomID: room,
+				SourceMessageID: q.MessageID, Title: "Approved work", Instructions: "Complete and verify the approved work.",
+				Status: task.TaskStatusQueued, CreatedAt: now, UpdatedAt: now,
+			}
+			if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
+				t.Fatal(err)
+			}
+			launch, err := s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{
+				TaskID: item.ID, ProjectID: item.ProjectID, RequestID: q.RequestID,
+				OwnerID: ownerID, RoomID: room, SourceRequestID: q.RequestID, AgentID: q.AgentID,
+				InstructionsHash: task.LaunchInstructionsHash(item.Instructions), CreatedAt: now,
+				AvailableAt: now, ExpiresAt: now.Add(time.Hour),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			claimed, err := s.taskSvc.ClaimLaunch(ctx, now, "fixture-launch-worker", launch.ID)
+			if err != nil || claimed == nil {
+				t.Fatal("could not claim fixture launch", claimed, err)
+			}
+			if err := s.taskSvc.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "stopped", now, scenario.reason); err != nil {
+				t.Fatal(err)
+			}
+			blocked, err := s.taskSvc.Store().GetTask(ctx, item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			blocked.Status = task.TaskStatusBlocked
+			if err := s.taskSvc.Store().UpdateTask(ctx, blocked); err != nil {
+				t.Fatal(err)
+			}
+			// Keep another approved project task active so this test observes the
+			// repaired launch in the durable queue without starting a real runner.
+			busy := &task.Task{ID: "task_active_lane", ProjectID: "p1", Title: "Active work", Instructions: "Keep this lane busy.", Status: task.TaskStatusDoing, CreatedAt: now, UpdatedAt: now}
+			if err := s.taskSvc.Store().CreateTask(ctx, busy); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: "attempt_active_lane", TaskID: busy.ID, RunnerID: "fixture", AgentName: "agent_cuan", Status: task.AttemptStatusRunning, CreatedAt: now}); err != nil {
+				t.Fatal(err)
+			}
+
+			detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := s.startAuthorizedLaunch(ctx, q, detail, q.RequestID, q.RequestID, "")
+			if !strings.Contains(out, "Pekerjaan masuk dalam antrean") && !strings.Contains(out, "queued waiting for the active project task") {
+				t.Fatalf("stopped approved launch was not resumed into the queue: %q", out)
+			}
+			current, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+			if err != nil || current.Status != task.TaskStatusQueued || len(current.Attempts) != 0 {
+				t.Fatalf("recovery must retain the same task without starting an attempt: status=%s attempts=%d err=%v", current.Status, len(current.Attempts), err)
+			}
+			latest, err := s.taskSvc.LatestLaunch(ctx, item.ID)
+			if err != nil || latest.ID != launch.ID || latest.State != "queued" {
+				t.Fatalf("recovery replaced or lost the approved launch: launch=%+v err=%v", latest, err)
+			}
+		})
+	}
+}
+
 // The approved path must persist the task before any success claim is delivered.
 func TestInboxDelegationApprovalPersistsTask(t *testing.T) {
 	s, ctx, room, ownerID := inboxInvariantFixture(t)
