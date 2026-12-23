@@ -133,8 +133,9 @@ const stallRouteCooldownDuration = 15 * time.Minute
 
 // executeWithBrains spawns agy inside a native pseudo-terminal (creack/pty) and binds
 // Unix domain sockets for decoupled streaming to cuan-server.
-// Finish one process before switching brains. Resume the same task and workspace,
-// never a native provider session or a fresh task, and reconcile partial effects.
+// Finish one process before switching brains. Resume the same task and workspace;
+// AGY retries may also continue the native conversation scoped to that workspace
+// and account profile. Reconcile partial effects before repeating external work.
 func mergeTaskProfileEnvironment(env map[string]string, profile []string, phpBin string) map[string]string {
 	child := make(map[string]string, len(env)+len(profile))
 	for key, value := range env {
@@ -585,9 +586,10 @@ func codexTaskApprovedMCPTools(limits executionpolicy.PublicationPolicy) []strin
 // running turn, so any harness that accepts a prompt argument can use this path —
 // not only Antigravity.
 type ptyHarness struct {
-	Binary string
-	Args   []string
-	Codex  bool
+	Binary                   string
+	Args                     []string
+	Codex                    bool
+	ResumeLatestConversation bool
 }
 
 func (r *Runner) executeWithPTY(
@@ -604,8 +606,12 @@ func (r *Runner) executeWithPTY(
 	if err != nil || agyBin == "" {
 		return nil, fmt.Errorf("resolve agy binary: %w", err)
 	}
+	resumeConversation := shouldContinueAGYTaskConversation(r.cfg.WorkspacesDir, claim, t, att, workingDir, env)
+	if resumeConversation {
+		r.streamLogLine(ctx, att.ID, "system", "Resuming the prior AGY conversation for this task workspace when available; saved task context remains authoritative.")
+	}
 	return r.executeHarnessInPTY(ctx, claim, t, att, prompt, workingDir, env, timeoutDuration, liveStreamedCount,
-		ptyHarness{Binary: agyBin})
+		ptyHarness{Binary: agyBin, ResumeLatestConversation: resumeConversation})
 }
 
 // executeHarnessInPTY runs a harness CLI inside a PTY and exposes it over the
@@ -646,6 +652,9 @@ func (r *Runner) executeHarnessInPTY(
 		ptyArgs = []string{
 			"--dangerously-skip-permissions",
 			"--add-dir", workingDir,
+		}
+		if harness.ResumeLatestConversation {
+			ptyArgs = append(ptyArgs, "--continue")
 		}
 		if !strings.HasPrefix(t.Title, "Terminal ·") && prompt != "" {
 			ptyArgs = append(ptyArgs, "--prompt-interactive", prompt)

@@ -23,9 +23,12 @@ saved message/context; proven-safe failures on new turns can recover once
 automatically. Existing task delegation, progress and results remain in
 their current workflow.
 
-Native provider-session checkpoint continuation, network egress policy, and a
-verified turnkey Docker AGY runtime remain gaps. A fresh retry must not be
-presented as resuming saved execution progress. Extension foundations are being
-developed separately; this goal does not claim all recovery/product work complete.
+AGY retries now ask the provider CLI to continue the latest conversation for
+the same Cuan account profile and isolated task workspace. The complete saved
+task prompt remains in place, and AGY starts a fresh provider conversation if
+that workspace checkpoint is unavailable. Native session continuation for other
+provider harnesses, network egress policy, and a verified turnkey Docker AGY
+runtime remain gaps. Extension foundations are being developed separately;
+this goal does not claim all recovery/product work complete.
 
 The requirement-by-requirement audit is maintained in [goal-audit.md](goal-audit.md).
