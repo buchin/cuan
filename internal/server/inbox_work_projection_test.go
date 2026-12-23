@@ -198,6 +198,16 @@ func TestInboxLaunchFailureIsSupersededAfterSuccessfulRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	input := db.ProjectMessage{ID: "launch-input", RoomID: "room", AuthorType: "user", Content: "Start the approved work.", CreatedAt: now}
+	directReply := db.ProjectMessage{ID: "launch-reply", RoomID: "room", AuthorType: "agent", Content: "The task launch is already being handled. Check the existing task run before trying again.", CreatedAt: now}
+	request := db.InboxRequest{RequestID: launch.RequestID, OwnerID: "owner", AgentID: "agent", RoomID: "room", MessageID: input.ID, ReplyID: directReply.ID, PayloadHash: "launch-reply-hash", State: "queued", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	repo := s.projectStudioRepo.(db.InboxRequestRepository)
+	if _, _, err = repo.AcceptInboxRequest(ctx, request, &input); err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.FinishInboxRequest(ctx, request, &directReply); err != nil {
+		t.Fatal(err)
+	}
 	claimed, err := store.ClaimLaunch(ctx, now, "first-worker", launch.ID)
 	if err != nil || claimed == nil {
 		t.Fatal("could not claim failed launch", claimed, err)
@@ -222,6 +232,9 @@ func TestInboxLaunchFailureIsSupersededAfterSuccessfulRetry(t *testing.T) {
 	if projected := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{outcome}); projected[outcome.ID] != nil {
 		t.Fatal("current launch failure was hidden before a replacement attempt existed", projected)
 	}
+	if projected := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{directReply}); projected[directReply.ID] != nil {
+		t.Fatal("current direct launch failure was hidden before a replacement attempt existed", projected)
+	}
 
 	later := now.Add(time.Second)
 	attempt := &task.TaskAttempt{
@@ -244,6 +257,9 @@ func TestInboxLaunchFailureIsSupersededAfterSuccessfulRetry(t *testing.T) {
 	projected := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{outcome})
 	if update := projected[outcome.ID]; update == nil || update.TaskID != item.ID || update.Kind != "progress" {
 		t.Fatal("superseded launch error remained visible while its replacement was running", projected)
+	}
+	if update := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{directReply})[directReply.ID]; update == nil || update.TaskID != item.ID || update.Kind != "progress" {
+		t.Fatal("superseded direct launch reply remained visible while its replacement was running", update)
 	}
 
 	finished := later.Add(time.Second)
@@ -275,5 +291,8 @@ func TestInboxLaunchFailureIsSupersededAfterSuccessfulRetry(t *testing.T) {
 	projected = s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{outcome})
 	if update := projected[outcome.ID]; update == nil || update.TaskID != item.ID {
 		t.Fatal("superseded launch error remained as a chat failure bubble", projected)
+	}
+	if update := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{directReply})[directReply.ID]; update == nil || update.TaskID != item.ID {
+		t.Fatal("superseded direct launch reply remained as a chat failure bubble", update)
 	}
 }

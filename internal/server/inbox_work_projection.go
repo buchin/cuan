@@ -76,6 +76,9 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 	// ordinary speech. An unresolved failure remains visible; obsolete recovery
 	// failures move to Detail only when a current continuation is recorded.
 	launchMessages := map[string]string{}
+	// Inline launch responses are saved as ordinary Inbox request replies, so
+	// retain their durable request identity for the same stale-failure projection.
+	launchReplies := map[string]string{}
 	if launches, ok := s.taskSvc.Store().(task.InboxLaunchRefStore); ok {
 		if refs, err := launches.InboxLaunchRefs(ctx, room); err == nil {
 			current := map[string]task.InboxLaunchRef{}
@@ -95,8 +98,12 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 				internalRecovery := l.SafeError == staleInspectionLaunchReason || l.SafeError == supersededRecoveryLaunchReason || task.IsInspectionPreparationStop(l.State, l.SafeError)
 				settled := latest[l.TaskID].Status == task.TaskStatusReview || latest[l.TaskID].Status == task.TaskStatusDone
 				attemptSupersedes := latest[l.TaskID].AttemptCreatedAt.After(l.CreatedAt)
-				if l.State == "started" || l.State == "stopped" && (internalRecovery && obsolete || settled || attemptSupersedes) {
+				superseded := internalRecovery && obsolete || settled || attemptSupersedes
+				if l.State == "started" || l.State == "stopped" && superseded {
 					launchMessages[delegationMessageID("launch-outcome:"+l.ID+":"+l.State)] = l.TaskID
+					if l.RequestID != "" {
+						launchReplies[l.RequestID] = l.TaskID
+					}
 				}
 			}
 		}
@@ -129,6 +136,11 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 		for _, q := range requests {
 			if q.RoomID != room {
 				continue
+			}
+			if taskID, ok := launchReplies[q.RequestID]; ok {
+				if reply, exists := byID[q.ReplyID]; exists && reply.RoomID == room && reply.AuthorType == "agent" {
+					result[q.ReplyID] = &inboxWorkUpdate{TaskID: taskID, Kind: "progress"}
+				}
 			}
 			input, ok := byID[q.MessageID]
 			if !ok || input.AuthorType != "system" || input.AuthorID != "cuan_work_review" {
