@@ -471,6 +471,107 @@ func TestProjectTerminal_BrainFailoverRotation(t *testing.T) {
 	}
 }
 
+func TestProjectTerminalUnavailableExplicitBrainDoesNotSilentlyUsePool(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv, token := setupTestChatServer(t)
+	defer func() { _ = srv.terminalManager.CloseAll() }()
+	owner, err := srv.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatalf("ValidateToken failed: %v", err)
+	}
+
+	tempBase := t.TempDir()
+	srv.cfg.WorkspacesDir = tempBase
+	// A missing runner keeps this fixture in-process if a regression reaches
+	// terminal startup; the correct explicit-account refusal returns first.
+	srv.cfg.RunnerBinPath = filepath.Join(tempBase, "missing-cuan-runner")
+	projectStore := project.NewMemoryStore()
+	projSvc := project.NewService(projectStore, nil, "fixture-secret", tempBase)
+	srv.projectSvc = projSvc
+	projID := "proj_explicit_unavailable_brain"
+	if err := projSvc.Store().CreateProject(context.Background(), &project.Project{
+		ID:        projID,
+		Name:      "Explicit Brain Selection",
+		LocalPath: tempBase,
+	}); err != nil {
+		t.Fatalf("CreateProject failed: %v", err)
+	}
+
+	// Leave one healthy Gemini account in the project pool. The pool may also
+	// contain OpenRouter in production, but an explicit missing selection must
+	// never silently fall through to any unrelated brain.
+	backup, err := agent.CreateProviderAccount(owner.ID, "healthy pool fallback")
+	if err != nil {
+		t.Fatalf("CreateProviderAccount failed: %v", err)
+	}
+	backupHome, err := agent.ProviderAccountHome(owner.ID, backup.ID)
+	if err != nil {
+		t.Fatalf("ProviderAccountHome failed: %v", err)
+	}
+	if err := os.MkdirAll(agent.AntigravityConfigDirPath(backupHome), 0700); err != nil {
+		t.Fatalf("create Gemini account directory: %v", err)
+	}
+	if err := os.WriteFile(agent.AntigravityCredentialsFilePath(backupHome), []byte(`{"access_token":"fixture-valid-test-token"}`), 0600); err != nil {
+		t.Fatalf("write Gemini account credentials: %v", err)
+	}
+	accountFile := filepath.Join(agent.ConfigHome(), ".local", "share", "cuan", "accounts", backup.ID, "account.json")
+	accountData, err := os.ReadFile(accountFile)
+	if err != nil {
+		t.Fatalf("read Gemini account metadata: %v", err)
+	}
+	var metadata map[string]any
+	if err := json.Unmarshal(accountData, &metadata); err != nil {
+		t.Fatalf("decode Gemini account metadata: %v", err)
+	}
+	metadata["state"] = "unknown"
+	metadata["model_id"] = "gemini-1.5-flash"
+	accountData, err = json.Marshal(metadata)
+	if err != nil {
+		t.Fatalf("encode Gemini account metadata: %v", err)
+	}
+	if err := os.WriteFile(accountFile, accountData, 0600); err != nil {
+		t.Fatalf("update Gemini account metadata: %v", err)
+	}
+	backup, err = agent.GetProviderAccount(owner.ID, backup.ID)
+	if err != nil {
+		t.Fatalf("GetProviderAccount failed: %v", err)
+	}
+	_, pooled, release, err := agent.LeaseHealthyBrainForProjectWithOffset(owner.ID, projID, 0, nil)
+	if err != nil || pooled == nil || pooled.ID != backup.ID {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("fixture did not expose the healthy Gemini account as the available pool fallback: brain=%v err=%v", pooled, err)
+	}
+	release()
+	existingSession, err := srv.terminalManager.GetOrCreateProjectSession(context.Background(), projID, tempBase, "/bin/sh", 80, 24)
+	if err != nil {
+		t.Fatalf("create existing Project Terminal session: %v", err)
+	}
+	srv.recordProjectTerminalBrain(projID, backup, backup.ModelID)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projID+"/terminal?account_id=acct_missing_explicit_selection", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("explicit unavailable account should return 409 instead of silently using %s; got %d: %s", backup.Provider, rec.Code, rec.Body.String())
+	}
+	var response map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode provider-capacity response: %v", err)
+	}
+	if response["code"] != "provider_capacity" {
+		t.Fatalf("unexpected unavailable-account response: %+v", response)
+	}
+	if current, ok := srv.terminalManager.GetProjectSession(projID); !ok || current == nil || current.ID() != existingSession.ID() || current.IsClosed() {
+		t.Fatal("the live Project Terminal session was replaced before the requested account was verified")
+	}
+	if active := srv.activeProjectTerminalBrain(projID); active == nil || active.AccountID != backup.ID {
+		t.Fatalf("refusing the unavailable selection changed the active brain: %+v", active)
+	}
+}
+
 func TestProjectTerminal_DedicatedTaskWebSocketAutoRoute(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv, token := setupTestChatServer(t)

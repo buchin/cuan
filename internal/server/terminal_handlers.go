@@ -833,6 +833,32 @@ func (s *Server) handleCloseTaskTerminalSession(w http.ResponseWriter, r *http.R
 // handleProjectTerminalWebSocket handles bidirectional WebSocket PTY streaming for dedicated project terminals.
 // Supports background persistence and re-attach without exit/timeout when client/browser closes.
 // GET /api/projects/{id}/terminal or GET /api/v1/projects/{id}/terminal
+func leaseExplicitProjectTerminalBrain(ownerID, accountID string) (string, *agent.ProviderAccount, func(), error) {
+	home, brain, release, err := agent.LeaseSpecificBrain(ownerID, accountID)
+	if err == nil && home != "" && brain != nil {
+		return home, brain, release, nil
+	}
+	if release != nil {
+		release()
+	}
+
+	// The selected account must explicitly allow failover before another
+	// account can replace it. The backup pool applies the same consent check to
+	// each candidate and excludes the selected account itself.
+	selected, selectedErr := agent.GetProviderAccount(ownerID, accountID)
+	if selectedErr != nil || selected == nil || !selected.AllowFailover {
+		return "", nil, nil, agent.ErrBrainCapacity
+	}
+	home, brain, release, err = agent.LeaseHealthyBrainForTaskFailover(ownerID, map[string]bool{accountID: true})
+	if err != nil || home == "" || brain == nil {
+		if release != nil {
+			release()
+		}
+		return "", nil, nil, agent.ErrBrainCapacity
+	}
+	return home, brain, release, nil
+}
+
 func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.Request) {
 	if s.terminalHandler == nil {
 		respondJSONError(w, http.StatusServiceUnavailable, "terminal engine is not configured")
@@ -1000,6 +1026,27 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		projectSessionNeedsReplace = false
 	}
 
+	// Acquire a newly requested brain before replacing the live session. If the
+	// explicit choice is unavailable and has no permitted backup, keep the old
+	// working terminal intact instead of closing it before returning capacity.
+	var preleasedRequestedHome string
+	var preleasedRequestedBrain *agent.ProviderAccount
+	var preleasedRequestedRelease func()
+	if ownerID != "" && requestedAccountID != "" && projectSessionNeedsReplace {
+		var err error
+		preleasedRequestedHome, preleasedRequestedBrain, preleasedRequestedRelease, err = leaseExplicitProjectTerminalBrain(ownerID, requestedAccountID)
+		if err != nil {
+			respondJSON(w, http.StatusConflict, map[string]string{
+				"error": "Selected AI account is unavailable",
+				"code":  "provider_capacity",
+			})
+			return
+		}
+		if preleasedRequestedRelease != nil {
+			defer preleasedRequestedRelease()
+		}
+	}
+
 	// 1. If in-memory session already exists, re-attach directly without leasing a new brain or advancing brainCursor!
 	//    Check this FIRST so test harnesses and in-process sessions always win over any stale socket.
 	if existing, ok := s.terminalManager.GetSession(sessionKey); ok && existing != nil && !existing.IsClosed() {
@@ -1086,15 +1133,25 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 			}
 		}
 		if requestedAccountID != "" {
-			if h, b, rel, e := agent.LeaseSpecificBrain(ownerID, requestedAccountID); e == nil {
-				home, brain, release = h, b, rel
+			if preleasedRequestedBrain != nil {
+				home, brain, release = preleasedRequestedHome, preleasedRequestedBrain, preleasedRequestedRelease
+			} else {
+				var leaseErr error
+				home, brain, release, leaseErr = leaseExplicitProjectTerminalBrain(ownerID, requestedAccountID)
+				if leaseErr != nil {
+					respondJSON(w, http.StatusConflict, map[string]string{
+						"error": "Selected AI account is unavailable",
+						"code":  "provider_capacity",
+					})
+					return
+				}
 			}
 		} else if preferredAccountID != "" {
 			if h, b, rel, e := agent.LeaseSpecificBrain(ownerID, preferredAccountID); e == nil {
 				home, brain, release = h, b, rel
 			}
 		}
-		if home == "" {
+		if home == "" && requestedAccountID == "" {
 			var excluded map[string]bool
 			if lastStoppedID != "" {
 				excluded = map[string]bool{lastStoppedID: true}
