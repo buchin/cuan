@@ -49,7 +49,7 @@ func (s *Server) reopenWatchdogClosedInboxTasks(ctx context.Context) {
 		return
 	}
 	for _, item := range done {
-		if item == nil || item.ID == "" {
+		if item == nil || item.ID == "" || item.Status != task.TaskStatusDone || item.SourceRoomID == "" || item.LatestAttempt == nil {
 			continue
 		}
 		detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)

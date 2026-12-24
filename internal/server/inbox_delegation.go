@@ -972,6 +972,15 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 				continue
 			}
 		}
+		if item.Status == task.TaskStatusDone {
+			if strings.TrimSpace(item.Summary) == "" || strings.TrimSpace(item.CompleteNote) == "" {
+				continue
+			}
+			recordedID := delegationMessageID("recorded-completion:" + item.ID + ":" + item.UpdatedAt.UTC().Format(time.RFC3339Nano))
+			if existing, mErr := s.projectStudioRepo.GetMessageByID(ctx, recordedID); mErr == nil && existing != nil {
+				continue
+			}
+		}
 		examined++
 		detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
 		stage = "task_recovery"
