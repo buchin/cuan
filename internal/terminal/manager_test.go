@@ -478,37 +478,38 @@ func TestRunTaskAgentAutoProvisionsOnboardingAndTrustedWorkspaces(t *testing.T) 
 }
 
 func TestEnsureResourceGuardrailEnv(t *testing.T) {
-	// 1. Empty env injects default GOMAXPROCS=1, NODE_OPTIONS, GOMEMLIMIT=400MiB, and GOGC=50
+	defaults := taskprocess.DefaultResourceGuardrails()
+	// 1. Empty env injects the active host tier's defaults
 	res := ensureResourceGuardrailEnv(nil)
 	joined := strings.Join(res, ";")
-	if !strings.Contains(joined, "GOMAXPROCS=1") {
-		t.Errorf("expected GOMAXPROCS=1, got: %v", res)
+	if !strings.Contains(joined, "GOMAXPROCS="+defaults.GoMaxProcs) {
+		t.Errorf("expected GOMAXPROCS=%s, got: %v", defaults.GoMaxProcs, res)
 	}
-	if !strings.Contains(joined, "NODE_OPTIONS=--max-old-space-size=512") {
-		t.Errorf("expected NODE_OPTIONS, got: %v", res)
+	if !strings.Contains(joined, "NODE_OPTIONS="+defaults.NodeOptions) {
+		t.Errorf("expected NODE_OPTIONS=%s, got: %v", defaults.NodeOptions, res)
 	}
-	if !strings.Contains(joined, "GOMEMLIMIT=400MiB") {
-		t.Errorf("expected GOMEMLIMIT=400MiB, got: %v", res)
+	if !strings.Contains(joined, "GOMEMLIMIT="+defaults.GoMemLimit) {
+		t.Errorf("expected GOMEMLIMIT=%s, got: %v", defaults.GoMemLimit, res)
 	}
-	if !strings.Contains(joined, "GOGC=50") {
-		t.Errorf("expected GOGC=50, got: %v", res)
+	if !strings.Contains(joined, "GOGC="+defaults.GoGC) {
+		t.Errorf("expected GOGC=%s, got: %v", defaults.GoGC, res)
 	}
 
 	// 2. Existing GOMAXPROCS is preserved
 	custom := []string{"GOMAXPROCS=4", "FOO=bar"}
 	res2 := ensureResourceGuardrailEnv(custom)
 	joined2 := strings.Join(res2, ";")
-	if !strings.Contains(joined2, "GOMAXPROCS=4") || strings.Contains(joined2, "GOMAXPROCS=1") {
+	if !strings.Contains(joined2, "GOMAXPROCS=4") {
 		t.Errorf("expected custom GOMAXPROCS=4 preserved, got: %v", res2)
 	}
-	if !strings.Contains(joined2, "NODE_OPTIONS=--max-old-space-size=512") {
-		t.Errorf("expected NODE_OPTIONS added to custom env, got: %v", res2)
+	if !strings.Contains(joined2, "NODE_OPTIONS="+defaults.NodeOptions) {
+		t.Errorf("expected NODE_OPTIONS=%s added to custom env, got: %v", defaults.NodeOptions, res2)
 	}
-	if !strings.Contains(joined2, "GOMEMLIMIT=400MiB") {
-		t.Errorf("expected GOMEMLIMIT added to custom env, got: %v", res2)
+	if !strings.Contains(joined2, "GOMEMLIMIT="+defaults.GoMemLimit) {
+		t.Errorf("expected GOMEMLIMIT=%s added to custom env, got: %v", defaults.GoMemLimit, res2)
 	}
-	if !strings.Contains(joined2, "GOGC=50") {
-		t.Errorf("expected GOGC added to custom env, got: %v", res2)
+	if !strings.Contains(joined2, "GOGC="+defaults.GoGC) {
+		t.Errorf("expected GOGC=%s added to custom env, got: %v", defaults.GoGC, res2)
 	}
 
 	// 3. Existing custom variables are preserved

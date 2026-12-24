@@ -1925,39 +1925,8 @@ func (m *Manager) ActiveProjectRunners() []*ProjectActiveRunner {
 	return result
 }
 
-// ensureResourceGuardrailEnv injects sensible resource constraints into task runner environments
-// so background test suites or compiler runs (go test, node) do not overwhelm memory or CPU on small instances.
+// ensureResourceGuardrailEnv delegates to taskprocess.EnsureResourceGuardrailEnv
+// so task supervisors and project terminals share one adaptive resource policy.
 func ensureResourceGuardrailEnv(env []string) []string {
-	hasGoMaxProcs := false
-	hasNodeOptions := false
-	hasGoMemLimit := false
-	hasGoGC := false
-	for _, e := range env {
-		if strings.HasPrefix(e, "GOMAXPROCS=") {
-			hasGoMaxProcs = true
-		}
-		if strings.HasPrefix(e, "NODE_OPTIONS=") {
-			hasNodeOptions = true
-		}
-		if strings.HasPrefix(e, "GOMEMLIMIT=") {
-			hasGoMemLimit = true
-		}
-		if strings.HasPrefix(e, "GOGC=") {
-			hasGoGC = true
-		}
-	}
-	res := append([]string(nil), env...)
-	if !hasGoMaxProcs {
-		res = append(res, "GOMAXPROCS=1")
-	}
-	if !hasNodeOptions {
-		res = append(res, "NODE_OPTIONS=--max-old-space-size=512")
-	}
-	if !hasGoMemLimit {
-		res = append(res, "GOMEMLIMIT=400MiB")
-	}
-	if !hasGoGC {
-		res = append(res, "GOGC=50")
-	}
-	return res
+	return taskprocess.EnsureResourceGuardrailEnv(env)
 }
