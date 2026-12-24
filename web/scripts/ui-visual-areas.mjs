@@ -166,6 +166,10 @@ const AREA_CAPTURES = {
   account: [
     'account-390.png',
     'account-1440.png',
+    'pat-summary-2-390.png',
+    'pat-summary-0-390.png',
+    'pat-summary-2-1440.png',
+    'pat-summary-0-1440.png',
     'codex-subscription-usage-390.png',
     'codex-subscription-usage-1440.png',
     'assistant-settings-390.png',
