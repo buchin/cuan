@@ -156,8 +156,8 @@ func isDirectProjectWork(text string) bool {
 		return false
 	}
 	text = normalizeDirectWorkRequest(text)
-	if question := strings.LastIndex(text, "?"); question >= 0 {
-		text = strings.TrimSpace(text[question+1:])
+	if question := strings.LastIndex(text, "? "); question >= 0 {
+		text = strings.TrimSpace(text[question+2:])
 	}
 	if text == "" || strings.HasSuffix(strings.TrimSpace(text), "?") {
 		return false
