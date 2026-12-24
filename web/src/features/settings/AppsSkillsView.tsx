@@ -113,6 +113,11 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   const [remoteMCPSecretFiles, setRemoteMCPSecretFiles] = useState<Array<{ name: string; fileName: string; value: string }>>([{ name: '', fileName: '', value: '' }])
   const remoteMCPSecretFileInputs = useRef<Array<HTMLInputElement | null>>([])
   const [remoteMCPAuthMode, setRemoteMCPAuthMode] = useState<'manual' | 'oauth'>('manual')
+  const [remoteMCPOAuthClientID, setRemoteMCPOAuthClientID] = useState('')
+  const [remoteMCPOAuthClientSecret, setRemoteMCPOAuthClientSecret] = useState('')
+  const [remoteMCPClearOAuthClient, setRemoteMCPClearOAuthClient] = useState(false)
+  const [remoteMCPAuthCallbackURL, setRemoteMCPAuthCallbackURL] = useState('')
+  const [loadingRemoteMCPAuthMetadata, setLoadingRemoteMCPAuthMetadata] = useState(false)
   const [remoteMCPAPIKey, setRemoteMCPAPIKey] = useState('')
   const [remoteMCPHeaders, setRemoteMCPHeaders] = useState<Array<{ name: string; value: string }>>([{ name: '', value: '' }])
   const [remoteMCPError, setRemoteMCPError] = useState<string | null>(null)
@@ -333,6 +338,10 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setRemoteMCPEnv([{ name: '', value: '' }])
       setRemoteMCPSecretFiles([{ name: '', fileName: '', value: '' }])
       setRemoteMCPAuthMode('manual')
+      setRemoteMCPOAuthClientID('')
+      setRemoteMCPOAuthClientSecret('')
+      setRemoteMCPClearOAuthClient(false)
+      setRemoteMCPAuthCallbackURL('')
       setRemoteMCPAPIKey('')
       setRemoteMCPHeaders([{ name: '', value: '' }])
     } else {
@@ -347,6 +356,10 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setRemoteMCPEnv([{ name: '', value: '' }])
       setRemoteMCPSecretFiles([{ name: '', fileName: '', value: '' }])
       setRemoteMCPAuthMode('manual')
+      setRemoteMCPOAuthClientID('')
+      setRemoteMCPOAuthClientSecret('')
+      setRemoteMCPClearOAuthClient(false)
+      setRemoteMCPAuthCallbackURL('')
       setRemoteMCPAPIKey('')
       setRemoteMCPHeaders([{ name: '', value: '' }])
     }
@@ -356,6 +369,11 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
   const handleCloseRemoteMCPModal = () => {
     setRemoteMCPSecretFiles([{ name: '', fileName: '', value: '' }])
     setRemoteMCPAllowPrivateNetwork(false)
+    setRemoteMCPOAuthClientID('')
+    setRemoteMCPOAuthClientSecret('')
+    setRemoteMCPClearOAuthClient(false)
+    setRemoteMCPAuthCallbackURL('')
+    setLoadingRemoteMCPAuthMetadata(false)
     setIsRemoteMCPModalOpen(false)
   }
 
@@ -364,6 +382,10 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
     const hasStdioCommand = Boolean(remoteMCPCommand.trim()) || Boolean(editingRemoteMCPId && remoteMCPBaseURL.startsWith('stdio://'))
     if (!remoteMCPName.trim() || (isStdio ? !hasStdioCommand : !remoteMCPBaseURL.trim())) return
     const useOAuth = !isStdio && remoteMCPAuthMode === 'oauth'
+    if (useOAuth && !remoteMCPClearOAuthClient && !remoteMCPOAuthClientID.trim() && remoteMCPOAuthClientSecret.trim()) {
+      setRemoteMCPError(t('Enter an OAuth client ID before its secret.'))
+      return
+    }
     const popup = useOAuth
       ? window.open('about:blank', '_blank', 'popup,width=560,height=720')
       : null
@@ -445,6 +467,9 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
           base_url: remoteMCPBaseURL.trim(),
           allow_private_network: remoteMCPAllowPrivateNetwork,
           transport: remoteMCPTransport,
+          oauth_client_id: remoteMCPClearOAuthClient ? undefined : remoteMCPOAuthClientID.trim() || undefined,
+          oauth_client_secret: remoteMCPClearOAuthClient ? undefined : remoteMCPOAuthClientSecret || undefined,
+          clear_oauth_client: remoteMCPClearOAuthClient || undefined,
         })
         setRemoteMCPOAuthFlowID(started.flow_id)
         startedFlowID = started.flow_id
@@ -1765,6 +1790,16 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                     setRemoteMCPAuthMode(mode)
                     if (mode === 'oauth') setRemoteMCPTransport('http')
                     setRemoteMCPError(null)
+                    setRemoteMCPAuthCallbackURL('')
+                    if (mode === 'oauth') {
+                      setLoadingRemoteMCPAuthMetadata(true)
+                      void appsSkillsApi.getRemoteMCPAuthMetadata()
+                        .then((metadata) => setRemoteMCPAuthCallbackURL(metadata.redirect_uris[0] || ''))
+                        .catch(() => setRemoteMCPError(t('The callback URL could not be loaded. Check the Cuan public URL setting and try again.')))
+                        .finally(() => setLoadingRemoteMCPAuthMetadata(false))
+                    } else {
+                      setLoadingRemoteMCPAuthMetadata(false)
+                    }
                   }}
                   disabled={connectingRemoteMCP}
                   className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
@@ -1775,9 +1810,89 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               </div>}
 
               {remoteMCPTransport === 'stdio' ? null : remoteMCPAuthMode === 'oauth' ? (
-                <p className="rounded-lg bg-muted/40 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
-                  {t('Cuan will open the provider sign-in page. Access is saved securely for this Cuan installation.')}
-                </p>
+                <div className="space-y-3 text-xs leading-relaxed text-muted-foreground">
+                  <p className="rounded-lg bg-muted/40 px-3 py-2.5">
+                    {t('Cuan will open the provider sign-in page. Access is saved securely for this Cuan installation.')}
+                  </p>
+                  <details className="border-t border-border/60 pt-2" data-testid="remote-mcp-oauth-client-setup">
+                    <summary className="min-h-10 cursor-pointer font-medium text-foreground">
+                      {t('Use a pre-registered OAuth app')}
+                    </summary>
+                    <div className="space-y-3 pb-1 pt-2">
+                      <p>
+                        {t('Use this when the MCP provider requires an OAuth app you created there. Cuan encrypts the secret and stores it in this installation. Leave both fields blank for standard MCP sign-in.')}
+                      </p>
+                      {loadingRemoteMCPAuthMetadata ? (
+                        <p role="status">{t('Loading the callback URL...')}</p>
+                      ) : remoteMCPAuthCallbackURL ? (
+                        <label className="block space-y-1.5" htmlFor="remote-mcp-oauth-callback-url">
+                          <span className="font-medium text-foreground">{t('Register this callback URL with the OAuth provider.')}</span>
+                          <input
+                            id="remote-mcp-oauth-callback-url"
+                            type="url"
+                            readOnly
+                            value={remoteMCPAuthCallbackURL}
+                            className="min-h-11 w-full rounded-md border border-border bg-muted/40 px-3 text-xs font-mono text-foreground"
+                            data-testid="remote-mcp-oauth-callback-url"
+                          />
+                        </label>
+                      ) : null}
+                      <label className="block space-y-1.5" htmlFor="remote-mcp-oauth-client-id">
+                        <span className="font-medium text-foreground">{t('OAuth client ID')}</span>
+                        <input
+                          id="remote-mcp-oauth-client-id"
+                          type="text"
+                          autoComplete="off"
+                          value={remoteMCPOAuthClientID}
+                          onChange={(event) => {
+                            setRemoteMCPOAuthClientID(event.target.value)
+                            setRemoteMCPError(null)
+                          }}
+                          disabled={connectingRemoteMCP || remoteMCPClearOAuthClient}
+                          placeholder={editingRemoteMCPId ? t('Leave blank to keep the saved client ID') : undefined}
+                          className="min-h-11 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                          data-testid="remote-mcp-oauth-client-id"
+                        />
+                      </label>
+                      <label className="block space-y-1.5" htmlFor="remote-mcp-oauth-client-secret">
+                        <span className="font-medium text-foreground">{t('OAuth client secret')}</span>
+                        <input
+                          id="remote-mcp-oauth-client-secret"
+                          type="password"
+                          autoComplete="new-password"
+                          value={remoteMCPOAuthClientSecret}
+                          onChange={(event) => {
+                            setRemoteMCPOAuthClientSecret(event.target.value)
+                            setRemoteMCPError(null)
+                          }}
+                          disabled={connectingRemoteMCP || remoteMCPClearOAuthClient}
+                          placeholder={editingRemoteMCPId ? t('Leave blank to keep the saved secret') : undefined}
+                          className="min-h-11 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                          data-testid="remote-mcp-oauth-client-secret"
+                        />
+                      </label>
+                      {editingRemoteMCPId && (
+                        <label className="flex min-h-10 cursor-pointer items-start gap-2 text-foreground">
+                          <input
+                            type="checkbox"
+                            checked={remoteMCPClearOAuthClient}
+                            onChange={(event) => {
+                              setRemoteMCPClearOAuthClient(event.target.checked)
+                              if (event.target.checked) {
+                                setRemoteMCPOAuthClientID('')
+                                setRemoteMCPOAuthClientSecret('')
+                              }
+                            }}
+                            disabled={connectingRemoteMCP}
+                            className="mt-1 h-4 w-4 shrink-0 accent-primary"
+                            data-testid="remote-mcp-oauth-clear-client"
+                          />
+                          <span>{t('Clear saved OAuth client and use standard registration')}</span>
+                        </label>
+                      )}
+                    </div>
+                  </details>
+                </div>
               ) : (
                 <>
                   <div className="space-y-1.5">
@@ -1886,7 +2001,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                 onClick={handleConnectRemoteMCP}
                 disabled={connectingRemoteMCP || !remoteMCPName.trim() || (remoteMCPTransport === 'stdio'
                   ? !remoteMCPCommand.trim() && !(editingRemoteMCPId && remoteMCPBaseURL.startsWith('stdio://'))
-                  : !remoteMCPBaseURL.trim())}
+                  : !remoteMCPBaseURL.trim() || (remoteMCPAuthMode === 'oauth' && (loadingRemoteMCPAuthMetadata || !remoteMCPAuthCallbackURL)))}
                 className="w-full sm:w-auto inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg bg-primary px-5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors shadow-xs disabled:opacity-50 cursor-pointer"
                 data-testid="submit-remote-mcp-btn"
               >

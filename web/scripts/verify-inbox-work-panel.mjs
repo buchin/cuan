@@ -717,6 +717,9 @@ try{
     remoteMCPOAuthStatusCalls=0
     data={status:'starting',flow_id:'fixture-oauth-flow'}
    }
+   else if(pathname==='/api/v1/apps/connect-remote/oauth/client-metadata'&&route.request().method()==='GET'){
+    data={client_id:new URL('/api/v1/apps/connect-remote/oauth/client-metadata',origin).href,redirect_uris:[new URL('/api/v1/apps/connect-remote/oauth/callback',origin).href]}
+   }
    else if(pathname==='/api/v1/apps/connect-remote/oauth/status/fixture-oauth-flow'&&route.request().method()==='GET'){
     remoteMCPOAuthStatusCalls+=1
     data=remoteMCPOAuthStatusCalls===1
@@ -3109,17 +3112,33 @@ try{
     await oauthMCPModal.getByText('Cuan akan membuka halaman masuk penyedia. Akses disimpan dengan aman di instalasi Cuan ini.', { exact: true }).waitFor({ state: 'visible' })
     assert.equal(await oauthMCPModal.locator('#remote-mcp-transport option[value="sse"]').isDisabled(), true, 'OAuth sign-in must keep the standard Streamable HTTP transport selected')
     assert.equal(await oauthMCPModal.locator('#remote-mcp-apikey').count(), 0, 'OAuth sign-in must not ask users to paste a token')
+    assert.equal(await oauthMCPModal.getByTestId('remote-mcp-oauth-client-setup').locator('#remote-mcp-oauth-client-id').isVisible(), false, 'Pre-registered OAuth client details must stay collapsed by default')
     await oauthMCPModal.getByTestId('submit-remote-mcp-btn').waitFor({ state: 'visible' })
     const oauthModalBox = await oauthMCPModal.boundingBox()
     assert.ok(oauthModalBox && oauthModalBox.x >= 0 && oauthModalBox.y >= 0 && oauthModalBox.x + oauthModalBox.width <= width + 1,
       `MCP OAuth dialog must fit inside the ${width}px viewport (modal=${JSON.stringify(oauthModalBox)})`)
     await page.screenshot({ path: path.join(output, `apps-skills-mcp-oauth-connection-${width}.png`), fullPage: true })
+    const oauthClientSetup = oauthMCPModal.getByTestId('remote-mcp-oauth-client-setup')
+    await oauthClientSetup.locator('summary').click()
+    const oauthCallbackURL = oauthClientSetup.getByTestId('remote-mcp-oauth-callback-url')
+    await oauthCallbackURL.waitFor({ state: 'visible' })
+    assert.equal(await oauthCallbackURL.inputValue(), new URL('/api/v1/apps/connect-remote/oauth/callback', origin).href, 'The OAuth setup must show the callback URL owned by this Cuan installation')
+    const oauthClientSecret = oauthClientSetup.getByTestId('remote-mcp-oauth-client-secret')
+    await oauthClientSecret.fill('fixture-mcp-client-secret')
+    await oauthMCPModal.getByTestId('submit-remote-mcp-btn').click()
+    await oauthMCPModal.getByRole('alert').getByText('Isi client ID OAuth sebelum secret-nya.', { exact: true }).waitFor({ state: 'visible' })
+    await oauthClientSetup.getByTestId('remote-mcp-oauth-client-id').fill('fixture-mcp-client-id')
+    assert.equal(await oauthMCPModal.getByRole('alert').count(), 0, 'Providing the client ID must clear the incomplete credential message')
+    assert.equal(await oauthClientSecret.getAttribute('type'), 'password', 'Pre-registered OAuth client secrets must be masked')
+    assert.equal((await page.locator('body').innerText()).includes('fixture-mcp-client-secret'), false, 'Pre-registered OAuth client secrets must not appear in page text')
+    await page.screenshot({ path: path.join(output, `apps-skills-mcp-oauth-client-setup-${width}.png`), fullPage: true })
     const signInPopupPromise = page.waitForEvent('popup')
     await oauthMCPModal.getByTestId('submit-remote-mcp-btn').click()
     const signInPopup = await signInPopupPromise
     await oauthMCPModal.waitFor({ state: 'detached' })
     assert.deepEqual(lastRemoteMCPOAuthPayload, {
       name: 'OAuth connector', base_url: 'https://oauth-mcp.example.test/mcp', transport: 'http', allow_private_network: true,
+      oauth_client_id: 'fixture-mcp-client-id', oauth_client_secret: 'fixture-mcp-client-secret',
     }, 'OAuth flow must submit only the generic MCP server configuration')
     await signInPopup.close().catch(() => undefined)
     checks.push({width,apps_skills_mcp_oauth_sign_in:true})

@@ -37,10 +37,18 @@ environment file, recreate or restart the app service so it receives the value.
 
 Cuan supports the MCP authorization-code flow with PKCE and public client
 registration through Client ID Metadata Documents or Dynamic Client
-Registration. The provider must issue a refresh token for Cuan to keep the
-connection active. If it does not, Cuan reports that sign-in could not be kept
-connected. Use **Token or custom headers** for servers that require a manual
-credential or do not support the standard MCP OAuth flow.
+Registration. Some providers require an OAuth app that the installation owner
+registers first. Expand **Use a pre-registered OAuth app**, register the exact
+callback URL shown there with the provider, then enter that app's client ID and
+secret. Cuan encrypts the secret with the rest of the connector credentials.
+On reconnect, leave the fields blank to keep the saved client. To return to
+standard MCP registration, select **Clear saved OAuth client and use standard
+registration**. A pre-registered public client can leave the secret blank.
+
+The provider must issue a refresh token for Cuan to keep the connection active.
+If it does not, Cuan reports that sign-in could not be kept connected. Use
+**Token or custom headers** for servers that require a manual credential or do
+not support the standard MCP OAuth flow.
 
 Refresh credentials are encrypted in Cuan's connector storage. The OAuth
 callback and public client metadata are tied to `CUAN_PUBLIC_APP_URL`; each

@@ -23,11 +23,15 @@ import (
 )
 
 const (
-	remoteMCPOAuthCallbackPath = "/api/v1/apps/connect-remote/oauth/callback"
-	remoteMCPOAuthMetadataPath = "/api/v1/apps/connect-remote/oauth/client-metadata"
-	remoteMCPOAuthCookie       = "cuan_mcp_oauth_flow"
-	remoteMCPOAuthFlowTTL      = 10 * time.Minute
-	remoteMCPOAuthMaxFlows     = 32
+	remoteMCPOAuthCallbackPath      = "/api/v1/apps/connect-remote/oauth/callback"
+	remoteMCPOAuthMetadataPath      = "/api/v1/apps/connect-remote/oauth/client-metadata"
+	remoteMCPOAuthCookie            = "cuan_mcp_oauth_flow"
+	remoteMCPOAuthFlowTTL           = 10 * time.Minute
+	remoteMCPOAuthMaxFlows          = 32
+	remoteMCPOAuthClientIDEnv       = "MCP_OAUTH_CLIENT_ID"
+	remoteMCPOAuthClientSecretEnv   = "MCP_OAUTH_CLIENT_SECRET"
+	remoteMCPOAuthClientModeEnv     = "MCP_OAUTH_CLIENT_MODE"
+	remoteMCPOAuthPreregisteredMode = "preregistered"
 )
 
 type remoteMCPOAuthCodeResult struct {
@@ -108,6 +112,52 @@ func remoteMCPOAuthDocument(base string) map[string]any {
 	}
 }
 
+func applyRemoteMCPPreregisteredOAuthClient(env map[string]string, clientID, clientSecret string, clear bool) error {
+	if env == nil {
+		return errors.New("remote MCP OAuth configuration is unavailable")
+	}
+	clientID = strings.TrimSpace(clientID)
+	if clear {
+		if clientID != "" || strings.TrimSpace(clientSecret) != "" {
+			return errors.New("clear saved OAuth client details or enter new details, not both")
+		}
+		delete(env, remoteMCPOAuthClientIDEnv)
+		delete(env, remoteMCPOAuthClientSecretEnv)
+		delete(env, remoteMCPOAuthClientModeEnv)
+		return nil
+	}
+	if clientID == "" {
+		if strings.TrimSpace(clientSecret) != "" {
+			return errors.New("OAuth client ID is required when a client secret is provided")
+		}
+		return nil
+	}
+	previousID := strings.TrimSpace(env[remoteMCPOAuthClientIDEnv])
+	env[remoteMCPOAuthClientIDEnv] = clientID
+	env[remoteMCPOAuthClientModeEnv] = remoteMCPOAuthPreregisteredMode
+	if strings.TrimSpace(clientSecret) != "" {
+		env[remoteMCPOAuthClientSecretEnv] = clientSecret
+	} else if previousID != clientID {
+		delete(env, remoteMCPOAuthClientSecretEnv)
+	}
+	return nil
+}
+
+func remoteMCPPreregisteredOAuthClient(env map[string]string) *oauthex.ClientCredentials {
+	if strings.TrimSpace(env[remoteMCPOAuthClientModeEnv]) != remoteMCPOAuthPreregisteredMode {
+		return nil
+	}
+	clientID := strings.TrimSpace(env[remoteMCPOAuthClientIDEnv])
+	if clientID == "" {
+		return nil
+	}
+	client := &oauthex.ClientCredentials{ClientID: clientID}
+	if secret := env[remoteMCPOAuthClientSecretEnv]; strings.TrimSpace(secret) != "" {
+		client.ClientSecretAuth = &oauthex.ClientSecretAuth{ClientSecret: secret}
+	}
+	return client
+}
+
 func (s *Server) remoteMCPOAuthBaseURL() (string, error) {
 	base := remoteMCPOAuthPublicBaseURL(os.Getenv("CUAN_PUBLIC_APP_URL"))
 	if base == "" {
@@ -124,8 +174,7 @@ func (s *Server) newRemoteMCPOAuthHandler(flow *remoteMCPOAuthFlow, cfg *mcp.Ser
 	}
 	allowPrivateNetwork := cfg.AllowPrivateNetwork || (s.cfg != nil && s.cfg.MCPAllowPrivateNetwork)
 	client := mcp.NewOAuthHTTPClient(allowPrivateNetwork)
-	return mcpAuth.NewAuthorizationCodeHandler(&mcpAuth.AuthorizationCodeHandlerConfig{
-		ClientIDMetadataDocumentConfig: &mcpAuth.ClientIDMetadataDocumentConfig{URL: metadataURL},
+	handlerConfig := &mcpAuth.AuthorizationCodeHandlerConfig{
 		DynamicClientRegistrationConfig: &mcpAuth.DynamicClientRegistrationConfig{Metadata: &oauthex.ClientRegistrationMetadata{
 			RedirectURIs:            []string{callbackURL},
 			TokenEndpointAuthMethod: "none",
@@ -168,7 +217,13 @@ func (s *Server) newRemoteMCPOAuthHandler(flow *remoteMCPOAuthFlow, cfg *mcp.Ser
 			cfg.Env["MCP_OAUTH_TOKEN_URL"] = tokenConfig.Endpoint.TokenURL
 			return tokenConfig.TokenSource(ctx, token), nil
 		},
-	})
+	}
+	if preregistered := remoteMCPPreregisteredOAuthClient(cfg.Env); preregistered != nil {
+		handlerConfig.PreregisteredClient = preregistered
+	} else {
+		handlerConfig.ClientIDMetadataDocumentConfig = &mcpAuth.ClientIDMetadataDocumentConfig{URL: metadataURL}
+	}
+	return mcpAuth.NewAuthorizationCodeHandler(handlerConfig)
 }
 
 func (s *Server) newRemoteMCPOAuthFlow(ownerID string, cfg mcp.ServerConfig) (*remoteMCPOAuthFlow, error) {
@@ -277,6 +332,9 @@ func (s *Server) handleStartRemoteMCPOAuth(w http.ResponseWriter, r *http.Reques
 		BaseURL             string `json:"base_url"`
 		Transport           string `json:"transport"`
 		AllowPrivateNetwork *bool  `json:"allow_private_network"`
+		OAuthClientID       string `json:"oauth_client_id"`
+		OAuthClientSecret   string `json:"oauth_client_secret"`
+		ClearOAuthClient    bool   `json:"clear_oauth_client"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
@@ -312,6 +370,24 @@ func (s *Server) handleStartRemoteMCPOAuth(w http.ResponseWriter, r *http.Reques
 	}
 	if cfg.Transport == "" {
 		cfg.Transport = mcp.TransportHTTP
+	}
+	cfg.Env = make(map[string]string)
+	if cfg.ID != "" && s.remoteMCPRepo != nil {
+		if existing, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(r.Context(), cfg.ID); getErr == nil && existing != nil {
+			_, savedEnv, _, _ := s.decryptRemoteMCPConfigSecrets(existing.ID, existing.APIKeyEncrypted)
+			if savedEnv[remoteMCPOAuthClientModeEnv] == remoteMCPOAuthPreregisteredMode {
+				cfg.Env[remoteMCPOAuthClientModeEnv] = remoteMCPOAuthPreregisteredMode
+				cfg.Env[remoteMCPOAuthClientIDEnv] = savedEnv[remoteMCPOAuthClientIDEnv]
+				cfg.Env[remoteMCPOAuthClientSecretEnv] = savedEnv[remoteMCPOAuthClientSecretEnv]
+			}
+		} else if getErr != nil && !errors.Is(getErr, cuanDB.ErrRemoteMCPNotFound) {
+			respondJSONError(w, http.StatusServiceUnavailable, "saved MCP connection settings are unavailable")
+			return
+		}
+	}
+	if err := applyRemoteMCPPreregisteredOAuthClient(cfg.Env, req.OAuthClientID, req.OAuthClientSecret, req.ClearOAuthClient); err != nil {
+		respondJSONError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	flow, err := s.newRemoteMCPOAuthFlow(ownerID, cfg)
 	if err != nil {

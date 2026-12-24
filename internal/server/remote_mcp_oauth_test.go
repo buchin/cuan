@@ -57,6 +57,57 @@ func TestRemoteMCPOAuthClientMetadataUsesInstallationURL(t *testing.T) {
 	}
 }
 
+func TestRemoteMCPPreregisteredOAuthClientConfig(t *testing.T) {
+	env := map[string]string{}
+	if client := remoteMCPPreregisteredOAuthClient(env); client != nil {
+		t.Fatalf("unconfigured connector selected a pre-registered client: %+v", client)
+	}
+	dynamicRegistrationEnv := map[string]string{
+		remoteMCPOAuthClientIDEnv:     "dynamically-registered-client",
+		remoteMCPOAuthClientSecretEnv: "dynamically-registered-secret",
+		"MCP_OAUTH_REFRESH_TOKEN":     "dynamically-issued-refresh-token",
+	}
+	if client := remoteMCPPreregisteredOAuthClient(dynamicRegistrationEnv); client != nil {
+		t.Fatalf("saved dynamic registration was mistaken for an owner-configured client: %+v", client)
+	}
+	if err := applyRemoteMCPPreregisteredOAuthClient(env, " client-fixture ", "client-secret-fixture", false); err != nil {
+		t.Fatal(err)
+	}
+	client := remoteMCPPreregisteredOAuthClient(env)
+	if client == nil || client.ClientID != "client-fixture" || client.ClientSecretAuth == nil || client.ClientSecretAuth.ClientSecret != "client-secret-fixture" {
+		t.Fatalf("pre-registered confidential client was not preserved: %+v", client)
+	}
+	if err := applyRemoteMCPPreregisteredOAuthClient(env, "client-fixture", "", false); err != nil {
+		t.Fatal(err)
+	}
+	client = remoteMCPPreregisteredOAuthClient(env)
+	if client == nil || client.ClientSecretAuth == nil || client.ClientSecretAuth.ClientSecret != "client-secret-fixture" {
+		t.Fatalf("blank reconnect fields did not preserve the saved secret: %+v", client)
+	}
+	if err := applyRemoteMCPPreregisteredOAuthClient(env, "public-client-fixture", "", false); err != nil {
+		t.Fatal(err)
+	}
+	client = remoteMCPPreregisteredOAuthClient(env)
+	if client == nil || client.ClientID != "public-client-fixture" || client.ClientSecretAuth != nil {
+		t.Fatalf("replacing with a public pre-registered client retained the old secret: %+v", client)
+	}
+	if err := applyRemoteMCPPreregisteredOAuthClient(env, "", "secret-without-client", false); err == nil {
+		t.Fatal("a client secret without a client ID was accepted")
+	}
+	if err := applyRemoteMCPPreregisteredOAuthClient(env, "", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if client := remoteMCPPreregisteredOAuthClient(env); client != nil {
+		t.Fatalf("cleared OAuth client was still selected: %+v", client)
+	}
+	if env[remoteMCPOAuthClientIDEnv] != "" || env[remoteMCPOAuthClientSecretEnv] != "" || env[remoteMCPOAuthClientModeEnv] != "" {
+		t.Fatalf("clear left OAuth client credentials in the environment: %#v", env)
+	}
+	if err := applyRemoteMCPPreregisteredOAuthClient(env, "", "secret", true); err == nil {
+		t.Fatal("clearing and replacing OAuth credentials in one request was accepted")
+	}
+}
+
 func TestRemoteMCPOAuthCallbackBindsFlowCookieAndStatePayload(t *testing.T) {
 	s := setupTestServerForAppsSkills(t)
 	flowCtx, cancel := context.WithTimeout(context.Background(), time.Minute)

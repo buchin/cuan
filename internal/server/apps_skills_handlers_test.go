@@ -634,7 +634,9 @@ func TestRemoteMCPOAuthRefreshRotationIsPersistedEncrypted(t *testing.T) {
 		BaseURL:   "https://mcp.example.test",
 		Transport: mcp.TransportHTTP,
 		Env: map[string]string{
+			"MCP_OAUTH_CLIENT_MODE":   "preregistered",
 			"MCP_OAUTH_CLIENT_ID":     "public-client",
+			"MCP_OAUTH_CLIENT_SECRET": "confidential-client-secret",
 			"MCP_OAUTH_REFRESH_TOKEN": "refresh-old",
 			"MCP_OAUTH_TOKEN_URL":     "https://auth.example.test/token",
 		},
@@ -650,12 +652,15 @@ func TestRemoteMCPOAuthRefreshRotationIsPersistedEncrypted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read saved connector: %v", err)
 	}
-	if strings.Contains(saved.APIKeyEncrypted, "refresh-new") {
-		t.Fatalf("rotated refresh token leaked in stored ciphertext: %q", saved.APIKeyEncrypted)
+	if strings.Contains(saved.APIKeyEncrypted, "refresh-new") || strings.Contains(saved.APIKeyEncrypted, "confidential-client-secret") {
+		t.Fatalf("OAuth credential leaked in stored ciphertext: %q", saved.APIKeyEncrypted)
 	}
 	_, env, _, _ := s.decryptRemoteMCPConfigSecrets(cfg.ID, saved.APIKeyEncrypted)
 	if got := env["MCP_OAUTH_REFRESH_TOKEN"]; got != "refresh-new" {
 		t.Fatalf("saved refresh token = %q, want rotated token", got)
+	}
+	if got := env["MCP_OAUTH_CLIENT_SECRET"]; got != "confidential-client-secret" {
+		t.Fatalf("saved OAuth client secret = %q, want original configured secret", got)
 	}
 	if err := s.persistRemoteMCPRefreshToken(context.Background(), cfg.ID, "refresh-old", "stale-token"); err == nil {
 		t.Fatal("stale concurrent token rotation unexpectedly overwrote the saved credential")

@@ -280,11 +280,18 @@ export const appsSkillsApi = {
     allow_private_network?: boolean
     transport?: string
     description?: string
+    oauth_client_id?: string
+    oauth_client_secret?: string
+    clear_oauth_client?: boolean
   }): Promise<{ status: string; flow_id: string }> {
     return apiFetch<{ status: string; flow_id: string }>(`/api/v1/apps/connect-remote/oauth/start`, {
       method: 'POST',
       body: JSON.stringify(req),
     })
+  },
+
+  async getRemoteMCPAuthMetadata(): Promise<{ redirect_uris: string[] }> {
+    return apiFetch<{ redirect_uris: string[] }>('/api/v1/apps/connect-remote/oauth/client-metadata')
   },
 
   async getRemoteMCPOAuthStatus(flowID: string): Promise<{
