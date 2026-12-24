@@ -237,6 +237,7 @@ func runProjectGetCLI(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, err)
 		return 1
 	}
+	redactProjectSensitiveSettings(proj)
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(proj)

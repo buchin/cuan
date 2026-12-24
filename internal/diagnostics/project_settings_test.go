@@ -149,6 +149,14 @@ func TestProjectListAndGetCLI(t *testing.T) {
 			"name":           "Alpha Project",
 			"repo_url":       "https://github.com/example/alpha",
 			"default_branch": "main",
+			"webhook_secret": "synthetic-webhook-secret",
+			"metadata": map[string]any{
+				"deploy_webhook_secret": "synthetic-deploy-secret",
+				"cuan_settings": map[string]any{
+					"goal":        "Keep this visible",
+					"environment": "API_TOKEN=synthetic-environment-secret",
+				},
+			},
 		},
 	}
 
@@ -186,6 +194,14 @@ func TestProjectListAndGetCLI(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Alpha Project") {
 		t.Fatalf("expected Alpha Project in get output: %s", out.String())
+	}
+	for _, secret := range []string{"synthetic-webhook-secret", "synthetic-deploy-secret", "synthetic-environment-secret"} {
+		if strings.Contains(out.String(), secret) {
+			t.Fatalf("project get leaked a project credential: %s", secret)
+		}
+	}
+	if !strings.Contains(out.String(), "[REDACTED: use get_project_environment]") || !strings.Contains(out.String(), "Keep this visible") {
+		t.Fatalf("project get should redact credentials and retain unrelated settings: %s", out.String())
 	}
 }
 
