@@ -75,7 +75,9 @@ func ReplaceCodexSubscription(owner, id string, raw []byte) (*ProviderAccount, e
 	// Drop any plaintext runtime cache built from the revoked sign-in so the
 	// next run reopens the fresh credential instead of the stale home (and a
 	// still-running cache cannot re-seal the old tokens over the new ones).
-	_ = os.RemoveAll(codexRuntimeHome(filepath.Join(dir, "home")))
+	// Coordinate with OpenCodexRunHome leases so a live Codex process never
+	// loses its active tmp/arg0 helper binaries underneath it.
+	refreshCodexRuntimeCache(dir, raw)
 	now := time.Now().UTC()
 	a.Email, a.AccountIdentifier = codexSubscriptionIdentity(raw)
 	a.CredentialsPresent = true
@@ -167,6 +169,64 @@ func isOwnedRuntimeDir(info os.FileInfo) bool {
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && stat.Uid == uint32(os.Getuid())
+}
+
+// refreshCodexRuntimeCache drops the plaintext runtime home when no live Codex
+// process holds a shared lease on it. When a live process is active, deleting
+// the directory would remove its tmp/arg0 helper binaries (codex-linux-sandbox)
+// and break every subsequent exec_command with ENOENT ("Failed to create
+// unified exec process: No such file or directory (os error 2)"). In that case
+// only auth.json is replaced atomically so the new credential takes effect
+// without tearing down the running helper directory.
+func refreshCodexRuntimeCache(dir string, raw []byte) {
+	home := codexRuntimeHome(filepath.Join(dir, "home"))
+	guard, err := accountLeaseFile(filepath.Join(dir, ".codex-auth"))
+	if err != nil {
+		return
+	}
+	defer guard.Close()
+	if err := syscall.Flock(int(guard.Fd()), syscall.LOCK_EX); err != nil {
+		return
+	}
+	defer func() { _ = syscall.Flock(int(guard.Fd()), syscall.LOCK_UN) }()
+
+	refs, err := accountLeaseFile(filepath.Join(dir, ".codex-auth-users"))
+	if err != nil {
+		return
+	}
+	defer refs.Close()
+	if err := syscall.Flock(int(refs.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+		defer func() { _ = syscall.Flock(int(refs.Fd()), syscall.LOCK_UN) }()
+		_ = os.RemoveAll(home)
+		return
+	}
+
+	info, err := os.Lstat(home)
+	if err != nil || !isOwnedRuntimeDir(info) || info.Mode().Perm() != 0700 {
+		return
+	}
+	tmp, err := os.CreateTemp(home, ".auth-*.json")
+	if err != nil {
+		return
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := os.Rename(tmpPath, filepath.Join(home, "auth.json")); err != nil {
+		_ = os.Remove(tmpPath)
+	}
 }
 
 // OpenCodexRunHome shares the native token refresh cache among concurrent

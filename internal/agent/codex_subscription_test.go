@@ -140,3 +140,60 @@ func TestOpenCodexRunHomeTightensEmptyLeftoverCacheDirAndRejectsExposedAuthOrSym
 		t.Fatalf("expected symlink runtime dir to fail, got %v", err)
 	}
 }
+
+func TestReplaceCodexSubscriptionPreservesActiveRuntimeHelpers(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	oldAuth := `{"auth_mode":"chatgpt","tokens":{"access_token":"old-access","refresh_token":"old-refresh"}}`
+	account, err := SaveCodexSubscription("owner", []byte(oldAuth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := ProviderAccountHome("owner", account.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeHome, release, err := OpenCodexRunHome(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		release()
+		_ = os.RemoveAll(runtimeHome)
+	})
+
+	// Simulate an active Codex process's arg0 helper binary inside CODEX_HOME.
+	helperDir := filepath.Join(runtimeHome, "tmp", "arg0", "codex-arg0-active")
+	helperPath := filepath.Join(helperDir, "codex-linux-sandbox")
+	if err := os.MkdirAll(helperDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(helperPath, []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RecordProviderAuthRequired("owner", account.ID, "ChatGPT sign-in expired or was revoked. Sign in again."); err != nil {
+		t.Fatal(err)
+	}
+	newAuth := `{"auth_mode":"chatgpt","tokens":{"access_token":"new-access","refresh_token":"new-refresh"}}`
+	if _, err := ReplaceCodexSubscription("owner", account.ID, []byte(newAuth)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Active helper binary must survive reconnect so live exec_command never hits ENOENT.
+	if _, err := os.Stat(helperPath); err != nil {
+		t.Fatalf("active Codex arg0 helper was deleted during reconnect: %v", err)
+	}
+	// auth.json inside the active runtime home must be atomically updated to the new token.
+	gotAuth, err := os.ReadFile(filepath.Join(runtimeHome, "auth.json"))
+	if err != nil {
+		t.Fatalf("failed to read refreshed auth.json: %v", err)
+	}
+	if !strings.Contains(string(gotAuth), "new-refresh") || strings.Contains(string(gotAuth), "old-refresh") {
+		t.Fatalf("active runtime auth.json was not updated in place: %s", string(gotAuth))
+	}
+	// After the last lease is released, the runtime home must be removed cleanly.
+	release()
+	if _, err := os.Stat(runtimeHome); !os.IsNotExist(err) {
+		t.Fatalf("expected runtime home to be removed after final release, stat err=%v", err)
+	}
+}
