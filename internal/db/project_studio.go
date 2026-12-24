@@ -88,6 +88,8 @@ func NormalizeTaskStatus(status string) (string, error) {
 	switch norm {
 	case "backlog", "todo", "queued", "doing", "review", "done", "failed", "blocked":
 		return norm, nil
+	case "canceled", "cancelled":
+		return "cancelled", nil
 	default:
 		return "", ErrInvalidTaskStatus
 	}

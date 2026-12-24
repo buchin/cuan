@@ -318,6 +318,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
     await setConversationResolved(contact, !contact.resolved, { cancelUnfinished: true })
   }
 
+  const canResolve = Boolean(contact.resolved) || resolvableConversation(contact)
   const archiveAction = {
     label: contact.resolved ? 'Reopen conversation' : 'Resolve conversation',
     previewLabel: contact.resolved ? 'Reopen' : 'Resolve',
@@ -331,7 +332,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
       key={contact.id}
       label={contact.name}
       quiet
-      swipeAction={archiveAction}
+      swipeAction={canResolve ? archiveAction : undefined}
       className={cn(
         'inbox-item-row border-b border-border/40 transition-colors hover:bg-accent/40',
         isSelected && 'bg-accent/35 text-accent-foreground',
@@ -359,7 +360,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
           },
         },
         { label: 'Copy link', run: () => copyItemLink('/inbox/' + encodeURIComponent(id)) },
-        archiveAction,
+        ...(canResolve ? [archiveAction] : []),
       ]}
     >
       <div data-conversation-row className="relative">

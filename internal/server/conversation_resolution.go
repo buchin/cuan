@@ -438,7 +438,9 @@ func (s *Server) cancelUnfinishedConversationTasks(ctx context.Context, id strin
 		for _, item := range legacy {
 			if item.Status != "done" && item.Status != "cancelled" && item.Status != "canceled" {
 				item.Status = "cancelled"
-				_ = s.projectStudioRepo.UpdateTask(ctx, &item)
+				if err := s.projectStudioRepo.UpdateTask(ctx, &item); err != nil {
+					return err
+				}
 			}
 		}
 	}
