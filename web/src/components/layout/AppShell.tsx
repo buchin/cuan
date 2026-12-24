@@ -248,7 +248,7 @@ export function AppShell({
         aria-current={active ? 'page' : undefined}
         onClick={() => navigate(id)}
         className={cn(
-          'group nav-action transition-colors',
+          'group relative nav-action transition-colors',
           active
             ? 'bg-sidebar-accent text-primary font-semibold'
             : 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground',
@@ -260,28 +260,14 @@ export function AppShell({
           ) : (
             <Icon className="h-4 w-4 shrink-0 text-inherit" />
           )}
-          {id === 'inbox' && effectiveInboxUnread > 0 && effectiveCollapsed && (
-            <span
-              data-testid="inbox-unread-badge-rail"
-              aria-label={`${effectiveInboxUnread} ${t('unread messages')}`}
-              className={cn(
-                'absolute -right-2 -top-1.5 notification-count min-w-4 rounded-full px-1 text-[9px] font-bold font-mono leading-4 transition-colors',
-                active
-                  ? 'bg-primary text-primary-foreground'
-                  : 'bg-muted-foreground text-background group-hover:bg-foreground group-focus-visible:bg-foreground',
-              )}
-            >
-              {effectiveInboxUnread > 99 ? '99+' : effectiveInboxUnread}
-            </span>
-          )}
         </span>
         <span className="nav-label flex-1 text-left">{t(text)}</span>
-        {id === 'inbox' && effectiveInboxUnread > 0 && !effectiveCollapsed && (
+        {id === 'inbox' && effectiveInboxUnread > 0 && (
           <span
             data-testid="inbox-unread-badge-rail"
             aria-label={`${effectiveInboxUnread} ${t('unread messages')}`}
             className={cn(
-              'notification-count ml-auto self-center inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-bold font-mono leading-none tabular-nums transition-colors',
+              'notification-count nav-unread-badge self-center inline-flex shrink-0 items-center justify-center rounded-full px-1 font-bold font-mono tabular-nums transition-colors',
               active
                 ? 'bg-primary text-primary-foreground'
                 : 'bg-muted-foreground text-background group-hover:bg-foreground group-focus-visible:bg-foreground',

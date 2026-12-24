@@ -238,6 +238,15 @@ body:has(.task-terminal-container),
   width: 1rem;
   height: 1rem;
 }
+.primary-navigation .nav-unread-badge {
+  position: absolute;
+  top: 0.125rem;
+  right: 0.125rem;
+  height: 1rem;
+  min-width: 1rem;
+  font-size: 9px;
+  line-height: 1;
+}
 .conversation-sidebar {
   width: 340px;
 }
@@ -270,6 +279,11 @@ body:has(.task-terminal-container),
     font-size: 0.875rem;
     border-radius: calc(var(--radius) - 2px);
   }
+  .primary-navigation .nav-unread-badge {
+    position: static;
+    margin-left: auto;
+    font-size: 10px;
+  }
   .conversation-sidebar {
     width: 340px;
   }
@@ -282,6 +296,13 @@ body:has(.task-terminal-container),
   .nav-collapsed .primary-navigation .nav-action {
     padding-inline: 0;
     justify-content: center;
+  }
+  .nav-collapsed .primary-navigation .nav-unread-badge {
+    position: absolute;
+    top: 0.125rem;
+    right: 0.125rem;
+    margin-left: 0;
+    font-size: 9px;
   }
   .message-action-trigger {
     opacity: 0;
