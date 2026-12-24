@@ -958,7 +958,7 @@ func probeInboxUsage(ctx context.Context, owner string, accountIDs []string, usa
 	}
 	close(jobs)
 	var wg sync.WaitGroup
-	for range min(2, len(pending)) {
+	for range min(4, len(pending)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

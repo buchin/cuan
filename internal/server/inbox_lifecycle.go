@@ -374,7 +374,8 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	ctx, cancel := context.WithDeadline(context.Background(), inboxRequestExecutionDeadline(time.Now(), q.Deadline, lifecycleTimeout))
 	ctx = context.WithValue(ctx, inboxRequestTraceKey{}, inboxRequestTrace{RequestID: q.RequestID, RoomID: q.RoomID, AgentID: q.AgentID})
 	ctx = context.WithValue(ctx, tasteMemberKey{}, q.OwnerID)
-	if source, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID); err == nil && source != nil && source.AuthorType == "user" && source.AuthorID == "operator_user" && decodeRegenerateReplyID(source.Content) != "" {
+	sourceMessage, sourceErr := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+	if sourceErr == nil && sourceMessage != nil && sourceMessage.AuthorType == "user" && sourceMessage.AuthorID == "operator_user" && decodeRegenerateReplyID(sourceMessage.Content) != "" {
 		ctx = context.WithValue(ctx, inboxRegenerateReplyKey{}, true)
 	}
 	if !isCodexReplyCheck(q) {
@@ -412,7 +413,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	if isCodexReplyCheck(q) {
 		recoveryPolicy = codexReplyCheckKind
 	} else if len(q.Steps) == 0 || (q.Steps[0].Kind != "retry" && q.Steps[0].Kind != "retry_auto" && q.Steps[0].Kind != "retry_reconcile") {
-		if source, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID); err == nil && source != nil && source.RoomID == q.RoomID && source.AuthorType == "user" && source.AuthorID == "operator_user" && q.OwnerID != "" {
+		if sourceErr == nil && sourceMessage != nil && sourceMessage.RoomID == q.RoomID && sourceMessage.AuthorType == "user" && sourceMessage.AuthorID == "operator_user" && q.OwnerID != "" {
 			recoveryPolicy = "safe-reply-timeout-reconcile-v2"
 		}
 	}

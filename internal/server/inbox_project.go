@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -323,19 +324,55 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 			}
 			return truncateProjectText(out.String(), 12000)
 		}
-		integrityCtx, integrityCancel := context.WithTimeout(ctx, 4*time.Second)
-		defer integrityCancel()
-		integrity := inspectGitIntegrity(integrityCtx, validDir, rel)
+	}
+
+	// Run independent read-only git checks and backlog lookup concurrently so
+	// project context assembly waits for the slowest single check instead of
+	// their sum (previously up to 4s + 3s + 3s + DB latency).
+	var (
+		integrity  GitIntegrityReport
+		recentLog  string
+		diffstat   string
+		taskItems  []*task.TaskItemResponse
+		taskErr    error
+		contextWG  sync.WaitGroup
+	)
+	if validDir != "" {
+		contextWG.Add(3)
+		go func() {
+			defer contextWG.Done()
+			integrityCtx, integrityCancel := context.WithTimeout(ctx, 4*time.Second)
+			defer integrityCancel()
+			integrity = inspectGitIntegrity(integrityCtx, validDir, rel)
+		}()
+		go func() {
+			defer contextWG.Done()
+			recentLog = gitRead("log", "-10", "--format=%h (%an, %ar) %s")
+		}()
+		go func() {
+			defer contextWG.Done()
+			diffstat = gitRead("show", "--stat", "--oneline", "-n", "1", "HEAD")
+		}()
+	}
+	if s.taskSvc != nil {
+		contextWG.Add(1)
+		go func() {
+			defer contextWG.Done()
+			taskItems, taskErr = s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: selected.ID})
+		}()
+	}
+	contextWG.Wait()
+
+	if validDir != "" {
 		b.WriteString(integrity.Summary())
-		b.WriteString("Recent commits (local snapshot, not fetched from GitHub):\n" + truncateProjectText(gitRead("log", "-10", "--format=%h (%an, %ar) %s"), 3000) + "\n")
-		diffstat := gitRead("show", "--stat", "--oneline", "-n", "1", "HEAD")
+		b.WriteString("Recent commits (local snapshot, not fetched from GitHub):\n" + truncateProjectText(recentLog, 3000) + "\n")
 		if !strings.Contains(diffstat, "Git is unavailable") && !strings.Contains(diffstat, "timed out") && strings.TrimSpace(diffstat) != "" {
 			b.WriteString("Recent changes (HEAD diffstat):\n" + truncateProjectText(diffstat, 2000) + "\n")
 		}
 	}
 
 	if s.taskSvc != nil {
-		items, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: selected.ID})
+		items, err := taskItems, taskErr
 		if err != nil {
 			b.WriteString("Could not read the backlog.\n")
 		} else {
