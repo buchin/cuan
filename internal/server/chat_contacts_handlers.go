@@ -316,6 +316,9 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				CanceledTasks:  ct,
 				ReviewTasks:    rt,
 			}
+			if !hasRoom && tc == 0 && len(allRooms) > 0 {
+				continue
+			}
 			contacts = append(contacts, c)
 		}
 	}
