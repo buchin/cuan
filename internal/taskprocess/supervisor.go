@@ -135,9 +135,9 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}()
 
-	// Demote task supervisor and all child processes to background CPU priority (nice 19)
-	// so agent workloads (compiles, test suites, builds) never starve the main HTTP server or DB.
-	_ = unix.Setpriority(unix.PRIO_PROCESS, 0, 19)
+	// Demote task supervisor and all child processes to polite background CPU priority (nice 10)
+	// so agent workloads never starve the main HTTP server/DB (nice 0) without starving themselves.
+	_ = unix.Setpriority(unix.PRIO_PROCESS, 0, 10)
 
 	initialParent := os.Getppid()
 	signals := make(chan os.Signal, 4)
@@ -156,7 +156,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "The task agent could not start.")
 		return 127
 	}
-	_ = unix.Setpriority(unix.PRIO_PROCESS, child.Process.Pid, 19)
+	_ = unix.Setpriority(unix.PRIO_PROCESS, child.Process.Pid, 10)
 	if tty, ok := stdin.(*os.File); ok {
 		// Hand the controlling PTY to the agent's own group. The supervisor can
 		// then terminate the full group without killing itself or losing lock

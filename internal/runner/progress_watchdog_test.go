@@ -186,11 +186,11 @@ func TestChildCPUCreditRequiresMeaningfulDelta(t *testing.T) {
 // idle budgets; real output resets the bound because the watchdogs track
 // output progress separately from credited progress.
 func TestCPUSilenceCeilingBoundsCredit(t *testing.T) {
-	if got := cpuSilenceCeiling(7 * time.Minute); got != 21*time.Minute {
-		t.Fatalf("cpuSilenceCeiling(7m) = %v, want 21m", got)
+	if got := cpuSilenceCeiling(7 * time.Minute); got != 14*time.Minute {
+		t.Fatalf("cpuSilenceCeiling(7m) = %v, want 14m", got)
 	}
-	if got := cpuSilenceCeiling(2 * time.Minute); got != 6*time.Minute {
-		t.Fatalf("cpuSilenceCeiling(2m) = %v, want 6m", got)
+	if got := cpuSilenceCeiling(2 * time.Minute); got != 4*time.Minute {
+		t.Fatalf("cpuSilenceCeiling(2m) = %v, want 4m", got)
 	}
 	if got := cpuSilenceCeiling(0); got != 0 {
 		t.Fatalf("cpuSilenceCeiling(0) = %v, want 0 (disabled)", got)

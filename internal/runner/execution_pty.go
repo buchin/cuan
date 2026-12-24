@@ -95,18 +95,16 @@ func childCPUCredit(prev, cur uint64, count int) (bool, uint64) {
 // cpuSilenceCeiling bounds how long descendant CPU consumption alone may
 // keep an attempt alive without any work output. CPU credit answers "is
 // something computing?", not "is it progressing?": production attempt
-// att_1f233d94261f7bc3b84ddf3faef03318 produced its last output 9 minutes
-// in, then stayed silent for 81 minutes while descendant CPU earned credit
-// on every sample, until the wall-clock deadline killed it and parked the
-// lane. Three idle budgets of silent-but-busy grace (21m at the 7m default)
-// is far longer than a silent compile or test command legitimately needs
-// before producing observable output; past it the attempt stalls and saved
-// progress resumes on the next attempt instead of burning the whole lane.
+// att_1f233d94261f7bc3b84ddf3faef03318 stayed silent for 81 minutes while
+// descendant CPU earned credit on every sample, and att_9e0af180 sat silent
+// for 21 minutes before stopping. Two idle budgets of silent-but-busy grace
+// (14m at the 7m default) gives legitimate builds ample headroom while cutting
+// wasted quota on stalled attempts sooner.
 func cpuSilenceCeiling(idle time.Duration) time.Duration {
 	if idle <= 0 {
 		return 0
 	}
-	return 3 * idle
+	return 2 * idle
 }
 
 // idleWatchdogPollInterval aligns both PTY and CLI idle watchdogs with short
