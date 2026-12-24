@@ -57,7 +57,7 @@ export function ItemActions({ label, actions, swipeAction, children, subtle = fa
   async function perform(action: ItemAction) {
     if (busy || action.disabled) return
     setMenu(null); setOffset(0); setBusy(true); setError('')
-    try { await action.run(); if (action.label.startsWith('Copy')) setFeedback(t('Copied')) } catch { setError(t('Could not complete this action. Try again.')) }
+    try { await action.run(); if (action.label.startsWith('Copy')) setFeedback(t('Copied')) } catch (err) { const msg = err instanceof Error ? err.message.trim() : ''; setError(msg || t('Could not complete this action. Try again.')) }
     finally { setBusy(false) }
   }
   return (
