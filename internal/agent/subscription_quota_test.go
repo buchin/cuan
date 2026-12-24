@@ -358,6 +358,24 @@ func TestLowSubscriptionQuotaAccountsCrossProvider(t *testing.T) {
 	}
 }
 
+func TestIsLowQuotaRemainingPercent(t *testing.T) {
+	for _, tc := range []struct {
+		remaining float64
+		want      bool
+	}{
+		{remaining: -1, want: false}, // unknown usage sentinel
+		{remaining: 0, want: true},
+		{remaining: 0.09, want: true},
+		{remaining: 9.99, want: true},
+		{remaining: 10, want: false},
+		{remaining: 25, want: false},
+	} {
+		if got := IsLowQuotaRemainingPercent(tc.remaining); got != tc.want {
+			t.Fatalf("IsLowQuotaRemainingPercent(%v) = %v, want %v", tc.remaining, got, tc.want)
+		}
+	}
+}
+
 // A route retired by the caller for this lease must not be quota-probed when
 // the account cannot fall back to another model: the probe would relaunch
 // the provider (Codex app-server) right after the route failed, even though

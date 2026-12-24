@@ -1282,6 +1282,31 @@ func TestReplyContractFailureDemotesRouteWithoutCrossingCostClass(t *testing.T) 
 	}
 }
 
+func TestInboxRouteExecutionDefersLowQuotaBeforeStickyModelPreference(t *testing.T) {
+	lowPreferred := inboxAccountRoute{
+		accountID: "commandcode", costPriority: 0, priority: 0,
+		remaining: 0.09, sticky: true, primary: true,
+	}
+	healthySubscription := inboxAccountRoute{
+		accountID: "codex", costPriority: 0, priority: 1,
+		remaining: 25,
+	}
+	freeAPI := inboxAccountRoute{
+		accountID: "openrouter", costPriority: 1, priority: 0,
+		remaining: 100,
+	}
+
+	if !inboxRouteExecutionLess(healthySubscription, lowPreferred, false, false, false, false) {
+		t.Fatal("healthy included capacity should outrank a sticky preferred route with 0.09% remaining")
+	}
+	if inboxRouteExecutionLess(lowPreferred, healthySubscription, false, false, false, false) {
+		t.Fatal("sticky and preferred-model order must not put low-quota capacity first")
+	}
+	if !inboxRouteExecutionLess(lowPreferred, freeAPI, false, false, false, false) {
+		t.Fatal("low-quota included capacity should remain ahead of a free API-key route")
+	}
+}
+
 func TestInboxRouteSelectionReasonExplainsProviderFallback(t *testing.T) {
 	cases := []struct {
 		name     string

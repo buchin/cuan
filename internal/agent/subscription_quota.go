@@ -126,6 +126,13 @@ func subscriptionRemainingFromWindows(windows []AccountUsageWindow) (float64, bo
 	return binding, true
 }
 
+// IsLowQuotaRemainingPercent reports whether a measured route is below the
+// subscription pool's shared low-quota threshold. Negative values are unknown
+// sentinels and must never be treated as exhausted.
+func IsLowQuotaRemainingPercent(remaining float64) bool {
+	return remaining >= 0 && remaining < subscriptionLowQuotaThresholdPercent
+}
+
 // subscriptionRemainingFromModelUsage reads the remaining percent for one
 // model route, trying the normalized alias and tier family prefix (e.g.
 // gemini-4-hydrogen-medium -> gemini-4-hydrogen-sonar) the way runnable usage
@@ -283,7 +290,7 @@ func lowSubscriptionQuotaAccounts(owner string, profiles []*ProviderAccount, exc
 	wg.Wait()
 
 	for _, p := range members {
-		if known[p.ID] && remaining[p.ID] < subscriptionLowQuotaThresholdPercent {
+		if known[p.ID] && IsLowQuotaRemainingPercent(remaining[p.ID]) {
 			low[p.ID] = true
 			log.Printf("[brain-pool] deferring subscription account %s (%s, %.0f%% remaining) behind non-low candidates; it leases only if nothing else can serve", p.ID, p.Provider, remaining[p.ID])
 		}

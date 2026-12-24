@@ -102,6 +102,11 @@ func inboxRouteLess(left, right inboxAccountRoute) bool {
 	if left.costPriority != right.costPriority {
 		return left.costPriority < right.costPriority
 	}
+	leftLowQuota := agent.IsLowQuotaRemainingPercent(left.remaining)
+	rightLowQuota := agent.IsLowQuotaRemainingPercent(right.remaining)
+	if leftLowQuota != rightLowQuota {
+		return !leftLowQuota
+	}
 	if left.qualityDeprioritized != right.qualityDeprioritized {
 		return !left.qualityDeprioritized
 	}
@@ -118,6 +123,34 @@ func inboxRouteLess(left, right inboxAccountRoute) bool {
 		return left.remaining > right.remaining
 	}
 	return left.primary && !right.primary
+}
+
+// inboxRouteExecutionLess applies the per-request preferences around the
+// stable route order. Measured low-quota routes stay behind healthier routes
+// within the same cost class, even when they are sticky or use the preferred
+// model. A subscription route still stays ahead of free or metered API keys.
+func inboxRouteExecutionLess(left, right inboxAccountRoute, leftFailed, rightFailed, leftTried, rightTried bool) bool {
+	if leftFailed != rightFailed {
+		return !leftFailed
+	}
+	if left.costPriority != right.costPriority {
+		return left.costPriority < right.costPriority
+	}
+	leftLowQuota := agent.IsLowQuotaRemainingPercent(left.remaining)
+	rightLowQuota := agent.IsLowQuotaRemainingPercent(right.remaining)
+	if leftLowQuota != rightLowQuota {
+		return !leftLowQuota
+	}
+	if left.qualityDeprioritized != right.qualityDeprioritized {
+		return !left.qualityDeprioritized
+	}
+	if left.priority != right.priority {
+		return left.priority < right.priority
+	}
+	if leftTried != rightTried {
+		return !leftTried
+	}
+	return inboxRouteLess(left, right)
 }
 
 func inboxRouteSelectionReason(route inboxAccountRoute, attempts int) string {
@@ -412,28 +445,15 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			}
 		}
 		// Try accounts that have not failed earlier in this same request first,
-		// then prefer lower-priority cost tiers, and finally prefer another
+		// then prefer lower-cost and healthier routes, and finally prefer another
 		// permitted account over more models on an account already tried here.
 		sort.SliceStable(routes, func(i, j int) bool {
-			iFailed := isInboxRequestFailedAccount(ctx, routes[i].accountID)
-			jFailed := isInboxRequestFailedAccount(ctx, routes[j].accountID)
-			if iFailed != jFailed {
-				return !iFailed && jFailed
-			}
-			if routes[i].costPriority != routes[j].costPriority {
-				return routes[i].costPriority < routes[j].costPriority
-			}
-			if routes[i].qualityDeprioritized != routes[j].qualityDeprioritized {
-				return !routes[i].qualityDeprioritized
-			}
-			if routes[i].priority != routes[j].priority {
-				return routes[i].priority < routes[j].priority
-			}
-			iTried, jTried := triedAccounts[routes[i].accountID], triedAccounts[routes[j].accountID]
-			if iTried != jTried {
-				return !iTried
-			}
-			return inboxRouteLess(routes[i], routes[j])
+			return inboxRouteExecutionLess(
+				routes[i], routes[j],
+				isInboxRequestFailedAccount(ctx, routes[i].accountID),
+				isInboxRequestFailedAccount(ctx, routes[j].accountID),
+				triedAccounts[routes[i].accountID], triedAccounts[routes[j].accountID],
+			)
 		})
 		route := routes[0]
 		routes = routes[1:]
