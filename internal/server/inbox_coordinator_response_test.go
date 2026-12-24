@@ -796,3 +796,25 @@ func TestCoordinatorProactivityPromptsDoNotForcePassiveNull(t *testing.T) {
 		t.Fatalf("coordinator.md must instruct evaluating referenced room messages and associated tasks")
 	}
 }
+
+func TestDecodeInboxCoordinatorResponseAcceptsPlainAndUppercaseFences(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"plain_fence", "```\n{\"reply\":\"Siap lanjut.\",\"topic_title\":\"\",\"action\":null}\n```"},
+		{"uppercase_json_fence", "```JSON\n{\"reply\":\"Siap lanjut.\",\"topic_title\":\"\",\"action\":null}\n```"},
+		{"lowercase_json_fence", "```json\n{\"reply\":\"Siap lanjut.\",\"topic_title\":\"\",\"action\":null}\n```"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := decodeInboxCoordinatorResponse(tc.raw)
+			if err != nil {
+				t.Fatalf("expected clean decode for %s, got error: %v", tc.name, err)
+			}
+			if out != "Siap lanjut." {
+				t.Fatalf("unexpected reply: %q", out)
+			}
+		})
+	}
+}

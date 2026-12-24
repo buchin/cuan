@@ -602,6 +602,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxPostDoneSchema
 		case coordinator && formatRepair:
 			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxCoordinatorSchema
+		case coordinator && !formatRepair && !snapshotReview:
+			system += "\n\nFinal output contract: return ONLY a single raw JSON object with exact keys \"reply\", \"topic_title\", and \"action\" (no markdown code fence, no prose before or after)."
 		}
 	}
 	switch normHarness {

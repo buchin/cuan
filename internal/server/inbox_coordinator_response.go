@@ -154,7 +154,7 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 		return "", bad
 	}
 	raw = strings.TrimSpace(raw)
-	if strings.HasPrefix(raw, "```json") {
+	if strings.HasPrefix(strings.ToLower(raw), "```json") || strings.HasPrefix(raw, "```\n") || strings.HasPrefix(raw, "```\r\n") {
 		newline := strings.IndexByte(raw, '\n')
 		if newline > 0 {
 			end := strings.Index(raw[newline+1:], "```")
