@@ -567,8 +567,15 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		for _, c := range contacts {
 			roomTitle := roomsByID[c.ConversationID].Title
 			_, contentMatch := matchedMessages[c.ConversationID]
+			agentName := c.AgentName
+			if !strings.HasPrefix(c.ID, "contact_") {
+				// Single-agent facade stamps @cuan onto every topic room; omit it
+				// from topic search so queries for the agent/project name match
+				// only rooms whose title, project, preview, or messages match.
+				agentName = ""
+			}
 			if contentMatch ||
-				strings.Contains(strings.ToLower(c.Name+" "+roomTitle+" "+c.AgentName+" "+c.Email+" "+c.ActorHandle), searchQuery) ||
+				strings.Contains(strings.ToLower(c.Name+" "+roomTitle+" "+agentName+" "+c.Email+" "+c.ActorHandle), searchQuery) ||
 				strings.Contains(strings.ToLower(c.ProjectName), searchQuery) ||
 				strings.Contains(strings.ToLower(c.LastMessage), searchQuery) ||
 				strings.Contains(strings.ToLower(c.Product), searchQuery) {
