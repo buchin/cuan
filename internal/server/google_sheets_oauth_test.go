@@ -30,15 +30,18 @@ func TestEnableGoogleWorkspaceSkillAfterConnectHonorsSavedPreference(t *testing.
 				return
 			}
 			result := map[string]any{"capabilities": map[string]any{}, "serverInfo": map[string]any{"name": "fixture", "version": "1"}}
-			if request.Method == "initialize" {
-				result["protocolVersion"] = "2025-03-26"
-			} else if request.Method == "tools/list" {
+			switch request.Method {
+			case "server/discover":
+				result = map[string]any{"supportedVersions": []string{"2026-07-28"}, "capabilities": map[string]any{}}
+			case "initialize":
+				result["protocolVersion"] = "2026-07-28"
+			case "tools/list":
 				result["tools"] = []any{map[string]any{
 					"name":        "list_spaces",
 					"description": "List Google Chat spaces",
 					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 				}}
-			} else {
+			default:
 				t.Errorf("unexpected MCP request %q", request.Method)
 				return
 			}
@@ -341,6 +344,56 @@ func TestGoogleChatOAuthUsesOwnerBoundReadOnlyScopes(t *testing.T) {
 	cookies := w.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Name != "cuan_google_chat_oauth" || cookies[0].Path != googleWorkspaceCallbackPath || !cookies[0].HttpOnly || !cookies[0].Secure {
 		t.Fatalf("Google Chat browser binding cookie is not private: %+v", cookies)
+	}
+}
+
+func TestGoogleSlidesAndPeopleOAuthUseOfficialEndpointsAndScopes(t *testing.T) {
+	tests := []struct {
+		name, slug, appID, scope, endpoint string
+	}{
+		{name: "slides", slug: "google-slides", appID: mcp.AppGoogleSlidesID, scope: googleSlidesScope, endpoint: "https://slidesmcp.googleapis.com/mcp/v1"},
+		{name: "people", slug: "google-people", appID: mcp.AppGooglePeopleID, scope: googlePeopleScope, endpoint: "https://people.googleapis.com/mcp/v1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, token := setupTestChatServer(t)
+			t.Setenv("CUAN_GOOGLE_WORKSPACE_CLIENT_ID", "workspace-client")
+			t.Setenv("CUAN_GOOGLE_WORKSPACE_CLIENT_SECRET", "workspace-secret")
+			t.Setenv("CUAN_GOOGLE_WORKSPACE_REDIRECT_URL", "https://cuan.example"+googleWorkspaceCallbackPath)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/apps/"+tt.slug+"/oauth", strings.NewReader(`{}`))
+			req.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			s.Router().ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("start %s sign-in: %d %s", tt.name, w.Code, w.Body.String())
+			}
+			var response map[string]string
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			authorize, err := url.Parse(response["authorize_url"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := authorize.Query()
+			if authorize.Host != "accounts.google.com" || q.Get("client_id") != "workspace-client" || q.Get("redirect_uri") != "https://cuan.example"+googleWorkspaceCallbackPath || q.Get("access_type") != "offline" || !hasAllOAuthScopes(q.Get("scope"), tt.scope) || strings.Contains(response["authorize_url"], "workspace-secret") {
+				t.Fatalf("unexpected %s OAuth request: %s", tt.name, response["authorize_url"])
+			}
+			if tt.name == "people" {
+				for _, scope := range strings.Fields(q.Get("scope")) {
+					if scope != "openid" && scope != "email" && scope != "https://www.googleapis.com/auth/userinfo.profile" && !strings.HasSuffix(scope, ".readonly") {
+						t.Fatalf("Google Contacts must request read-only scopes, got %s", q.Get("scope"))
+					}
+				}
+			}
+			if got := googleWorkspaceServices[tt.appID].URL; got != tt.endpoint {
+				t.Fatalf("%s must use its official MCP endpoint, got %s", tt.name, got)
+			}
+			cookies := w.Result().Cookies()
+			if len(cookies) != 1 || cookies[0].Name != "cuan_"+tt.appID+"_oauth" || cookies[0].Path != googleWorkspaceCallbackPath || !cookies[0].HttpOnly || !cookies[0].Secure {
+				t.Fatalf("%s browser binding cookie is not private: %+v", tt.name, cookies)
+			}
+		})
 	}
 }
 

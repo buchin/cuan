@@ -171,6 +171,7 @@ try {
   console.log(`Screenshots saved in ${outputDir}`)
 } finally {
   if (browser) await browser.close()
+  server.httpServer.closeAllConnections()
   await server.close()
 }
 

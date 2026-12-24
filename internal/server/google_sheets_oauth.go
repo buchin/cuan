@@ -29,6 +29,8 @@ const (
 	googleCalendarScope         = "https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events.freebusy https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.events"
 	googleDocsScope             = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/documents"
 	googleChatScope             = "https://www.googleapis.com/auth/chat.spaces.readonly https://www.googleapis.com/auth/chat.memberships.readonly https://www.googleapis.com/auth/chat.messages.readonly"
+	googleSlidesScope           = "https://www.googleapis.com/auth/presentations"
+	googlePeopleScope           = "https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/directory.readonly https://www.googleapis.com/auth/userinfo.profile"
 )
 
 type googleWorkspaceService struct {
@@ -43,6 +45,8 @@ var googleWorkspaceServices = map[string]googleWorkspaceService{
 	mcp.AppGoogleCalendarID: {ID: mcp.AppGoogleCalendarID, Name: "Google Calendar", URL: "https://calendarmcp.googleapis.com/mcp/v1", Scope: googleCalendarScope},
 	mcp.AppGoogleDocsID:     {ID: mcp.AppGoogleDocsID, Name: "Google Docs", URL: "https://docsmcp.googleapis.com/mcp/v1", Scope: googleDocsScope},
 	mcp.AppGoogleChatID:     {ID: mcp.AppGoogleChatID, Name: "Google Chat", URL: "https://chatmcp.googleapis.com/mcp/v1", Scope: googleChatScope},
+	mcp.AppGoogleSlidesID:   {ID: mcp.AppGoogleSlidesID, Name: "Google Slides", URL: "https://slidesmcp.googleapis.com/mcp/v1", Scope: googleSlidesScope},
+	mcp.AppGooglePeopleID:   {ID: mcp.AppGooglePeopleID, Name: "Google Contacts", URL: "https://people.googleapis.com/mcp/v1", Scope: googlePeopleScope},
 }
 
 type googleWorkspaceOAuthFlow struct {
@@ -99,6 +103,14 @@ func (s *Server) handleGoogleDocsOAuth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGoogleChatOAuth(w http.ResponseWriter, r *http.Request) {
 	s.handleGoogleWorkspaceOAuth(w, r, mcp.AppGoogleChatID)
+}
+
+func (s *Server) handleGoogleSlidesOAuth(w http.ResponseWriter, r *http.Request) {
+	s.handleGoogleWorkspaceOAuth(w, r, mcp.AppGoogleSlidesID)
+}
+
+func (s *Server) handleGooglePeopleOAuth(w http.ResponseWriter, r *http.Request) {
+	s.handleGoogleWorkspaceOAuth(w, r, mcp.AppGooglePeopleID)
 }
 
 func (s *Server) handleGoogleWorkspaceOAuth(w http.ResponseWriter, r *http.Request, serviceID string) {

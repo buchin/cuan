@@ -30,10 +30,19 @@ const (
 	SkillGoogleDocsSyncID     = "google_docs_sync"
 	AppGoogleChatID           = "google_chat"
 	SkillGoogleChatSyncID     = "google_chat_sync"
+	AppGoogleSlidesID         = "google_slides"
+	SkillGoogleSlidesSyncID   = "google_slides_sync"
+	AppGooglePeopleID         = "google_people"
+	SkillGooglePeopleSyncID   = "google_people_sync"
 )
 
 func IsGoogleWorkspaceAppID(id string) bool {
-	return id == AppGoogleSheetsID || id == AppGoogleDriveID || id == AppGoogleTasksID || id == AppGoogleGmailID || id == AppGoogleCalendarID || id == AppGoogleDocsID || id == AppGoogleChatID
+	switch id {
+	case AppGoogleSheetsID, AppGoogleDriveID, AppGoogleTasksID, AppGoogleGmailID, AppGoogleCalendarID, AppGoogleDocsID, AppGoogleChatID, AppGoogleSlidesID, AppGooglePeopleID:
+		return true
+	default:
+		return false
+	}
 }
 
 func GoogleWorkspaceSkillID(id string) string {
@@ -52,6 +61,10 @@ func GoogleWorkspaceSkillID(id string) string {
 		return SkillGoogleDocsSyncID
 	case AppGoogleChatID:
 		return SkillGoogleChatSyncID
+	case AppGoogleSlidesID:
+		return SkillGoogleSlidesSyncID
+	case AppGooglePeopleID:
+		return SkillGooglePeopleSyncID
 	default:
 		return "skill_" + id
 	}
@@ -143,6 +156,26 @@ func NewGoogleChatApp() *App {
 		ID: AppGoogleChatID, Name: "Google Chat",
 		Description: "Hubungkan Google Chat untuk mencari percakapan dan membaca pesan.",
 		Icon:        "message-square", Category: "productivity", Status: "disconnected",
+		Capabilities: []string{}, ConnectionSupported: true,
+	}
+}
+
+// NewGoogleSlidesApp creates the default App representation for Google Slides.
+func NewGoogleSlidesApp() *App {
+	return &App{
+		ID: AppGoogleSlidesID, Name: "Google Slides",
+		Description: "Hubungkan Google Slides untuk membaca dan memperbarui presentasi.",
+		Icon:        "presentation", Category: "productivity", Status: "disconnected",
+		Capabilities: []string{}, ConnectionSupported: true,
+	}
+}
+
+// NewGooglePeopleApp creates the default App representation for Google Contacts.
+func NewGooglePeopleApp() *App {
+	return &App{
+		ID: AppGooglePeopleID, Name: "Google Contacts",
+		Description: "Hubungkan Google Contacts untuk mencari kontak dan direktori organisasi.",
+		Icon:        "users", Category: "productivity", Status: "disconnected",
 		Capabilities: []string{}, ConnectionSupported: true,
 	}
 }

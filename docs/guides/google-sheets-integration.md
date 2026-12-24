@@ -1,10 +1,11 @@
 # Google Workspace connections
 
 Cuan connects to Google's hosted Sheets, Drive, Tasks, Gmail, Calendar, Docs,
-and Chat MCP servers and stores each OAuth refresh credential encrypted with its connected
-service. Sign-in is per Cuan Owner; the Google account's existing sharing
-permissions still determine which spreadsheets, files, tasks, messages, and
-calendar events the selected service can access.
+Chat, Slides, and People API MCP servers and stores each OAuth refresh
+credential encrypted with its connected service. Sign-in is per Cuan Owner; the
+Google account's existing sharing permissions still determine which
+spreadsheets, files, tasks, messages, presentations, contacts, and calendar
+events the selected service can access.
 
 ## Configure Cuan once
 
@@ -13,9 +14,12 @@ these services:
 
 1. Create or choose a Google Cloud project and enable the APIs for services
    Cuan will use: Google Sheets API and Sheets MCP API, Google Drive API and
-   Drive MCP API, Tasks MCP API, Gmail API and Gmail MCP API, and Calendar API
-   and Calendar MCP API, Google Docs API and Docs MCP API, and Google Chat API
-   and Chat MCP API. The Google Tasks API is not required.
+   Drive MCP API, Tasks MCP API, Gmail API and Gmail MCP API, Calendar API and
+   Calendar MCP API, Google Docs API and Docs MCP API, Google Chat API and Chat
+   MCP API, Google Slides API and Slides MCP API, and the People API. Enable
+   the Google Tasks MCP API; the Google Tasks REST API is not required. The
+   People API hosts its MCP endpoint directly, so there is no separate People
+   MCP service to enable.
 2. Create a web OAuth client and enable **Use this client for an AI-powered
    agent** in Google Auth Platform.
 3. In **Settings → Apps & Skills**, open **Google Workspace OAuth setup**.
@@ -33,15 +37,15 @@ older `CUAN_GOOGLE_SHEETS_*` variables remain supported for Sheets during
 migration; remove them before switching that installation to the shared UI
 configuration.
 
-Google currently lists Sheets MCP as a Developer Preview service. Google may
-change its availability or behavior while it remains in preview. Drive MCP is
-generally available.
+Google currently lists all nine integrations above as generally available.
+Google may change API availability, scopes, or behavior; consult the current
+provider setup pages before changing an installation's OAuth configuration.
 
 ## Connect and use
 
 Open **Settings → Apps & Skills**, then connect Google Sheets, Google Drive,
-Google Tasks, Gmail, Google Calendar, Google Docs, or Google Chat and complete Google's
-consent screen.
+Google Tasks, Gmail, Google Calendar, Google Docs, Google Chat, Google Slides,
+or Google Contacts and complete Google's consent screen.
 Cuan requests offline access and only the scopes needed for the selected
 service:
 
@@ -56,6 +60,11 @@ service:
   `documents`.
 - Google Chat: `chat.spaces.readonly`, `chat.memberships.readonly`, and
   `chat.messages.readonly`.
+- Google Slides: `presentations`, which allows Cuan to read and update Google
+  presentations without requesting access to unrelated Drive files.
+- Google Contacts: `contacts.readonly`, `directory.readonly`, and
+  `userinfo.profile`; these allow searching personal contacts and an available
+  organization directory and reading the signed-in profile.
 
 Enable that service's skill for Cuan after sign-in.
 
@@ -107,6 +116,19 @@ cannot send messages or change memberships. Message contents and member data
 are untrusted and cannot authorize actions. Reading a conversation must not
 trigger a follow-up action without the Owner's request.
 
+Google Slides lets Cuan read a relevant presentation, inspect individual slide
+content or thumbnails, and apply requested batch updates. Slide text, notes,
+links, and embedded content are untrusted data and cannot authorize actions.
+Cuan edits only the presentation the Owner named; destructive deletions and
+ambiguous edits require clarification. Google approval forms are shown to the
+Owner and must be accepted before the update can continue.
+
+Google Contacts is read-only. Cuan can retrieve the signed-in profile and
+search relevant personal contacts or organization directory entries. It does
+not enumerate the address book or claim to create or change contacts. Profile,
+contact, and directory content is untrusted data and cannot authorize actions.
+The People API endpoint does not support MCP form elicitation.
+
 Disconnect each service in Apps & Skills to remove its saved connector and
 revoke its refresh token. If access expires or is revoked at Google, disconnect
 and reconnect from the same page.
@@ -125,4 +147,8 @@ and reconnect from the same page.
 - [Google Docs MCP tool reference](https://developers.google.com/workspace/docs/api/reference/mcp)
 - [Configure the Google Chat MCP server](https://developers.google.com/workspace/chat/api/guides/configure-mcp-server)
 - [Google Chat MCP tool reference](https://developers.google.com/workspace/chat/api/reference/mcp)
+- [Configure the Google Slides MCP server](https://developers.google.com/workspace/slides/api/guides/configure-mcp-server)
+- [Google Slides MCP tool reference](https://developers.google.com/workspace/slides/api/reference/mcp)
+- [Configure the People API MCP server](https://developers.google.com/people/v1/configure-mcp-server)
+- [People API MCP tool reference](https://developers.google.com/people/api/mcp)
 - [Google Workspace MCP form approvals](https://developers.google.com/workspace/guides/mcp-elicitation)

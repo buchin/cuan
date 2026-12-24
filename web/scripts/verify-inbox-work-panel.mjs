@@ -741,7 +741,7 @@ try{
      data=googleOAuthConfigStored
    }
    else if(pathname==='/api/v1/apps'){
-     data={status:'success',total:connectedContextApp?9:8,apps:[
+     data={status:'success',total:connectedContextApp?11:10,apps:[
        ...(connectedContextApp?[connectedContextApp]:[]),
        {id:'remote-mcp-existing',name:'Connected MCP tools',description:'Fixture community MCP server',icon:'plug',category:'connector',status:'connected',connection_supported:true,is_custom:true,transport:'http',base_url:'https://mcp.example.test/mcp',capabilities:['fixture__create','fixture__list']},
        {id:'google_sheets',name:'Google Sheets',description:'Hubungkan akun Google untuk memakai spreadsheet.',icon:'sheet',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
@@ -751,6 +751,8 @@ try{
        {id:'google_calendar',name:'Google Calendar',description:'Hubungkan Google Calendar untuk melihat jadwal dan mengelola acara.',icon:'calendar',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
        {id:'google_docs',name:'Google Docs',description:'Hubungkan Google Docs untuk membaca dan memperbarui dokumen.',icon:'file-text',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
        {id:'google_chat',name:'Google Chat',description:'Hubungkan Google Chat untuk mencari percakapan dan membaca pesan.',icon:'message-square',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
+       {id:'google_slides',name:'Google Slides',description:'Hubungkan Google Slides untuk membaca dan memperbarui presentasi.',icon:'presentation',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
+       {id:'google_people',name:'Google Contacts',description:'Hubungkan Google Contacts untuk mencari kontak dan direktori organisasi.',icon:'users',category:'productivity',status:'disconnected',connection_supported:true,capabilities:[]},
      ]}
    }
    else if(pathname==='/api/v1/apps/google-sheets/oauth'){
@@ -774,8 +776,14 @@ try{
    else if(pathname==='/api/v1/apps/google-chat/oauth'){
      data={configured:Boolean(googleOAuthConfigStored),connected:false}
    }
+   else if(pathname==='/api/v1/apps/google-slides/oauth'){
+     data={configured:Boolean(googleOAuthConfigStored),connected:false}
+   }
+   else if(pathname==='/api/v1/apps/google-people/oauth'){
+     data={configured:Boolean(googleOAuthConfigStored),connected:false}
+   }
    else if(pathname==='/api/v1/skills'){
-     data={status:'success',total:7,skills:[
+     data={status:'success',total:9,skills:[
        {id:'google_sheets_sync',app_id:'google_sheets',name:'Google Sheets Sync',description:'Tool Sheets resmi untuk Cuan.',icon:'table',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
        {id:'google_drive_sync',app_id:'google_drive',name:'Google Drive Sync',description:'Tool Drive resmi untuk mencari dan mengelola file.',icon:'hard-drive',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
        {id:'google_tasks_sync',app_id:'google_tasks',name:'Google Tasks',description:'Kelola daftar tugas Google yang terhubung.',icon:'tasks',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
@@ -783,6 +791,8 @@ try{
        {id:'google_calendar_sync',app_id:'google_calendar',name:'Google Calendar',description:'Lihat jadwal, cari waktu kosong, dan kelola acara Google Calendar.',icon:'calendar',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
        {id:'google_docs_sync',app_id:'google_docs',name:'Google Docs',description:'Baca dan perbarui dokumen Google yang dipilih.',icon:'file-text',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
        {id:'google_chat_sync',app_id:'google_chat',name:'Google Chat',description:'Cari percakapan dan baca pesan Google Chat.',icon:'message-square',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
+       {id:'google_slides_sync',app_id:'google_slides',name:'Google Slides',description:'Baca dan perbarui presentasi Google melalui konektor resmi.',icon:'presentation',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
+       {id:'google_people_sync',app_id:'google_people',name:'Google Contacts',description:'Cari profil, kontak, dan direktori organisasi melalui konektor resmi.',icon:'users',category:'productivity',enabled:false,tools:[],bound_agents:['agent_cuan'],is_custom:false},
      ]}
    }
    else if(pathname==='/api/system/scheduler/tasks'){
@@ -2979,7 +2989,7 @@ try{
     await googleAdminSetup.getByText('Buat klien OAuth aplikasi Web di Google Cloud, lalu masukkan ID dan rahasianya di sini. Cuan mengenkripsi rahasia dan tidak akan menampilkannya lagi.',{exact:true}).waitFor({state:'visible'})
     const googleRedirectURI=new URL('/api/v1/integrations/google-workspace/oauth/callback',origin).href
     assert.equal(await googleAdminSetup.getByTestId('google-oauth-redirect-url').inputValue(),googleRedirectURI,'Google callback must be generated from the active Cuan origin')
-    for (const appId of ['google_sheets','google_drive','google_tasks','google_gmail','google_calendar','google_docs','google_chat']) {
+    for (const appId of ['google_sheets','google_drive','google_tasks','google_gmail','google_calendar','google_docs','google_chat','google_slides','google_people']) {
       assert.equal(await page.getByTestId(`connect-btn-${appId}`).count(),0,`${appId} must not offer a dead-end connect action before Google setup is saved`)
     }
     checks.push({width,apps_skills_google_oauth_setup_details:true})
@@ -2999,7 +3009,7 @@ try{
     },'Google setup must save its client values and canonical callback URL')
     assert.equal(await googleAdminSetup.getByTestId('google-oauth-client-secret').inputValue(),'','Saved client secret must be cleared from the form')
     assert.equal((await page.locator('body').innerText()).includes('fixture-google-client-secret'),false,'Client secret must not be echoed by the page after saving')
-    for (const appId of ['google_sheets','google_drive','google_tasks','google_gmail','google_calendar','google_docs','google_chat']) {
+    for (const appId of ['google_sheets','google_drive','google_tasks','google_gmail','google_calendar','google_docs','google_chat','google_slides','google_people']) {
       assert.equal(await page.getByTestId(`connect-btn-${appId}`).count(),1,`${appId} must become connectable after shared setup is saved`)
     }
     await page.getByText('Google Sheets',{exact:true}).first().waitFor({state:'visible'})
@@ -3217,6 +3227,8 @@ try{
     checks.push({width,apps_skills_google_calendar_oauth_setup_state:true})
     checks.push({width,apps_skills_google_docs_oauth_setup_state:true})
     checks.push({width,apps_skills_google_chat_oauth_setup_state:true})
+    checks.push({width,apps_skills_google_slides_oauth_setup_state:true})
+    checks.push({width,apps_skills_google_people_oauth_setup_state:true})
     const chatCard=page.getByTestId('app-card-google_chat')
     await chatCard.scrollIntoViewIfNeeded()
     await chatCard.waitFor({state:'visible'})
@@ -3225,13 +3237,23 @@ try{
     await docsCard.scrollIntoViewIfNeeded()
     await docsCard.waitFor({state:'visible'})
     await page.getByTestId('app-card-google_docs').getByText('Google Docs',{exact:true}).waitFor({state:'visible'})
-    if(width===390){
-      await page.screenshot({path:path.join(output,'apps-skills-workspace-390.png'),fullPage:true})
-    }
+    const slidesCard=page.getByTestId('app-card-google_slides')
+    await slidesCard.scrollIntoViewIfNeeded()
+    await slidesCard.waitFor({state:'visible'})
+    await slidesCard.getByText('Google Slides',{exact:true}).waitFor({state:'visible'})
+    const peopleCard=page.getByTestId('app-card-google_people')
+    await peopleCard.scrollIntoViewIfNeeded()
+    await peopleCard.waitFor({state:'visible'})
+    await peopleCard.getByText('Google Contacts',{exact:true}).waitFor({state:'visible'})
+    await page.screenshot({path:path.join(output,`apps-skills-workspace-${width}.png`),fullPage:true})
     await page.goto(new URL('/settings/apps-skills?google_chat_status=connected', origin).href, { waitUntil: 'domcontentloaded' })
     await page.getByText('Google Chat berhasil terhubung dan siap dipakai Cuan.',{exact:true}).waitFor({state:'visible'})
     await page.goto(new URL('/settings/apps-skills?google_docs_status=connected_skill_disabled', origin).href, { waitUntil: 'domcontentloaded' })
     await page.getByText('Google Docs berhasil terhubung. Skill-nya tetap nonaktif sesuai pengaturan Anda.',{exact:true}).waitFor({state:'visible'})
+    await page.goto(new URL('/settings/apps-skills?google_slides_status=connected', origin).href, { waitUntil: 'domcontentloaded' })
+    await page.getByText('Google Slides berhasil terhubung dan siap dipakai Cuan.',{exact:true}).waitFor({state:'visible'})
+    await page.goto(new URL('/settings/apps-skills?google_people_status=connected_skill_disabled', origin).href, { waitUntil: 'domcontentloaded' })
+    await page.getByText('Google Contacts berhasil terhubung. Skill-nya tetap nonaktif sesuai pengaturan Anda.',{exact:true}).waitFor({state:'visible'})
     checks.push({width,apps_skills_google_oauth_skill_handoff:true})
     await page.goto(new URL('/settings', origin).href, { waitUntil: 'domcontentloaded' })
   }

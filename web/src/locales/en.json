@@ -1057,6 +1057,8 @@
   "Connect Google Calendar": "Connect Google Calendar",
   "Connect Google Docs": "Connect Google Docs",
   "Connect Google Chat": "Connect Google Chat",
+  "Connect Google Slides": "Connect Google Slides",
+  "Connect Google Contacts": "Connect Google Contacts",
   "{service} connected and is ready for Cuan.": "{service} connected and is ready for Cuan.",
   "{service} connected. Its skill remains off as you set it.": "{service} connected. Its skill remains off as you set it.",
   "{service} connected, but its Cuan skill could not be enabled. Review Skills.": "{service} connected, but its Cuan skill could not be enabled. Review Skills.",

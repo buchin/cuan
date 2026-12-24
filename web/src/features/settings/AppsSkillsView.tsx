@@ -19,6 +19,8 @@ import {
   CalendarDays,
   FileText,
   MessageSquare,
+  Presentation,
+  Users,
   Unplug,
   ArrowRight,
   Plus,
@@ -54,6 +56,8 @@ const googleWorkspaceServices = {
   google_calendar: 'Google Calendar',
   google_docs: 'Google Docs',
   google_chat: 'Google Chat',
+  google_slides: 'Google Slides',
+  google_people: 'Google Contacts',
 } as const
 
 function encodeStdioMCPBaseURL(command: string, args: string[]): string {
@@ -851,6 +855,10 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                           <FileText className="h-4 w-4" />
                         ) : app.icon === 'message-square' || app.id.includes('chat') ? (
                           <MessageSquare className="h-4 w-4" />
+                        ) : app.icon === 'presentation' || app.id.includes('slides') ? (
+                          <Presentation className="h-4 w-4" />
+                        ) : app.icon === 'users' || app.id.includes('people') ? (
+                          <Users className="h-4 w-4" />
                         ) : (
                           <Plug className="h-4 w-4" />
                         )}

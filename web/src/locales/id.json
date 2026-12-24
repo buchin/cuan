@@ -2536,6 +2536,8 @@
   "Connect Google Calendar": "Hubungkan Google Calendar",
   "Connect Google Docs": "Hubungkan Google Docs",
   "Connect Google Chat": "Hubungkan Google Chat",
+  "Connect Google Slides": "Hubungkan Google Slides",
+  "Connect Google Contacts": "Hubungkan Google Contacts",
   "{service} connected and is ready for Cuan.": "{service} berhasil terhubung dan siap dipakai Cuan.",
   "{service} connected. Its skill remains off as you set it.": "{service} berhasil terhubung. Skill-nya tetap nonaktif sesuai pengaturan Anda.",
   "{service} connected, but its Cuan skill could not be enabled. Review Skills.": "{service} berhasil terhubung, tetapi skill Cuan tidak bisa diaktifkan. Periksa Katalog Kemampuan.",

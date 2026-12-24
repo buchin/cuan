@@ -78,6 +78,28 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	if err != nil || chatSkill.Enabled || len(chatSkill.BoundAgents) != 0 || reg.agentSkills["agent_cuan"][SkillGoogleChatSyncID] || !strings.Contains(chatSkill.Content, "read-only") || !strings.Contains(chatSkill.Content, "untrusted data") {
 		t.Fatalf("unexpected Google Chat safety and disabled-by-default state: skill=%+v err=%v", chatSkill, err)
 	}
+	slidesApp, err := reg.GetApp(AppGoogleSlidesID)
+	if err != nil || slidesApp.Name != "Google Slides" || !slidesApp.ConnectionSupported {
+		t.Fatalf("unexpected Google Slides app registration: app=%+v err=%v", slidesApp, err)
+	}
+	if _, err := reg.ConnectApp(AppGoogleSlidesID, "user@example.com"); !errors.Is(err, ErrAppRequiresOAuth) {
+		t.Fatalf("Google Slides generic connect must require OAuth, got %v", err)
+	}
+	slidesSkill, err := reg.GetSkill(SkillGoogleSlidesSyncID)
+	if err != nil || slidesSkill.Enabled || reg.agentSkills["agent_cuan"][SkillGoogleSlidesSyncID] || !strings.Contains(slidesSkill.Content, "untrusted data") || !strings.Contains(slidesSkill.Content, "approval form") {
+		t.Fatalf("unexpected Google Slides safety and disabled-by-default state: skill=%+v err=%v", slidesSkill, err)
+	}
+	peopleApp, err := reg.GetApp(AppGooglePeopleID)
+	if err != nil || peopleApp.Name != "Google Contacts" || !peopleApp.ConnectionSupported {
+		t.Fatalf("unexpected Google Contacts app registration: app=%+v err=%v", peopleApp, err)
+	}
+	if _, err := reg.ConnectApp(AppGooglePeopleID, "user@example.com"); !errors.Is(err, ErrAppRequiresOAuth) {
+		t.Fatalf("Google Contacts generic connect must require OAuth, got %v", err)
+	}
+	peopleSkill, err := reg.GetSkill(SkillGooglePeopleSyncID)
+	if err != nil || peopleSkill.Enabled || reg.agentSkills["agent_cuan"][SkillGooglePeopleSyncID] || !strings.Contains(peopleSkill.Content, "read-only") || !strings.Contains(peopleSkill.Content, "untrusted data") {
+		t.Fatalf("unexpected Google Contacts safety and disabled-by-default state: skill=%+v err=%v", peopleSkill, err)
+	}
 	if app.Status != "disconnected" {
 		t.Errorf("expected initial status disconnected, got %s", app.Status)
 	}
@@ -115,6 +137,14 @@ func TestRegistry_AppsLifecycle(t *testing.T) {
 	chatDisconnected, err := reg.DisconnectApp(AppGoogleChatID)
 	if err != nil || chatDisconnected.Status != "disconnected" {
 		t.Fatalf("Google Chat disconnect failed: app=%+v err=%v", chatDisconnected, err)
+	}
+	slidesDisconnected, err := reg.DisconnectApp(AppGoogleSlidesID)
+	if err != nil || slidesDisconnected.Status != "disconnected" {
+		t.Fatalf("Google Slides disconnect failed: app=%+v err=%v", slidesDisconnected, err)
+	}
+	peopleDisconnected, err := reg.DisconnectApp(AppGooglePeopleID)
+	if err != nil || peopleDisconnected.Status != "disconnected" {
+		t.Fatalf("Google Contacts disconnect failed: app=%+v err=%v", peopleDisconnected, err)
 	}
 	if disconnected.Status != "disconnected" {
 		t.Errorf("expected status disconnected, got %s", disconnected.Status)

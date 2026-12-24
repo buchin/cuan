@@ -64,6 +64,17 @@ export interface GoogleWorkspaceOAuthConfig {
   has_client_secret: boolean
 }
 
+export type GoogleWorkspaceAppID =
+  | 'google_sheets'
+  | 'google_drive'
+  | 'google_tasks'
+  | 'google_gmail'
+  | 'google_calendar'
+  | 'google_docs'
+  | 'google_chat'
+  | 'google_slides'
+  | 'google_people'
+
 export interface AgentSkillInput {
   skill_id: string
   enabled: boolean
@@ -109,13 +120,13 @@ export const appsSkillsApi = {
     })
   },
 
-  async getGoogleWorkspaceOAuth(appId: 'google_sheets' | 'google_drive' | 'google_tasks' | 'google_gmail' | 'google_calendar' | 'google_docs' | 'google_chat'): Promise<{ configured: boolean; connected: boolean }> {
-    const slug = { google_sheets: 'google-sheets', google_drive: 'google-drive', google_tasks: 'google-tasks', google_gmail: 'google-gmail', google_calendar: 'google-calendar', google_docs: 'google-docs', google_chat: 'google-chat' }[appId]
+  async getGoogleWorkspaceOAuth(appId: GoogleWorkspaceAppID): Promise<{ configured: boolean; connected: boolean }> {
+    const slug = { google_sheets: 'google-sheets', google_drive: 'google-drive', google_tasks: 'google-tasks', google_gmail: 'google-gmail', google_calendar: 'google-calendar', google_docs: 'google-docs', google_chat: 'google-chat', google_slides: 'google-slides', google_people: 'google-people' }[appId]
     return apiFetch<{ configured: boolean; connected: boolean }>(`/api/v1/apps/${slug}/oauth`)
   },
 
-  async beginGoogleWorkspaceOAuth(appId: 'google_sheets' | 'google_drive' | 'google_tasks' | 'google_gmail' | 'google_calendar' | 'google_docs' | 'google_chat'): Promise<{ authorize_url: string }> {
-    const slug = { google_sheets: 'google-sheets', google_drive: 'google-drive', google_tasks: 'google-tasks', google_gmail: 'google-gmail', google_calendar: 'google-calendar', google_docs: 'google-docs', google_chat: 'google-chat' }[appId]
+  async beginGoogleWorkspaceOAuth(appId: GoogleWorkspaceAppID): Promise<{ authorize_url: string }> {
+    const slug = { google_sheets: 'google-sheets', google_drive: 'google-drive', google_tasks: 'google-tasks', google_gmail: 'google-gmail', google_calendar: 'google-calendar', google_docs: 'google-docs', google_chat: 'google-chat', google_slides: 'google-slides', google_people: 'google-people' }[appId]
     return apiFetch<{ authorize_url: string }>(`/api/v1/apps/${slug}/oauth`, {
       method: 'POST',
       body: JSON.stringify({}),
