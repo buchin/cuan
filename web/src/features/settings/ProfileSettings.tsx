@@ -7,6 +7,7 @@ import { GroupedSection, GroupedRow } from '../../components/layout/GroupedSecti
 import { Input } from '../../components/ui/forms'
 import { Badge } from '../../components/ui/badge'
 import { User, KeyRound, Mail, Shield, LogOut } from 'lucide-react'
+import { PersonalAccessTokensSection } from './PersonalAccessTokensSection'
 
 export function ProfileSettings() {
   const { user, refreshUser, isOwner, logout } = useAuth(),
@@ -357,7 +358,10 @@ export function ProfileSettings() {
         {renderSectionFeedback('email')}
       </form>
 
-      {/* 4. Session & Sign Out */}
+      {/* 4. Personal Access Tokens (API & MCP) */}
+      <PersonalAccessTokensSection />
+
+      {/* 5. Session & Sign Out */}
       <GroupedSection
         title={t('Sesi & Akun')}
         description={t('Keluar dari sesi akun Anda di perangkat ini.')}
