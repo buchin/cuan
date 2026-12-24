@@ -43,11 +43,35 @@ func TestTaskLogsExplicitAttemptAndBoundedFailure(t *testing.T) {
 	}
 }
 func TestTaskLogsRejectsAmbiguousOrInvalidRange(t *testing.T) {
-	for _, args := range [][]string{{"logs", "task"}, {"logs", "../task", "att"}, {"logs", "task", "att", "--limit", "1001"}, {"logs", "task", "att", "--after-id", "-1"}, {"logs", "task", "att", "--tail", "--after-id", "1"}} {
+	for _, args := range [][]string{{"logs"}, {"logs", "../task", "att"}, {"logs", "task", "att", "--limit", "1001"}, {"logs", "task", "att", "--after-id", "-1"}, {"logs", "task", "att", "--tail", "--after-id", "1"}} {
 		var out, errors bytes.Buffer
 		if RunTaskCLI(args, &out, &errors) != 2 {
 			t.Fatal(args)
 		}
+	}
+}
+
+func TestTaskLogsAutoResolvesLatestAttempt(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/task-a":
+			w.Write([]byte(`{"id":"task-a","latest_attempt":{"id":"att_latest"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/task-a/attempts/att_latest/logs":
+			w.Write([]byte(`{"logs":[{"id":21,"stream":"stdout","line":"auto resolved log"}],"total":1}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	previous := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: server.URL, AuthToken: "fixture", HTTPClient: server.Client()}
+	defer func() { globalCuanClient = previous }()
+	var out, errOut bytes.Buffer
+	if code := RunTaskCLI([]string{"logs", "task-a", "--tail", "--limit", "10"}, &out, &errOut); code != 0 {
+		t.Fatalf("expected exit 0, got %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "att_latest") || !strings.Contains(out.String(), "auto resolved log") {
+		t.Fatalf("unexpected output: out=%q err=%q", out.String(), errOut.String())
 	}
 }
 

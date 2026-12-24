@@ -20,7 +20,7 @@ func (s *Server) handleListPersonalAccessTokens(w http.ResponseWriter, r *http.R
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	respondJSON(w, http.StatusOK, map[string]any{"tokens": items})
+	respondJSON(w, http.StatusOK, map[string]any{"tokens": items, "total": len(items)})
 }
 
 func (s *Server) handleCreatePersonalAccessToken(w http.ResponseWriter, r *http.Request) {

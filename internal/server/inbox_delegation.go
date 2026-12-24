@@ -206,6 +206,19 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		if isDelegationClaim || (isApprovalTurn && !inboxContentCarriesAction(content)) {
 			log.Printf("inbox delegation approval without action room=%s message=%s approval_turn=%v", q.RoomID, q.MessageID, isApprovalTurn)
 			if isApprovalTurn {
+				if s.taskSvc != nil && q.RoomID != "" {
+					if roomTasks, listErr := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: q.RoomID}); listErr == nil && len(roomTasks) > 0 {
+						latest := roomTasks[0]
+						for _, item := range roomTasks[1:] {
+							if item != nil && (latest == nil || item.UpdatedAt.After(latest.UpdatedAt)) {
+								latest = item
+							}
+						}
+						if latest != nil && (latest.Status == task.TaskStatusCancelled || latest.Status == "canceled") {
+							return fail(fmt.Sprintf("the previous task (%q) was cancelled. Send a new instruction or retry that task explicitly to run it again", latest.Title))
+						}
+					}
+				}
 				return fail("there is no verified task for this request yet. Check the intended outcome before starting work")
 			}
 			return fail("no task was created because execution was not approved yet; reply to proceed if you want me to start this work")

@@ -54,6 +54,16 @@ func TestPersonalAccessTokenEndpoints(t *testing.T) {
 	if strings.Contains(rr.Body.String(), created.Token) {
 		t.Fatalf("list response leaked plaintext token")
 	}
+	var listResp struct {
+		Tokens []auth.PersonalAccessToken `json:"tokens"`
+		Total  int                        `json:"total"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode list PAT: %v", err)
+	}
+	if listResp.Total != 1 || len(listResp.Tokens) != 1 {
+		t.Fatalf("expected total=1, got total=%d len=%d", listResp.Total, len(listResp.Tokens))
+	}
 
 	// Revoke PAT
 	rr = call(http.MethodDelete, "/api/v1/auth/tokens/"+created.Item.ID, "")

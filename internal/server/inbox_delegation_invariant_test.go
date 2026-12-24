@@ -150,6 +150,28 @@ func TestDirectProjectWorkAuthorizesScopedIndonesianInstructions(t *testing.T) {
 	}
 }
 
+func TestApprovalTurnAfterCancelledTaskExplainsCancellation(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	orig := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Bikinkan fitur ringkasan token aktif")
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		SourceRoomID: room, SourceMessageID: orig.MessageID,
+		ProjectID: "p1", Title: "Ringkasan jumlah access token aktif", Instructions: "Implement summary.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled := task.TaskStatusCancelled
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "owner", task.UpdateTaskRequest{Status: &cancelled}); err != nil {
+		t.Fatal(err)
+	}
+
+	replyTurn := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "gas")
+	out := s.applyInboxDelegation(ctx, replyTurn, "Oke, mau lanjutkan yang mana?")
+	if !strings.Contains(out, "was cancelled") || !strings.Contains(out, "Ringkasan jumlah access token aktif") {
+		t.Fatalf("expected clear cancelled-task explanation, got %q", out)
+	}
+}
+
 func boolInt(value bool) int {
 	if value {
 		return 1

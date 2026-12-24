@@ -17,6 +17,7 @@ interface PersonalAccessToken {
 
 interface ListTokensResponse {
   tokens: PersonalAccessToken[]
+  total?: number
 }
 
 interface CreateTokenResponse {
@@ -38,6 +39,7 @@ function formatDate(value?: string): string {
 export function PersonalAccessTokensSection() {
   const { t } = useLanguage()
   const [tokens, setTokens] = useState<PersonalAccessToken[]>([])
+  const [total, setTotal] = useState<number>(0)
   const [loading, setLoading] = useState(true)
   const [name, setName] = useState('')
   const [expiresInDays, setExpiresInDays] = useState('0')
@@ -45,14 +47,20 @@ export function PersonalAccessTokensSection() {
   const [revokingId, setRevokingId] = useState<string | null>(null)
   const [createdToken, setCreatedToken] = useState('')
   const [copied, setCopied] = useState(false)
+  const [copiedEnv, setCopiedEnv] = useState(false)
   const [error, setError] = useState('')
+
+  const cliOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://app.cuan.work'
+  const envSnippet = createdToken ? `CUAN_API_URL=${cliOrigin} CUAN_AUTH_TOKEN=${createdToken}` : ''
 
   async function loadTokens() {
     setLoading(true)
     setError('')
     try {
       const res = await apiFetch<ListTokensResponse>('/api/v1/auth/tokens', { cache: 'no-store' })
-      setTokens(Array.isArray(res.tokens) ? res.tokens : [])
+      const nextTokens = Array.isArray(res.tokens) ? res.tokens : []
+      setTokens(nextTokens)
+      setTotal(typeof res.total === 'number' ? res.total : nextTokens.length)
     } catch (e) {
       setError(t(e instanceof Error ? e.message : 'Could not load access tokens.'))
     } finally {
@@ -85,7 +93,12 @@ export function PersonalAccessTokensSection() {
         }),
       })
       setCreatedToken(res.token)
-      setTokens((prev) => [res.item, ...prev])
+      setCopiedEnv(false)
+      setTokens((prev) => {
+        const next = [res.item, ...prev]
+        setTotal(next.length)
+        return next
+      })
       setName('')
     } catch (e) {
       setError(t(e instanceof Error ? e.message : 'Could not create access token.'))
@@ -100,7 +113,11 @@ export function PersonalAccessTokensSection() {
     setError('')
     try {
       await apiFetch(`/api/v1/auth/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
-      setTokens((prev) => prev.filter((item) => item.id !== id))
+      setTokens((prev) => {
+        const next = prev.filter((item) => item.id !== id)
+        setTotal(next.length)
+        return next
+      })
     } catch (e) {
       setError(t(e instanceof Error ? e.message : 'Could not revoke access token.'))
     } finally {
@@ -119,12 +136,37 @@ export function PersonalAccessTokensSection() {
     }
   }
 
+  async function handleCopyEnv() {
+    if (!envSnippet) return
+    try {
+      await navigator.clipboard.writeText(envSnippet)
+      setCopiedEnv(true)
+      window.setTimeout(() => setCopiedEnv(false), 2000)
+    } catch {
+      setError(t('Copy failed. Select and copy the command manually.'))
+    }
+  }
+
+  const activeCountLabel =
+    total === 0
+      ? t('No active tokens')
+      : total === 1
+      ? t('1 active token')
+      : `${total} ${t('active tokens')}`
+
   return (
     <div className="space-y-2" data-testid="personal-access-tokens-section">
       <GroupedSection
         title={t('Access Tokens (API & MCP)')}
         description={t('Create revocable cuan_pat_ tokens for external agents, CLI, and MCP without sharing passwords or browser cookies.')}
       >
+        {!loading && (
+          <div className="px-4 pt-3 pb-1">
+            <p data-testid="pat-active-count" className="text-xs text-muted-foreground tabular-nums">
+              {activeCountLabel}
+            </p>
+          </div>
+        )}
         <form onSubmit={handleCreate}>
           <GroupedRow
             label={t('New token')}
@@ -170,28 +212,52 @@ export function PersonalAccessTokensSection() {
         </form>
 
         {createdToken && (
-          <GroupedRow
-            label={t('Copy your new token')}
-            description={t('Save this now — it will not be shown again.')}
-            control={
-              <div className="flex items-center gap-2 w-full max-w-md">
-                <code
-                  data-testid="pat-created-value"
-                  className="flex-1 truncate rounded-md bg-muted/60 px-2.5 py-1.5 font-mono text-xs text-foreground select-all"
-                >
-                  {createdToken}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => void handleCopy()}
-                  className="action-secondary text-xs shrink-0 inline-flex items-center gap-1.5"
-                >
-                  {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  <span>{t(copied ? 'Copied' : 'Copy')}</span>
-                </button>
-              </div>
-            }
-          />
+          <>
+            <GroupedRow
+              label={t('Copy your new token')}
+              description={t('Save this now — it will not be shown again.')}
+              control={
+                <div className="flex items-center gap-2 w-full max-w-md">
+                  <code
+                    data-testid="pat-created-value"
+                    className="flex-1 truncate rounded-md bg-muted/60 px-2.5 py-1.5 font-mono text-xs text-foreground select-all"
+                  >
+                    {createdToken}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy()}
+                    className="action-secondary text-xs shrink-0 inline-flex items-center gap-1.5"
+                  >
+                    {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{t(copied ? 'Copied' : 'Copy')}</span>
+                  </button>
+                </div>
+              }
+            />
+            <GroupedRow
+              label={t('CLI / MCP environment')}
+              description={t('Ready to paste into Fural Organization Secrets or a shell.')}
+              control={
+                <div className="flex items-center gap-2 w-full max-w-md">
+                  <code
+                    data-testid="pat-env-snippet"
+                    className="flex-1 truncate rounded-md bg-muted/60 px-2.5 py-1.5 font-mono text-xs text-muted-foreground select-all"
+                  >
+                    {envSnippet}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyEnv()}
+                    className="action-secondary text-xs shrink-0 inline-flex items-center gap-1.5"
+                  >
+                    {copiedEnv ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{t(copiedEnv ? 'Copied' : 'Copy')}</span>
+                  </button>
+                </div>
+              }
+            />
+          </>
         )}
 
         {loading && (

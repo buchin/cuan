@@ -1207,7 +1207,11 @@ export function TaskTerminal({
             setConnection('disconnected')
             setNotice('')
             if (event.code !== 1000 || startupIncomplete) {
-              setError(t('Could not load project terminal. Try again.'))
+              setError(
+                startupIncomplete
+                  ? t('The terminal worker stopped before finishing startup. Click Stop and reopen the terminal, or switch brain from the header.')
+                  : t('Could not load project terminal. Try again.'),
+              )
             }
             if (term.current) term.current.options.disableStdin = true
             return
