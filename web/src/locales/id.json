@@ -2633,5 +2633,8 @@
   "Reveal to view signing secret": "Tampilkan untuk melihat kunci penandatanganan",
   "Reveal": "Tampilkan",
   "Hide": "Sembunyikan",
-  "Could not load webhook secret.": "Kunci webhook tidak dapat dimuat."
+  "Could not load webhook secret.": "Kunci webhook tidak dapat dimuat.",
+  "No active tokens": "Tidak ada token aktif",
+  "1 active token": "1 token aktif",
+  "active tokens": "token aktif"
 }

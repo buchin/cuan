@@ -21,6 +21,22 @@ func TestPersonalAccessTokenEndpoints(t *testing.T) {
 		t.Fatalf("expected 401 unauthenticated, got %d", rr.Code)
 	}
 
+	// Empty list reports total: 0
+	rr = call(http.MethodGet, "/api/v1/auth/tokens", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list empty PATs failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var emptyResp struct {
+		Tokens []auth.PersonalAccessToken `json:"tokens"`
+		Total  int                        `json:"total"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &emptyResp); err != nil {
+		t.Fatalf("decode empty list PAT: %v", err)
+	}
+	if emptyResp.Total != 0 || len(emptyResp.Tokens) != 0 {
+		t.Fatalf("expected total=0, got total=%d len=%d", emptyResp.Total, len(emptyResp.Tokens))
+	}
+
 	// Create PAT using owner session
 	rr = call(http.MethodPost, "/api/v1/auth/tokens", `{"name":"MCP Agent","expires_in_days":30}`)
 	if rr.Code != http.StatusCreated {
@@ -69,6 +85,22 @@ func TestPersonalAccessTokenEndpoints(t *testing.T) {
 	rr = call(http.MethodDelete, "/api/v1/auth/tokens/"+created.Item.ID, "")
 	if rr.Code != http.StatusOK {
 		t.Fatalf("revoke PAT failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// After revoke, list reports total: 0
+	rr = call(http.MethodGet, "/api/v1/auth/tokens", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list PAT after revoke failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var afterRevokeResp struct {
+		Tokens []auth.PersonalAccessToken `json:"tokens"`
+		Total  int                        `json:"total"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &afterRevokeResp); err != nil {
+		t.Fatalf("decode list PAT after revoke: %v", err)
+	}
+	if afterRevokeResp.Total != 0 || len(afterRevokeResp.Tokens) != 0 {
+		t.Fatalf("expected total=0 after revoke, got total=%d len=%d", afterRevokeResp.Total, len(afterRevokeResp.Tokens))
 	}
 
 	// Revoked PAT immediately rejected with 401
