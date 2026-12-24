@@ -21,6 +21,10 @@ func (s *Server) registerAuthV1Routes(r chi.Router) {
 	r.Post("/auth/logout", s.handleAuthLogout)
 	r.Post("/auth/invites/accept", s.handleAcceptInvite)
 	r.Get("/auth/invites/verify", s.handleVerifyInvite)
+	// Personal access tokens (requires authenticated owner session)
+	r.With(auth.Middleware(s.authSvc)).Get("/auth/tokens", s.handleListPersonalAccessTokens)
+	r.With(auth.Middleware(s.authSvc)).Post("/auth/tokens", s.handleCreatePersonalAccessToken)
+	r.With(auth.Middleware(s.authSvc)).Delete("/auth/tokens/{id}", s.handleRevokePersonalAccessToken)
 }
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {

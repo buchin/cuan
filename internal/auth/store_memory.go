@@ -9,20 +9,22 @@ import (
 )
 
 type MemoryStore struct {
-	mu            sync.RWMutex
-	owner         *Owner
-	owners        map[string]*Owner
-	sessions      map[string]*Session
-	refreshTokens map[string]*Session
-	invitations   map[string]*UserInvitation
+	mu                   sync.RWMutex
+	owner                *Owner
+	owners               map[string]*Owner
+	sessions             map[string]*Session
+	refreshTokens        map[string]*Session
+	invitations          map[string]*UserInvitation
+	personalAccessTokens map[string]*PersonalAccessToken
 }
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		owners:        make(map[string]*Owner),
-		sessions:      make(map[string]*Session),
-		refreshTokens: make(map[string]*Session),
-		invitations:   make(map[string]*UserInvitation),
+		owners:               make(map[string]*Owner),
+		sessions:             make(map[string]*Session),
+		refreshTokens:        make(map[string]*Session),
+		invitations:          make(map[string]*UserInvitation),
+		personalAccessTokens: make(map[string]*PersonalAccessToken),
 	}
 }
 

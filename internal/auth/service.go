@@ -365,6 +365,9 @@ func (s *Service) ValidateToken(ctx context.Context, rawToken string) (*Owner, e
 	if rawToken == "" {
 		return nil, ErrUnauthorized
 	}
+	if strings.HasPrefix(rawToken, PersonalAccessTokenPrefix) {
+		return s.validatePersonalAccessToken(ctx, rawToken)
+	}
 
 	tokenHash := HashToken(rawToken)
 	sess, owner, err := s.store.GetSession(ctx, tokenHash)
