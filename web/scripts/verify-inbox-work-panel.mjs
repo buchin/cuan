@@ -679,6 +679,10 @@ try{
   const taskRefreshStateRequests=[]
   const taskDetailRequests=new Map()
     const connected={legacy:false,credentials_present:true,state:'verified'}
+    let patFixtureTokens=[
+      {id:'pat_fixture_1',owner_id:'owner_1',name:'MCP Agent',token_prefix:'cuan_pat_ab12cd34',created_at:now},
+      {id:'pat_fixture_2',owner_id:'owner_1',name:'CLI Runner',token_prefix:'cuan_pat_ef56gh78',created_at:now},
+    ]
     let settingsAccounts=[
       {...connected,id:'acct_codex',label:'Codex Personal',provider:'codex',auth_mode:'subscription',email:'codex@example.test',account_identifier:'workspace-fixture',quota_remaining_percent:37},
       {...connected,id:'acct_commandcode',label:'CommandCode Team',provider:'commandcode',account_identifier:'cc-user-fixture',quota_remaining_percent:0.0919},
@@ -882,6 +886,9 @@ try{
      data={brain:{account_id:'acct_commandcode',account_label:'CommandCode Team',model_id:'deepseek/deepseek-v4.1-flash',provider:'commandcode'}}
     }
    else if(pathname==='/api/v1/ai/providers')data={providers:[]}
+   else if(pathname==='/api/v1/auth/tokens'&&route.request().method()==='GET'){
+     data={tokens:patFixtureTokens,total:patFixtureTokens.length}
+   }
    else if(pathname.endsWith('/chat/contacts')||pathname.endsWith('/chat/conversations'))data={contacts:contactsList}
    else if(pathname.endsWith('/messages')&&route.request().method()==='POST'){
      let body={}
@@ -3521,6 +3528,29 @@ try{
     assert.equal(await activeAccountItem.getAttribute('href'), '/account/profile', 'Desktop /account must activate Profile by default')
   }
   await page.screenshot({ path: path.join(output, `account-${width}.png`), fullPage: true })
+  // Verify PersonalAccessTokensSection calm summary (2 active tokens and 0 active tokens)
+  const savedPatTokens = patFixtureTokens
+  try {
+    await page.goto(new URL('/account/profile', origin).href, { waitUntil: 'domcontentloaded' })
+    const patSection = page.getByTestId('personal-access-tokens-section')
+    await patSection.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+    const patSummary = patSection.getByTestId('pat-active-count')
+    await patSummary.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+    const twoText = (await patSummary.innerText()).trim()
+    assert.ok(/2 token aktif|2 active tokens/i.test(twoText), `Expected 2 active tokens summary, got "${twoText}"`)
+    await patSummary.scrollIntoViewIfNeeded()
+    await patSection.screenshot({ path: path.join(output, `pat-summary-2-${width}.png`) })
+    patFixtureTokens = []
+    await page.goto(new URL('/account/profile', origin).href, { waitUntil: 'domcontentloaded' })
+    await patSection.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+    await patSummary.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+    const zeroText = (await patSummary.innerText()).trim()
+    assert.ok(/Tidak ada token aktif|No active tokens/i.test(zeroText), `Expected empty token summary, got "${zeroText}"`)
+    await patSummary.scrollIntoViewIfNeeded()
+    await patSection.screenshot({ path: path.join(output, `pat-summary-0-${width}.png`) })
+  } finally {
+    patFixtureTokens = savedPatTokens
+  }
   }
 
   // Verify circular TypingDots & bubble-contained InboxActivity (light & dark mode)
