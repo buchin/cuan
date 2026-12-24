@@ -505,6 +505,12 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	}
 	var t *task.TaskDetailResponse
 	d.TaskID = strings.TrimSpace(strings.Trim(d.TaskID, "`\"'"))
+	if d.TaskID != "" && strings.TrimSpace(d.Title) != "" && strings.TrimSpace(d.Description) != "" {
+		switch strings.ToLower(d.TaskID) {
+		case "none", "null", "new", "n/a", "-", "undefined":
+			d.TaskID = ""
+		}
+	}
 	if d.TaskID != "" {
 		t, err = s.taskSvc.GetTaskDetail(ctx, d.TaskID)
 		if (err != nil || t == nil) && !strings.HasPrefix(d.TaskID, "msg_") && !strings.HasPrefix(d.TaskID, "task_") {

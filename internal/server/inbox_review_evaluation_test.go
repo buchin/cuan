@@ -724,6 +724,20 @@ func TestParseInboxReviewEvaluation_PassNormalizesWaitAndNeedsInput(t *testing.T
 	}
 }
 
+func TestParseInboxReviewEvaluation_PassClearsManagerFieldsWithoutDoDKeyword(t *testing.T) {
+	raw := `{"decision":"pass","source_review":"not_checked","explanation":"Diagnosis read-only selesai.","finding":"Keempat area sudah terdiagnosis.","revision":"","manager_action":"continue","manager_reason":"Optional follow-up noted."}`
+	eval, err := parseInboxReviewEvaluation(raw)
+	if err != nil {
+		t.Fatalf("unexpected error parsing pass evaluation with manager fields: %v", err)
+	}
+	if eval.Decision != "pass" || eval.ManagerAction != "" || eval.ManagerReason != "" {
+		t.Fatalf("expected clean pass without manager fields, got %+v", eval)
+	}
+	if eval.RemainingWork != "none" || eval.RequestedOutcome != "completed" {
+		t.Fatalf("expected remaining_work=none and requested_outcome=completed, got %+v", eval)
+	}
+}
+
 func TestRequireOperationalOutcome_PassWithAllDoDSatisfiedPreservesPass(t *testing.T) {
 	exitZero := 0
 	d := &task.TaskDetailResponse{
