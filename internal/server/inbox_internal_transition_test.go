@@ -248,6 +248,18 @@ func TestStaleReviewRequestIsInternalTransition(t *testing.T) {
 	}
 }
 
+func TestFailedReviewLaunchNoticeIsNotSuppressed(t *testing.T) {
+	if !isFailedReviewLaunchNotice("I could not start the work: missing authorization No new execution was started.") {
+		t.Fatal("expected failed launch notice to be detected")
+	}
+	if !isFailedReviewLaunchNotice("No new execution was started.") {
+		t.Fatal("expected no-new-execution notice to be detected")
+	}
+	if isFailedReviewLaunchNotice("Cuan menyiapkan verifikasi tambahan pada hasil yang sama.") {
+		t.Fatal("normal internal transition must not be classified as a failed launch")
+	}
+}
+
 // seedReviewImage publishes one native-shaped render capture for the attempt and
 // returns its attachment id, so the completed report can prove the gallery stays.
 func seedReviewImage(t *testing.T, s *Server, d *task.TaskDetailResponse, name string, width, height int) string {

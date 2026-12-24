@@ -71,6 +71,15 @@ func reviewAssessmentByRequestID(d *task.TaskDetailResponse, requestID string) (
 	return assessment, selected != nil
 }
 
+// isFailedReviewLaunchNotice reports whether the review reply indicates that a
+// continuation or retry could not be launched. Such failures must stay visible
+// in Inbox instead of being silently recorded as an internal transition.
+func isFailedReviewLaunchNotice(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	return strings.Contains(lower, "could not start the work") ||
+		strings.Contains(lower, "no new execution was started")
+}
+
 func (s *Server) isInternalReviewTransition(ctx context.Context, q db.InboxRequest) bool {
 	if s.taskSvc == nil || s.isCustomerRoom(ctx, q.RoomID) {
 		return false

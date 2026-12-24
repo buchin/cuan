@@ -682,7 +682,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							// also become the Inbox preview and a push notification.
 							if output == "" {
 								reply = nil
-							} else if snapshotReview && s.isInternalReviewTransition(ctx, q) {
+							} else if snapshotReview && !isFailedReviewLaunchNotice(output) && s.isInternalReviewTransition(ctx, q) {
 								s.recordInternalReviewTransition(ctx, q, output)
 								output = ""
 								reply = nil

@@ -454,7 +454,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	// explicit work instruction, an unambiguous approval, or a saved plan
 	// approval. System-generated continuation turns remain governed by their
 	// saved launch authorization below.
-	if d.Action != "save" && authenticatedCurrentTurn {
+	if d.Action != "save" && currentUserTurn && authenticatedCurrentTurn {
 		currentText := ""
 		for i := range messages {
 			if matchMessageID(messages[i].ID, q.MessageID) && messages[i].AuthorType == "user" {
