@@ -16,22 +16,37 @@ func TestEffectiveIdleTimeout(t *testing.T) {
 		name             string
 		idle             time.Duration
 		progressReported bool
+		activeCommand    bool
 		want             time.Duration
 	}{
-		{"no checkpoint keeps full budget", 7 * time.Minute, false, 7 * time.Minute},
-		{"checkpoint shortens to post-report threshold", 7 * time.Minute, true, postReportIdleThreshold},
-		{"shorter configured budget is never lengthened", time.Minute, true, time.Minute},
-		{"budget equal to threshold unchanged", postReportIdleThreshold, true, postReportIdleThreshold},
-		{"no checkpoint short budget unchanged", time.Minute, false, time.Minute},
+		{"no checkpoint keeps full budget", 7 * time.Minute, false, false, 7 * time.Minute},
+		{"checkpoint without active command shortens to post-report threshold", 7 * time.Minute, true, false, postReportIdleThreshold},
+		{"checkpoint with active I/O command keeps full budget", 7 * time.Minute, true, true, 7 * time.Minute},
+		{"shorter configured budget is never lengthened", time.Minute, true, false, time.Minute},
+		{"budget equal to threshold unchanged", postReportIdleThreshold, true, false, postReportIdleThreshold},
+		{"no checkpoint short budget unchanged", time.Minute, false, false, time.Minute},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			if got := effectiveIdleTimeout(scenario.idle, scenario.progressReported); got != scenario.want {
-				t.Fatalf("idle=%v progress=%v: got=%v want=%v", scenario.idle, scenario.progressReported, got, scenario.want)
+			if got := effectiveIdleTimeout(scenario.idle, scenario.progressReported, scenario.activeCommand); got != scenario.want {
+				t.Fatalf("idle=%v progress=%v active=%v: got=%v want=%v", scenario.idle, scenario.progressReported, scenario.activeCommand, got, scenario.want)
 			}
 		})
 	}
-	if postReportIdleThreshold != 4*time.Minute {
+	if postReportIdleThreshold != 2*time.Minute {
 		t.Fatalf("post-report threshold drifted: %v", postReportIdleThreshold)
+	}
+}
+
+func TestIsActiveCommandComm(t *testing.T) {
+	for _, cmd := range []string{"ssh", "certbot", "curl", "mysqldump", "npm", "git"} {
+		if !isActiveCommandComm(cmd) {
+			t.Fatalf("expected %q to be treated as active command", cmd)
+		}
+	}
+	for _, helper := range []string{"cuan", "bash", "sh", "node", ""} {
+		if isActiveCommandComm(helper) {
+			t.Fatalf("expected %q not to be treated as active command", helper)
+		}
 	}
 }
 

@@ -51,19 +51,19 @@ func ptyReportTiming(timeout time.Duration) (time.Duration, time.Duration) {
 // report — the work is saved, the process is alive, and nothing will ever
 // arrive — yet the watchdog waited out the full progress-idle timeout
 // (7m by default) before stopping the attempt so its saved progress could
-// resume. Four flat minutes avoids killing legitimate zero-CPU remote waits
-// (e.g. certbot DNS-01 propagation, SSH backup, package downloads) after a
-// progress checkpoint while still stopping a genuinely parked agent well
-// before the full 7m progress-idle timeout.
-// The child-CPU check in the watchdog still guards this threshold, so a
-// silently thinking agent that keeps burning CPU is never cut by it.
-const postReportIdleThreshold = 4 * time.Minute
+// resume. Two flat minutes is far longer than any composer redraw, so a
+// parked agent with a checkpoint on record and no active command descendant
+// is done, not slow: stop it as STALLED and let the existing resume machinery
+// continue. When an active I/O/network command descendant is running (e.g.
+// ssh, certbot, mysqldump, curl — even at 0 CPU), effectiveIdleTimeout keeps
+// the full progress-idle budget instead of cutting it off early.
+const postReportIdleThreshold = 2 * time.Minute
 
 // effectiveIdleTimeout picks the silence budget for one watchdog tick. Only
 // a never-shorter configured budget is shortened, and only once a progress
-// checkpoint is durably recorded for the attempt.
-func effectiveIdleTimeout(idle time.Duration, progressReported bool) time.Duration {
-	if progressReported && postReportIdleThreshold < idle {
+// checkpoint is durably recorded with no active I/O/network command running.
+func effectiveIdleTimeout(idle time.Duration, progressReported bool, activeCommand bool) time.Duration {
+	if progressReported && !activeCommand && postReportIdleThreshold < idle {
 		return postReportIdleThreshold
 	}
 	return idle
@@ -1052,6 +1052,7 @@ func (r *Runner) executeHarnessInPTY(
 			defer ticker.Stop()
 			var prevChildCPU uint64
 			var lastChildCheck time.Time
+			var lastActiveCommand bool
 			for {
 				select {
 				case <-execCtx.Done():
@@ -1073,7 +1074,8 @@ func (r *Runner) executeHarnessInPTY(
 					}
 					if silent >= 15*time.Second && time.Since(lastChildCheck) >= 15*time.Second {
 						lastChildCheck = time.Now()
-						childCPU, childCount := descendantCPUTicks(proc.PID())
+						childCPU, childCount, activeIO := descendantActivity(proc.PID())
+						lastActiveCommand = activeIO
 						credit, next := childCPUCredit(prevChildCPU, childCPU, childCount)
 						prevChildCPU = next
 						if credit {
@@ -1081,7 +1083,7 @@ func (r *Runner) executeHarnessInPTY(
 							continue
 						}
 					}
-					if silent < effectiveIdleTimeout(idle, progressReportAt.Load() != 0) {
+					if silent < effectiveIdleTimeout(idle, progressReportAt.Load() != 0, lastActiveCommand) {
 						continue
 					}
 					stalled.Store(true)
