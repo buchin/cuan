@@ -124,6 +124,32 @@ func TestInboxStatusQuestionCannotStartOrRetryTask(t *testing.T) {
 	}
 }
 
+func TestDirectProjectWorkAuthorizesScopedIndonesianInstructions(t *testing.T) {
+	allowed := []string{
+		"Di proyek cuan (branch dev), tolong tambahkan fitur kecil baru: ringkasan jumlah token aktif.",
+		"Tolong tambahkan tombol copy di halaman profile.",
+		"Di branch dev, perbaiki bug login.",
+		"Untuk proyek cuan: ubah label status menjadi lebih ringkas.",
+		"In project cuan, please add a total field to the API response.",
+	}
+	for _, prompt := range allowed {
+		if !isDirectProjectWork(prompt) {
+			t.Errorf("expected direct work authorization for %q", prompt)
+		}
+	}
+	denied := []string{
+		"Di proyek cuan, apa status task terakhir?",
+		"Kenapa task-nya belum jalan?",
+		"Tolong jelaskan progres fitur access token",
+		"Di proyek cuan, gimana hasilnya?",
+	}
+	for _, prompt := range denied {
+		if isDirectProjectWork(prompt) {
+			t.Errorf("expected status/question prompt to be denied: %q", prompt)
+		}
+	}
+}
+
 func boolInt(value bool) int {
 	if value {
 		return 1

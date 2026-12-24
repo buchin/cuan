@@ -118,11 +118,43 @@ func (s *Server) inboxDirectWorkContext(ctx context.Context, q db.InboxRequest) 
 
 func normalizeDirectWorkRequest(text string) string {
 	text = strings.ToLower(strings.Join(strings.Fields(text), " "))
-	text = strings.TrimPrefix(strings.TrimPrefix(text, "tolong "), "please ")
-	return strings.TrimPrefix(text, "coba ")
+	for {
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(text, "tolong "), "please "), "coba ")
+		if trimmed != text {
+			text = trimmed
+			continue
+		}
+		// Peel a single leading scope clause like "di proyek cuan (branch dev), "
+		// or "in project foo: " so polite scoped instructions match the action verb
+		// while status questions ("di proyek cuan, apa statusnya?") still fail.
+		if hasLeadingScopeClause(text) {
+			if idx := strings.IndexAny(text, ",:"); idx > 0 && idx < 80 {
+				rest := strings.TrimSpace(text[idx+1:])
+				if rest != "" {
+					text = rest
+					continue
+				}
+			}
+		}
+		break
+	}
+	return text
+}
+
+func hasLeadingScopeClause(text string) bool {
+	for _, prefix := range []string{"di ", "in ", "on ", "untuk ", "for ", "pada "} {
+		if strings.HasPrefix(text, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func isDirectProjectWork(text string) bool {
+	raw := strings.TrimSpace(text)
+	if strings.HasSuffix(raw, "?") {
+		return false
+	}
 	text = normalizeDirectWorkRequest(text)
 	if question := strings.LastIndex(text, "?"); question >= 0 {
 		text = strings.TrimSpace(text[question+1:])
@@ -130,7 +162,18 @@ func isDirectProjectWork(text string) bool {
 	if text == "" || strings.HasSuffix(strings.TrimSpace(text), "?") {
 		return false
 	}
-	for _, command := range []string{"perbaiki ", "benahin ", "implementasikan ", "kerjakan ", "jalankan task ", "jalankan perbaikan", "fix ", "implement ", "push ", "deploy ", "merge ", "publish ", "ship ", "run ", "create ", "update ", "add ", "change ", "remove ", "buat ", "bikin ", "buat task ", "bikin task ", "buatkan ", "bikinkan ", "start ", "mulai pekerjaan ", "mulai task ", "buat dan langsung jalankan ", "create a task ", "create and run a task "} {
+	for _, command := range []string{
+		"perbaiki ", "benahin ", "implementasikan ", "kerjakan ",
+		"jalankan task ", "jalankan perbaikan",
+		"tambahkan ", "tambah ", "ubah ", "ganti ", "hapus ",
+		"perbarui ", "update ", "lengkapi ", "bangun ", "integrasikan ",
+		"terapkan ", "siapkan ", "setup ", "refaktor ", "refactor ", "optimasi ",
+		"fix ", "implement ", "push ", "deploy ", "merge ", "publish ", "ship ",
+		"run ", "create ", "add ", "change ", "remove ", "delete ",
+		"buat ", "bikin ", "buat task ", "bikin task ", "buatkan ", "bikinkan ",
+		"start ", "mulai pekerjaan ", "mulai task ",
+		"buat dan langsung jalankan ", "create a task ", "create and run a task ",
+	} {
 		if strings.HasPrefix(text, command) {
 			return true
 		}
