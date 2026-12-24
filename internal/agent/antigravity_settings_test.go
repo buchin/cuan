@@ -287,13 +287,27 @@ func TestCLISettingsPrepareReadOnlyPermissions(t *testing.T) {
 		"read_file(*)", "view_file(*)", "list_dir(*)", "grep_search(*)", "find_by_name(*)",
 		"inspect_git_status(*)", "inspect_git_log(*)", "inspect_system_health(*)", "inspect_typecheck(*)",
 		"search_web(*)", "web_fetch(*)", "call_mcp_tool(*)",
-		"mcp(*)", "mcp(cuan-inspect/*)", "mcp(cuan-inspect:*)", "mcp(cuan-platform-mcp/*)",
+		"mcp(*)", "mcp(cuan-inspect/*)", "mcp(cuan-inspect:*)", "mcp(cuan-platform-mcp/*)", "mcp(cuan-owner-inbox/*)", "mcp(cuan-owner-inbox:*)",
 		"mcp(cuan-inspect/inspect_git_log)", "mcp(cuan-inspect/inspect_git_status)",
+		"mcp(cuan-owner-inbox/search_cuan)", "mcp(cuan-platform-mcp/search_cuan)", "mcp(cuan-inspect/search_cuan)",
+		"mcp(cuan-owner-inbox/list_contact_memory)", "mcp(cuan-owner-inbox/delete_contact_memory)",
+		"mcp(cuan-owner-inbox/get_project_branches)", "mcp(cuan-owner-inbox/get_project_git_log)",
+		"mcp(cuan-inspect/push_project_branch)", "mcp(cuan-inspect/fetch_project_branch)",
 		"inspect_database_query(*)", "inspect_database_schema(*)", "inspect_app_logs(*)",
 		"list_projects(*)", "list_tasks(*)", "list_inbox_conversations(*)", "list_contacts(*)", "list_scheduled_jobs(*)", "get_system_settings(*)",
 	} {
 		if !rules[expected] {
 			t.Fatalf("missing expected permission rule %s in %v", expected, rules)
+		}
+	}
+
+	// Verify exact parity across all three MCP server namespaces.
+	for _, tool := range defaultCuanMCPToolNames {
+		for _, srv := range defaultCuanMCPServers {
+			rule := "mcp(" + srv + "/" + tool + ")"
+			if !rules[rule] {
+				t.Fatalf("missing parity rule %s", rule)
+			}
 		}
 	}
 

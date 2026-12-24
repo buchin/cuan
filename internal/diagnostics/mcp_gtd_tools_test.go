@@ -100,6 +100,22 @@ func TestGTDToolsExecutionContracts(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/contacts/c_1/memory":
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprint(w, `{"id":"mem_1","kind":"fact","body":"Prefers WhatsApp"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/contacts/c_1/memory":
+			fmt.Fprint(w, `{"items":[{"id":"mem_1","kind":"fact","body":"Prefers WhatsApp"}],"has_more":false}`)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/contacts/c_1/memory/mem_1":
+			fmt.Fprint(w, `{"deleted":true}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/search":
+			fmt.Fprint(w, `{"groups":[{"kind":"tasks","items":[{"id":"task_1","title":"Match"}]}]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/chat/canned-responses":
+			fmt.Fprint(w, `{"canned_responses":[{"id":"cr_1","title":"Greeting"}],"total":1}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj_1/branches":
+			fmt.Fprint(w, `{"branches":["main","dev"],"default_branch":"main"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj_1/git-log":
+			fmt.Fprint(w, `{"project_id":"proj_1","branch":"main","commits":[],"total":0}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/chat/conversations/room_1/requests/req_1/cancel":
+			fmt.Fprint(w, `{"status":"cancelled"}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/chat/conversations/room_1/requests/req_1/retry":
+			fmt.Fprint(w, `{"status":"queued"}`)
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/open-issues"):
 			fmt.Fprint(w, `{"repository":"acme/app","issues":[{"number":12,"title":"Fix bug"}],"count":1}`)
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/pulls"):
@@ -160,6 +176,57 @@ func TestGTDToolsExecutionContracts(t *testing.T) {
 	if _, err := AddContactMemory(ctx, "c_1", "invalid", "x"); err == nil {
 		t.Fatal("expected error for invalid contact memory kind")
 	}
+	if _, err := ListContactMemory(ctx, "c_1", "WhatsApp", 5); err != nil {
+		t.Fatalf("list_contact_memory: %v", err)
+	}
+	if lastPath != "/api/v1/contacts/c_1/memory" || !strings.Contains(lastQuery, "q=WhatsApp") || !strings.Contains(lastQuery, "offset=5") {
+		t.Fatalf("unexpected list_contact_memory request: %s?%s", lastPath, lastQuery)
+	}
+	if _, err := DeleteContactMemory(ctx, "c_1", "mem_1"); err != nil {
+		t.Fatalf("delete_contact_memory: %v", err)
+	}
+	if lastMethod != http.MethodDelete || lastPath != "/api/v1/contacts/c_1/memory/mem_1" {
+		t.Fatalf("unexpected delete_contact_memory request: %s %s", lastMethod, lastPath)
+	}
+	if _, err := SearchCuan(ctx, "login", 10); err != nil {
+		t.Fatalf("search_cuan: %v", err)
+	}
+	if lastPath != "/api/v1/search" || !strings.Contains(lastQuery, "q=login") || !strings.Contains(lastQuery, "offset=10") {
+		t.Fatalf("unexpected search_cuan request: %s?%s", lastPath, lastQuery)
+	}
+	if _, err := SearchCuan(ctx, "a", 0); err == nil {
+		t.Fatal("expected error for 1-char search_cuan query")
+	}
+	if _, err := ListCannedResponses(ctx, "greet", "sales"); err != nil {
+		t.Fatalf("list_canned_responses: %v", err)
+	}
+	if lastPath != "/api/v1/chat/canned-responses" || !strings.Contains(lastQuery, "q=greet") || !strings.Contains(lastQuery, "category=sales") {
+		t.Fatalf("unexpected list_canned_responses request: %s?%s", lastPath, lastQuery)
+	}
+	if _, err := GetProjectBranches(ctx, "proj_1"); err != nil {
+		t.Fatalf("get_project_branches: %v", err)
+	}
+	if lastPath != "/api/v1/projects/proj_1/branches" {
+		t.Fatalf("unexpected get_project_branches request: %s", lastPath)
+	}
+	if _, err := GetProjectGitLog(ctx, "proj_1", 25); err != nil {
+		t.Fatalf("get_project_git_log: %v", err)
+	}
+	if lastPath != "/api/v1/projects/proj_1/git-log" || !strings.Contains(lastQuery, "limit=25") {
+		t.Fatalf("unexpected get_project_git_log request: %s?%s", lastPath, lastQuery)
+	}
+	if _, err := CancelInboxRequest(ctx, "room_1", "req_1"); err != nil {
+		t.Fatalf("cancel_inbox_request: %v", err)
+	}
+	if lastMethod != http.MethodPost || lastPath != "/api/v1/chat/conversations/room_1/requests/req_1/cancel" {
+		t.Fatalf("unexpected cancel_inbox_request request: %s %s", lastMethod, lastPath)
+	}
+	if _, err := RetryInboxRequest(ctx, "room_1", "req_1"); err != nil {
+		t.Fatalf("retry_inbox_request: %v", err)
+	}
+	if lastMethod != http.MethodPost || lastPath != "/api/v1/chat/conversations/room_1/requests/req_1/retry" {
+		t.Fatalf("unexpected retry_inbox_request request: %s %s", lastMethod, lastPath)
+	}
 	if _, err := ListGitHubIssuesMCP(ctx, "acme/app", ""); err != nil {
 		t.Fatalf("list_github_issues: %v", err)
 	}
@@ -183,6 +250,14 @@ func TestOwnerOnlyGTDToolsRejectBoundTaskSession(t *testing.T) {
 		{"get_task_diff", map[string]any{"task_id": "task_1"}},
 		{"get_task_logs", map[string]any{"task_id": "task_1"}},
 		{"add_contact_memory", map[string]any{"contact_id": "c_1", "body": "x"}},
+		{"search_cuan", map[string]any{"q": "login"}},
+		{"list_contact_memory", map[string]any{"contact_id": "c_1"}},
+		{"delete_contact_memory", map[string]any{"contact_id": "c_1", "memory_id": "mem_1"}},
+		{"list_canned_responses", map[string]any{}},
+		{"get_project_branches", map[string]any{"project_id": "proj_1"}},
+		{"get_project_git_log", map[string]any{"project_id": "proj_1"}},
+		{"cancel_inbox_request", map[string]any{"room_id": "room_1", "request_id": "req_1"}},
+		{"retry_inbox_request", map[string]any{"room_id": "room_1", "request_id": "req_1"}},
 	} {
 		_, err, handled := handleGTDMCPTool(ctx, tc.name, tc.args)
 		if !handled {

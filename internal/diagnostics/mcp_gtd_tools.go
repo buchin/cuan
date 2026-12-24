@@ -301,6 +301,184 @@ func AddContactMemory(ctx context.Context, contactID, kind, body string) (any, e
 	return decodeAPIJSONResponse(resp, "add contact memory")
 }
 
+// SearchCuan searches contacts, notes, conversations, projects, tasks, and files via the Owner API.
+func SearchCuan(ctx context.Context, query string, offset int) (any, error) {
+	client, err := requireOwnerCuanClient("search Cuan")
+	if err != nil {
+		return nil, err
+	}
+	query = strings.TrimSpace(query)
+	if len([]rune(query)) < 2 || len([]rune(query)) > 200 {
+		return nil, fmt.Errorf("q must be between 2 and 200 characters")
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > 1000 {
+		offset = 1000
+	}
+	q := url.Values{}
+	q.Set("q", query)
+	if offset > 0 {
+		q.Set("offset", fmt.Sprintf("%d", offset))
+	}
+	resp, err := client.doRequest(ctx, http.MethodGet, "/api/v1/search?"+q.Encode(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("search cuan: %w", err)
+	}
+	return decodeAPIJSONResponse(resp, "search cuan")
+}
+
+// ListContactMemory lists saved notes, facts, and birthdays for a CRM contact.
+func ListContactMemory(ctx context.Context, contactID, query string, offset int) (any, error) {
+	client, err := requireOwnerCuanClient("read contact memory")
+	if err != nil {
+		return nil, err
+	}
+	contactID = strings.TrimSpace(contactID)
+	if contactID == "" {
+		return nil, fmt.Errorf("contact_id is required")
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	q := url.Values{}
+	if s := strings.TrimSpace(query); s != "" {
+		q.Set("q", s)
+	}
+	if offset > 0 {
+		q.Set("offset", fmt.Sprintf("%d", offset))
+	}
+	endpoint := "/api/v1/contacts/" + url.PathEscape(contactID) + "/memory"
+	if encoded := q.Encode(); encoded != "" {
+		endpoint += "?" + encoded
+	}
+	resp, err := client.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list contact memory: %w", err)
+	}
+	return decodeAPIJSONResponse(resp, "list contact memory")
+}
+
+// DeleteContactMemory removes a saved CRM contact memory item.
+func DeleteContactMemory(ctx context.Context, contactID, memoryID string) (any, error) {
+	client, err := requireOwnerCuanClient("delete contact memory")
+	if err != nil {
+		return nil, err
+	}
+	contactID = strings.TrimSpace(contactID)
+	memoryID = strings.TrimSpace(memoryID)
+	if contactID == "" || memoryID == "" {
+		return nil, fmt.Errorf("contact_id and memory_id are required")
+	}
+	endpoint := "/api/v1/contacts/" + url.PathEscape(contactID) + "/memory/" + url.PathEscape(memoryID)
+	resp, err := client.doRequest(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("delete contact memory: %w", err)
+	}
+	return decodeAPIJSONResponse(resp, "delete contact memory")
+}
+
+// ListCannedResponses lists saved inbox reply templates.
+func ListCannedResponses(ctx context.Context, query, category string) (any, error) {
+	client, err := requireOwnerCuanClient("list canned responses")
+	if err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	if s := strings.TrimSpace(query); s != "" {
+		q.Set("q", s)
+	}
+	if s := strings.TrimSpace(category); s != "" {
+		q.Set("category", s)
+	}
+	endpoint := "/api/v1/chat/canned-responses"
+	if encoded := q.Encode(); encoded != "" {
+		endpoint += "?" + encoded
+	}
+	resp, err := client.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list canned responses: %w", err)
+	}
+	return decodeAPIJSONResponse(resp, "list canned responses")
+}
+
+// GetProjectBranches lists git branches for a project via the Owner API.
+func GetProjectBranches(ctx context.Context, projectID string) (any, error) {
+	client, err := requireOwnerCuanClient("list project branches")
+	if err != nil {
+		return nil, err
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, fmt.Errorf("project_id is required")
+	}
+	resp, err := client.doRequest(ctx, http.MethodGet, "/api/v1/projects/"+url.PathEscape(projectID)+"/branches", nil)
+	if err != nil {
+		return nil, fmt.Errorf("get project branches: %w", err)
+	}
+	return decodeAPIJSONResponse(resp, "get project branches")
+}
+
+// GetProjectGitLog returns recent commits for a project via the Owner API.
+func GetProjectGitLog(ctx context.Context, projectID string, limit int) (any, error) {
+	client, err := requireOwnerCuanClient("read project git log")
+	if err != nil {
+		return nil, err
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, fmt.Errorf("project_id is required")
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	endpoint := fmt.Sprintf("/api/v1/projects/%s/git-log?limit=%d", url.PathEscape(projectID), limit)
+	resp, err := client.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("get project git log: %w", err)
+	}
+	return decodeAPIJSONResponse(resp, "get project git log")
+}
+
+// CancelInboxRequest cancels an active inbox conversation turn.
+func CancelInboxRequest(ctx context.Context, roomID, requestID string) (any, error) {
+	client, err := requireOwnerCuanClient("cancel inbox requests")
+	if err != nil {
+		return nil, err
+	}
+	roomID = strings.TrimSpace(roomID)
+	requestID = strings.TrimSpace(requestID)
+	if roomID == "" || requestID == "" {
+		return nil, fmt.Errorf("room_id and request_id are required")
+	}
+	endpoint := fmt.Sprintf("/api/v1/chat/conversations/%s/requests/%s/cancel", url.PathEscape(roomID), url.PathEscape(requestID))
+	resp, err := client.doRequest(ctx, http.MethodPost, endpoint, map[string]any{})
+	if err != nil {
+		return nil, fmt.Errorf("cancel inbox request: %w", err)
+	}
+	return decodeAPIJSONResponse(resp, "cancel inbox request")
+}
+
+// RetryInboxRequest retries a failed inbox conversation turn.
+func RetryInboxRequest(ctx context.Context, roomID, requestID string) (any, error) {
+	client, err := requireOwnerCuanClient("retry inbox requests")
+	if err != nil {
+		return nil, err
+	}
+	roomID = strings.TrimSpace(roomID)
+	requestID = strings.TrimSpace(requestID)
+	if roomID == "" || requestID == "" {
+		return nil, fmt.Errorf("room_id and request_id are required")
+	}
+	endpoint := fmt.Sprintf("/api/v1/chat/conversations/%s/requests/%s/retry", url.PathEscape(roomID), url.PathEscape(requestID))
+	resp, err := client.doRequest(ctx, http.MethodPost, endpoint, map[string]any{})
+	if err != nil {
+		return nil, fmt.Errorf("retry inbox request: %w", err)
+	}
+	return decodeAPIJSONResponse(resp, "retry inbox request")
+}
+
 var gtdMCPToolDefinitions = []mcpToolDefinition{
 	{
 		Name:        "update_task",
@@ -441,11 +619,110 @@ var gtdMCPToolDefinitions = []mcpToolDefinition{
 			"required": []string{"contact_id", "body"},
 		},
 	},
+	{
+		Name:        "search_cuan",
+		Description: "Search across contacts, notes, conversations, projects, tasks, and files in Cuan.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"q":      map[string]any{"type": "string", "description": "Search query (2-200 characters)"},
+				"offset": map[string]any{"type": "integer", "description": "Pagination offset (0-1000)"},
+			},
+			"required": []string{"q"},
+		},
+	},
+	{
+		Name:        "list_contact_memory",
+		Description: "Read saved notes, facts, and birthdays from a CRM contact's relationship memory.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"contact_id": map[string]any{"type": "string", "description": "CRM contact ID"},
+				"q":          map[string]any{"type": "string", "description": "Optional search query"},
+				"offset":     map[string]any{"type": "integer", "description": "Pagination offset"},
+			},
+			"required": []string{"contact_id"},
+		},
+	},
+	{
+		Name:        "delete_contact_memory",
+		Description: "Delete a saved note, fact, or birthday from a CRM contact's relationship memory.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"contact_id": map[string]any{"type": "string", "description": "CRM contact ID"},
+				"memory_id":  map[string]any{"type": "string", "description": "Memory item ID to delete"},
+			},
+			"required": []string{"contact_id", "memory_id"},
+		},
+	},
+	{
+		Name:        "list_canned_responses",
+		Description: "List saved inbox canned reply templates.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"q":        map[string]any{"type": "string", "description": "Optional search query"},
+				"category": map[string]any{"type": "string", "description": "Optional category filter"},
+			},
+		},
+	},
+	{
+		Name:        "get_project_branches",
+		Description: "List git branches and default branch for any Cuan project via the API (works from chat without a local checkout).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"project_id": map[string]any{"type": "string", "description": "Project ID"},
+			},
+			"required": []string{"project_id"},
+		},
+	},
+	{
+		Name:        "get_project_git_log",
+		Description: "Inspect recent commits for any Cuan project via the API (works from chat without a local checkout).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"project_id": map[string]any{"type": "string", "description": "Project ID"},
+				"limit":      map[string]any{"type": "integer", "description": "Maximum number of commits (default 50, max 200)"},
+			},
+			"required": []string{"project_id"},
+		},
+	},
+	{
+		Name:        "cancel_inbox_request",
+		Description: "Cancel an active or stuck inbox conversation turn.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"room_id":    map[string]any{"type": "string", "description": "Conversation room ID"},
+				"request_id": map[string]any{"type": "string", "description": "Inbox request ID to cancel"},
+			},
+			"required": []string{"room_id", "request_id"},
+		},
+	},
+	{
+		Name:        "retry_inbox_request",
+		Description: "Retry a failed inbox conversation turn.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"room_id":    map[string]any{"type": "string", "description": "Conversation room ID"},
+				"request_id": map[string]any{"type": "string", "description": "Inbox request ID to retry"},
+			},
+			"required": []string{"room_id", "request_id"},
+		},
+	},
 }
 
 func isOwnerOnlyGTDTool(name string) bool {
 	switch name {
-	case "update_task", "cancel_task", "retry_task", "steer_task", "delete_task", "get_task_diff", "get_task_logs", "add_contact_memory":
+	case "update_task", "cancel_task", "retry_task", "steer_task", "delete_task",
+		"get_task_diff", "get_task_logs", "add_contact_memory",
+		"search_cuan", "list_contact_memory", "delete_contact_memory",
+		"list_canned_responses", "get_project_branches", "get_project_git_log",
+		"cancel_inbox_request", "retry_inbox_request":
 		return true
 	default:
 		return false
@@ -510,6 +787,55 @@ func handleGTDMCPTool(ctx context.Context, name string, args map[string]any) (an
 		kind, _ := args["kind"].(string)
 		body, _ := args["body"].(string)
 		res, err := AddContactMemory(ctx, contactID, kind, body)
+		return res, err, true
+	case "search_cuan":
+		query, _ := args["q"].(string)
+		offset := 0
+		if v, ok := args["offset"].(float64); ok && v > 0 {
+			offset = int(v)
+		}
+		res, err := SearchCuan(ctx, query, offset)
+		return res, err, true
+	case "list_contact_memory":
+		contactID, _ := args["contact_id"].(string)
+		query, _ := args["q"].(string)
+		offset := 0
+		if v, ok := args["offset"].(float64); ok && v > 0 {
+			offset = int(v)
+		}
+		res, err := ListContactMemory(ctx, contactID, query, offset)
+		return res, err, true
+	case "delete_contact_memory":
+		contactID, _ := args["contact_id"].(string)
+		memoryID, _ := args["memory_id"].(string)
+		res, err := DeleteContactMemory(ctx, contactID, memoryID)
+		return res, err, true
+	case "list_canned_responses":
+		query, _ := args["q"].(string)
+		category, _ := args["category"].(string)
+		res, err := ListCannedResponses(ctx, query, category)
+		return res, err, true
+	case "get_project_branches":
+		projectID, _ := args["project_id"].(string)
+		res, err := GetProjectBranches(ctx, projectID)
+		return res, err, true
+	case "get_project_git_log":
+		projectID, _ := args["project_id"].(string)
+		limit := 50
+		if v, ok := args["limit"].(float64); ok && v > 0 {
+			limit = int(v)
+		}
+		res, err := GetProjectGitLog(ctx, projectID, limit)
+		return res, err, true
+	case "cancel_inbox_request":
+		roomID, _ := args["room_id"].(string)
+		requestID, _ := args["request_id"].(string)
+		res, err := CancelInboxRequest(ctx, roomID, requestID)
+		return res, err, true
+	case "retry_inbox_request":
+		roomID, _ := args["room_id"].(string)
+		requestID, _ := args["request_id"].(string)
+		res, err := RetryInboxRequest(ctx, roomID, requestID)
 		return res, err, true
 	default:
 		return nil, nil, false

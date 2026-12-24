@@ -196,7 +196,8 @@ func (session InboxChatSession) handle(ctx context.Context, req jsonRPCRequest, 
 	// Enforce workspace isolation for local filesystem/git/typecheck tools.
 	switch params.Name {
 	case "inspect_git_status", "inspect_git_log", "inspect_git_diff", "inspect_git_branches",
-		"inspect_typecheck", "inspect_system_health", "inspect_deployment_status":
+		"inspect_typecheck", "inspect_system_health", "inspect_deployment_status",
+		"list_github_issues", "list_github_pull_requests":
 		rawPath, _ := params.Arguments["path"].(string)
 		rawPath = strings.TrimSpace(rawPath)
 		if session.Workspace != "" {
