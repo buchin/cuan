@@ -51,12 +51,13 @@ func ptyReportTiming(timeout time.Duration) (time.Duration, time.Duration) {
 // report — the work is saved, the process is alive, and nothing will ever
 // arrive — yet the watchdog waited out the full progress-idle timeout
 // (7m by default) before stopping the attempt so its saved progress could
-// resume. Two flat minutes is far longer than any composer redraw, so a
-// silent agent with a checkpoint on record is done, not slow: stop it as
-// STALLED and let the existing resume machinery continue the saved work.
+// resume. Four flat minutes avoids killing legitimate zero-CPU remote waits
+// (e.g. certbot DNS-01 propagation, SSH backup, package downloads) after a
+// progress checkpoint while still stopping a genuinely parked agent well
+// before the full 7m progress-idle timeout.
 // The child-CPU check in the watchdog still guards this threshold, so a
 // silently thinking agent that keeps burning CPU is never cut by it.
-const postReportIdleThreshold = 2 * time.Minute
+const postReportIdleThreshold = 4 * time.Minute
 
 // effectiveIdleTimeout picks the silence budget for one watchdog tick. Only
 // a never-shorter configured budget is shortened, and only once a progress

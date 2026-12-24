@@ -16,6 +16,8 @@ func TestDirectProjectWorkIntakeRouting(t *testing.T) {
 		"Kok izin deploy belum aktif? Push dan deploy sekarang.",
 		"Create the approved report",
 		"Tolong   bikin task untuk cek versi Go",
+		"Gas jalankan perbaikan produksi dojo",
+		"Gas, buat task baru",
 		"Please fix the project terminal",
 	} {
 		if !isDirectProjectWork(input) {

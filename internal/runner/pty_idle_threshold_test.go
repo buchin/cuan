@@ -30,7 +30,7 @@ func TestEffectiveIdleTimeout(t *testing.T) {
 			}
 		})
 	}
-	if postReportIdleThreshold != 2*time.Minute {
+	if postReportIdleThreshold != 4*time.Minute {
 		t.Fatalf("post-report threshold drifted: %v", postReportIdleThreshold)
 	}
 }
