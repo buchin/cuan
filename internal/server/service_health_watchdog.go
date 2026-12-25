@@ -94,6 +94,21 @@ type serviceHealthState struct {
 
 var serviceHealthAlert serviceHealthState
 
+// cgroupHighEventsAreActionable reports whether a spike in memory.events:high
+// reflects real memory pressure rather than the kernel reclaiming idle page
+// cache. When memory.stat reports a low anonymous footprint well below the
+// limit and host PSI is calm, throttle events only indicate cache reclaim.
+func cgroupHighEventsAreActionable(cur servicePressureSnapshot) bool {
+	if cur.CgroupAnon == 0 || cur.CgroupHighLimit == 0 {
+		return true
+	}
+	anonPct := float64(cur.CgroupAnon) * 100 / float64(cur.CgroupHighLimit)
+	if anonPct >= serviceHealthCgroupClearPct {
+		return true
+	}
+	return cur.PSIFullAvg10 >= serviceHealthPSIFullClear || cur.PSISomeAvg10 >= serviceHealthPSISomeClear
+}
+
 // evaluateServiceHealth decides whether a sample warrants an alert. It is pure
 // so the thresholds can be tested without touching /proc or cgroups.
 func evaluateServiceHealth(prev, cur servicePressureSnapshot, dbLatency time.Duration, dbErr error) (bool, string) {
@@ -108,7 +123,7 @@ func evaluateServiceHealth(prev, cur servicePressureSnapshot, dbLatency time.Dur
 		if cur.CgroupHighLimit > 0 && float64(cgroupPressureUsed(cur.CgroupCurrent, cur.CgroupAnon))*100 >= float64(cur.CgroupHighLimit)*serviceHealthCgroupHighPct {
 			signals = append(signals, fmt.Sprintf("memori layanan %s mendekati batas %s", formatBytes(cgroupPressureUsed(cur.CgroupCurrent, cur.CgroupAnon)), formatBytes(cur.CgroupHighLimit)))
 		}
-		if prev.Valid && cur.CgroupHighEvents > prev.CgroupHighEvents && cur.CgroupHighEvents-prev.CgroupHighEvents >= serviceHealthHighEventFire {
+		if prev.Valid && cur.CgroupHighEvents > prev.CgroupHighEvents && cur.CgroupHighEvents-prev.CgroupHighEvents >= serviceHealthHighEventFire && cgroupHighEventsAreActionable(cur) {
 			signals = append(signals, fmt.Sprintf("layanan ditahan kernel %d kali karena batas memori", cur.CgroupHighEvents-prev.CgroupHighEvents))
 		}
 		if prev.Valid && cur.CgroupOOMKills > prev.CgroupOOMKills {
@@ -158,7 +173,7 @@ func isServiceHealthCalmForRecovery(prev, cur servicePressureSnapshot, dbLatency
 	if cur.AgentsMaxLimit > 0 && float64(cur.AgentsCurrent)*100 >= float64(cur.AgentsMaxLimit)*serviceHealthCgroupClearPct {
 		return false
 	}
-	if prev.Valid && cur.CgroupHighEvents > prev.CgroupHighEvents && cur.CgroupHighEvents-prev.CgroupHighEvents >= serviceHealthHighEventFire {
+	if prev.Valid && cur.CgroupHighEvents > prev.CgroupHighEvents && cur.CgroupHighEvents-prev.CgroupHighEvents >= serviceHealthHighEventFire && cgroupHighEventsAreActionable(cur) {
 		return false
 	}
 	if prev.Valid && cur.CgroupOOMKills > prev.CgroupOOMKills {

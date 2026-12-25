@@ -82,6 +82,28 @@ func TestEvaluateServiceHealth(t *testing.T) {
 		}
 	})
 
+	t.Run("cache-only high events are not pressure", func(t *testing.T) {
+		prev := valid()
+		prev.CgroupHighEvents = 1000
+		snap := valid()
+		snap.CgroupHighEvents = 1365
+		snap.CgroupHighLimit = 1900 * 1024 * 1024
+		snap.CgroupCurrent = 1900 * 1024 * 1024
+		snap.CgroupAnon = 31 * 1024 * 1024
+		snap.CgroupFile = 1400 * 1024 * 1024
+		if fire, reason := evaluateServiceHealth(prev, snap, 0, nil); fire {
+			t.Fatalf("page-cache reclaim high events must not alert: %q", reason)
+		}
+		if !isServiceHealthCalmForRecovery(prev, snap, 0, nil) {
+			t.Fatal("page-cache reclaim high events must allow recovery")
+		}
+		// Real PSI pressure with the same low anon must still alert.
+		snap.PSIFullAvg10 = 3.0
+		if fire, reason := evaluateServiceHealth(prev, snap, 0, nil); !fire || !strings.Contains(reason, "ditahan kernel") {
+			t.Fatalf("high events with PSI pressure must alert: fire=%v reason=%q", fire, reason)
+		}
+	})
+
 	t.Run("oom kill", func(t *testing.T) {
 		prev := valid()
 		prev.CgroupOOMKills = 2
