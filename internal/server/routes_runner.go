@@ -91,6 +91,35 @@ func assignedAccountForClaim(owner string, a *db.Agent) string {
 	return ""
 }
 
+const (
+	externalRunnerHeartbeatWindow   = 10 * time.Minute
+	externalRunnerHeartbeatMaxFails = 2
+)
+
+// externalRunnerHeartbeatQuarantined returns true when a remote runner has lost
+// its active-attempt lease repeatedly in a short window. Returning true keeps
+// the server from starving the healthy local runner or letting the same flaky
+// remote runner consume retry budgets on identical heartbeat failures.
+func (s *Server) externalRunnerHeartbeatQuarantined(ctx context.Context, runnerID string, now time.Time) bool {
+	if s == nil || s.db == nil || !s.isExternalCodeRunner(runnerID) {
+		return false
+	}
+	cutoff := now.Add(-externalRunnerHeartbeatWindow)
+	var failures int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM task_attempts
+		WHERE runner_id = $1
+		  AND status = 'interrupted'
+		  AND finished_at >= $2
+		  AND error_message LIKE 'Runner heartbeat lost%'
+	`, runnerID, cutoff).Scan(&failures)
+	if err != nil {
+		return false
+	}
+	return failures >= externalRunnerHeartbeatMaxFails
+}
+
 func (s *Server) preferAvailableCodeRunner(ctx context.Context, runnerID string) context.Context {
 	preferred, project := s.cfg.PreferredCodeRunnerID, s.cfg.PreferredCodeProjectID
 	if preferred == "" || project == "" || runnerID == preferred {
@@ -102,6 +131,9 @@ func (s *Server) preferAvailableCodeRunner(ctx context.Context, runnerID string)
 	r, err := s.runnerSvc.GetRunner(ctx, preferred)
 	now := time.Now()
 	if err != nil || r == nil || r.Status != runner.StatusIdle || r.ClaimsPaused || now.Sub(r.LastHeartbeatAt) > 30*time.Second {
+		return ctx
+	}
+	if s.externalRunnerHeartbeatQuarantined(ctx, preferred, now.UTC()) {
 		return ctx
 	}
 	return runner.WithCodeClaimGrace(ctx, project, now.Add(-15*time.Second))
@@ -120,6 +152,11 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 
 	claimContext := s.preferAvailableCodeRunner(r.Context(), req.RunnerID)
 	external := s.isExternalCodeRunner(req.RunnerID)
+	if external && s.externalRunnerHeartbeatQuarantined(r.Context(), req.RunnerID, time.Now().UTC()) {
+		log.Printf("runner claim quarantined external runner=%s reason=repeated_heartbeat_loss", req.RunnerID)
+		respondJSON(w, http.StatusOK, runner.ClaimTaskResponse{Claimed: false})
+		return
+	}
 	if external {
 		claimContext = runner.WithExternalVerification(claimContext, req.SupportsVerificationSource, s.cfg.PreferredCodeProjectID)
 	}
