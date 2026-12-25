@@ -1,6 +1,7 @@
-package server
+package httptestsuite
 
 import (
+	"github.com/buchin/cuan/internal/server"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -65,7 +66,7 @@ func TestTaste_Reflection_Extract_BrandAndTechnical(t *testing.T) {
 		t.Fatalf("expected 200 OK for /taste/reflect, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	var res ReflectTasteResponse
+	var res server.ReflectTasteResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
 		t.Fatalf("failed to decode reflect response: %v", err)
 	}
@@ -81,7 +82,7 @@ func TestTaste_Reflection_Extract_BrandAndTechnical(t *testing.T) {
 		if c.ID == "" {
 			t.Errorf("candidate ID should not be empty")
 		}
-		if c.Status != string(TasteCandidateStatusSuggested) && c.Status != string(TasteCandidateStatusAccepted) {
+		if c.Status != string(server.TasteCandidateStatusSuggested) && c.Status != string(server.TasteCandidateStatusAccepted) {
 			t.Errorf("expected candidate status 'suggested' or 'accepted', got '%s'", c.Status)
 		}
 		if c.SourceSnippet == "" {
@@ -94,7 +95,7 @@ func TestTaste_Reflection_Extract_BrandAndTechnical(t *testing.T) {
 			t.Errorf("expected created_at and updated_at timestamps to be non-zero")
 		}
 
-		if c.Category == string(TasteCategoryBrand) {
+		if c.Category == string(server.TasteCategoryBrand) {
 			foundBrand = true
 			if !strings.Contains(strings.ToLower(c.Text), "santai") {
 				t.Errorf("expected brand candidate text to contain 'santai', got: %s", c.Text)
@@ -102,7 +103,7 @@ func TestTaste_Reflection_Extract_BrandAndTechnical(t *testing.T) {
 			if c.Topic == "" {
 				t.Errorf("expected non-empty topic for brand candidate")
 			}
-		} else if c.Category == string(TasteCategoryTechnical) {
+		} else if c.Category == string(server.TasteCategoryTechnical) {
 			foundTech = true
 			if !strings.Contains(strings.ToLower(c.Text), "go") && !strings.Contains(strings.ToLower(c.Text), "backend") {
 				t.Errorf("expected tech candidate text to contain 'go' or 'backend', got: %s", c.Text)
@@ -141,7 +142,7 @@ func TestTaste_Reflection_DuplicatePrevention(t *testing.T) {
 		t.Fatalf("first reflect failed with %d: %s", rec.Code, rec.Body.String())
 	}
 
-	var res1 ReflectTasteResponse
+	var res1 server.ReflectTasteResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &res1)
 	if res1.Count != 1 {
 		t.Fatalf("expected 1 candidate extracted on first run, got %d", res1.Count)
@@ -158,7 +159,7 @@ func TestTaste_Reflection_DuplicatePrevention(t *testing.T) {
 		t.Fatalf("second reflect failed with %d: %s", rec2.Code, rec2.Body.String())
 	}
 
-	var res2 ReflectTasteResponse
+	var res2 server.ReflectTasteResponse
 	_ = json.Unmarshal(rec2.Body.Bytes(), &res2)
 	if res2.Count != 0 {
 		t.Fatalf("expected 0 new candidates on duplicate run, got %d: %+v", res2.Count, res2.Candidates)
@@ -171,7 +172,7 @@ func TestTaste_Reflection_DuplicatePrevention(t *testing.T) {
 	srv.Router().ServeHTTP(recList, reqList)
 
 	var listRes struct {
-		Candidates []TasteCandidate `json:"candidates"`
+		Candidates []server.TasteCandidate `json:"candidates"`
 		Total      int              `json:"total"`
 	}
 	_ = json.Unmarshal(recList.Body.Bytes(), &listRes)
@@ -189,7 +190,7 @@ func TestTaste_Reflection_DuplicatePrevention(t *testing.T) {
 	recActive := httptest.NewRecorder()
 	srv.Router().ServeHTTP(recActive, reqActive)
 
-	var resActive ReflectTasteResponse
+	var resActive server.ReflectTasteResponse
 	_ = json.Unmarshal(recActive.Body.Bytes(), &resActive)
 	if resActive.Count != 0 {
 		t.Fatalf("expected 0 new candidates when text matches existing active taste item, got %d", resActive.Count)
@@ -222,7 +223,7 @@ func TestTaste_Candidates_ListAndFilter(t *testing.T) {
 	}
 
 	var allResp struct {
-		Candidates []TasteCandidate `json:"candidates"`
+		Candidates []server.TasteCandidate `json:"candidates"`
 		Total      int              `json:"total"`
 	}
 	_ = json.Unmarshal(recGet.Body.Bytes(), &allResp)
@@ -237,7 +238,7 @@ func TestTaste_Candidates_ListAndFilter(t *testing.T) {
 	srv.Router().ServeHTTP(recBrand, reqBrand)
 
 	var brandResp struct {
-		Candidates []TasteCandidate `json:"candidates"`
+		Candidates []server.TasteCandidate `json:"candidates"`
 		Total      int              `json:"total"`
 	}
 	_ = json.Unmarshal(recBrand.Body.Bytes(), &brandResp)
@@ -245,7 +246,7 @@ func TestTaste_Candidates_ListAndFilter(t *testing.T) {
 		t.Fatalf("expected at least 1 brand candidate")
 	}
 	for _, c := range brandResp.Candidates {
-		if c.Category != string(TasteCategoryBrand) {
+		if c.Category != string(server.TasteCategoryBrand) {
 			t.Errorf("expected category 'brand', got %s", c.Category)
 		}
 	}
@@ -257,7 +258,7 @@ func TestTaste_Candidates_ListAndFilter(t *testing.T) {
 	srv.Router().ServeHTTP(recTech, reqTech)
 
 	var techResp struct {
-		Candidates []TasteCandidate `json:"candidates"`
+		Candidates []server.TasteCandidate `json:"candidates"`
 		Total      int              `json:"total"`
 	}
 	_ = json.Unmarshal(recTech.Body.Bytes(), &techResp)
@@ -265,7 +266,7 @@ func TestTaste_Candidates_ListAndFilter(t *testing.T) {
 		t.Fatalf("expected at least 1 technical candidate")
 	}
 	for _, c := range techResp.Candidates {
-		if c.Category != string(TasteCategoryTechnical) {
+		if c.Category != string(server.TasteCategoryTechnical) {
 			t.Errorf("expected category 'technical', got %s", c.Category)
 		}
 	}
@@ -277,7 +278,7 @@ func TestTaste_Candidates_ListAndFilter(t *testing.T) {
 	srv.Router().ServeHTTP(recAccepted, reqAccepted)
 
 	var accResp struct {
-		Candidates []TasteCandidate `json:"candidates"`
+		Candidates []server.TasteCandidate `json:"candidates"`
 		Total      int              `json:"total"`
 	}
 	_ = json.Unmarshal(recAccepted.Body.Bytes(), &accResp)
@@ -298,7 +299,7 @@ func TestTaste_Candidate_Accept_And_CapacityLimit(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.Router().ServeHTTP(rec, req)
 
-	var refResp ReflectTasteResponse
+	var refResp server.ReflectTasteResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &refResp)
 	if len(refResp.Candidates) == 0 {
 		t.Fatalf("expected candidate to be extracted")
@@ -317,28 +318,28 @@ func TestTaste_Candidate_Accept_And_CapacityLimit(t *testing.T) {
 
 	var acceptResult struct {
 		Message   string         `json:"message"`
-		Candidate TasteCandidate `json:"candidate"`
-		Item      TasteItem      `json:"item"`
+		Candidate server.TasteCandidate `json:"candidate"`
+		Item      server.TasteItem      `json:"item"`
 		ID        string         `json:"id"`
 	}
 	if err := json.Unmarshal(recAccept.Body.Bytes(), &acceptResult); err != nil {
 		t.Fatalf("failed to parse accept response: %v", err)
 	}
 
-	if acceptResult.Candidate.Status != string(TasteCandidateStatusAccepted) {
+	if acceptResult.Candidate.Status != string(server.TasteCandidateStatusAccepted) {
 		t.Errorf("expected candidate status 'accepted', got %s", acceptResult.Candidate.Status)
 	}
-	if acceptResult.Item.ID == "" || acceptResult.Item.Category != string(TasteCategoryBrand) {
+	if acceptResult.Item.ID == "" || acceptResult.Item.Category != string(server.TasteCategoryBrand) {
 		t.Errorf("invalid promoted taste item: %+v", acceptResult.Item)
 	}
 
-	// 3. Verify that the promoted item is now in the active TasteProfile
+	// 3. Verify that the promoted item is now in the active server.TasteProfile
 	reqProfile := httptest.NewRequest(http.MethodGet, "/api/v1/taste", nil)
 	reqProfile.Header.Set("Authorization", "Bearer "+token)
 	recProfile := httptest.NewRecorder()
 	srv.Router().ServeHTTP(recProfile, reqProfile)
 
-	var profile TasteProfile
+	var profile server.TasteProfile
 	_ = json.Unmarshal(recProfile.Body.Bytes(), &profile)
 	foundInProfile := false
 	for _, it := range profile.BrandItems {
@@ -358,7 +359,7 @@ func TestTaste_Candidate_Accept_And_CapacityLimit(t *testing.T) {
 	srv.Router().ServeHTTP(recPending, reqPending)
 
 	var pendResp struct {
-		Candidates []TasteCandidate `json:"candidates"`
+		Candidates []server.TasteCandidate `json:"candidates"`
 		Total      int              `json:"total"`
 	}
 	_ = json.Unmarshal(recPending.Body.Bytes(), &pendResp)
@@ -368,9 +369,9 @@ func TestTaste_Candidate_Accept_And_CapacityLimit(t *testing.T) {
 		}
 	}
 
-	// 5. Test capacity limit: fill Brand category to MaxTasteItemsPerCategory (15)
+	// 5. Test capacity limit: fill Brand category to server.MaxTasteItemsPerCategory (15)
 	brandCount := len(profile.BrandItems)
-	for i := brandCount; i < MaxTasteItemsPerCategory; i++ {
+	for i := brandCount; i < server.MaxTasteItemsPerCategory; i++ {
 		addPayload := fmt.Sprintf(`{"category":"brand","content":"Brand rule %d"}`, i)
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/taste/items", strings.NewReader(addPayload))
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -386,7 +387,7 @@ func TestTaste_Candidate_Accept_And_CapacityLimit(t *testing.T) {
 	wRef := httptest.NewRecorder()
 	srv.Router().ServeHTTP(wRef, rRef)
 
-	var refResp2 ReflectTasteResponse
+	var refResp2 server.ReflectTasteResponse
 	_ = json.Unmarshal(wRef.Body.Bytes(), &refResp2)
 	if len(refResp2.Candidates) == 0 {
 		t.Fatalf("expected second candidate to be extracted")
@@ -418,7 +419,7 @@ func TestTaste_Candidate_Dismiss(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.Router().ServeHTTP(rec, req)
 
-	var refResp ReflectTasteResponse
+	var refResp server.ReflectTasteResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &refResp)
 	if len(refResp.Candidates) == 0 {
 		t.Fatalf("expected candidate to be extracted")
@@ -437,11 +438,11 @@ func TestTaste_Candidate_Dismiss(t *testing.T) {
 
 	var dismissResult struct {
 		Message   string         `json:"message"`
-		Candidate TasteCandidate `json:"candidate"`
+		Candidate server.TasteCandidate `json:"candidate"`
 		ID        string         `json:"id"`
 	}
 	_ = json.Unmarshal(recDismiss.Body.Bytes(), &dismissResult)
-	if dismissResult.Candidate.Status != string(TasteCandidateStatusDismissed) {
+	if dismissResult.Candidate.Status != string(server.TasteCandidateStatusDismissed) {
 		t.Errorf("expected candidate status 'dismissed', got %s", dismissResult.Candidate.Status)
 	}
 
@@ -452,7 +453,7 @@ func TestTaste_Candidate_Dismiss(t *testing.T) {
 	srv.Router().ServeHTTP(recPending, reqPending)
 
 	var pendResp struct {
-		Candidates []TasteCandidate `json:"candidates"`
+		Candidates []server.TasteCandidate `json:"candidates"`
 		Total      int              `json:"total"`
 	}
 	_ = json.Unmarshal(recPending.Body.Bytes(), &pendResp)
@@ -469,7 +470,7 @@ func TestTaste_Candidate_Dismiss(t *testing.T) {
 	srv.Router().ServeHTTP(recDismissed, reqDismissed)
 
 	var disResp struct {
-		Candidates []TasteCandidate `json:"candidates"`
+		Candidates []server.TasteCandidate `json:"candidates"`
 		Total      int              `json:"total"`
 	}
 	_ = json.Unmarshal(recDismissed.Body.Bytes(), &disResp)
@@ -498,8 +499,8 @@ func TestTaste_Candidate_SafetyQuota(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv, token := setupTestChatServer(t)
 
-	// Add candidates up to MaxTasteCandidates (30)
-	for i := 0; i < MaxTasteCandidates; i++ {
+	// Add candidates up to server.MaxTasteCandidates (30)
+	for i := 0; i < server.MaxTasteCandidates; i++ {
 		payload := fmt.Sprintf(`{"text":"Tolong selalu terapkan gaya unik nomor %d untuk pesan."}`, i)
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/taste/reflect", strings.NewReader(payload))
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -507,7 +508,7 @@ func TestTaste_Candidate_SafetyQuota(t *testing.T) {
 		srv.Router().ServeHTTP(httptest.NewRecorder(), r)
 	}
 
-	// Try adding candidate #31: should not exceed MaxTasteCandidates
+	// Try adding candidate #31: should not exceed server.MaxTasteCandidates
 	overflowPayload := `{"text":"Tolong selalu terapkan gaya unik nomor 999 untuk pesan."}`
 	rOver := httptest.NewRequest(http.MethodPost, "/api/v1/taste/reflect", strings.NewReader(overflowPayload))
 	rOver.Header.Set("Authorization", "Bearer "+token)
@@ -515,27 +516,27 @@ func TestTaste_Candidate_SafetyQuota(t *testing.T) {
 	wOver := httptest.NewRecorder()
 	srv.Router().ServeHTTP(wOver, rOver)
 
-	// Verify that candidates total does not exceed MaxTasteCandidates
+	// Verify that candidates total does not exceed server.MaxTasteCandidates
 	reqList := httptest.NewRequest(http.MethodGet, "/api/v1/taste/candidates", nil)
 	reqList.Header.Set("Authorization", "Bearer "+token)
 	recList := httptest.NewRecorder()
 	srv.Router().ServeHTTP(recList, reqList)
 
 	var listResp struct {
-		Candidates []TasteCandidate `json:"candidates"`
+		Candidates []server.TasteCandidate `json:"candidates"`
 		Total      int              `json:"total"`
 	}
 	_ = json.Unmarshal(recList.Body.Bytes(), &listResp)
-	if listResp.Total > MaxTasteCandidates {
-		t.Errorf("candidates total %d exceeded maximum safe quota %d", listResp.Total, MaxTasteCandidates)
+	if listResp.Total > server.MaxTasteCandidates {
+		t.Errorf("candidates total %d exceeded maximum safe quota %d", listResp.Total, server.MaxTasteCandidates)
 	}
 }
 
 func TestTaste_ContextLayering_CandidateIsolation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	srv, token := setupTestChatServer(t)
+	srv, token, authSvc := setupTestChatServerWithAuth(t)
 
-	owner, err := srv.authSvc.ValidateToken(context.Background(), token)
+	owner, err := authSvc.ValidateToken(context.Background(), token)
 	if err != nil {
 		t.Fatalf("failed to validate token: %v", err)
 	}
@@ -552,17 +553,17 @@ func TestTaste_ContextLayering_CandidateIsolation(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.Router().ServeHTTP(rec, req)
 
-	var refResp ReflectTasteResponse
+	var refResp server.ReflectTasteResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &refResp)
 	if len(refResp.Candidates) < 2 {
 		t.Fatalf("expected at least 2 candidates extracted, got %d", len(refResp.Candidates))
 	}
 
-	var brandCand, techCand TasteCandidate
+	var brandCand, techCand server.TasteCandidate
 	for _, c := range refResp.Candidates {
-		if c.Category == string(TasteCategoryBrand) {
+		if c.Category == string(server.TasteCategoryBrand) {
 			brandCand = c
-		} else if c.Category == string(TasteCategoryTechnical) {
+		} else if c.Category == string(server.TasteCategoryTechnical) {
 			techCand = c
 		}
 	}
