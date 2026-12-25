@@ -19,6 +19,7 @@ import { Check, Copy } from 'lucide-react'
 import { MermaidDiagram } from '../../components/ui/MermaidDiagram'
 import { ChatTechnicalDetails, parseChatTechnicalDetails } from './ChatTechnicalDetails'
 import type { Task } from '../../api/types'
+import { useLanguage } from '../../context/LanguageContext'
 import {
   extractConversationRoomId,
   extractTaskId,
@@ -175,6 +176,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   onTaskClick?: (task: Task) => void
   isCustomerRoom?: boolean
 }) {
+  const { t } = useLanguage()
   const extensionRevision = useExtensionRevision()
   const preparedContent = prepareChatMarkdown(content)
 
@@ -195,6 +197,14 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         const taskMatch = href.split(/[?#]/)[0].match(/^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/([A-Za-z0-9_-]+)$/)
         const taskId = taskMatch ? taskMatch[1] : extractTaskId(href)
         if (taskId) {
+          const singleText =
+            typeof children === 'string'
+              ? children
+              : Array.isArray(children) && children.length === 1 && typeof children[0] === 'string'
+                ? children[0]
+                : null
+          const label =
+            singleText && /^View work$/i.test(singleText.trim()) ? t('View work') : children
           return (
             <a
               href={href}
@@ -207,7 +217,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
               data-chat-reference="task"
               className="text-primary hover:underline font-medium"
             >
-              {children}
+              {label}
             </a>
           )
         }
@@ -252,7 +262,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         </div>
       ),
     }),
-    [onTaskClick]
+    [onTaskClick, t]
   )
 
   return (
