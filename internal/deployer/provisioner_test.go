@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/buchin/cuan/internal/db"
 )
 

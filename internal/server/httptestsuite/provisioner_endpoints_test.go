@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/deployer"
 	"github.com/buchin/cuan/internal/project"
