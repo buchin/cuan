@@ -62,18 +62,18 @@ func TestInboxMCPTaskCheckpointResumesInterruptedCallWithoutRecreatingIt(t *test
 	}
 
 	candidate, err := findInboxMCPTaskCheckpoint(ctx, repo, roomID, second.RequestID, "agent_cuan", "project-a", toolName, `"call-9"`, args)
-	if err != nil || candidate == nil || candidate.checkpoint.RequestState != requestState || candidate.checkpoint.RootRequestID != first.RequestID {
+	if err != nil || candidate == nil || candidate.Checkpoint.RequestState != requestState || candidate.Checkpoint.RootRequestID != first.RequestID {
 		t.Fatalf("interrupted MCP task was not found for safe continuation: candidate=%+v error=%v", candidate, err)
 	}
-	if !sameMCPInputResponses(candidate.checkpoint.InputResponses, inputResponses) {
-		t.Fatalf("saved Owner input did not survive interruption: %#v", candidate.checkpoint.InputResponses)
+	if !sameMCPInputResponses(candidate.Checkpoint.InputResponses, inputResponses) {
+		t.Fatalf("saved Owner input did not survive interruption: %#v", candidate.Checkpoint.InputResponses)
 	}
-	if candidate.checkpoint.InvocationID != `"call-1"` {
-		t.Fatalf("recovery must retain the original tool invocation identity, got %q", candidate.checkpoint.InvocationID)
+	if candidate.Checkpoint.InvocationID != `"call-1"` {
+		t.Fatalf("recovery must retain the original tool invocation identity, got %q", candidate.Checkpoint.InvocationID)
 	}
 
 	completedResponse := &mcp.ToolCallResponse{ResultType: "complete", Content: []mcp.ToolContent{{Type: "text", Text: "Report is ready"}}}
-	if err := appendInboxMCPTaskCheckpoint(lifecycle, roomID, second.RequestID, candidate.checkpoint.RootRequestID, "agent_cuan", "project-a", toolName, candidate.checkpoint.InvocationID, args, mcp.TaskCheckpoint{RequestState: requestState, Response: completedResponse}); err != nil {
+	if err := appendInboxMCPTaskCheckpoint(lifecycle, roomID, second.RequestID, candidate.Checkpoint.RootRequestID, "agent_cuan", "project-a", toolName, candidate.Checkpoint.InvocationID, args, mcp.TaskCheckpoint{RequestState: requestState, Response: completedResponse}); err != nil {
 		t.Fatalf("save completed provider task state: %v", err)
 	}
 	second.State = "interrupted"
@@ -81,7 +81,7 @@ func TestInboxMCPTaskCheckpointResumesInterruptedCallWithoutRecreatingIt(t *test
 		t.Fatalf("mark request interrupted after provider completion: %v", err)
 	}
 	third, err := findInboxMCPTaskCheckpoint(ctx, repo, roomID, "request-new-work", "agent_cuan", "project-a", toolName, `"call-new"`, args)
-	if err != nil || third == nil || !third.checkpoint.Complete || third.checkpoint.Response == nil || third.checkpoint.Response.Content[0].Text != "Report is ready" {
+	if err != nil || third == nil || !third.Checkpoint.Complete || third.Checkpoint.Response == nil || third.Checkpoint.Response.Content[0].Text != "Report is ready" {
 		t.Fatalf("interrupted reply should recover the saved completed result: candidate=%+v error=%v", third, err)
 	}
 }

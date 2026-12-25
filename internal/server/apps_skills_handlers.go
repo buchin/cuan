@@ -946,24 +946,24 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if checkpoint != nil {
-			if req.RequestState != "" && req.RequestState != checkpoint.checkpoint.RequestState {
+			if req.RequestState != "" && req.RequestState != checkpoint.Checkpoint.RequestState {
 				respondJSONError(w, http.StatusConflict, "MCP task continuation does not match the saved Inbox task")
 				return
 			}
-			req.RequestState = checkpoint.checkpoint.RequestState
-			if len(req.InputResponses) > 0 && len(checkpoint.checkpoint.InputResponses) > 0 && !sameMCPInputResponses(req.InputResponses, checkpoint.checkpoint.InputResponses) {
+			req.RequestState = checkpoint.Checkpoint.RequestState
+			if len(req.InputResponses) > 0 && len(checkpoint.Checkpoint.InputResponses) > 0 && !sameMCPInputResponses(req.InputResponses, checkpoint.Checkpoint.InputResponses) {
 				respondJSONError(w, http.StatusConflict, "MCP task input does not match the saved Inbox continuation")
 				return
 			}
 			if len(req.InputResponses) == 0 {
-				req.InputResponses = checkpoint.checkpoint.InputResponses
+				req.InputResponses = checkpoint.Checkpoint.InputResponses
 			}
-			rootRequestID = checkpoint.checkpoint.RootRequestID
-			if checkpoint.checkpoint.InvocationID != "" {
-				req.InvocationID = checkpoint.checkpoint.InvocationID
+			rootRequestID = checkpoint.Checkpoint.RootRequestID
+			if checkpoint.Checkpoint.InvocationID != "" {
+				req.InvocationID = checkpoint.Checkpoint.InvocationID
 			}
-			if checkpoint.checkpoint.Complete && checkpoint.checkpoint.Response != nil && (checkpoint.exact || checkpoint.state == "interrupted") {
-				respondJSON(w, http.StatusOK, checkpoint.checkpoint.Response)
+			if checkpoint.Checkpoint.Complete && checkpoint.Checkpoint.Response != nil && (checkpoint.Exact || checkpoint.State == "interrupted") {
+				respondJSON(w, http.StatusOK, checkpoint.Checkpoint.Response)
 				return
 			}
 		} else if strings.HasPrefix(req.RequestState, "mcp-task:") {
