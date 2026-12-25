@@ -1282,6 +1282,27 @@ func GetSystemSettings(ctx context.Context) (any, error) {
 	return result, nil
 }
 
+// GetSecretsStatus returns boolean-only readiness flags for critical server secrets
+// from the connected Cuan API. It never exposes secret values, lengths, or hashes.
+func GetSecretsStatus(ctx context.Context) (any, error) {
+	client := GetCuanClient()
+	if client == nil || !client.IsConfigured() {
+		return nil, fmt.Errorf("Cuan API connection is required to inspect live secrets status")
+	}
+	status, err := client.GetSecretsStatus(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read connected Cuan secrets status: %w", err)
+	}
+	return map[string]any{
+		"source":                  "connected_cuan_api",
+		"auth_secret_strong":      status.AuthSecretStrong,
+		"runner_token_configured": status.RunnerTokenConfigured,
+		"runner_token_distinct":   status.RunnerTokenDistinct,
+		"dojo_webhook_configured": status.DojoWebhookConfigured,
+		"production_ready":        status.ProductionReady,
+	}, nil
+}
+
 // InspectDatabaseQuery executes a bounded, strictly read-only SQL query against the platform PostgreSQL database.
 func InspectDatabaseQuery(ctx context.Context, query string, limit int) (any, error) {
 	db := getPlatformDB()

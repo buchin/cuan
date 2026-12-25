@@ -108,7 +108,7 @@ func IsSafeTool(tool string) bool {
 		"list_inbox_conversations", "get_inbox_messages", "read_inbox_attachment", "resolve_inbox_conversation", "delete_inbox_message", "create_inbox_conversation", "send_inbox_message",
 		"list_contacts", "get_contact", "create_contact", "update_contact",
 		"list_scheduled_jobs", "list_scheduled_tasks", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task",
-		"get_project_environment", "update_project_environment", "get_system_settings", "list_team_members", "get_brand_memory", "update_brand_memory",
+		"get_project_environment", "update_project_environment", "get_system_settings", "get_secrets_status", "list_team_members", "get_brand_memory", "update_brand_memory",
 		"list_apps", "inspect_connector_tools", "list_skills", "toggle_agent_skill",
 		"inspect_database_query", "inspect_database_schema", "inspect_app_logs",
 		"call_mcp_tool":
@@ -142,7 +142,7 @@ func IsInspectionTool(tool string) bool {
 		"search_web", "web_fetch", "http_request", "browser_fetch", "call_mcp_tool",
 		"list_projects", "get_project", "list_tasks", "get_task",
 		"list_inbox_conversations", "get_inbox_messages", "read_inbox_attachment", "list_contacts", "get_contact",
-		"list_scheduled_jobs", "list_scheduled_tasks", "get_project_environment", "get_system_settings", "list_apps", "list_skills":
+		"list_scheduled_jobs", "list_scheduled_tasks", "get_project_environment", "get_system_settings", "get_secrets_status", "list_apps", "list_skills":
 		return true
 	default:
 		return strings.HasPrefix(clean, "inspect_") || strings.HasPrefix(clean, "get_") || strings.HasPrefix(clean, "list_") || strings.HasPrefix(clean, "search_")
@@ -476,6 +476,7 @@ func (s *Stream) consume(line []byte) {
 				"list_skills":                         "List Skills",
 				"toggle_agent_skill":                  "Toggle Agent Skill",
 				"get_system_settings":                 "Get system settings",
+				"get_secrets_status":                  "Get secrets status",
 				"inspect_database_query":              "Inspect database query",
 				"inspect_database_schema":             "Inspect database schema",
 				"inspect_app_logs":                    "Inspect app logs",

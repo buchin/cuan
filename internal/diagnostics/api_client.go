@@ -275,6 +275,39 @@ func (c *CuanClient) GetSystemMode(ctx context.Context) (CuanSystemMode, error) 
 	return mode, nil
 }
 
+// CuanSecretsStatus holds boolean-only secret health metadata from the connected Cuan API.
+type CuanSecretsStatus struct {
+	AuthSecretStrong      bool `json:"auth_secret_strong"`
+	RunnerTokenConfigured bool `json:"runner_token_configured"`
+	RunnerTokenDistinct   bool `json:"runner_token_distinct"`
+	DojoWebhookConfigured bool `json:"dojo_webhook_configured"`
+	ProductionReady       bool `json:"production_ready"`
+}
+
+// GetSecretsStatus reads boolean-only secret health flags from /api/v1/system/secrets-status.
+func (c *CuanClient) GetSecretsStatus(ctx context.Context) (CuanSecretsStatus, error) {
+	if c == nil || strings.TrimSpace(c.BaseURL) == "" {
+		return CuanSecretsStatus{}, fmt.Errorf("Cuan API URL is not configured")
+	}
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/system/secrets-status", nil)
+	if err != nil {
+		return CuanSecretsStatus{}, fmt.Errorf("read Cuan secrets status: %w", err)
+	}
+	if resp == nil {
+		return CuanSecretsStatus{}, fmt.Errorf("read Cuan secrets status: empty response")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return CuanSecretsStatus{}, fmt.Errorf("read Cuan secrets status: HTTP %d", resp.StatusCode)
+	}
+	var status CuanSecretsStatus
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&status); err != nil {
+		return CuanSecretsStatus{}, fmt.Errorf("decode Cuan secrets status: %w", err)
+	}
+	return status, nil
+}
+
 func (c *CuanClient) doRequest(ctx context.Context, method, endpoint string, body any) (*http.Response, error) {
 	return c.doRequestWithHTTPClient(ctx, method, endpoint, body, c.HTTPClient)
 }

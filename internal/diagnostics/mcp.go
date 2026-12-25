@@ -896,6 +896,14 @@ var nativeMCPTools = []mcpToolDefinition{
 		},
 	},
 	{
+		Name:        "get_secrets_status",
+		Description: "Get boolean-only readiness flags for critical server secrets (CUAN_AUTH_SECRET, CUAN_RUNNER_TOKEN, DOJO_WEBHOOK_SECRET) from the connected Cuan API. Never exposes secret values, lengths, or hashes.",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+	{
 		Name:        "list_team_members",
 		Description: "List all team members and AI agent personas configured in Cuan.",
 		InputSchema: map[string]any{
@@ -2086,6 +2094,8 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			}
 		case "get_system_settings":
 			toolResult, toolErr = GetSystemSettings(ctx)
+		case "get_secrets_status":
+			toolResult, toolErr = GetSecretsStatus(ctx)
 		case "list_team_members":
 			toolResult, toolErr = ListTeamMembers(ctx)
 		case "verify_provider_account":
