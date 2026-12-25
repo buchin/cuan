@@ -175,6 +175,13 @@ func (s *Server) planLiveResultInspection(ctx context.Context, d *task.TaskDetai
 	if previous != nil && (observed.Commit == previous.TargetCommit || !strings.EqualFold(observed.Repository, previous.Repository)) {
 		return nil, "running_release_already_inspected"
 	}
+	if currentOutcome && d.CommitSHA != "" && s.projectSvc != nil {
+		// A test-only, docs-only, or standalone-CLI commit cannot be proven
+		// against an older live release that does not contain it yet.
+		if files, fErr := s.projectSvc.ChangedFilesForCommit(ctx, d.ProjectID, d.CommitSHA); fErr == nil && isNonRuntimeChangedFiles(files) {
+			return nil, "running_release_does_not_contain_source"
+		}
+	}
 	if currentOutcome && s.runningReleaseChecksAlreadyFailed(ctx, d, origin, observed.Commit, observed.Repository) {
 		return nil, "running_release_native_checks_failed"
 	}
