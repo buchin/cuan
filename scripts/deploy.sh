@@ -98,7 +98,12 @@ if [[ "$current_branch" != "$approved_branch" ]]; then
   exit 1
 fi
 
-[[ -z "$(git status --porcelain)" ]] || { echo 'Working tree must be clean.' >&2; exit 1; }
+dirty_status="$(git status --porcelain)"
+if [[ -n "$dirty_status" ]]; then
+  echo 'Working tree must be clean.' >&2
+  printf '%s\n' "$dirty_status" >&2
+  exit 1
+fi
 
 local_sha="$(git rev-parse HEAD)"
 if [[ "$native_sync" == 1 ]]; then
