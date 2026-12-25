@@ -92,7 +92,7 @@ func TestStreamReplyExtractor_CodeFenceWrapped(t *testing.T) {
 	if sb.String() != expected {
 		t.Fatalf("expected %q, got %q", expected, sb.String())
 	}
-	if !extractor.hasEmitted() {
+	if !extractor.HasEmitted() {
 		t.Fatal("expected hasEmitted() to be true")
 	}
 }
