@@ -496,6 +496,16 @@ export function TaskTerminal({
     [showComposer, uploadTaskFiles],
   )
 
+  const resetDragOverlay = useCallback(() => {
+    dragCounter.current = 0
+    setIsDraggingOver(false)
+  }, [])
+
+  useEffect(() => {
+    window.addEventListener('dragend', resetDragOverlay)
+    return () => window.removeEventListener('dragend', resetDragOverlay)
+  }, [resetDragOverlay])
+
   const handleDragEnter = useCallback((e: React.DragEvent) => {
     if (!e.dataTransfer?.types?.includes('Files')) return
     e.preventDefault()
@@ -520,28 +530,27 @@ export function TaskTerminal({
     e.stopPropagation()
     dragCounter.current -= 1
     if (dragCounter.current <= 0) {
-      dragCounter.current = 0
-      setIsDraggingOver(false)
+      resetDragOverlay()
     }
-  }, [])
+  }, [resetDragOverlay])
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
       if (!e.dataTransfer?.types?.includes('Files')) return
       e.preventDefault()
       e.stopPropagation()
-      dragCounter.current = 0
-      setIsDraggingOver(false)
+      resetDragOverlay()
       const files = e.dataTransfer.files
       if (files && files.length > 0) {
         void handleUploadDroppedFiles(files)
       }
     },
-    [handleUploadDroppedFiles],
+    [handleUploadDroppedFiles, resetDragOverlay],
   )
 
   const handleContainerPaste = useCallback(
     (e: React.ClipboardEvent) => {
+      if (e.defaultPrevented) return
       const items = e.clipboardData?.items
       if (!items || items.length === 0) return
       const fileList: File[] = []
@@ -2417,6 +2426,7 @@ export function TaskTerminal({
       {!readOnly && showComposer && (isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id))) && (
         <TerminalComposer
           composerRef={composerRef}
+          onDragReset={resetDragOverlay}
           taskId={taskId}
           attemptId={attempt?.id || ''}
           onSend={sendKey}
