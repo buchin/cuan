@@ -18,6 +18,8 @@ func TestIsNonRuntimeChangedFiles(t *testing.T) {
 		{"prod tsx file", []string{"web/src/features/tasks/TaskTerminal.tsx"}, false},
 		{"deploy script", []string{"scripts/deploy.sh"}, false},
 		{"spec file", []string{"web/src/foo.spec.ts"}, true},
+		{"nested docs path", []string{"docs/design/guide.md"}, true},
+		{"file in __tests__ dir", []string{"web/src/__tests__/widget.test.tsx"}, true},
 		{"blank entry fails closed", []string{"internal/a_test.go", " "}, false},
 	}
 	for _, tc := range cases {
