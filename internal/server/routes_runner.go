@@ -159,6 +159,8 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	if external {
 		claimContext = runner.WithExternalVerification(claimContext, req.SupportsVerificationSource, s.cfg.PreferredCodeProjectID)
+	} else if s.cfg.PreferredCodeRunnerID != "" && s.cfg.PreferredCodeRunnerID != req.RunnerID && (req.RunnerID == s.cfg.RunnerID || req.RunnerID == "cuan-runner") {
+		claimContext = runner.WithPreferredExternalRunner(claimContext, s.cfg.PreferredCodeRunnerID)
 	}
 	resp, err := s.runnerSvc.Claim(claimContext, req, s.cfg.RunnerLeaseDuration)
 	if err != nil {

@@ -243,6 +243,22 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 	}
 
 	// 2. Multi-lane claim query with separated git deployment lock, operational lock, and shared reader pool
+	nativeReleaseFreeSQL := `NOT EXISTS (SELECT 1 FROM task_launches cand_rel WHERE cand_rel.attempt_id = a.id AND cand_rel.revision LIKE '%Cuan native-release intent%')
+		AND NOT EXISTS (
+			SELECT 1 FROM task_attempts active_rel_att
+			JOIN tasks active_rel_t ON active_rel_att.task_id = active_rel_t.id
+			JOIN task_launches active_rel_l ON active_rel_l.attempt_id = active_rel_att.id
+			WHERE (active_rel_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_rel_t.id AND tp.project_id = t.project_id))
+			  AND active_rel_att.status = 'running'
+			  AND (active_rel_att.lease_expires_at IS NULL OR active_rel_att.lease_expires_at > NOW())
+			  AND active_rel_l.revision LIKE '%Cuan native-release intent%'
+		)`
+	excludeExtAttemptSQL := func(alias string) string {
+		return `($18 = '' OR ` + alias + `.runner_id IS DISTINCT FROM $18 OR NOT (` + nativeReleaseFreeSQL + `))`
+	}
+	excludeExtLaunchSQL := func(alias string) string {
+		return `($18 = '' OR NOT EXISTS (SELECT 1 FROM task_attempts ext_a WHERE ext_a.id = ` + alias + `.attempt_id AND ext_a.runner_id = $18) OR NOT (` + nativeReleaseFreeSQL + `))`
+	}
 	query := `
 		SELECT 
 			a.id, a.task_id, a.runner_id, a.agent_name, a.status, a.exit_code, a.peak_rss_bytes,
@@ -339,16 +355,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		              -- runner as long as no schema migration or native release publish is active.
 		              OR (
 		                  $14 = true
-		                  AND NOT EXISTS (SELECT 1 FROM task_launches cand_rel WHERE cand_rel.attempt_id = a.id AND cand_rel.revision LIKE '%Cuan native-release intent%')
-		                  AND NOT EXISTS (
-		                      SELECT 1 FROM task_attempts active_rel_att
-		                      JOIN tasks active_rel_t ON active_rel_att.task_id = active_rel_t.id
-		                      JOIN task_launches active_rel_l ON active_rel_l.attempt_id = active_rel_att.id
-		                      WHERE (active_rel_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_rel_t.id AND tp.project_id = t.project_id))
-		                        AND active_rel_att.status = 'running'
-		                        AND (active_rel_att.lease_expires_at IS NULL OR active_rel_att.lease_expires_at > NOW())
-		                        AND active_rel_l.revision LIKE '%Cuan native-release intent%'
-		                  )
+		                  AND ` + nativeReleaseFreeSQL + `
 		              )
 		              OR (
 		                  NOT EXISTS (
@@ -358,6 +365,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                        AND (active_att.status = 'running' AND (active_att.lease_expires_at IS NULL OR active_att.lease_expires_at > NOW()))
 		                        AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                        AND active_t.title NOT LIKE 'Terminal · %'
+		                        AND ` + excludeExtAttemptSQL("active_att") + `
 		                  )
 		                  AND NOT EXISTS (
 		                      SELECT 1 FROM tasks active_t
@@ -367,8 +375,8 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                        AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                        AND (
-		                            EXISTS (SELECT 1 FROM task_attempts live_a WHERE live_a.task_id = active_t.id AND (live_a.status = 'running' AND (live_a.lease_expires_at IS NULL OR live_a.lease_expires_at > NOW())))
-		                            OR EXISTS (SELECT 1 FROM task_launches live_l WHERE live_l.task_id = active_t.id AND live_l.state IN ('claimed', 'started') AND (live_l.lease_until IS NULL OR live_l.lease_until > NOW()))
+		                            EXISTS (SELECT 1 FROM task_attempts live_a WHERE live_a.task_id = active_t.id AND (live_a.status = 'running' AND (live_a.lease_expires_at IS NULL OR live_a.lease_expires_at > NOW())) AND ` + excludeExtAttemptSQL("live_a") + `)
+		                            OR EXISTS (SELECT 1 FROM task_launches live_l WHERE live_l.task_id = active_t.id AND live_l.state IN ('claimed', 'started') AND (live_l.lease_until IS NULL OR live_l.lease_until > NOW()) AND ` + excludeExtLaunchSQL("live_l") + `)
 		                        )
 		                  )
 		                  AND NOT EXISTS (
@@ -379,6 +387,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                        AND active_t.status NOT IN ('done', 'cancelled', 'failed', 'blocked', 'review')
 		                        AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                        AND active_t.title NOT LIKE 'Terminal · %'
+		                        AND ` + excludeExtLaunchSQL("active_tl") + `
 		                        AND (
 		                            (active_tl.state = 'started' AND NOT EXISTS (
 		                                SELECT 1 FROM task_attempts pending_att
@@ -405,8 +414,8 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                            AND active_t.title NOT LIKE 'Terminal · %'
 		                            AND active_t.status NOT IN ('backlog', 'todo', 'queued', 'done', 'cancelled', 'canceled', 'failed', 'blocked')
 		                            AND (
-		                                EXISTS (SELECT 1 FROM task_attempts affinity_att WHERE affinity_att.task_id = active_t.id AND (affinity_att.status = 'running' AND (affinity_att.lease_expires_at IS NULL OR affinity_att.lease_expires_at > NOW())))
-		                                OR EXISTS (SELECT 1 FROM task_launches affinity_l WHERE affinity_l.task_id = active_t.id AND affinity_l.state IN ('claimed', 'started') AND (affinity_l.lease_until IS NULL OR affinity_l.lease_until > NOW()))
+		                                EXISTS (SELECT 1 FROM task_attempts affinity_att WHERE affinity_att.task_id = active_t.id AND (affinity_att.status = 'running' AND (affinity_att.lease_expires_at IS NULL OR affinity_att.lease_expires_at > NOW())) AND ` + excludeExtAttemptSQL("affinity_att") + `)
+		                                OR EXISTS (SELECT 1 FROM task_launches affinity_l WHERE affinity_l.task_id = active_t.id AND affinity_l.state IN ('claimed', 'started') AND (affinity_l.lease_until IS NULL OR affinity_l.lease_until > NOW()) AND ` + excludeExtLaunchSQL("affinity_l") + `)
 		                            )
 		                          ORDER BY 
 		                            CASE WHEN EXISTS (SELECT 1 FROM task_attempts WHERE task_id = active_t.id AND status = 'running') THEN 0 ELSE 1 END ASC,
@@ -470,9 +479,10 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 	preferredTaskID, _ := ctx.Value(preferredTaskClaimKey{}).(string)
 	grace, _ := ctx.Value(codeClaimGraceKey{}).(codeClaimGrace)
 	transport, external := ctx.Value(verificationTransportClaimKey{}).(externalVerification)
+	preferredExternalRunner, _ := ctx.Value(preferredExternalRunnerKey{}).(string)
 	var att task.TaskAttempt
 	var t task.Task
-	err = tx.QueryRowContext(ctx, query, canClaimCode, canClaimOps, canClaimRead, ctx.Value(verificationFinalizationClaimKey{}) == true, ctx.Value(liveInspectionClaimKey{}) == true, ctx.Value(liveInspectionRecoveryClaimKey{}) == true, ctx.Value(currentOutcomeClaimKey{}) == true, ctx.Value(evidenceRevalidationClaimKey{}) == true, ctx.Value(nativeReleaseClaimKey{}) == true, ctx.Value(dependencyPreparationClaimKey{}) == true, preferredTaskID, grace.project, grace.cutoff, external, transport.supported, transport.projectID, ctx.Value(managedPHPClaimKey{}) == true).Scan(
+	err = tx.QueryRowContext(ctx, query, canClaimCode, canClaimOps, canClaimRead, ctx.Value(verificationFinalizationClaimKey{}) == true, ctx.Value(liveInspectionClaimKey{}) == true, ctx.Value(liveInspectionRecoveryClaimKey{}) == true, ctx.Value(currentOutcomeClaimKey{}) == true, ctx.Value(evidenceRevalidationClaimKey{}) == true, ctx.Value(nativeReleaseClaimKey{}) == true, ctx.Value(dependencyPreparationClaimKey{}) == true, preferredTaskID, grace.project, grace.cutoff, external, transport.supported, transport.projectID, ctx.Value(managedPHPClaimKey{}) == true, preferredExternalRunner).Scan(
 		&att.ID,
 		&att.TaskID,
 		&att.RunnerID,
@@ -524,10 +534,10 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		if !locked {
 			return nil, nil, nil
 		}
-		check := strings.Replace(query, "ORDER BY", "AND a.id=$18 ORDER BY", 1)
+		check := strings.Replace(query, "ORDER BY", "AND a.id=$19 ORDER BY", 1)
 		check = "SELECT EXISTS(SELECT 1 FROM (" + check + ") eligible)"
 		var eligible bool
-		if err := tx.QueryRowContext(ctx, check, canClaimCode, canClaimOps, canClaimRead, ctx.Value(verificationFinalizationClaimKey{}) == true, ctx.Value(liveInspectionClaimKey{}) == true, ctx.Value(liveInspectionRecoveryClaimKey{}) == true, ctx.Value(currentOutcomeClaimKey{}) == true, ctx.Value(evidenceRevalidationClaimKey{}) == true, ctx.Value(nativeReleaseClaimKey{}) == true, ctx.Value(dependencyPreparationClaimKey{}) == true, preferredTaskID, grace.project, grace.cutoff, external, transport.supported, transport.projectID, ctx.Value(managedPHPClaimKey{}) == true, att.ID).Scan(&eligible); err != nil {
+		if err := tx.QueryRowContext(ctx, check, canClaimCode, canClaimOps, canClaimRead, ctx.Value(verificationFinalizationClaimKey{}) == true, ctx.Value(liveInspectionClaimKey{}) == true, ctx.Value(liveInspectionRecoveryClaimKey{}) == true, ctx.Value(currentOutcomeClaimKey{}) == true, ctx.Value(evidenceRevalidationClaimKey{}) == true, ctx.Value(nativeReleaseClaimKey{}) == true, ctx.Value(dependencyPreparationClaimKey{}) == true, preferredTaskID, grace.project, grace.cutoff, external, transport.supported, transport.projectID, ctx.Value(managedPHPClaimKey{}) == true, preferredExternalRunner, att.ID).Scan(&eligible); err != nil {
 			return nil, nil, fmt.Errorf("recheck project claim: %w", err)
 		}
 		if !eligible {

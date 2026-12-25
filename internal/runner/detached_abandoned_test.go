@@ -257,3 +257,60 @@ func TestExternalRunnerCodesInParallelWithLocalRunner(t *testing.T) {
 		t.Fatalf("expected external runner to code task_b in parallel, got att=%+v task=%+v err=%v", attB, taskB, err)
 	}
 }
+
+func TestLocalRunnerCodesInParallelWithExternalRunner(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	store := NewMemoryStore(taskStore)
+	if err := store.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "runner-01", Status: StatusIdle}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "instabox", Status: StatusIdle}); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	for i, id := range []string{"task_a", "task_b"} {
+		created := &task.Task{
+			ID:                id,
+			ProjectID:         "proj_cuan",
+			Title:             "Parallel code " + id,
+			Instructions:      "isolated coding",
+			Status:            task.TaskStatusQueued,
+			ExecutionCategory: task.ExecutionCategoryCode,
+			CreatedAt:         now.Add(time.Duration(i) * time.Second),
+			UpdatedAt:         now.Add(time.Duration(i) * time.Second),
+		}
+		if err := taskStore.CreateTask(ctx, created); err != nil {
+			t.Fatal(err)
+		}
+		if err := taskStore.CreateAttempt(ctx, &task.TaskAttempt{
+			ID:        "att_" + id,
+			TaskID:    created.ID,
+			AgentName: "agent_dev",
+			Status:    task.AttemptStatusQueued,
+			CreatedAt: created.CreatedAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// External runner (instabox) claims task_a first.
+	extCtx := WithExternalVerification(ctx, true, "proj_cuan")
+	attA, taskA, err := store.ClaimNextQueuedAttempt(extCtx, "instabox", time.Minute)
+	if err != nil || attA == nil || taskA == nil || taskA.ID != "task_a" {
+		t.Fatalf("external runner should claim task_a, got att=%+v task=%+v err=%v", attA, taskA, err)
+	}
+
+	// Without preferred external runner context, local runner must remain serialized.
+	if att, _, err := store.ClaimNextQueuedAttempt(ctx, "runner-01", time.Minute); err != nil || att != nil {
+		t.Fatalf("expected local runner without preferred external runner to wait, got att=%+v err=%v", att, err)
+	}
+
+	// With preferred external runner context, local runner (runner-01) MUST claim task_b in parallel.
+	localCtx := WithPreferredExternalRunner(ctx, "instabox")
+	attB, taskB, err := store.ClaimNextQueuedAttempt(localCtx, "runner-01", time.Minute)
+	if err != nil || attB == nil || taskB == nil || taskB.ID != "task_b" {
+		t.Fatalf("expected local runner to code task_b in parallel while instabox runs task_a, got att=%+v task=%+v err=%v", attB, taskB, err)
+	}
+}
