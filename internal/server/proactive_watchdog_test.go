@@ -1018,8 +1018,8 @@ func TestProactiveWatchdogExternalBlockedTaskProvidesDirectLinksWithoutApprovalC
 		t.Fatalf("external blocker must NOT fabricate cuan-approval card, got: %s", extMsg.Content)
 	}
 	// Must contain clear links to complete or configure project
-	if !strings.Contains(extMsg.Content, "[Tandai Tuntas](/projects/proj_landing/tasks/task_ext_blocked)") {
-		t.Fatalf("expected Tandai Tuntas link, got: %s", extMsg.Content)
+	if !strings.Contains(extMsg.Content, "[View work](/projects/proj_landing/tasks/task_ext_blocked)") {
+		t.Fatalf("expected View work link, got: %s", extMsg.Content)
 	}
 	if !strings.Contains(extMsg.Content, "[Pengaturan Proyek](/projects/proj_landing/settings)") {
 		t.Fatalf("expected Pengaturan Proyek link, got: %s", extMsg.Content)

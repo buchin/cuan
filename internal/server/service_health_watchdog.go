@@ -666,7 +666,13 @@ func serviceCgroupDirAt(root string) string {
 		if path == "" || path == "/" {
 			return root
 		}
-		return filepath.Join(root, path)
+		cleanRoot := filepath.Clean(root)
+		candidate := filepath.Join(cleanRoot, path)
+		rel, relErr := filepath.Rel(cleanRoot, candidate)
+		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return ""
+		}
+		return candidate
 	}
 	return ""
 }

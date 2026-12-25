@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -157,7 +158,7 @@ func Load() *Config {
 			}
 		}
 	}
-	dojoWebhookSecret := getEnv("DOJO_WEBHOOK_SECRET", "dev-dojo-secret")
+	dojoWebhookSecret := getEnv("DOJO_WEBHOOK_SECRET", "")
 	dojoWaitingListWebhookURL := getEnv("DOJO_WAITING_LIST_WEBHOOK_URL", "")
 	dojoCheckoutURL := getEnv("DOJO_CHECKOUT_URL", "https://dojo.cc/checkout/cuan-founding-backer")
 	sponsorLogosDir := getEnv("CUAN_SPONSOR_LOGOS_DIR", "data/sponsors/logos")
@@ -271,4 +272,33 @@ func getEnv(key, fallback string) string {
 		return val
 	}
 	return fallback
+}
+
+const (
+	defaultDevAuthSecret = "dev-secret-change-in-production"
+	defaultDevDojoSecret = "dev-dojo-secret"
+)
+
+// ValidateProductionSecrets ensures critical server secrets are not left empty
+// or set to development defaults when running with CUAN_ENV=production.
+func (c *Config) ValidateProductionSecrets() error {
+	if c == nil || !strings.EqualFold(strings.TrimSpace(c.Environment), "production") {
+		return nil
+	}
+	var missing []string
+	authSecret := strings.TrimSpace(c.AuthSecret)
+	if authSecret == "" || authSecret == defaultDevAuthSecret {
+		missing = append(missing, "CUAN_AUTH_SECRET")
+	}
+	runnerToken := strings.TrimSpace(c.RunnerToken)
+	if runnerToken == "" || runnerToken == defaultDevAuthSecret {
+		missing = append(missing, "CUAN_RUNNER_TOKEN")
+	}
+	if strings.TrimSpace(c.DojoWebhookSecret) == defaultDevDojoSecret {
+		missing = append(missing, "DOJO_WEBHOOK_SECRET (must not use dev placeholder)")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("invalid production secrets: configure %s", strings.Join(missing, ", "))
+	}
+	return nil
 }

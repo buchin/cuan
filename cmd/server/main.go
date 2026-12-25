@@ -276,6 +276,9 @@ func main() {
 	}
 
 	cfg := config.Load()
+	if err := cfg.ValidateProductionSecrets(); err != nil {
+		log.Fatalf("[FATAL] %v", err)
+	}
 	if *chatWorker {
 		cfg.InboxExecutionRole = "worker"
 		cfg.AutoMigrate = false

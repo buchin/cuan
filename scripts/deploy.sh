@@ -202,6 +202,7 @@ run_in_agent_slice() {
       --setenv="HOME=$HOME" --setenv="PATH=$PATH" --setenv="GOCACHE=${GOCACHE:-}" \
       --setenv="GOMODCACHE=${GOMODCACHE:-}" --setenv="GOPATH=${GOPATH:-}" \
       --setenv="TMPDIR=${TMPDIR:-/tmp}" --setenv="NODE_OPTIONS=${NODE_OPTIONS:-}" \
+      --setenv="GOMEMLIMIT=${GOMEMLIMIT:-}" \
       --setenv="CUAN_GO_BUILD_TEMP_ROOT=${CUAN_GO_BUILD_TEMP_ROOT:-}" \
       -- "$@"
   else
@@ -342,6 +343,13 @@ export GOCACHE="${GOCACHE:-$persistent_cache_base/go-build}"
 export GOMODCACHE="${GOMODCACHE:-$persistent_cache_base/go-mod}"
 export GOPATH="${GOPATH:-$persistent_cache_base/gopath}"
 mkdir -p "$GOCACHE" "$GOMODCACHE" "$GOPATH"
+if [[ -z "${GOMEMLIMIT:-}" && -r /proc/meminfo ]]; then
+  mem_total_kb=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null || true)
+  if [[ -n "$mem_total_kb" && "$mem_total_kb" -le 8388608 ]]; then
+    export GOMEMLIMIT="1024MiB"
+    echo "==> Low-RAM host detected ($((mem_total_kb / 1024)) MiB); setting GOMEMLIMIT=${GOMEMLIMIT}."
+  fi
+fi
 # Native deployments and scheduled cache maintenance share one persistent lock
 # so the release build cache cannot be cleared while a build is using it.
 go_build_gate_dir="${CUAN_GO_BUILD_GATE_DIR:-/opt/cuan/maintenance/go-build-gate}"
