@@ -138,3 +138,35 @@ func TestMemoryStoreExternalRunnerScopedToProjectAndCodeLane(t *testing.T) {
 		t.Fatalf("expected external runner to claim proj_cuan code task, got att=%+v task=%+v err=%v", att, gotTask, err)
 	}
 }
+
+func TestLastNonEmptyLine(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "trailing blank lines",
+			input: "first line\n  last line  \n\n   \t \n",
+			want:  "last line",
+		},
+		{
+			name:  "empty string",
+			input: "",
+			want:  "",
+		},
+		{
+			name:  "whitespace only",
+			input: "\n  \n\t\n",
+			want:  "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := lastNonEmptyLine(tc.input); got != tc.want {
+				t.Fatalf("lastNonEmptyLine(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
+	}
+}
