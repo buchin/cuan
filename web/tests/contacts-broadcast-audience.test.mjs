@@ -11,7 +11,7 @@ const repoRoot = path.resolve(webDir, '..')
 const contactsViewPath = path.join(webDir, 'src/features/contacts/ContactsView.tsx')
 const broadcastPanelPath = path.join(webDir, 'src/features/contacts/BroadcastAudiencePanel.tsx')
 const routesInboxPath = path.join(webDir, '../internal/server/routes_inbox.go')
-const crmBroadcastPath = path.join(webDir, '../internal/server/crm_broadcast.go')
+const crmBroadcastPath = path.join(webDir, '../internal/server/crmbroadcast/broadcast.go')
 
 test('1. ContactsView: Broadcast button and panel integration', () => {
   const contactsViewSrc = fs.readFileSync(contactsViewPath, 'utf8')
@@ -212,7 +212,7 @@ test('5. Phase 2 Backend: Batch sending, idempotency protection, and RFC 8058 un
     'Backend must maintain sent broadcast cache for duplicate protection'
   )
   assert.ok(
-    crmBroadcastSrc.includes('inFlightBroadcasts'),
+    crmBroadcastSrc.includes('InFlightBroadcasts'),
     'Backend must maintain in-flight concurrency lock'
   )
 
