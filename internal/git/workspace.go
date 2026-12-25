@@ -269,7 +269,7 @@ func (c *Client) hasCommits(ctx context.Context, repoDir string) bool {
 
 func (c *Client) isWorktreeClean(ctx context.Context, repoDir string) bool {
 	out, err := exec.CommandContext(ctx, c.gitBinary, "-C", repoDir, "status", "--porcelain").Output()
-	return err == nil && len(bytes.TrimSpace(out)) == 0
+	return err == nil && !HasForeignWorktreeChanges(out)
 }
 func isGitIndexLockContention(msg string) bool {
 	return strings.Contains(msg, "index.lock") && (strings.Contains(msg, "File exists") || strings.Contains(msg, "locked") || strings.Contains(msg, "Unable to create"))
