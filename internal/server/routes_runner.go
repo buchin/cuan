@@ -219,6 +219,8 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 			if launches, ok := s.taskSvc.Store().(task.AttemptLaunchStore); ok {
 				launch, launchErr := launches.LaunchForAttempt(r.Context(), resp.Attempt.ID)
 				if launchErr != nil {
+					log.Printf("runner claim launch lookup failed task=%s attempt=%s err=%v", resp.Task.ID, resp.Attempt.ID, launchErr)
+					s.releaseFailedClaim(r.Context(), resp, req.RunnerID, "claim launch unavailable")
 					respondJSONError(w, http.StatusInternalServerError, "claim launch unavailable")
 					return
 				}
@@ -277,23 +279,40 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		if resp.WorkingDir != "" {
 			claimCtx = context.WithValue(claimCtx, taskAgentWorkspaceKey{}, resp.WorkingDir)
 		}
-		env, prompt, _, _, err := s.issueTaskAgent(claimCtx, resp.Task.ID, resp.Attempt.ID, resp.Attempt.AgentName, claimRevision)
+		env, prompt, _, cleanupCap, err := s.issueTaskAgent(claimCtx, resp.Task.ID, resp.Attempt.ID, resp.Attempt.AgentName, claimRevision)
 		if err != nil {
+			log.Printf("runner claim session preparation failed task=%s attempt=%s err=%v", resp.Task.ID, resp.Attempt.ID, err)
+			s.releaseFailedClaim(r.Context(), resp, req.RunnerID, "could not prepare task session")
 			respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("could not prepare task session: %v", err))
 			return
 		}
 		if len(env) == 0 {
+			if cleanupCap != nil {
+				cleanupCap()
+			}
+			log.Printf("runner claim returned empty task capability env task=%s attempt=%s", resp.Task.ID, resp.Attempt.ID)
+			s.releaseFailedClaim(r.Context(), resp, req.RunnerID, "could not prepare task capability")
 			respondJSONError(w, http.StatusInternalServerError, "could not prepare task capability")
 			return
 		}
 		capPath := strings.TrimPrefix(env[0], "CUAN_TASK_CAPABILITY_FILE=")
 		raw, err := os.ReadFile(capPath)
 		if err != nil {
+			if cleanupCap != nil {
+				cleanupCap()
+			}
+			log.Printf("runner claim capability read failed task=%s attempt=%s err=%v", resp.Task.ID, resp.Attempt.ID, err)
+			s.releaseFailedClaim(r.Context(), resp, req.RunnerID, "could not read task capability")
 			respondJSONError(w, http.StatusInternalServerError, "could not read task capability")
 			return
 		}
 		var cap taskcli.Capability
 		if err := json.Unmarshal(raw, &cap); err != nil {
+			if cleanupCap != nil {
+				cleanupCap()
+			}
+			log.Printf("runner claim capability decode failed task=%s attempt=%s raw_len=%d err=%v", resp.Task.ID, resp.Attempt.ID, len(raw), err)
+			s.releaseFailedClaim(r.Context(), resp, req.RunnerID, "could not decode task capability")
 			respondJSONError(w, http.StatusInternalServerError, "could not encode task capability")
 			return
 		}
@@ -304,6 +323,21 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) releaseFailedClaim(ctx context.Context, resp *runner.ClaimTaskResponse, runnerID, reason string) {
+	if s == nil || s.runnerSvc == nil || resp == nil || resp.Attempt == nil || resp.Attempt.ID == "" {
+		return
+	}
+	_, err := s.runnerSvc.Complete(ctx, resp.Attempt.ID, runner.CompleteAttemptRequest{
+		RunnerID:     runnerID,
+		Status:       task.AttemptStatusFailed,
+		ExitCode:     1,
+		ErrorMessage: reason + "; attempt released immediately instead of waiting for lease expiry.",
+	})
+	if err != nil {
+		log.Printf("runner claim release failed attempt=%s err=%v", resp.Attempt.ID, err)
+	}
 }
 
 func (s *Server) runnerRecoveryContext(ctx context.Context, taskID, currentAttemptID string) string {
