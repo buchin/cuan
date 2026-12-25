@@ -200,12 +200,21 @@ func (r *WorkerRegistry) IsProcessAlive(pid int) bool {
 // DetachedLauncher handles launching detached worker processes with isolated scopes.
 type DetachedLauncher struct {
 	registry            *WorkerRegistry
+	agentBin            string
 	customCommandRunner func(cmd *exec.Cmd) error
 }
 
 // NewDetachedLauncher creates a launcher bound to a registry.
 func NewDetachedLauncher(registry *WorkerRegistry) *DetachedLauncher {
 	return &DetachedLauncher{registry: registry}
+}
+
+// SetAgentBinary records the resolved agent binary path to forward to
+// detached worker-task processes.
+func (l *DetachedLauncher) SetAgentBinary(path string) {
+	if l != nil {
+		l.agentBin = strings.TrimSpace(path)
+	}
 }
 
 // ResolveRunnerBinary finds the appropriate cuan-runner executable.
@@ -285,6 +294,9 @@ func (l *DetachedLauncher) Spawn(ctx context.Context, cfg *config.Config, claim 
 	}
 	if cfg.RunnerToken != "" {
 		workerArgs = append(workerArgs, "--runner-token="+cfg.RunnerToken)
+	}
+	if l.agentBin != "" {
+		workerArgs = append(workerArgs, "--agent-bin="+l.agentBin)
 	}
 
 	var cmd *exec.Cmd

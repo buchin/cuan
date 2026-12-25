@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -168,5 +170,31 @@ func TestLastNonEmptyLine(t *testing.T) {
 				t.Fatalf("lastNonEmptyLine(%q) = %q, want %q", tc.input, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDetachedLauncherForwardsAgentBin(t *testing.T) {
+	reg := NewWorkerRegistry(t.TempDir())
+	launcher := NewDetachedLauncher(reg)
+	launcher.SetAgentBinary("/opt/custom/bin/agy")
+
+	var capturedArgs []string
+	launcher.customCommandRunner = func(cmd *exec.Cmd) error {
+		capturedArgs = append([]string(nil), cmd.Args...)
+		return nil
+	}
+
+	claim := ClaimTaskResponse{
+		Attempt: &task.TaskAttempt{ID: "att_agent_bin", TaskID: "task_1"},
+		Task:    &task.Task{ID: "task_1", ProjectID: "proj_cuan", ExecutionCategory: task.ExecutionCategoryCode},
+	}
+	if _, err := launcher.Spawn(context.Background(), &config.Config{
+		RunnerID:        "instabox",
+		RunnerServerURL: "https://app.cuan.work",
+	}, claim); err != nil {
+		t.Fatalf("Spawn failed: %v", err)
+	}
+	if !slices.Contains(capturedArgs, "--agent-bin=/opt/custom/bin/agy") {
+		t.Fatalf("expected --agent-bin flag in worker args, got %v", capturedArgs)
 	}
 }

@@ -142,6 +142,9 @@ func NewRunner(cfg *config.Config, adapter agent.Adapter, customHTTPClient ...*h
 	}
 	registry := NewWorkerRegistry(registryDir)
 	launcher := NewDetachedLauncher(registry)
+	if provider, ok := adapter.(interface{ BinaryPath() string }); ok {
+		launcher.SetAgentBinary(provider.BinaryPath())
+	}
 
 	return &Runner{
 		cfg:            cfg,

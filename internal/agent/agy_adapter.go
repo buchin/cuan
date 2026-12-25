@@ -67,6 +67,15 @@ func (a *AGYAdapter) Name() string {
 	return "agy"
 }
 
+// BinaryPath returns the resolved agent executable path so detached worker
+// processes can inherit custom --agent-bin overrides even under a clean PATH.
+func (a *AGYAdapter) BinaryPath() string {
+	if a == nil {
+		return ""
+	}
+	return a.binaryPath
+}
+
 func (a *AGYAdapter) Version() (string, error) {
 	cmd := exec.Command(a.binaryPath, "--version")
 	out, err := cmd.CombinedOutput()
