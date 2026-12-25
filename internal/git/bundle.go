@@ -51,7 +51,17 @@ func (c *Client) CreateBranchBundle(ctx context.Context, repoDir, branch, expect
 	tmpPath := tmp.Name()
 	_ = tmp.Close()
 	cleanup := func() { _ = os.Remove(tmpPath) }
-	if out, err := run("bundle", "create", tmpPath, "refs/heads/"+branch); err != nil {
+	bundleArgs := []string{"bundle", "create", tmpPath, "refs/heads/" + branch}
+	// Prefer an incremental bundle against the remote base branch so large
+	// repository histories stay tiny and well below MaxTaskBundleBytes.
+	for _, cand := range []string{"refs/remotes/origin/HEAD", "refs/remotes/origin/dev", "refs/remotes/origin/main"} {
+		base, baseErr := run("merge-base", "refs/heads/"+branch, cand)
+		if baseErr == nil && IsCommitHash(base) && base != expectedCommit {
+			bundleArgs = append(bundleArgs, "^"+base)
+			break
+		}
+	}
+	if out, err := run(bundleArgs...); err != nil {
 		cleanup()
 		return "", noop, fmt.Errorf("git bundle create failed: %s (%w)", out, err)
 	}
