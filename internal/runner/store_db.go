@@ -255,8 +255,14 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		FROM task_attempts a
 		JOIN tasks t ON a.task_id = t.id
 		WHERE a.status = 'queued'
- AND (NOT $14 OR NOT ` + task.ReadOnlyAttemptSQL("a") + ` OR ($15 AND t.project_id = $16 AND EXISTS (
-     SELECT 1 FROM task_launches transfer_l WHERE transfer_l.attempt_id = a.id AND ` + task.TransferableVerificationLaunchSQL("transfer_l") + `)))
+ AND (NOT $14 OR (
+     ($16 = '' OR t.project_id = $16)
+     AND (
+         (COALESCE(t.execution_category, 'code') = 'code' AND NOT ` + task.ReadOnlyAttemptSQL("a") + `)
+         OR ($15 AND t.project_id = $16 AND EXISTS (
+             SELECT 1 FROM task_launches transfer_l WHERE transfer_l.attempt_id = a.id AND ` + task.TransferableVerificationLaunchSQL("transfer_l") + `))
+     )
+ ))
  AND NOT (` + task.WorkflowHandoffBlocksSQL("t") + `)
  AND ($4 OR NOT EXISTS(SELECT 1 FROM task_launches l WHERE l.attempt_id=a.id AND l.revision LIKE '%Cuan verification-only intent v1:%' AND l.revision LIKE '%"finalize_attempt_id":%'))
  AND ($5 OR NOT EXISTS(SELECT 1 FROM task_launches l WHERE l.attempt_id=a.id AND l.revision LIKE '%Cuan live-result inspection v1:%'))

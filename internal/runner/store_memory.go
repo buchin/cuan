@@ -253,6 +253,17 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 			}
 		}
 
+		// External runners (e.g. InstaBox) are scoped to their configured project
+		// and writable code tasks (transferable verifications are handled by the DB store).
+		if external {
+			if transport.projectID != "" && t.ProjectID != transport.projectID {
+				continue
+			}
+			if candidateLane != task.ExecutionCategoryCode {
+				continue
+			}
+		}
+
 		// Project Concurrency Lock separation:
 		// - Git deployment lock: serializes code tasks
 		// - Operational lock: serializes ops tasks

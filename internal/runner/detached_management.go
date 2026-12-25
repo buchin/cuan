@@ -178,6 +178,15 @@ func (r *Runner) monitorDetachedWorker(attemptID string, pid int, lane string, s
 	remaining := len(r.activeAttempts)
 	r.mu.Unlock()
 
+	// If the worker exited while its registry record still exists, it died
+	// before RunDetachedAttempt's defer could clean up (for example log.Fatalf,
+	// panic, missing binary, or SIGKILL). Upload the stderr tail and report a
+	// terminal failure right away instead of letting the attempt hang for the
+	// full lease window with zero logs.
+	if rec, err := r.registry.Get(attemptID); err == nil && rec != nil {
+		r.reportAbandonedDetachedWorker(attemptID, rec)
+	}
+
 	_ = r.registry.Delete(attemptID)
 
 	log.Printf("[Runner %s] Detached worker PID %d for attempt %s finished; lane '%s' released (remaining active: %d).",
@@ -195,6 +204,86 @@ func (r *Runner) monitorDetachedWorker(attemptID string, pid int, lane string, s
 		time.Sleep(1500 * time.Millisecond)
 		r.pollAndExecute(context.Background())
 	}()
+}
+
+// reportAbandonedDetachedWorker uploads the tail of a crashed detached
+// worker's local log file and sends a best-effort failed completion so the
+// server shows the actual stderr instead of waiting for lease expiry with zero
+// logs. If the worker had already finalized on the server before dying, the
+// server ignores this fallback via ErrAttemptFinal.
+func (r *Runner) reportAbandonedDetachedWorker(attemptID string, rec *DetachedWorkerRecord) {
+	if r == nil || r.baseURL == "" || attemptID == "" {
+		return
+	}
+	tail := readDetachedWorkerLogTail(rec.LogFile, 4096, 40)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if tail != "" {
+		for _, line := range strings.Split(tail, "\n") {
+			if strings.TrimSpace(line) != "" {
+				r.streamLogLine(ctx, attemptID, "stderr", line)
+			}
+		}
+	}
+
+	errMsg := "Detached worker exited without reporting completion"
+	if last := lastNonEmptyLine(tail); last != "" {
+		if len(last) > 300 {
+			last = last[:300]
+		}
+		errMsg = fmt.Sprintf("%s: %s", errMsg, last)
+	}
+	payload := CompleteAttemptRequest{
+		RunnerID:     r.cfg.RunnerID,
+		Status:       task.AttemptStatusFailed,
+		ExitCode:     1,
+		ErrorMessage: errMsg,
+	}
+	resp, err := r.doRequest(ctx, "POST", "/api/v1/runner/attempts/"+attemptID+"/complete", payload)
+	if err != nil {
+		log.Printf("[Runner %s] Watchdog: failed to report abandoned worker %s: %v", r.cfg.RunnerID, attemptID, err)
+		return
+	}
+	_ = resp.Body.Close()
+}
+
+func readDetachedWorkerLogTail(path string, maxBytes int64, maxLines int) string {
+	if strings.TrimSpace(path) == "" || maxBytes <= 0 {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return ""
+	}
+	offset := int64(0)
+	if info.Size() > maxBytes {
+		offset = info.Size() - maxBytes
+	}
+	buf := make([]byte, info.Size()-offset)
+	if _, err := f.ReadAt(buf, offset); err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimRight(string(buf), "\r\n"), "\n")
+	if maxLines > 0 && len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func lastNonEmptyLine(s string) string {
+	lines := strings.Split(s, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 // RunDetachedAttempt executes a claimed attempt inside an isolated detached worker process.
