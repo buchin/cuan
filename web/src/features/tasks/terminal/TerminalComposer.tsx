@@ -527,6 +527,7 @@ export function TerminalComposer({
     }
     if (imageFiles.length > 0) {
       e.preventDefault()
+      e.stopPropagation()
       void handleFileUpload(imageFiles)
     }
   }

@@ -542,6 +542,7 @@ export function TaskTerminal({
 
   const handleContainerPaste = useCallback(
     (e: React.ClipboardEvent) => {
+      if (e.defaultPrevented) return
       const items = e.clipboardData?.items
       if (!items || items.length === 0) return
       const fileList: File[] = []

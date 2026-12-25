@@ -52,13 +52,19 @@ test('StudioView.tsx wires drag-drop and paste to uploads', () => {
   assert.match(content, /onDragOver=\{uploads\.onDragOver\}/)
 })
 
-test('TerminalComposer.tsx handles drag-drop with copy dropEffect and space-quoted paths', () => {
+test('TerminalComposer.tsx handles drag-drop with copy dropEffect, stopPropagation on paste, and space-quoted paths', () => {
   const content = fs.readFileSync(
     path.join(rootDir, 'src/features/tasks/terminal/TerminalComposer.tsx'),
     'utf8',
   )
   assert.match(content, /e\.dataTransfer\.dropEffect\s*=\s*'copy'/)
   assert.match(content, /\/\\s\/\.test\(f\.path\)\s*\?\s*`"\$\{f\.path\}"`\s*:\s*f\.path/)
+  assert.match(content, /const handleTextareaPaste\s*=[\s\S]{0,650}e\.stopPropagation\(\)/)
+  const taskTerminal = fs.readFileSync(
+    path.join(rootDir, 'src/features/tasks/TaskTerminal.tsx'),
+    'utf8',
+  )
+  assert.match(taskTerminal, /handleContainerPaste[\s\S]{0,120}if\s*\(e\.defaultPrevented\)\s*return/)
 })
 
 test('Visitor widget (web/public/chat/widget.js) supports drag-drop, paste, previews, and WebP', () => {
