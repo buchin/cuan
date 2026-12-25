@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/updater"
+	"github.com/buchin/cuan/internal/server"
 )
 
 func TestSystemEndpoints_UpdateAndScheduler(t *testing.T) {
@@ -16,7 +17,7 @@ func TestSystemEndpoints_UpdateAndScheduler(t *testing.T) {
 		AppVersion: "0.1.0",
 		CommitSHA:  "testsha12345",
 	}
-	s := NewServer(cfg, nil)
+	s := server.NewServer(cfg, nil)
 
 	// 1. Test GET /api/system/update
 	reqGet := httptest.NewRequest(http.MethodGet, "/api/system/update", nil)

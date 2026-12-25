@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
@@ -14,9 +14,10 @@ import (
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/server"
 )
 
-func setupAIProviderTestServer(t *testing.T) (*Server, db.AgentRepository, string, string) {
+func setupAIProviderTestServer(t *testing.T) (*server.Server, db.AgentRepository, string, string) {
 	t.Helper()
 
 	tempDir, err := os.MkdirTemp("", "cuan-server-ai-test-*")
@@ -40,7 +41,7 @@ func setupAIProviderTestServer(t *testing.T) (*Server, db.AgentRepository, strin
 	bm := agent.NewBinaryManager(tempBinDir)
 	store := agent.NewAIProviderStore(tempStoreFile)
 
-	srv := NewServer(cfg, nil)
+	srv := server.NewServer(cfg, nil)
 	srv.SetAgentRepository(repo)
 	srv.SetProviderRegistry(registry)
 	srv.SetBinaryManager(bm)

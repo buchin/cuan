@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
@@ -15,9 +15,10 @@ import (
 	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
+	"github.com/buchin/cuan/internal/server"
 )
 
-func setupArchiveTestServer(t *testing.T) (*Server, string, *project.Service, db.ProjectRepository, db.TaskProjectRepository) {
+func setupArchiveTestServer(t *testing.T) (*server.Server, string, *project.Service, db.ProjectRepository, db.TaskProjectRepository) {
 	cfg := &config.Config{
 		AuthSecret: "super-secret-auth-key-32-bytes-long",
 	}
@@ -37,7 +38,7 @@ func setupArchiveTestServer(t *testing.T) (*Server, string, *project.Service, db
 	taskMem := task.NewMemoryStore()
 	taskSvc := task.NewService(taskMem, projSvc)
 
-	srv := NewServer(cfg, nil, authSvc)
+	srv := server.NewServer(cfg, nil, authSvc)
 	srv.SetProjectService(projSvc)
 	srv.SetProjectRepository(projRepo)
 	srv.SetTaskProjectRepository(taskProjRepo)

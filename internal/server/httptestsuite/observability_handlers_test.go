@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
@@ -14,9 +14,10 @@ import (
 	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/deployer"
 	"github.com/buchin/cuan/internal/observability"
+	"github.com/buchin/cuan/internal/server"
 )
 
-func setupObservabilityTestServer(t *testing.T) (*Server, *deployer.MemoryStore, *cuanDB.MemoryObservabilityRepository, *cuanDB.MemoryServerRepository) {
+func setupObservabilityTestServer(t *testing.T) (*server.Server, *deployer.MemoryStore, *cuanDB.MemoryObservabilityRepository, *cuanDB.MemoryServerRepository) {
 	cfg := &config.Config{
 		AppMode:     "developer",
 		Environment: "test",
@@ -34,7 +35,7 @@ func setupObservabilityTestServer(t *testing.T) (*Server, *deployer.MemoryStore,
 	localDriver := deployer.NewLocalDriverWithRouter(depStorage, depStore, portPool, caddyRouter)
 	driverFactory := deployer.NewDriverFactory(localDriver, nil, depStore)
 
-	srv := NewServer(cfg, nil)
+	srv := server.NewServer(cfg, nil)
 	srv.SetDeployerDriver(driverFactory)
 	srv.SetObservabilityRepository(obsRepo)
 	srv.SetServerRepository(serverRepo)
@@ -140,7 +141,7 @@ func TestObservabilityEndpoints_DeploymentHealth(t *testing.T) {
 		t.Fatalf("GET /api/deployments/{id}/health failed with %d: %s", recGet.Code, recGet.Body.String())
 	}
 
-	var resp DeploymentHealthResponse
+	var resp server.DeploymentHealthResponse
 	if err := json.Unmarshal(recGet.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal health response failed: %v", err)
 	}

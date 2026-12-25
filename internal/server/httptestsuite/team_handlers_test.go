@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
@@ -12,9 +12,10 @@ import (
 	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/server"
 )
 
-func setupTeamTestServer(t *testing.T) (*Server, string, string) {
+func setupTeamTestServer(t *testing.T) (*server.Server, string, string) {
 	t.Helper()
 
 	cfg := &config.Config{
@@ -28,7 +29,7 @@ func setupTeamTestServer(t *testing.T) (*Server, string, string) {
 	registry := agent.NewProviderRegistry()
 	agent.RegisterBYOKProviders(registry)
 
-	srv := NewServer(cfg, nil, authSvc)
+	srv := server.NewServer(cfg, nil, authSvc)
 	srv.SetAgentRepository(repo)
 	srv.SetProviderRegistry(registry)
 

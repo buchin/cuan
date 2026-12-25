@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/server"
 )
 
 // TestSmoke_InstallLoginRestart verifies the end-to-end DoD criteria:
@@ -31,7 +32,7 @@ func TestSmoke_InstallLoginRestart(t *testing.T) {
 	// -------------------------------------------------------------------------
 	// PHASE 1: Clean Install & Fresh Boot
 	// -------------------------------------------------------------------------
-	srv1 := NewServer(cfg, nil, auth.NewService(persistentStore))
+	srv1 := server.NewServer(cfg, nil, auth.NewService(persistentStore))
 
 	// Initial status should require setup
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/status", nil)
@@ -109,7 +110,7 @@ func TestSmoke_InstallLoginRestart(t *testing.T) {
 	// PHASE 5: Server Restart Simulation (Persistent Storage Retention)
 	// -------------------------------------------------------------------------
 	// Simulating container restart: srv1 is shutdown, srv2 boots with the same persistent volume
-	srv2 := NewServer(cfg, nil, auth.NewService(persistentStore))
+	srv2 := server.NewServer(cfg, nil, auth.NewService(persistentStore))
 
 	// Status after reboot: setup must NOT be required, owner MUST remain configured
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/status", nil)

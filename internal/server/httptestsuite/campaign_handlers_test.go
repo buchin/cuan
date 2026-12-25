@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bufio"
@@ -17,13 +17,14 @@ import (
 	"github.com/buchin/cuan/internal/campaign"
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/server"
 )
 
-func setupTestCampaignServer() (*Server, *db.MemoryBatchCampaignRepository, *db.MemoryProjectStudioRepository, *campaign.DefaultProjectResolver) {
+func setupTestCampaignServer() (*server.Server, *db.MemoryBatchCampaignRepository, *db.MemoryProjectStudioRepository, *campaign.DefaultProjectResolver) {
 	cfg := &config.Config{
 		AuthSecret: "test-auth-secret-32-bytes-minimum!",
 	}
-	s := NewServer(cfg, nil)
+	s := server.NewServer(cfg, nil)
 
 	batchRepo := db.NewMemoryBatchCampaignRepository()
 	studioRepo := db.NewMemoryProjectStudioRepository()

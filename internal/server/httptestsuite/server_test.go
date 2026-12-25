@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/server"
 )
 
 func TestHealthz(t *testing.T) {
@@ -18,7 +19,7 @@ func TestHealthz(t *testing.T) {
 		AppVersion: "0.9.0",
 		CommitSHA:  "616f3840dc2dcdbbe962d639937da250b1d694c4",
 	}
-	srv := NewServer(cfg, nil)
+	srv := server.NewServer(cfg, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rr := httptest.NewRecorder()
@@ -47,7 +48,7 @@ func TestHealthz(t *testing.T) {
 
 func TestReadyz_InMemory(t *testing.T) {
 	cfg := &config.Config{DatabaseURL: ""}
-	srv := NewServer(cfg, nil)
+	srv := server.NewServer(cfg, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
 	rr := httptest.NewRecorder()
@@ -70,7 +71,7 @@ func TestReadyz_InMemory(t *testing.T) {
 
 func TestInstallScript(t *testing.T) {
 	cfg := &config.Config{}
-	srv := NewServer(cfg, nil)
+	srv := server.NewServer(cfg, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/install.sh", nil)
 	rr := httptest.NewRecorder()
@@ -94,7 +95,7 @@ func TestInstallScript(t *testing.T) {
 
 func TestApiInfo(t *testing.T) {
 	cfg := &config.Config{}
-	srv := NewServer(cfg, nil)
+	srv := server.NewServer(cfg, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/info", nil)
 	rr := httptest.NewRecorder()
@@ -128,7 +129,7 @@ func TestAuthFlow_SetupLoginProtectedEndpoints(t *testing.T) {
 	cfg := &config.Config{}
 	memStore := auth.NewMemoryStore()
 	authSvc := auth.NewService(memStore)
-	srv := NewServer(cfg, nil, authSvc)
+	srv := server.NewServer(cfg, nil, authSvc)
 
 	// 1. Initial auth status
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/status", nil)
@@ -244,7 +245,7 @@ func TestAuthRefreshRoute_RememberedLoginRotatesToken(t *testing.T) {
 	cfg := &config.Config{}
 	memStore := auth.NewMemoryStore()
 	authSvc := auth.NewService(memStore)
-	srv := NewServer(cfg, nil, authSvc)
+	srv := server.NewServer(cfg, nil, authSvc)
 
 	setupPayload := []byte(`{"email":"admin@example.com","password":"secretPassword123"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBuffer(setupPayload))
@@ -315,7 +316,7 @@ func TestAuthFlow_UsernameLogin_PasswordChange_DefaultAdmin(t *testing.T) {
 	cfg := &config.Config{}
 	memStore := auth.NewMemoryStore()
 	authSvc := auth.NewService(memStore)
-	srv := NewServer(cfg, nil, authSvc)
+	srv := server.NewServer(cfg, nil, authSvc)
 
 	// 1. Auto seed default admin
 	if err := authSvc.AutoSeedDefaultAdmin(context.Background()); err != nil {
@@ -413,7 +414,7 @@ func TestDeployWebhookRoute_UnauthenticatedBypass(t *testing.T) {
 	cfg := &config.Config{Environment: "testing"}
 	memStore := auth.NewMemoryStore()
 	authSvc := auth.NewService(memStore)
-	srv := NewServer(cfg, nil, authSvc)
+	srv := server.NewServer(cfg, nil, authSvc)
 
 	// Call webhook without session auth
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/non-existent/webhooks/deploy", bytes.NewBufferString(`{}`))
