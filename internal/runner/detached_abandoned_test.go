@@ -198,3 +198,54 @@ func TestDetachedLauncherForwardsAgentBin(t *testing.T) {
 		t.Fatalf("expected --agent-bin flag in worker args, got %v", capturedArgs)
 	}
 }
+
+func TestExternalRunnerCodesInParallelWithLocalRunner(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	store := NewMemoryStore(taskStore)
+	if err := store.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "runner-01", Status: StatusIdle}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "instabox", Status: StatusIdle}); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	for i, id := range []string{"task_a", "task_b"} {
+		created := &task.Task{
+			ID:                id,
+			ProjectID:         "proj_cuan",
+			Title:             "Parallel code " + id,
+			Instructions:      "isolated coding",
+			Status:            task.TaskStatusQueued,
+			ExecutionCategory: task.ExecutionCategoryCode,
+			CreatedAt:         now.Add(time.Duration(i) * time.Second),
+			UpdatedAt:         now.Add(time.Duration(i) * time.Second),
+		}
+		if err := taskStore.CreateTask(ctx, created); err != nil {
+			t.Fatal(err)
+		}
+		if err := taskStore.CreateAttempt(ctx, &task.TaskAttempt{
+			ID:        "att_" + id,
+			TaskID:    created.ID,
+			AgentName: "agent_dev",
+			Status:    task.AttemptStatusQueued,
+			CreatedAt: created.CreatedAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Local runner claims task_a first.
+	attA, taskA, err := store.ClaimNextQueuedAttempt(ctx, "runner-01", time.Minute)
+	if err != nil || attA == nil || taskA == nil || taskA.ID != "task_a" {
+		t.Fatalf("local runner should claim task_a, got att=%+v task=%+v err=%v", attA, taskA, err)
+	}
+
+	// External runner (instabox) MUST claim task_b in parallel in the same project.
+	extCtx := WithExternalVerification(ctx, true, "proj_cuan")
+	attB, taskB, err := store.ClaimNextQueuedAttempt(extCtx, "instabox", time.Minute)
+	if err != nil || attB == nil || taskB == nil || taskB.ID != "task_b" {
+		t.Fatalf("expected external runner to code task_b in parallel, got att=%+v task=%+v err=%v", attB, taskB, err)
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/buchin/cuan/internal/git"
@@ -106,6 +108,7 @@ func (s *Service) ApplyTaskBranch(ctx context.Context, projectID, branchName, ti
 		if err != nil {
 			return nil, err
 		}
+		var remoteErr error
 		if strings.TrimSpace(token) != "" {
 			res, err := s.gitClient.MergeBranch(ctx, git.MergeBranchRequest{Owner: owner, Repo: repo, BaseBranch: defaultBranch, SourceCommit: sourceCommit, Message: mergeMsg, Token: token})
 			if err == nil && res != nil {
@@ -114,8 +117,9 @@ func (s *Service) ApplyTaskBranch(ctx context.Context, projectID, branchName, ti
 				}
 				return res, nil
 			}
+			remoteErr = err
 		}
-		if p.LocalPath != "" {
+		if p.LocalPath != "" && isLocalGitRepository(p.LocalPath) {
 			localRes, localErr := s.gitClient.MergeLocalBranch(ctx, p.LocalPath, defaultBranch, branchName, sourceCommit, mergeMsg)
 			if localErr != nil {
 				return nil, localErr
@@ -125,13 +129,24 @@ func (s *Service) ApplyTaskBranch(ctx context.Context, projectID, branchName, ti
 			}
 			return localRes, nil
 		}
+		if remoteErr != nil {
+			return nil, remoteErr
+		}
 		if strings.TrimSpace(token) == "" {
 			return nil, ErrGitHubConnectionRequired
 		}
-		return nil, err
+		return nil, errors.New("repository apply could not be completed")
 	}
 	if p.LocalPath == "" {
 		return nil, errors.New("project local repository path is not available")
 	}
 	return s.gitClient.MergeLocalBranch(ctx, p.LocalPath, defaultBranch, branchName, sourceCommit, mergeMsg)
+}
+
+func isLocalGitRepository(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(path, ".git"))
+	return err == nil
 }

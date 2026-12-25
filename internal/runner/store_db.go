@@ -334,6 +334,22 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		          AND (
 		              COALESCE(t.execution_category, 'code') != 'code'
 		              OR ` + task.ReadOnlyAttemptSQL("a") + `
+		              -- External runners (e.g. InstaBox) execute in isolated remote workspaces
+		              -- on their own task branch, so they may code in parallel with the local
+		              -- runner as long as no schema migration or native release publish is active.
+		              OR (
+		                  $14 = true
+		                  AND NOT EXISTS (SELECT 1 FROM task_launches cand_rel WHERE cand_rel.attempt_id = a.id AND cand_rel.revision LIKE '%Cuan native-release intent%')
+		                  AND NOT EXISTS (
+		                      SELECT 1 FROM task_attempts active_rel_att
+		                      JOIN tasks active_rel_t ON active_rel_att.task_id = active_rel_t.id
+		                      JOIN task_launches active_rel_l ON active_rel_l.attempt_id = active_rel_att.id
+		                      WHERE (active_rel_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_rel_t.id AND tp.project_id = t.project_id))
+		                        AND active_rel_att.status = 'running'
+		                        AND (active_rel_att.lease_expires_at IS NULL OR active_rel_att.lease_expires_at > NOW())
+		                        AND active_rel_l.revision LIKE '%Cuan native-release intent%'
+		                  )
+		              )
 		              OR (
 		                  NOT EXISTS (
 		                      SELECT 1 FROM task_attempts active_att

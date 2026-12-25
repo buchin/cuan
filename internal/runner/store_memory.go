@@ -325,6 +325,12 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 						break
 					}
 
+					// External runners (e.g. InstaBox) run in isolated remote workspaces on
+					// their own task branch, so they may code concurrently with local code
+					// tasks unless a schema migration (checked above) is active.
+					if candidateLane == task.ExecutionCategoryCode && otherLane == task.ExecutionCategoryCode && external {
+						continue
+					}
 					// Git deployment lock: code tasks cannot run concurrently with
 					// another code task that writes the repository. A read-only
 					// observation lends the lane back instead of holding it, and also
