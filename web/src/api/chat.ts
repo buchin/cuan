@@ -80,10 +80,35 @@ export interface PromptOption {
   variant?: 'primary' | 'outline' | 'ghost'
 }
 
+export type PromptInputType =
+  | 'text'
+  | 'password'
+  | 'number'
+  | 'email'
+  | 'url'
+  | 'date'
+  | 'time'
+  | 'datetime-local'
+  | 'datetime-range'
+
+export interface PromptInput {
+  type: PromptInputType
+  label?: string
+  placeholder?: string
+  min?: string
+  max?: string
+  step?: string
+  start_label?: string
+  end_label?: string
+  max_hours?: number
+  submit_label?: string
+}
+
 export interface PromptChoices {
   question?: string
-  options: PromptOption[]
+  options?: PromptOption[]
   allow_other?: boolean
+  input?: PromptInput
 }
 
 export interface SecretInput {

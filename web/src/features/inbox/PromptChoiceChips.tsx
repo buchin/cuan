@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { Send } from 'lucide-react'
+import { Eye, EyeOff, Send } from 'lucide-react'
 import { Button } from '../../components/ui/button'
 import { cn } from '../../lib/utils'
 import type { PromptChoices, PromptOption } from '../../api/chat'
@@ -16,6 +16,10 @@ export interface PromptChoiceChipsProps {
   className?: string
 }
 
+function formatDateTimeValue(value: string): string {
+  return value.replace('T', ' ').slice(0, 16)
+}
+
 export function PromptChoiceChips({
   prompt,
   disabled = false,
@@ -27,15 +31,23 @@ export function PromptChoiceChips({
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [otherOpen, setOtherOpen] = useState(false)
   const [otherText, setOtherText] = useState('')
+  const [inputValue, setInputValue] = useState('')
+  const [rangeStart, setRangeStart] = useState('')
+  const [rangeEnd, setRangeEnd] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [inputError, setInputError] = useState<string | null>(null)
   const otherInput = useRef<HTMLTextAreaElement>(null)
 
-  if (!prompt || !prompt.options || prompt.options.length === 0) {
+  const options = prompt?.options ?? []
+  const typedInput = prompt?.input
+  if (!prompt || (options.length === 0 && !typedInput)) {
     return null
   }
 
   const handleChoose = (opt: PromptOption) => {
     if (disabled || selectedId) return
     setOtherOpen(false)
+    setInputError(null)
     setSelectedId(opt.id)
     onSelect(opt)
   }
@@ -53,12 +65,49 @@ export function PromptChoiceChips({
     handleChoose({ id: 'custom', label })
   }
 
+  const submitTypedInput = () => {
+    if (!typedInput || disabled || selectedId) return
+    if (typedInput.type === 'datetime-range') {
+      if (!rangeStart || !rangeEnd) {
+        setInputError(t('Choose both start and end date/time.'))
+        return
+      }
+      const startMs = Date.parse(rangeStart)
+      const endMs = Date.parse(rangeEnd)
+      if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
+        setInputError(t('End time must be after start time.'))
+        return
+      }
+      if (typedInput.max_hours && typedInput.max_hours > 0) {
+        const diffHours = (endMs - startMs) / (1000 * 60 * 60)
+        if (diffHours > typedInput.max_hours) {
+          setInputError(`${t('Maximum duration is')} ${typedInput.max_hours} ${t('hours')}.`)
+          return
+        }
+      }
+      setInputError(null)
+      handleChoose({
+        id: 'input_datetime_range',
+        label: `${formatDateTimeValue(rangeStart)} s/d ${formatDateTimeValue(rangeEnd)} WIB`,
+      })
+      return
+    }
+    const trimmed = inputValue.trim()
+    if (!trimmed) return
+    setInputError(null)
+    handleChoose({ id: `input_${typedInput.type}`, label: trimmed })
+  }
+
+  const inputLocked = disabled || selectedId !== null
+  const inputClasses =
+    'w-full h-10 rounded-none border border-border/40 bg-background/70 px-3 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-primary/50 focus:border-primary/50 disabled:opacity-60'
+
   return (
     <div
       role="group"
       aria-label="Pilihan tanggapan cepat"
       data-testid="prompt-choice-chips"
-      className={cn('prompt-choice-container space-y-2 bg-transparent border-0 shadow-none', className)}
+      className={cn('prompt-choice-container space-y-2.5 bg-transparent border-0 shadow-none', className)}
     >
       {prompt.question && (
         <p className="text-xs font-medium text-muted-foreground/90 pl-0.5 tracking-tight">
@@ -66,57 +115,168 @@ export function PromptChoiceChips({
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        {prompt.options.map((opt) => {
-          const isSelected = selectedId === opt.id
-          const isPrimary = opt.variant === 'primary' || (!opt.variant && opt === prompt.options[0])
+      {options.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {options.map((opt) => {
+            const isSelected = selectedId === opt.id
+            const isPrimary = opt.variant === 'primary' || (!opt.variant && opt === options[0])
 
-          return (
+            return (
+              <Button
+                key={opt.id}
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={disabled || (selectedId !== null && !isSelected)}
+                onClick={() => handleChoose(opt)}
+                data-testid={`prompt-choice-${opt.id}`}
+                data-primary-action={isSelected || (!otherOpen && !selectedId && isPrimary) ? true : undefined}
+                aria-pressed={isSelected}
+                className={cn(
+                  'prompt-choice-option h-auto min-h-11 px-3.5 py-2 text-xs font-medium max-w-full text-left whitespace-normal break-words leading-snug cursor-pointer transition-all duration-150 shadow-none',
+                  'bg-transparent hover:bg-muted/20 border-border/40 hover:border-border/70 text-foreground/90 hover:text-foreground',
+                  isPrimary && !isSelected && 'border-primary/30 hover:border-primary/60 text-foreground hover:bg-primary/5',
+                  isSelected && 'border-primary/60 bg-primary/10 text-primary font-semibold',
+                  disabled && 'opacity-60 cursor-not-allowed pointer-events-none',
+                )}
+              >
+                {isSelected && <span className="mr-1.5 text-xs">✓</span>}
+                <span>{opt.label}</span>
+              </Button>
+            )
+          })}
+          {prompt.allow_other && (
             <Button
-              key={opt.id}
               type="button"
               size="sm"
               variant="outline"
-              disabled={disabled || (selectedId !== null && !isSelected)}
-              onClick={() => handleChoose(opt)}
-              data-testid={`prompt-choice-${opt.id}`}
-              data-primary-action={isSelected || (!otherOpen && !selectedId && isPrimary) ? true : undefined}
-              aria-pressed={isSelected}
+              disabled={selectedId !== null}
+              onClick={openOther}
+              aria-expanded={otherOpen}
+              aria-pressed={otherOpen || selectedId === 'custom'}
+              data-primary-action={otherOpen || selectedId === 'custom' ? true : undefined}
+              data-testid="prompt-choice-other"
               className={cn(
                 'prompt-choice-option h-auto min-h-11 px-3.5 py-2 text-xs font-medium max-w-full text-left whitespace-normal break-words leading-snug cursor-pointer transition-all duration-150 shadow-none',
-                'bg-transparent hover:bg-muted/20 border-border/40 hover:border-border/70 text-foreground/90 hover:text-foreground',
-                isPrimary && !isSelected && 'border-primary/30 hover:border-primary/60 text-foreground hover:bg-primary/5',
-                isSelected && 'border-primary/60 bg-primary/10 text-primary font-semibold',
-                disabled && 'opacity-60 cursor-not-allowed pointer-events-none',
+                'bg-transparent hover:bg-muted/20 border-border/30 hover:border-border/60 text-muted-foreground hover:text-foreground',
+                (otherOpen || selectedId === 'custom') && 'border-primary/60 bg-primary/10 text-primary font-semibold',
               )}
             >
-              {isSelected && <span className="mr-1.5 text-xs">✓</span>}
-              <span>{opt.label}</span>
+              {selectedId === 'custom' && <span aria-hidden className="mr-1.5">✓</span>}
+              {t('Others')}
             </Button>
-          )
-        })}
-        {prompt.allow_other && (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={selectedId !== null}
-            onClick={openOther}
-            aria-expanded={otherOpen}
-            aria-pressed={otherOpen || selectedId === 'custom'}
-            data-primary-action={otherOpen || selectedId === 'custom' ? true : undefined}
-            data-testid="prompt-choice-other"
-            className={cn(
-              'prompt-choice-option h-auto min-h-11 px-3.5 py-2 text-xs font-medium max-w-full text-left whitespace-normal break-words leading-snug cursor-pointer transition-all duration-150 shadow-none',
-              'bg-transparent hover:bg-muted/20 border-border/30 hover:border-border/60 text-muted-foreground hover:text-foreground',
-              (otherOpen || selectedId === 'custom') && 'border-primary/60 bg-primary/10 text-primary font-semibold',
-            )}
-          >
-            {selectedId === 'custom' && <span aria-hidden className="mr-1.5">✓</span>}
-            {t('Others')}
-          </Button>
-        )}
-      </div>
+          )}
+        </div>
+      )}
+
+      {typedInput && (
+        <form
+          data-testid={`prompt-input-form-${typedInput.type}`}
+          className="space-y-2 pt-0.5"
+          onSubmit={(event) => {
+            event.preventDefault()
+            submitTypedInput()
+          }}
+        >
+          {typedInput.type === 'datetime-range' ? (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-muted-foreground">
+                  {typedInput.start_label || t('Start')}
+                </span>
+                <input
+                  type="datetime-local"
+                  data-testid="prompt-input-range-start"
+                  value={rangeStart}
+                  min={typedInput.min}
+                  max={typedInput.max}
+                  disabled={inputLocked}
+                  onChange={(e) => {
+                    setRangeStart(e.target.value)
+                    setInputError(null)
+                  }}
+                  className={inputClasses}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-muted-foreground">
+                  {typedInput.end_label || t('End')}
+                </span>
+                <input
+                  type="datetime-local"
+                  data-testid="prompt-input-range-end"
+                  value={rangeEnd}
+                  min={rangeStart || typedInput.min}
+                  max={typedInput.max}
+                  disabled={inputLocked}
+                  onChange={(e) => {
+                    setRangeEnd(e.target.value)
+                    setInputError(null)
+                  }}
+                  className={inputClasses}
+                />
+              </label>
+            </div>
+          ) : (
+            <label className="block space-y-1">
+              {typedInput.label && (
+                <span className="block text-[11px] font-medium text-muted-foreground">
+                  {typedInput.label}
+                </span>
+              )}
+              <div className="relative flex items-center">
+                <input
+                  type={typedInput.type === 'password' && showPassword ? 'text' : typedInput.type}
+                  data-testid="prompt-input-field"
+                  value={inputValue}
+                  placeholder={typedInput.placeholder}
+                  min={typedInput.min}
+                  max={typedInput.max}
+                  step={typedInput.step}
+                  autoComplete={typedInput.type === 'password' ? 'new-password' : 'off'}
+                  disabled={inputLocked}
+                  onChange={(e) => {
+                    setInputValue(e.target.value)
+                    setInputError(null)
+                  }}
+                  className={cn(inputClasses, typedInput.type === 'password' && 'pr-10')}
+                />
+                {typedInput.type === 'password' && (
+                  <button
+                    type="button"
+                    aria-label={showPassword ? t('Hide password') : t('Show password')}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute right-2 p-1.5 text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                )}
+              </div>
+            </label>
+          )}
+          {inputError && (
+            <p role="alert" className="text-xs text-destructive pl-0.5">
+              {inputError}
+            </p>
+          )}
+          <div className="flex items-center justify-end">
+            <Button
+              type="submit"
+              size="sm"
+              data-testid="prompt-input-submit"
+              disabled={
+                inputLocked ||
+                (typedInput.type === 'datetime-range' ? !rangeStart || !rangeEnd : !inputValue.trim())
+              }
+              className="h-9 px-4 text-xs font-medium rounded-none shadow-none"
+            >
+              <Send aria-hidden className="mr-1.5 h-3.5 w-3.5" />
+              {typedInput.submit_label || t('Send')}
+            </Button>
+          </div>
+        </form>
+      )}
+
       {otherOpen && (
         <form
           onSubmit={(event) => {

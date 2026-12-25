@@ -17,11 +17,65 @@ type InboxPromptOption struct {
 	Variant string `json:"variant,omitempty"` // "primary" | "outline" | "ghost"
 }
 
-// InboxPromptChoices represents interactive discrete options presented to the user.
+// InboxPromptInput declares a native HTML input control rendered inline
+// inside a prompt card so non-developer users can pick dates, times, ranges,
+// numbers, emails, URLs, or passwords directly instead of typing free-form text.
+type InboxPromptInput struct {
+	Type        string `json:"type"`                   // "text" | "password" | "number" | "email" | "url" | "date" | "time" | "datetime-local" | "datetime-range"
+	Label       string `json:"label,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+	Min         string `json:"min,omitempty"`
+	Max         string `json:"max,omitempty"`
+	Step        string `json:"step,omitempty"`
+	StartLabel  string `json:"start_label,omitempty"`  // for datetime-range
+	EndLabel    string `json:"end_label,omitempty"`    // for datetime-range
+	MaxHours    int    `json:"max_hours,omitempty"`    // for datetime-range validation
+	SubmitLabel string `json:"submit_label,omitempty"`
+}
+
+// InboxPromptChoices represents interactive discrete options and/or a typed
+// native HTML input control presented to the user.
 type InboxPromptChoices struct {
 	Question   string              `json:"question,omitempty"`
-	Options    []InboxPromptOption `json:"options"`
+	Options    []InboxPromptOption `json:"options,omitempty"`
 	AllowOther bool                `json:"allow_other,omitempty"`
+	Input      *InboxPromptInput   `json:"input,omitempty"`
+}
+
+func isAllowedPromptInputType(t string) bool {
+	switch t {
+	case "text", "password", "number", "email", "url", "date", "time", "datetime-local", "datetime-range":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeInboxPromptInput(in *InboxPromptInput) *InboxPromptInput {
+	if in == nil {
+		return nil
+	}
+	in.Type = strings.ToLower(strings.TrimSpace(in.Type))
+	if !isAllowedPromptInputType(in.Type) {
+		return nil
+	}
+	in.Label = strings.TrimSpace(in.Label)
+	in.Placeholder = strings.TrimSpace(in.Placeholder)
+	in.Min = strings.TrimSpace(in.Min)
+	in.Max = strings.TrimSpace(in.Max)
+	in.Step = strings.TrimSpace(in.Step)
+	in.StartLabel = strings.TrimSpace(in.StartLabel)
+	in.EndLabel = strings.TrimSpace(in.EndLabel)
+	in.SubmitLabel = strings.TrimSpace(in.SubmitLabel)
+	if len([]rune(in.Label)) > 80 || len([]rune(in.Placeholder)) > 120 ||
+		len([]rune(in.StartLabel)) > 60 || len([]rune(in.EndLabel)) > 60 ||
+		len([]rune(in.SubmitLabel)) > 40 {
+		return nil
+	}
+	if in.MaxHours < 0 || in.MaxHours > 8760 {
+		in.MaxHours = 0
+	}
+	return in
 }
 
 func splitInboxPromptChoices(author, content string) (string, *InboxPromptChoices) {
@@ -42,7 +96,13 @@ func splitInboxPromptChoices(author, content string) (string, *InboxPromptChoice
 	if json.Unmarshal([]byte(raw), &p) != nil {
 		return content, nil
 	}
-	if len(p.Options) == 0 || len(p.Options) > 8 {
+	if p.Input != nil {
+		p.Input = normalizeInboxPromptInput(p.Input)
+		if p.Input == nil {
+			return content, nil
+		}
+	}
+	if (len(p.Options) == 0 && p.Input == nil) || len(p.Options) > 8 {
 		return content, nil
 	}
 	for i := range p.Options {

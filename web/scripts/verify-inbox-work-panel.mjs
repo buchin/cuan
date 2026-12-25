@@ -122,6 +122,8 @@ const fixtureTask={...baseTask,attempts:[attempt],activities}
 const message=(id,text,extra={})=>({id,uuid:String(id),room_id:room,sender_type:'operator',author_type:'agent',author_id:'agent_cuan',author_name:'Cuan',message:text,content:text,is_internal:true,created_at:now,...extra})
 const messages=[message('source','Tolong perbaiki tampilan website.',{author_type:'user',author_id:'operator_user'}),...Array.from({length:12},(_,i)=>message('chat-'+i,'Pembahasan kebutuhan yang tetap tersedia di percakapan.')),
  message('choices','Pilih langkah yang paling sesuai.',{prompt_choices:{question:'Bagaimana kita lanjutkan?',options:[{id:'continue',label:'Lanjutkan pemeriksaan'},{id:'adjust',label:'Sesuaikan kebutuhan'}],allow_other:true}}),
+ message('choices-datetime-range','Atur jadwal promo DP 72 jam langsung di bawah.',{prompt_choices:{question:'Kapan promo DP mulai dan berakhir? Maksimal 72 jam.',options:[{id:'now_72h',label:'Mulai sekarang, 72 jam',variant:'primary'}],input:{type:'datetime-range',start_label:'Mulai (WIB)',end_label:'Selesai (WIB)',max_hours:72,submit_label:'Simpan jadwal'}}}),
+ message('choices-password','Masukkan password sementara untuk melanjutkan.',{prompt_choices:{question:'Masukkan password sementara',input:{type:'password',label:'Password sementara',placeholder:'Minimal 8 karakter',submit_label:'Kirim password'}}}),
  message('secret-prompt','Untuk menyambungkan ulang Tebar MCP (`https://api.tebar.app/mcp`), silakan masukkan API key Anda di bawah ini.',{
    author_type:'agent',
    is_internal:true,
@@ -1953,7 +1955,7 @@ try{
   await composer.fill('Draft tetap tersimpan')
   const list=page.locator('.inbox-message-list')
   await list.evaluate(el=>{el.scrollTop=Math.max(0,el.scrollHeight-el.clientHeight-40)})
-  const choices=page.getByTestId('prompt-choice-chips')
+  const choices=page.getByTestId('prompt-choice-chips').first()
   await choices.scrollIntoViewIfNeeded()
   await choices.waitFor({state:'visible'})
   assert.equal(await choices.getByRole('button',{name:'Lanjutkan pemeriksaan',exact:true}).count(),1)
@@ -1964,6 +1966,17 @@ try{
    assert.equal(style.radius,'0px')
    assert.ok(style.background==='rgba(0, 0, 0, 0)' || style.background==='transparent',JSON.stringify(style))
   }
+  const rangeForm=page.getByTestId('prompt-input-form-datetime-range')
+  await rangeForm.scrollIntoViewIfNeeded()
+  await rangeForm.waitFor({state:'visible'})
+  assert.equal(await rangeForm.getByTestId('prompt-input-range-start').getAttribute('type'),'datetime-local')
+  assert.equal(await rangeForm.getByTestId('prompt-input-range-end').getAttribute('type'),'datetime-local')
+  await page.screenshot({ path: path.join(output, `inbox-prompt-datetime-range-${width}.png`) })
+  const passwordForm=page.getByTestId('prompt-input-form-password')
+  await passwordForm.scrollIntoViewIfNeeded()
+  await passwordForm.waitFor({state:'visible'})
+  assert.equal(await passwordForm.getByTestId('prompt-input-field').getAttribute('type'),'password')
+  await page.screenshot({ path: path.join(output, `inbox-prompt-password-${width}.png`) })
   const incomingBubble=page.locator('.wa-message-bubble.wa-incoming').first()
   await incomingBubble.waitFor({state:'visible'})
   const incomingRadius=await incomingBubble.evaluate(el=>({
