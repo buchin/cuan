@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import vm from 'node:vm'
 import ts from 'typescript'
 
 function readSource(relPath) {
@@ -97,7 +98,7 @@ test('StudioView wires onDrop, onDragOver, and onPaste to uploads', () => {
   assert.ok(source.includes('onDragOver={uploads.onDragOver}'), 'StudioView must wire uploads.onDragOver')
 })
 
-test('TerminalComposer wires onDrop with handleFileUpload and quotes paths containing spaces', () => {
+test('TerminalComposer wires onDrop with handleFileUpload, quotes paths with spaces, and stops paste propagation', () => {
   const source = readSource('../src/features/tasks/terminal/TerminalComposer.tsx')
   assert.ok(source.includes('handleFileUpload(files)'), 'TerminalComposer onDrop must upload files')
   assert.match(
@@ -105,4 +106,36 @@ test('TerminalComposer wires onDrop with handleFileUpload and quotes paths conta
     /\/\\s\/\.test\(f\.path\)\s*\?\s*`"\$\{f\.path\}"`\s*:\s*f\.path/,
     'TerminalComposer must quote uploaded file paths containing whitespace',
   )
+
+  const match = source.match(/const handleTextareaPaste\s*=\s*\(e:\s*React\.ClipboardEvent<HTMLTextAreaElement>\)\s*=>\s*\{([\s\S]*?)\n  \}/)
+  assert.ok(match, 'TerminalComposer must define handleTextareaPaste')
+  const code = ts.transpileModule(`const handleTextareaPaste = (e) => {${match[1]}}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const uploaded = []
+  const handleTextareaPaste = new Function('handleFileUpload', `${code}; return handleTextareaPaste`)((files) => uploaded.push(files))
+
+  let prevented = false
+  let stopped = false
+  const fakeFile = { name: 'paste.png', type: 'image/png' }
+  handleTextareaPaste({
+    clipboardData: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => fakeFile }] },
+    preventDefault: () => { prevented = true },
+    stopPropagation: () => { stopped = true },
+  })
+  assert.equal(prevented, true, 'handleTextareaPaste must preventDefault for pasted files')
+  assert.equal(stopped, true, 'handleTextareaPaste must stopPropagation so TaskTerminal does not double-upload')
+  assert.equal(uploaded.length, 1)
+  assert.deepEqual(uploaded[0], [fakeFile])
+})
+
+test('Visitor widget (web/public/chat/widget.js) parses cleanly and wires drag-drop, paste, and attachment preview', () => {
+  const widgetSource = readSource('../public/chat/widget.js')
+  assert.doesNotThrow(() => new vm.Script(widgetSource, { filename: 'widget.js' }), 'widget.js must have valid JS syntax')
+  assert.ok(widgetSource.includes("addEventListener('dragenter'"), 'widget.js must listen for dragenter')
+  assert.ok(widgetSource.includes("addEventListener('dragover'"), 'widget.js must listen for dragover')
+  assert.ok(widgetSource.includes("addEventListener('drop'"), 'widget.js must listen for drop')
+  assert.ok(widgetSource.includes("textareaEl.addEventListener('paste'"), 'widget.js must listen for paste on textarea')
+  assert.ok(widgetSource.includes('attachment-preview'), 'widget.js must render attachment preview strip')
+  assert.ok(widgetSource.includes('uploadVisitorFile'), 'widget.js must use shared uploadVisitorFile helper')
 })

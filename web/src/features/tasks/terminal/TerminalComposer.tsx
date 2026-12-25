@@ -513,21 +513,23 @@ export function TerminalComposer({
     }
   }
 
-  // Intercept pasted images from clipboard directly into the composer
+  // Intercept pasted files/images from clipboard directly into the composer
   const handleTextareaPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = e.clipboardData?.items
     if (!items || items.length === 0) return
-    const imageFiles: File[] = []
+    const pastedFiles: File[] = []
     for (let i = 0; i < items.length; i++) {
       const item = items[i]
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
+      if (item.kind === 'file') {
         const file = item.getAsFile()
-        if (file) imageFiles.push(file)
+        if (file) pastedFiles.push(file)
       }
     }
-    if (imageFiles.length > 0) {
+    if (pastedFiles.length > 0) {
       e.preventDefault()
-      void handleFileUpload(imageFiles)
+      // Stop bubbling to TaskTerminal's container onPaste so pasted files are not uploaded twice.
+      e.stopPropagation()
+      void handleFileUpload(pastedFiles)
     }
   }
 
