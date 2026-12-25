@@ -215,6 +215,7 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 	preferredTaskID, _ := ctx.Value(preferredTaskClaimKey{}).(string)
 	grace, _ := ctx.Value(codeClaimGraceKey{}).(codeClaimGrace)
 	transport, external := ctx.Value(verificationTransportClaimKey{}).(externalVerification)
+	preferredExternalRunner, _ := ctx.Value(preferredExternalRunnerKey{}).(string)
 
 	for _, t := range tasks {
 		candidateLane := task.NormalizeExecutionCategory(t.ExecutionCategory)
@@ -330,6 +331,59 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 					// tasks unless a schema migration (checked above) is active.
 					if candidateLane == task.ExecutionCategoryCode && otherLane == task.ExecutionCategoryCode && external {
 						continue
+					}
+					// Symmetrically, an active code attempt owned by the preferred external
+					// runner does not block the local runner from claiming another code task
+					// unless a schema migration (checked above) or native-release intent is active.
+					if candidateLane == task.ExecutionCategoryCode && otherLane == task.ExecutionCategoryCode && !external && preferredExternalRunner != "" {
+						otherAttempts, err := m.taskStore.ListAttempts(ctx, otherTask.ID)
+						if err != nil {
+							return nil, nil, err
+						}
+						hasRunning := false
+						onlyPreferredExternal := true
+						reader, hasLaunchStore := m.taskStore.(task.AttemptLaunchStore)
+						for _, oa := range otherAttempts {
+							if oa.Status == task.AttemptStatusRunning {
+								hasRunning = true
+								if oa.RunnerID != preferredExternalRunner {
+									onlyPreferredExternal = false
+									break
+								}
+								if hasLaunchStore {
+									launch, lerr := reader.LaunchForAttempt(ctx, oa.ID)
+									if lerr != nil {
+										return nil, nil, lerr
+									}
+									if launch != nil && strings.Contains(launch.Revision, "Cuan native-release intent") {
+										onlyPreferredExternal = false
+										break
+									}
+								}
+							}
+						}
+						candidateIsNativeRelease := false
+						if hasRunning && onlyPreferredExternal && hasLaunchStore {
+							candAttempts, err := m.taskStore.ListAttempts(ctx, t.ID)
+							if err != nil {
+								return nil, nil, err
+							}
+							for _, ca := range candAttempts {
+								if ca.Status == task.AttemptStatusQueued {
+									launch, lerr := reader.LaunchForAttempt(ctx, ca.ID)
+									if lerr != nil {
+										return nil, nil, lerr
+									}
+									if launch != nil && strings.Contains(launch.Revision, "Cuan native-release intent") {
+										candidateIsNativeRelease = true
+										break
+									}
+								}
+							}
+						}
+						if hasRunning && onlyPreferredExternal && !candidateIsNativeRelease {
+							continue
+						}
 					}
 					// Git deployment lock: code tasks cannot run concurrently with
 					// another code task that writes the repository. A read-only
