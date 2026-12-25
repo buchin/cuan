@@ -1,6 +1,7 @@
-package server
+package httptestsuite
 
 import (
+	"github.com/buchin/cuan/internal/server"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,7 +18,7 @@ import (
 	"github.com/buchin/cuan/internal/db"
 )
 
-func setupTestServer(t *testing.T) (*Server, db.AgentRepository, *agent.MockProvider) {
+func setupTestServer(t *testing.T) (*server.Server, db.AgentRepository, *agent.MockProvider) {
 	t.Helper()
 
 	cfg := &config.Config{
@@ -32,7 +33,7 @@ func setupTestServer(t *testing.T) (*Server, db.AgentRepository, *agent.MockProv
 	registry.Register("mock", mockProvider)
 	registry.Register("google", mockProvider) // Use mock provider for deterministic server handler testing
 
-	srv := NewServer(cfg, nil)
+	srv := server.NewServer(cfg, nil)
 	srv.SetAgentRepository(repo)
 	srv.SetProviderRegistry(registry)
 

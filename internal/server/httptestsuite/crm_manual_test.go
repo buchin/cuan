@@ -1,6 +1,7 @@
-package server
+package httptestsuite
 
 import (
+	"github.com/buchin/cuan/internal/server"
 	"bytes"
 	"encoding/json"
 	"github.com/buchin/cuan/internal/db"
@@ -31,13 +32,13 @@ func TestCRMManualContactCreateRetryAndIsolation(t *testing.T) {
 		}
 	}
 	w := call("GET", "/api/v1/contacts", "", true)
-	var list struct{ Contacts []CRMContact }
+	var list struct{ Contacts []server.CRMContact }
 	json.Unmarshal(w.Body.Bytes(), &list)
 	if len(list.Contacts) != 1 || !list.Contacts[0].IsManual || list.Contacts[0].Name != "Alice" || list.Contacts[0].Email != "alice@example.com" {
 		t.Fatal("wrong manual contact", w.Body.String())
 	}
 	w = call("GET", "/api/v1/chat/contacts", "", true)
-	var chats struct{ Contacts []ChatContact }
+	var chats struct{ Contacts []server.ChatContact }
 	json.Unmarshal(w.Body.Bytes(), &chats)
 	for _, c := range chats.Contacts {
 		if c.ConversationID == list.Contacts[0].SessionUUID {

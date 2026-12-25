@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"net/http/httptest"
