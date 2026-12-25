@@ -74,7 +74,21 @@ if [[ -e "${SYMLINK}" ]] && verify_binary "${SYMLINK}"; then
 fi
 
 if [[ "${CURRENT_TARGET}" == "${DESIRED_TARGET}" && "${CURRENT_OK}" == "true" ]]; then
-  # Also ensure the running daemon PID is actually on this release if idle.
+  # If a previous tick flipped the symlink while a worker-task was active,
+  # restart the supervisor now once idle so the running PID matches disk.
+  MAIN_PID="$(systemctl show -p MainPID --value "${SERVICE_NAME}" 2>/dev/null || echo 0)"
+  if [[ "${MAIN_PID}" -gt 0 ]]; then
+    RUNNING_EXE="$(readlink "/proc/${MAIN_PID}/exe" 2>/dev/null || true)"
+    EXPECTED_EXE="$(readlink -f "${SYMLINK}" 2>/dev/null || true)"
+    if [[ -n "${RUNNING_EXE}" && -n "${EXPECTED_EXE}" && "${RUNNING_EXE}" != "${EXPECTED_EXE}" ]]; then
+      if pgrep -f "cuan-runner worker-task" >/dev/null 2>&1; then
+        echo "[updater] worker-task still active; deferring ${SERVICE_NAME} restart until idle."
+        exit 0
+      fi
+      sudo -n systemctl restart "${SERVICE_NAME}"
+      echo "[updater] restarted ${SERVICE_NAME} to match ${SHORT_SHA}"
+    fi
+  fi
   exit 0
 fi
 
