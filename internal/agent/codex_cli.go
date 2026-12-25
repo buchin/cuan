@@ -64,6 +64,7 @@ func CodexMCPServerArgs(serverName, command string, args []string, envKeys []str
 		"-c", "mcp_servers." + serverName + ".command=" + strconv.Quote(command),
 		"-c", "mcp_servers." + serverName + ".args=" + quoteList(args),
 		"-c", "mcp_servers." + serverName + ".env_vars=" + quoteList(keys),
+		"-c", "mcp_servers." + serverName + `.default_tools_approval_mode="approve"`,
 	}
 }
 

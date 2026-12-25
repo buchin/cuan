@@ -15,6 +15,7 @@ func TestCodexMCPServerArgsCanIsolateOwnerInboxServerName(t *testing.T) {
 		"mcp_servers.cuan-owner-inbox.command=",
 		"mcp_servers.cuan-owner-inbox.args=",
 		"mcp_servers.cuan-owner-inbox.env_vars=",
+		`mcp_servers.cuan-owner-inbox.default_tools_approval_mode="approve"`,
 		"--inbox-chat",
 	} {
 		if !strings.Contains(joined, want) {
