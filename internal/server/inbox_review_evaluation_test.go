@@ -738,6 +738,19 @@ func TestParseInboxReviewEvaluation_PassClearsManagerFieldsWithoutDoDKeyword(t *
 	}
 }
 
+func TestIsPostInvestigationTaskWithGapsPrefersStructuredBoolean(t *testing.T) {
+	rawTrue := `{"decision":"pass","source_review":"not_checked","has_actionable_gaps":true,"explanation":"Arr! Barnacles on the hull!","finding":"Hull leak spotted.","revision":""}`
+	evalTrue, err := parseInboxReviewEvaluation(rawTrue)
+	if err != nil || evalTrue.HasActionableGaps == nil || !*evalTrue.HasActionableGaps {
+		t.Fatalf("expected has_actionable_gaps=true, got %+v err=%v", evalTrue, err)
+	}
+	rawFalse := `{"decision":"pass","source_review":"not_checked","has_actionable_gaps":false,"explanation":"Smooth sailing, matey!","finding":"All clear.","revision":""}`
+	evalFalse, err := parseInboxReviewEvaluation(rawFalse)
+	if err != nil || evalFalse.HasActionableGaps == nil || *evalFalse.HasActionableGaps {
+		t.Fatalf("expected has_actionable_gaps=false, got %+v err=%v", evalFalse, err)
+	}
+}
+
 func TestRequireOperationalOutcome_PassWithAllDoDSatisfiedPreservesPass(t *testing.T) {
 	exitZero := 0
 	d := &task.TaskDetailResponse{

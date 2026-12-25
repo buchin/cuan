@@ -372,10 +372,13 @@ func hasActionableFindingsOrGaps(d *task.TaskDetailResponse) bool {
 }
 
 func isPostInvestigationTaskWithGaps(d *task.TaskDetailResponse) bool {
-	if d == nil {
+	if d == nil || !isInvestigationTask(d) || parseInboxApprovalPlan(d.Summary) != nil {
 		return false
 	}
-	return isInvestigationTask(d) && hasActionableFindingsOrGaps(d) && parseInboxApprovalPlan(d.Summary) == nil
+	if assessment, found := reviewAssessment(d, ""); found && assessment.HasActionableGaps != nil {
+		return *assessment.HasActionableGaps
+	}
+	return hasActionableFindingsOrGaps(d)
 }
 
 func hasExistingFollowupProposalInMessages(msgs []db.ProjectMessage, d *task.TaskDetailResponse) bool {
