@@ -613,3 +613,127 @@ func TestServiceHealthAlertCooldownAcrossProcesses(t *testing.T) {
 		t.Fatalf("expected persisted cooldown to suppress duplicate alert across processes, got %d messages", len(messages))
 	}
 }
+
+func TestServiceHealthTransientCacheReclaimPSIDebounce(t *testing.T) {
+	ctx := context.Background()
+	lowAnonSnap := func(psi float64) servicePressureSnapshot {
+		return servicePressureSnapshot{
+			Valid:           true,
+			PSIFullAvg10:    psi,
+			CgroupCurrent:   1400 * 1024 * 1024,
+			CgroupFile:      1350 * 1024 * 1024,
+			CgroupAnon:      28 * 1024 * 1024, // ~1.5% of 1.9 GiB
+			CgroupHighLimit: 1900 * 1024 * 1024,
+		}
+	}
+
+	t.Run("suppresses single transient spike then resets when calm", func(t *testing.T) {
+		resetServiceHealthAlertForTests()
+		repo := db.NewMemoryProjectStudioRepository()
+		srv := &Server{projectStudioRepo: repo}
+
+		srv.checkServiceHealthAlert(ctx, lowAnonSnap(12.5), 10*time.Millisecond, nil)
+		rooms, err := repo.ListAllRooms(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rooms) != 0 {
+			t.Fatalf("expected transient PSI spike with low anon to be debounced, got %d rooms", len(rooms))
+		}
+
+		// Calm sample clears transientSince.
+		srv.checkServiceHealthAlert(ctx, lowAnonSnap(0.2), 10*time.Millisecond, nil)
+		serviceHealthAlert.mu.Lock()
+		cleared := serviceHealthAlert.transientSince.IsZero()
+		serviceHealthAlert.mu.Unlock()
+		if !cleared {
+			t.Fatal("expected calm sample to clear transientSince")
+		}
+	})
+
+	t.Run("alerts when transient spike persists past debounce window", func(t *testing.T) {
+		resetServiceHealthAlertForTests()
+		repo := db.NewMemoryProjectStudioRepository()
+		srv := &Server{projectStudioRepo: repo}
+
+		srv.checkServiceHealthAlert(ctx, lowAnonSnap(9.0), 10*time.Millisecond, nil)
+		serviceHealthAlert.mu.Lock()
+		serviceHealthAlert.transientSince = time.Now().UTC().Add(-serviceHealthTransientPSIDebounce - time.Second)
+		serviceHealthAlert.mu.Unlock()
+
+		srv.checkServiceHealthAlert(ctx, lowAnonSnap(9.5), 10*time.Millisecond, nil)
+		rooms, err := repo.ListAllRooms(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rooms) != 1 {
+			t.Fatalf("expected sustained PSI spike to alert, got %d rooms", len(rooms))
+		}
+		messages, err := repo.ListMessagesByRoomID(ctx, rooms[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(messages) != 1 || !strings.Contains(messages[0].Content, "terhenti total") {
+			t.Fatalf("unexpected alert messages: %+v", messages)
+		}
+	})
+
+	t.Run("alerts immediately on high anon, oom kill, or db issue", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			prev      servicePressureSnapshot
+			cur       servicePressureSnapshot
+			dbLatency time.Duration
+			dbErr     error
+		}{
+			{
+				name: "high anon",
+				cur: servicePressureSnapshot{
+					Valid:           true,
+					PSIFullAvg10:    8.0,
+					CgroupAnon:      600 * 1024 * 1024, // > 25% of 1.9 GiB
+					CgroupHighLimit: 1900 * 1024 * 1024,
+				},
+			},
+			{
+				name: "oom kill",
+				prev: servicePressureSnapshot{Valid: true, CgroupOOMKills: 1},
+				cur: servicePressureSnapshot{
+					Valid:           true,
+					PSIFullAvg10:    8.0,
+					CgroupAnon:      28 * 1024 * 1024,
+					CgroupHighLimit: 1900 * 1024 * 1024,
+					CgroupOOMKills:  2,
+				},
+			},
+			{
+				name:      "slow db",
+				cur:       lowAnonSnap(8.0),
+				dbLatency: serviceHealthDBLatencyFire,
+			},
+			{
+				name:  "db error",
+				cur:   lowAnonSnap(8.0),
+				dbErr: context.DeadlineExceeded,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				resetServiceHealthAlertForTests()
+				repo := db.NewMemoryProjectStudioRepository()
+				srv := &Server{projectStudioRepo: repo}
+				serviceHealthAlert.prev = tc.prev
+
+				srv.checkServiceHealthAlert(ctx, tc.cur, tc.dbLatency, tc.dbErr)
+				rooms, err := repo.ListAllRooms(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rooms) != 1 {
+					t.Fatalf("%s: expected immediate alert, got %d rooms", tc.name, len(rooms))
+				}
+			})
+		}
+	})
+}

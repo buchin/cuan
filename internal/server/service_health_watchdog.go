@@ -85,11 +85,39 @@ type servicePressureSnapshot struct {
 }
 
 type serviceHealthState struct {
-	mu           sync.Mutex
-	firing       bool
-	lastFired    time.Time
-	healthySince time.Time
-	prev         servicePressureSnapshot
+	mu             sync.Mutex
+	firing         bool
+	lastFired      time.Time
+	healthySince   time.Time
+	transientSince time.Time
+	prev           servicePressureSnapshot
+}
+
+const serviceHealthTransientPSIDebounce = 2 * time.Minute
+
+// isTransientCacheReclaimPSI reports whether a firing alert is solely a
+// short-lived PSI spike while the service's own anonymous memory is tiny and
+// the database is healthy (typical during runner go test / build file-cache
+// reclaim). Requiring persistence prevents noisy Inbox alerts that immediately
+// self-resolve.
+func isTransientCacheReclaimPSI(prev, cur servicePressureSnapshot, dbLatency time.Duration, dbErr error, reason string) bool {
+	if !cur.Valid || dbErr != nil || dbLatency >= serviceHealthDBLatencyFire {
+		return false
+	}
+	if prev.Valid && cur.CgroupOOMKills > prev.CgroupOOMKills {
+		return false
+	}
+	if cur.CgroupAnon == 0 || cur.CgroupHighLimit == 0 {
+		return false
+	}
+	anonPct := float64(cur.CgroupAnon) * 100 / float64(cur.CgroupHighLimit)
+	if anonPct >= 25 {
+		return false
+	}
+	if strings.Contains(reason, "mendekati batas") || strings.Contains(reason, "pekerja agent") {
+		return false
+	}
+	return true
 }
 
 var serviceHealthAlert serviceHealthState
@@ -207,6 +235,7 @@ func (s *Server) checkServiceHealthAlert(ctx context.Context, snap servicePressu
 	st.prev = snap
 
 	if !fire {
+		st.transientSince = time.Time{}
 		if st.firing {
 			if !calm {
 				// Hysteresis band: not bad enough to re-alert, not calm enough to recover.
@@ -238,6 +267,18 @@ func (s *Server) checkServiceHealthAlert(ctx context.Context, snap servicePressu
 	}
 
 	st.healthySince = time.Time{}
+	if !st.firing && isTransientCacheReclaimPSI(prev, snap, dbLatency, dbErr, reason) {
+		if st.transientSince.IsZero() {
+			st.transientSince = now
+			st.mu.Unlock()
+			return
+		}
+		if now.Sub(st.transientSince) < serviceHealthTransientPSIDebounce {
+			st.mu.Unlock()
+			return
+		}
+	}
+	st.transientSince = time.Time{}
 	if st.firing && now.Sub(st.lastFired) < serviceHealthCooldown {
 		st.mu.Unlock()
 		return
