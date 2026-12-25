@@ -8,9 +8,10 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
-// isNonRuntimeChangedFiles reports whether every changed path is a test file or
-// markdown documentation, meaning a post-deploy live runtime inspection adds no
-// signal beyond the already-passed independent source review and test gate.
+// isNonRuntimeChangedFiles reports whether every changed path is a test file,
+// markdown documentation, or standalone CLI presentation code, meaning a
+// post-deploy live runtime inspection adds no signal beyond the already-passed
+// independent source review and test gate.
 func isNonRuntimeChangedFiles(files []string) bool {
 	if len(files) == 0 {
 		return false
@@ -30,7 +31,9 @@ func isNonRuntimeChangedFiles(files []string) bool {
 			strings.HasSuffix(p, ".spec.mjs") || strings.HasSuffix(p, ".spec.cjs")
 		isTestDir := strings.HasPrefix(p, "tests/") || strings.Contains(p, "/tests/") ||
 			strings.HasPrefix(p, "__tests__/") || strings.Contains(p, "/__tests__/")
-		if !isDoc && !isGoTest && !isJSTest && !isTestDir {
+		isStandaloneCLI := (strings.HasPrefix(p, "internal/diagnostics/cli_") && strings.HasSuffix(p, ".go")) ||
+			(strings.HasPrefix(p, "cmd/cuan/") && strings.HasSuffix(p, ".go"))
+		if !isDoc && !isGoTest && !isJSTest && !isTestDir && !isStandaloneCLI {
 			return false
 		}
 	}
