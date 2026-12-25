@@ -629,12 +629,29 @@ export function InboxView({
     return byMessage
   }, [linkedTasks])
   const [inputMessage, setInputMessage] = useState('')
+  const activeAgent =
+    activeContact?.type === 'agent'
+      ? agents?.find(
+          (a) =>
+            a.id === activeContact.id ||
+            a.id === activeContact.agent_id ||
+            a.name === activeContact.name,
+        )
+      : undefined
+  const contactSupportsVision = activeAgent
+    ? isModelVisionCapable(
+        activeAgent.model_id,
+        activeAgent.provider || activeAgent.harness,
+      )
+    : true
   const uploads = useAttachments(
     'cuan-inbox-attachments:' +
       (activeContact?.conversation_id || activeContact?.id || ''),
+    {
+      disableImages: activeContact?.type === 'agent' && !contactSupportsVision,
+    },
   )
 
-  const activeAgent = agents?.find((a) => a.id === activeContact?.id || a.id === activeContact?.agent_id || a.name === activeContact?.name)
   const contactDisplayName = (() => {
     if (!activeContact) return ''
     if (activeContact.type === 'agent') {
@@ -654,7 +671,6 @@ export function InboxView({
     }
     return activeContact.name || t('Customer')
   })()
-  const contactSupportsVision = activeAgent ? isModelVisionCapable(activeAgent.model_id, activeAgent.provider || activeAgent.harness) : true
 
   useEffect(() => {
     if (!contactSupportsVision && uploads.hasImages()) {
@@ -3072,15 +3088,22 @@ export function InboxView({
               data-inbox-composer
               className="wa-composer shrink-0 z-20 border-t-0 bg-transparent"
               onPaste={(e) => {
-                if (!sending && activeContact.type === 'agent')
-                  uploads.onPaste(e)
+                if (!sending) uploads.onPaste(e)
               }}
               onDrop={(e) => {
                 e.preventDefault()
-                if (!sending && activeContact.type === 'agent')
-                  uploads.onDrop(e)
+                if (!sending) uploads.onDrop(e)
               }}
-              onDragOver={uploads.onDragOver}
+              onDragOver={(e) => {
+                if (sending) {
+                  if (e.dataTransfer.types.includes('Files')) {
+                    e.preventDefault()
+                    e.dataTransfer.dropEffect = 'none'
+                  }
+                  return
+                }
+                uploads.onDragOver(e)
+              }}
             >
               <div className="calm-stream-constraint max-w-[75ch] mx-auto w-full bg-transparent">
                 {/* ── Archived / Resolved Banner ── */}

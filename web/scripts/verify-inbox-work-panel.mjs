@@ -830,6 +830,12 @@ try{
      return route.fulfill({status:202,contentType:'application/json',body:JSON.stringify({accepted:true})})
    }
    else if(pathname.endsWith('/auth/status'))data={setup_required:false}
+   else if(pathname==='/api/v1/chat/attachments'&&route.request().method()==='POST'){
+     return route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({id:'dropped-img-1',name:'dropped-image.png',type:'image/png',size:devnullPreviewPng.length,url:'/api/v1/chat/attachments/dropped-img-1'})})
+   }
+   else if(pathname==='/api/v1/chat/attachments/dropped-img-1'){
+     return route.fulfill({status:200,contentType:'image/png',body:devnullPreviewPng})
+   }
    else if(pathname==='/api/v1/chat/attachments/mix-art'){
      return route.fulfill({status:200,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#f4f4f5"/><rect x="40" y="40" width="300" height="120" rx="12" fill="#0f766e"/><text x="60" y="112" font-family="sans-serif" font-size="28" fill="#ffffff">Diagram SVG</text><circle cx="520" cy="230" r="70" fill="#f59e0b"/></svg>'})
    }
@@ -1918,6 +1924,40 @@ try{
   assert.equal(await sendButton.count(), 1)
   assert.equal(await whisperButton.count(), 0)
   await page.screenshot({path:path.join(output,`inbox-composer-${width}.png`)})
+
+  // Verify customer composer drag-and-drop image upload & preview
+  {
+    const inboxComposer=page.locator('[data-inbox-composer]')
+    const dropResult=await inboxComposer.evaluate((el,b64)=>{
+      const bin=atob(b64)
+      const bytes=new Uint8Array(bin.length)
+      for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i)
+      const file=new File([bytes],'dropped-image.png',{type:'image/png'})
+      const dt=new DataTransfer()
+      let capturedDropEffect=null
+      Object.defineProperty(dt,'dropEffect',{get:()=>capturedDropEffect,set:v=>{capturedDropEffect=v},configurable:true})
+      dt.items.add(file)
+      const overEv=new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt})
+      el.dispatchEvent(overEv)
+      const dropEv=new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt})
+      el.dispatchEvent(dropEv)
+      return {
+        dragOverPrevented:overEv.defaultPrevented,
+        dropEffect:capturedDropEffect,
+        dropPrevented:dropEv.defaultPrevented,
+      }
+    },devnullPreviewPng.toString('base64'))
+    assert.equal(dropResult.dragOverPrevented,true,`Customer composer must accept file dragover at ${width}px`)
+    assert.equal(dropResult.dropEffect,'copy',`Customer composer must show copy dropEffect at ${width}px`)
+    assert.equal(dropResult.dropPrevented,true,`Customer composer must handle file drop at ${width}px`)
+    await inboxComposer.getByText('dropped-image.png').waitFor({state:'visible',timeout:setupTimeoutMs})
+    await inboxComposer.locator('img[alt="dropped-image.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+    assert.equal(await composer.inputValue(),'Draft tetap tersimpan',`Customer draft must stay intact after drop at ${width}px`)
+    await page.screenshot({path:path.join(output,`customer-composer-drop-${width}.png`)})
+    const removeDropped=inboxComposer.locator('button[aria-label*="Hapus dropped-image.png"], button[aria-label*="Remove dropped-image.png"]').first()
+    await removeDropped.click()
+    await inboxComposer.locator('img[alt="dropped-image.png"]').waitFor({state:'hidden',timeout:setupTimeoutMs})
+  }
 
   // The terminal composer is a dark island, but the Inbox composer must keep
   // following the app theme exactly as before.
