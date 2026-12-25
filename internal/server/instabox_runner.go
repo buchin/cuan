@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,12 +57,27 @@ type instaboxClient struct {
 }
 
 func (c instaboxClient) request(ctx context.Context, method, path string, result any) error {
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, nil)
+	return c.requestJSON(ctx, method, path, nil, result)
+}
+
+func (c instaboxClient) requestJSON(ctx context.Context, method, path string, payload, result any) error {
+	var bodyReader io.Reader
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		bodyReader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bodyReader)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("X-API-Key", c.key)
 	req.Header.Set("Accept", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if method == http.MethodPost {
 		req.Header.Set("Idempotency-Key", db.GenerateUUID())
 	}
@@ -177,6 +193,44 @@ func (s *Server) handleInstaboxRunnerAction(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	respondJSON(w, http.StatusAccepted, map[string]any{"accepted": true})
+}
+
+func (s *Server) handleInstaboxRunnerExec(w http.ResponseWriter, r *http.Request) {
+	if !s.instaboxLifecycleConfigured() {
+		respondJSONError(w, http.StatusNotFound, "Kontrol runner Instabox belum tersedia.")
+		return
+	}
+	var body struct {
+		Cmd string `json:"cmd"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&body); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "Format perintah tidak valid.")
+		return
+	}
+	cmd := strings.TrimSpace(body.Cmd)
+	if cmd == "" || len(cmd) > 16*1024 {
+		respondJSONError(w, http.StatusBadRequest, "Perintah wajib diisi (maks 16 KiB).")
+		return
+	}
+	client, err := s.instaboxLifecycleClient(r.Context())
+	if err != nil {
+		writeInstaboxRunnerError(w, err)
+		return
+	}
+	client.client = &http.Client{
+		Timeout: 60 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	var result map[string]any
+	if err := client.requestJSON(ctx, http.MethodPost, "/machines/"+s.cfg.InstaboxMachineID+"/exec", map[string]string{"cmd": cmd}, &result); err != nil {
+		writeInstaboxRunnerError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, result)
 }
 
 func changeInstaboxRunner(ctx context.Context, client instaboxClient, path, action string, paused, busy bool) (bool, error) {

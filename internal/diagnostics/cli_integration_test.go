@@ -178,3 +178,30 @@ func TestInstaboxShowCLI(t *testing.T) {
 		t.Fatalf("unexpected instabox show output: %s", out.String())
 	}
 }
+
+func TestInstaboxExecCLI(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/settings/instabox/runner/exec" || r.Header.Get("Authorization") != "Bearer fixture" {
+			http.NotFound(w, r)
+			return
+		}
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["cmd"] != "cuan-runner --version" {
+			http.Error(w, "bad cmd", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"stdout":"0.1.0\n","exitCode":0}`))
+	}))
+	defer server.Close()
+	previous := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: server.URL, AuthToken: "fixture", HTTPClient: server.Client()}
+	t.Cleanup(func() { globalCuanClient = previous })
+	var out, errs bytes.Buffer
+	if code := RunIntegrationCLI([]string{"instabox", "exec", "--cmd", "cuan-runner --version"}, &out, &errs); code != 0 {
+		t.Fatal(code, errs.String())
+	}
+	if !strings.Contains(out.String(), `"stdout":"0.1.0\n"`) {
+		t.Fatalf("unexpected instabox exec output: %s", out.String())
+	}
+}

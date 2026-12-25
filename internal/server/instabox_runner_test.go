@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -90,5 +91,32 @@ func TestInstaboxRunnerStatusRequiresHeartbeat(t *testing.T) {
 	info.ClaimsPaused = true
 	if status := describeInstaboxRunner(machine, info); !status.CanWake || status.CanPause {
 		t.Fatalf("paused claims cannot be recovered: %+v", status)
+	}
+}
+
+func TestInstaboxClientRequestJSONExec(t *testing.T) {
+	var gotMethod, gotPath, gotKey, gotCmd string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		gotKey = r.Header.Get("X-API-Key")
+		var payload map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		gotCmd = payload["cmd"]
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"stdout":"ok\n","stderr":"","exitCode":0}`))
+	}))
+	defer server.Close()
+
+	client := instaboxClient{base: server.URL, key: "ibk_fixture", client: server.Client()}
+	var result map[string]any
+	if err := client.requestJSON(context.Background(), http.MethodPost, "/machines/m_fixture123456/exec", map[string]string{"cmd": "echo ok"}, &result); err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/machines/m_fixture123456/exec" || gotKey != "ibk_fixture" || gotCmd != "echo ok" {
+		t.Fatalf("unexpected request: method=%s path=%s key=%s cmd=%s", gotMethod, gotPath, gotKey, gotCmd)
+	}
+	if result["stdout"] != "ok\n" || result["exitCode"] != float64(0) {
+		t.Fatalf("unexpected exec response: %+v", result)
 	}
 }

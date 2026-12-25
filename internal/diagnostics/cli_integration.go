@@ -53,6 +53,7 @@ func RunIntegrationCLI(args []string, out, errOut io.Writer) int {
 	cuan integration github show
   cuan integration instabox show
   cuan integration instabox runner
+  cuan integration instabox exec --cmd "..."
   cuan integration resend show
   cuan integration resend set [--key-from-env NAME] [--webhook-secret-from-env NAME] [--from-email EMAIL] [--from-name NAME] [--notification-email EMAIL] [--enabled=true|false]
   cuan integration resend validate
@@ -79,6 +80,36 @@ Validate checks credentials without sending email.`
 		}
 		if json.NewEncoder(out).Encode(status) != nil {
 			return 1
+		}
+		return 0
+	}
+	if len(args) >= 2 && args[0] == "instabox" && args[1] == "exec" {
+		fs := flag.NewFlagSet("integration instabox exec", flag.ContinueOnError)
+		fs.SetOutput(errOut)
+		cmdStr := fs.String("cmd", "", "Shell command to run inside the configured Instabox runner machine")
+		if err := fs.Parse(args[2:]); err != nil {
+			return 2
+		}
+		if strings.TrimSpace(*cmdStr) == "" {
+			fmt.Fprintln(errOut, "instabox exec requires --cmd")
+			return 2
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 70*time.Second)
+		defer cancel()
+		resp, err := GetCuanClient().doRequest(ctx, http.MethodPost, "/api/v1/settings/instabox/runner/exec", map[string]string{"cmd": *cmdStr})
+		if err != nil {
+			fmt.Fprintf(errOut, "Instabox exec request failed: %v\n", err)
+			return 1
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		if resp.StatusCode != http.StatusOK {
+			fmt.Fprintf(errOut, "Instabox exec failed (HTTP %d): %s\n", resp.StatusCode, strings.TrimSpace(string(body)))
+			return 1
+		}
+		_, _ = out.Write(body)
+		if len(body) == 0 || body[len(body)-1] != '\n' {
+			_, _ = out.Write([]byte("\n"))
 		}
 		return 0
 	}

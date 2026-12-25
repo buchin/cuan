@@ -1050,6 +1050,7 @@ func (s *Server) routes() {
 			pr.Patch("/settings/instabox", s.handleSaveInstaboxSettings)
 			pr.Post("/settings/instabox/validate", s.handleValidateInstaboxEndpoint)
 			pr.With(auth.RequireOwner()).Get("/settings/instabox/runner", s.handleInstaboxRunner)
+			pr.With(auth.RequireOwner()).Post("/settings/instabox/runner/exec", s.handleInstaboxRunnerExec)
 			pr.With(auth.RequireOwner()).Post("/settings/instabox/runner/{action}", s.handleInstaboxRunnerAction)
 
 			// Tasks endpoints (T4 & T5)
