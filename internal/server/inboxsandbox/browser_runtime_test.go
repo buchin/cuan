@@ -1,4 +1,4 @@
-package server
+package inboxsandbox
 
 import (
 	"crypto/sha256"
@@ -43,11 +43,11 @@ func inboxBrowserFixture(t *testing.T) (browserfetch.Manifest, string) {
 func TestInboxBrowserMountsUseSharedLeaseAndPrivateProjection(t *testing.T) {
 	source, _ := inboxBrowserFixture(t)
 	home := t.TempDir()
-	mcp, err := prepareInboxMCPBoundary(home)
+	mcp, err := PrepareMCPBoundary(home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, err := prepareInboxBrowserMounts(home, mcp)
+	args, err := PrepareBrowserMounts(home, mcp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,19 +88,19 @@ func TestInboxBrowserMountsUseSharedLeaseAndPrivateProjection(t *testing.T) {
 func TestInboxBrowserFailureLeavesOrdinaryChatAvailable(t *testing.T) {
 	source, path := inboxBrowserFixture(t)
 	home := t.TempDir()
-	mcp, err := prepareInboxMCPBoundary(home)
+	mcp, err := PrepareMCPBoundary(home)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(source.Binary, []byte("modified"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	mounts, err := prepareInboxBrowserMounts(home, mcp)
+	mounts, err := PrepareBrowserMounts(home, mcp)
 	if err != nil || len(mounts) != 0 {
 		t.Fatal("invalid optional runtime disabled chat", mounts, err)
 	}
 	t.Setenv("CUAN_CHAT_BROWSER_MANIFEST", path+".missing")
-	mounts, err = prepareInboxBrowserMounts(home, mcp)
+	mounts, err = PrepareBrowserMounts(home, mcp)
 	if err != nil || len(mounts) != 0 {
 		t.Fatal("missing optional runtime disabled chat", mounts, err)
 	}
@@ -109,7 +109,7 @@ func TestInboxBrowserFailureLeavesOrdinaryChatAvailable(t *testing.T) {
 func TestInboxBrowserManifestCannotBeOverriddenByProviderEnvironment(t *testing.T) {
 	inboxBrowserFixture(t)
 	home := t.TempDir()
-	_, args, err := sandboxInboxCommand("/bin/sh", nil, []string{"PATH=/usr/bin:/bin", "CUAN_CHAT_BROWSER_MANIFEST=/ambient/provider/runtime.json"}, home, "", nil)
+	_, args, err := Command("/bin/sh", nil, []string{"PATH=/usr/bin:/bin", "CUAN_CHAT_BROWSER_MANIFEST=/ambient/provider/runtime.json"}, home, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestInboxBrowserManifestCannotBeOverriddenByProviderEnvironment(t *testing.
 func TestInboxBrowserProjectionUpdatesWithoutOverwritingOldBinding(t *testing.T) {
 	source, manifestPath := inboxBrowserFixture(t)
 	home := t.TempDir()
-	mcp, err := prepareInboxMCPBoundary(home)
+	mcp, err := PrepareMCPBoundary(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestInboxBrowserProjectionUpdatesWithoutOverwritingOldBinding(t *testing.T)
 		}
 		return ""
 	}
-	before, err := prepareInboxBrowserMounts(home, mcp)
+	before, err := PrepareBrowserMounts(home, mcp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestInboxBrowserProjectionUpdatesWithoutOverwritingOldBinding(t *testing.T)
 	if err := os.WriteFile(manifestPath, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	after, err := prepareInboxBrowserMounts(home, mcp)
+	after, err := PrepareBrowserMounts(home, mcp)
 	if err != nil {
 		t.Fatal("updated runtime blocked chat", err)
 	}
@@ -177,7 +177,7 @@ func TestInboxBrowserProjectionUpdatesWithoutOverwritingOldBinding(t *testing.T)
 
 func TestInboxBrowserAllowsChildUserNamespaceMapsWithKernelControlsReadOnly(t *testing.T) {
 	inboxBrowserFixture(t)
-	args, err := inboxSandboxArgs("/bin/sh", t.TempDir(), "", nil)
+	args, err := Args("/bin/sh", t.TempDir(), "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestInboxBrowserAllowsChildUserNamespaceMapsWithKernelControlsReadOnly(t *t
 		t.Fatal("PID namespace or kernel controls lost", args)
 	}
 	t.Setenv("CUAN_CHAT_BROWSER_MANIFEST", filepath.Join(t.TempDir(), "missing"))
-	args, err = inboxSandboxArgs("/bin/sh", t.TempDir(), "", nil)
+	args, err = Args("/bin/sh", t.TempDir(), "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

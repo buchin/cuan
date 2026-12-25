@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
@@ -13,9 +13,10 @@ import (
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/server"
 )
 
-func setupTestServerWithAuth(t *testing.T) (*Server, string, *httptest.Server) {
+func setupTestServerWithAuth(t *testing.T) (*server.Server, string, *httptest.Server) {
 	// Mock GitHub API
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repos/buchin/cuan", func(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +69,7 @@ func setupTestServerWithAuth(t *testing.T) (*Server, string, *httptest.Server) {
 	memProject := project.NewMemoryStore()
 	projectSvc := project.NewService(memProject, gitClient, cfg.AuthSecret, t.TempDir())
 
-	srv := NewServer(cfg, nil, authSvc)
+	srv := server.NewServer(cfg, nil, authSvc)
 	srv.SetProjectService(projectSvc)
 
 	// Create owner and login to get token

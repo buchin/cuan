@@ -113,7 +113,8 @@ func TestInboxRuntimeSummaryContainsOnlyCorrelatedCounters(t *testing.T) {
 	log.SetOutput(&output)
 	defer log.SetOutput(previous)
 	ctx := context.WithValue(context.Background(), inboxRequestTraceKey{}, inboxRequestTrace{RequestID: "request-fixture"})
-	runtime := &inboxRuntimeStream{pending: []byte("PRIVATE_CONTENT"), toolCalls: 80, toolFailures: 3, toolInputEvents: 4, toolOutputEvents: 2, truncated: true, exitSignal: 10}
+	runtime := &inboxRuntimeStream{ToolCalls: 80, ToolFailures: 3, ToolInputEvents: 4, ToolOutputEvents: 2, Truncated: true, ExitSignal: 10}
+	runtime.Write([]byte("PRIVATE_CONTENT"))
 	traceInboxRuntimeSummary(context.Background(), "analysis", "release-fixture", runtime, "")
 	if output.Len() != 0 {
 		t.Fatal("uncorrelated summary")

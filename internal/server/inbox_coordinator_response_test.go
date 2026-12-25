@@ -210,7 +210,7 @@ func TestCoordinatorRuntimeMetadataCannotHideATool(t *testing.T) {
 	for _, kind := range []string{"user_input", "finish"} {
 		var stream inboxRuntimeStream
 		stream.Write([]byte(`{"event":"step_update","step_update":{"step_type":"` + kind + `","tool_name":"run_command","step_index":1,"state":"DONE"}}` + "\n"))
-		if !stream.unsafeTool {
+		if !stream.UnsafeTool {
 			t.Fatal("tool hidden in lifecycle metadata", kind)
 		}
 	}

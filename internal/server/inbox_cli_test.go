@@ -327,7 +327,7 @@ func TestInboxChatDefaultBudgetStopsReadLoop(t *testing.T) {
 	t.Setenv("INBOX_TOOL_BUDGET", "")
 	t.Setenv("CUAN_CHAT_INSPECTION_BATCH_FACTOR", "")
 	canceled := false
-	stream := &inboxRuntimeStream{maxToolCalls: getChatToolBudget(), inspectionBatchFactor: getChatInspectionBatchFactor(), adaptiveBatching: true, cancel: func() { canceled = true }}
+	stream := &inboxRuntimeStream{MaxToolCalls: getChatToolBudget(), InspectionBatchFactor: getChatInspectionBatchFactor(), AdaptiveBatching: true, Cancel: func() { canceled = true }}
 	for i := 0; i < 12; i++ {
 		stream.Write([]byte(fmt.Sprintf(`{"event":"step_update","step_update":{"step_index":%d,"state":"DONE","step_type":"tool","tool_name":"read_file"}}`+"\n", i)))
 	}
@@ -335,7 +335,7 @@ func TestInboxChatDefaultBudgetStopsReadLoop(t *testing.T) {
 		t.Fatal("context inspection stopped before configured budget")
 	}
 	stream.Write([]byte(`{"event":"step_update","step_update":{"step_index":13,"state":"ACTIVE","step_type":"tool","tool_name":"read_file"}}` + "\n"))
-	if !canceled || !stream.toolBudgetExceeded {
+	if !canceled || !stream.ToolBudgetExceeded {
 		t.Fatal("default chat budget still allows read loops")
 	}
 }

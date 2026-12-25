@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
@@ -14,10 +14,11 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/server"
 	"github.com/buchin/cuan/internal/sponsorship"
 )
 
-func setupTestServerWithSponsorship(t *testing.T) (*Server, func()) {
+func setupTestServerWithSponsorship(t *testing.T) (*server.Server, func()) {
 	t.Helper()
 	tempDir, err := os.MkdirTemp("", "cuan-server-sponsorship-test-*")
 	if err != nil {
@@ -36,7 +37,7 @@ func setupTestServerWithSponsorship(t *testing.T) (*Server, func()) {
 		AppVersion:        "0.2.0-s2",
 	}
 
-	s := NewServer(cfg, nil)
+	s := server.NewServer(cfg, nil)
 
 	cleanup := func() {
 		_ = os.RemoveAll(tempDir)

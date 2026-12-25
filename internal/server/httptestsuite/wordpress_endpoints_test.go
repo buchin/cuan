@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"archive/zip"
@@ -15,10 +15,11 @@ import (
 	"github.com/buchin/cuan/internal/config"
 	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/deployer"
+	"github.com/buchin/cuan/internal/server"
 	"github.com/buchin/cuan/internal/wordpress"
 )
 
-func setupTestServerWithWordPress(t *testing.T) (*Server, string) {
+func setupTestServerWithWordPress(t *testing.T) (*server.Server, string) {
 	tempDir, err := os.MkdirTemp("", "cuan-server-wp-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
@@ -29,7 +30,7 @@ func setupTestServerWithWordPress(t *testing.T) (*Server, string) {
 		DatabaseURL: "",
 	}
 
-	srv := NewServer(cfg, nil)
+	srv := server.NewServer(cfg, nil)
 
 	// Configure mock mode orchestrator for deterministic testing
 	wpRepo := cuanDB.NewMemoryWordPressRepository()
@@ -86,7 +87,7 @@ func TestWordPressEndpoints_FullLifecycle(t *testing.T) {
 	projectID := "p_wp_lifecycle"
 
 	// 1. Deploy
-	deployPayload := WordPressDeployRequestBody{
+	deployPayload := server.WordPressDeployRequestBody{
 		SiteTitle:          "Turnkey WP Blog",
 		AdminEmail:         "founder@wpblog.io",
 		AdminUsername:      "wpadmin",
@@ -233,9 +234,9 @@ func createZipBuffer(t *testing.T, files map[string]string) *bytes.Buffer {
 	return buf
 }
 
-func deployTestWordPressProject(t *testing.T, srv *Server, projectID string) {
+func deployTestWordPressProject(t *testing.T, srv *server.Server, projectID string) {
 	t.Helper()
-	deployPayload := WordPressDeployRequestBody{
+	deployPayload := server.WordPressDeployRequestBody{
 		SiteTitle:     "Webmaster Blog",
 		AdminEmail:    "webmaster@cuan.dojo.cc",
 		AdminUsername: "webmaster",
@@ -313,7 +314,7 @@ func TestWordPressEndpoints_WebmasterAssets(t *testing.T) {
 	}
 
 	// 3. Toggle Status
-	statusBody, _ := json.Marshal(WordPressAssetStatusRequestBody{IsActive: false})
+	statusBody, _ := json.Marshal(server.WordPressAssetStatusRequestBody{IsActive: false})
 	toggleReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projectID+"/wordpress/assets/"+assetID+"/status", bytes.NewReader(statusBody))
 	toggleReq.Header.Set("Content-Type", "application/json")
 	toggleW := httptest.NewRecorder()
@@ -342,7 +343,7 @@ func TestWordPressEndpoints_WebmasterScripts(t *testing.T) {
 
 	// 1. Inject Script
 	enabled := true
-	injectBody, _ := json.Marshal(WordPressScriptInjectRequestBody{
+	injectBody, _ := json.Marshal(server.WordPressScriptInjectRequestBody{
 		Name:     "Google Analytics 4",
 		Type:     "ga4",
 		Position: "head",
@@ -383,7 +384,7 @@ func TestWordPressEndpoints_WebmasterScripts(t *testing.T) {
 	}
 
 	// 3. Toggle Script
-	toggleBody, _ := json.Marshal(WordPressScriptToggleRequestBody{Enabled: false})
+	toggleBody, _ := json.Marshal(server.WordPressScriptToggleRequestBody{Enabled: false})
 	toggleReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projectID+"/wordpress/scripts/"+scriptID+"/toggle", bytes.NewReader(toggleBody))
 	toggleReq.Header.Set("Content-Type", "application/json")
 	toggleW := httptest.NewRecorder()
@@ -411,7 +412,7 @@ func TestWordPressEndpoints_WebmasterConfig(t *testing.T) {
 	deployTestWordPressProject(t, srv, projectID)
 
 	// 1. Tweak Config (Success)
-	tweakBody, _ := json.Marshal(WordPressConfigTweakRequestBody{
+	tweakBody, _ := json.Marshal(server.WordPressConfigTweakRequestBody{
 		Tweaks: map[string]interface{}{
 			"WP_DEBUG":        true,
 			"WP_MEMORY_LIMIT": "512M",
@@ -452,7 +453,7 @@ func TestWordPressEndpoints_WebmasterConfig(t *testing.T) {
 	}
 
 	// 3. Tweak Config with broken syntax (Pre-save validation failure -> 400 Bad Request)
-	badBody, _ := json.Marshal(WordPressConfigTweakRequestBody{
+	badBody, _ := json.Marshal(server.WordPressConfigTweakRequestBody{
 		RawDirectives: []string{"define( 'BROKEN_PHP', 'unclosed quote ;"},
 	})
 	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projectID+"/wordpress/config", bytes.NewReader(badBody))
@@ -477,7 +478,7 @@ func TestWordPressEndpoints_WebmasterActions(t *testing.T) {
 
 	// Inject a script to generate an audit action
 	enabled := true
-	injectBody, _ := json.Marshal(WordPressScriptInjectRequestBody{
+	injectBody, _ := json.Marshal(server.WordPressScriptInjectRequestBody{
 		Name:     "Meta Pixel Head",
 		Type:     "meta_pixel",
 		Position: "head",
@@ -512,4 +513,3 @@ func TestWordPressEndpoints_WebmasterActions(t *testing.T) {
 		t.Errorf("expected action_type 'inject_script', got %s", actions[0].ActionType)
 	}
 }
-

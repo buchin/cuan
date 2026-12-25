@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"context"
@@ -10,14 +10,15 @@ import (
 
 	"github.com/buchin/cuan/internal/config"
 	cuanDB "github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/server"
 )
 
-func setupTestServerWithDomainRepo(t *testing.T) (*Server, *cuanDB.MemoryDomainRepository) {
+func setupTestServerWithDomainRepo(t *testing.T) (*server.Server, *cuanDB.MemoryDomainRepository) {
 	t.Helper()
 	cfg := &config.Config{
 		AuthSecret: "test-auth-secret-32-chars-long!",
 	}
-	s := NewServer(cfg, nil)
+	s := server.NewServer(cfg, nil)
 	memRepo := cuanDB.NewMemoryDomainRepository()
 	s.SetDomainRepository(memRepo)
 	return s, memRepo
@@ -47,7 +48,7 @@ func TestCaddyAskHandler_AuthorizedDomain(t *testing.T) {
 		t.Fatalf("expected HTTP 200 OK for verified domain, got %d. Body: %s", w.Code, w.Body.String())
 	}
 
-	var resp CaddyAskResponse
+	var resp server.CaddyAskResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("failed to decode response json: %v", err)
 	}
@@ -96,7 +97,7 @@ func TestCaddyAskHandler_UnauthorizedDomain_NotFound(t *testing.T) {
 		t.Fatalf("expected HTTP 403 Forbidden for unregistered domain, got %d. Body: %s", w.Code, w.Body.String())
 	}
 
-	var resp CaddyAskResponse
+	var resp server.CaddyAskResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("failed to decode response json: %v", err)
 	}
@@ -253,7 +254,7 @@ func TestCaddyAskHandler_NilRepositorySafeguard(t *testing.T) {
 	cfg := &config.Config{
 		AuthSecret: "test-auth-secret-32-chars-long!",
 	}
-	s := NewServer(cfg, nil)
+	s := server.NewServer(cfg, nil)
 	s.SetDomainRepository(nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/caddy/ask?domain=app.clientbrand.com", nil)
@@ -287,7 +288,7 @@ func TestCaddyAskHandler_BaseDomainsAuthorized(t *testing.T) {
 			t.Errorf("expected HTTP 200 OK for base domain %q, got %d. Body: %s", d, w.Code, w.Body.String())
 		}
 
-		var resp CaddyAskResponse
+		var resp server.CaddyAskResponse
 		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 			t.Fatalf("failed to decode response json for %q: %v", d, err)
 		}

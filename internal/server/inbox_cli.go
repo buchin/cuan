@@ -1097,27 +1097,27 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			maxTools = getChatToolBudget()
 		}
 		runtime = &inboxRuntimeStream{
-			step:                  step,
-			maxToolCalls:          maxTools,
-			adaptiveBatching:      !snapshotReview,
-			inspectionBatchFactor: getChatInspectionBatchFactor(),
-			disallowTools:         (directCoordinator && len(attachmentPaths) == 0) || formatRepair || (snapshotReview && len(attachmentPaths) == 0),
-			attachmentOnlyTools:   directCoordinator && len(attachmentPaths) > 0,
-			allowedTools:          allowedRemoteTools,
-			cancel: func() {
+			Step:                  step,
+			MaxToolCalls:          maxTools,
+			AdaptiveBatching:      !snapshotReview,
+			InspectionBatchFactor: getChatInspectionBatchFactor(),
+			DisallowTools:         (directCoordinator && len(attachmentPaths) == 0) || formatRepair || (snapshotReview && len(attachmentPaths) == 0),
+			AttachmentOnlyTools:   directCoordinator && len(attachmentPaths) > 0,
+			AllowedTools:          allowedRemoteTools,
+			Cancel: func() {
 				if cmd.Cancel != nil {
 					_ = cmd.Cancel()
 				}
 			},
 		}
 		if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && trace.RequestID != "" && step != nil {
-			runtime.details = newInboxToolDetailRecorder(workspace)
-			runtime.details.AllowedTools = allowedRemoteTools
+			runtime.Details = newInboxToolDetailRecorder(workspace)
+			runtime.Details.AllowedTools = allowedRemoteTools
 		}
 		if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && trace.RequestID != "" && trace.RoomID != "" {
 			reqID := trace.RequestID
 			roomID := trace.RoomID
-			runtime.onDelta = func(delta string) {
+			runtime.OnDelta = func(delta string) {
 				s.notifyChatDelta(roomID, reqID, delta)
 			}
 		}
@@ -1128,7 +1128,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				// work, so it stays replayable on another brain. A dead turn
 				// context (cancellation, turn deadline) does not.
 				stageAlive := ctx.Err() == nil || (readOnlyAttempt && parentStageContext.Err() == nil && ctx.Err() == context.DeadlineExceeded)
-				*retrySafe = stageAlive && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow
+				*retrySafe = stageAlive && !runtime.UnsafeTool && !runtime.Invalid && !runtime.Overflow
 			}
 		}()
 		cmd.Stdout = runtime
@@ -1188,7 +1188,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 		signalNote = fmt.Sprintf(", signal %d (%s)", status.Signal(), status.Signal())
 		if runtime != nil {
-			runtime.exitSignal = int(status.Signal())
+			runtime.ExitSignal = int(status.Signal())
 		}
 	}
 	if step != nil {
@@ -1197,18 +1197,18 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	hasAlternateRoute, _ := ctx.Value(inboxHasAlternateRouteKey{}).(bool)
 	skipSlowFreeRepair := hasAlternateRoute && agent.IsFreeModelID(selectedModel) && time.Since(started) >= inboxSlowFreeRepairThreshold
 	if runtime != nil {
-		raw, failure, reason := runtime.finish()
+		raw, failure, reason := runtime.Finish()
 		traceInboxRuntimeSummary(ctx, phase, release, runtime, reason)
 		var rejectedReply string
 
 		if failure == "" {
 			var reply string
-			reply, failure, reason = decodeInboxAgyResult(raw, stderr.String(), string(runtime.finishPayload))
-			if failure == "" && runErr != nil && len(runtime.finishPayload) == 0 {
+			reply, failure, reason = decodeInboxAgyResult(raw, stderr.String(), string(runtime.FinishPayload))
+			if failure == "" && runErr != nil && len(runtime.FinishPayload) == 0 {
 				failure = safeInboxProviderFailure(ctx.Err(), stderr.String())
 				reason = "runtime_process_failure"
 			}
-			if failure == "" && coordinator && runtime.unsafeTool {
+			if failure == "" && coordinator && runtime.UnsafeTool {
 				failure = "The agent attempted an action outside the chat workflow. Your message is saved; task execution and delivery have not been confirmed."
 				reason = "coordinator_tool_rejected"
 			}
@@ -1225,12 +1225,12 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				}
 				return reply, ""
 			}
-			if reason == "empty_response" && runtime.toolFailures > 0 {
+			if reason == "empty_response" && runtime.ToolFailures > 0 {
 				failure = "The agent returned no reply after a tool failed. Your message is saved. Open Details. The request will not be rerun automatically."
 			}
 		}
 		alreadyRepaired, _ := ctx.Value(inboxSchemaRetryKey{}).(bool)
-		if coordinator && reason == "tool_permission_denied" && !analysisRecovery && !alreadyRepaired && ctx.Err() == nil && runErr == nil && !runtime.invalid && !runtime.overflow {
+		if coordinator && reason == "tool_permission_denied" && !analysisRecovery && !alreadyRepaired && ctx.Err() == nil && runErr == nil && !runtime.Invalid && !runtime.Overflow {
 			rejectionReason = reason
 			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 			finishTrace(true)
@@ -1243,7 +1243,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			repairCtx = context.WithValue(repairCtx, inboxSchemaRetryKey{}, true)
 			return s.executeInboxCLIWithSafety(repairCtx, name, harness, prompt, home, workspace, step, nil, attachmentPaths...)
 		}
-		if (coordinator || snapshotReview) && reason == "coordinator_invalid" && !alreadyRepaired && ctx.Err() == nil && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow && len(rejectedReply) <= 40000 {
+		if (coordinator || snapshotReview) && reason == "coordinator_invalid" && !alreadyRepaired && ctx.Err() == nil && !runtime.UnsafeTool && !runtime.Invalid && !runtime.Overflow && len(rejectedReply) <= 40000 {
 			rejectionReason = reason
 			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 			finishTrace(true)
@@ -1269,7 +1269,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				redoCtx := context.WithValue(ctx, inboxSchemaRetryKey{}, true)
 				redoSafe := false
 				output, err := s.executeInboxCLIWithSafety(redoCtx, name, harness, prompt+reviewRetryInstruction(len(attachmentPaths) > 0), home, workspace, step, &redoSafe, attachmentPaths...)
-				runtime.unsafeTool = runtime.unsafeTool || !redoSafe
+				runtime.UnsafeTool = runtime.UnsafeTool || !redoSafe
 				return output, err
 			}
 			if step != nil {
@@ -1280,10 +1280,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			repairSafe := false
 			output, err := s.executeInboxCLIWithSafety(repairCtx, name, harness, prompt+"\n\nResponse-format recovery: the previous response did not match the JSON transport contract and no application action was applied. Answer the same target message using exactly one valid schema object. Preserve existing task identity, original authorization and scope. Do not implement work or call execution tools.", home, workspace, step, &repairSafe, attachmentPaths...)
 			// The outer safety defer must retain any uncertainty from the retry.
-			runtime.unsafeTool = runtime.unsafeTool || !repairSafe
+			runtime.UnsafeTool = runtime.UnsafeTool || !repairSafe
 			return output, err
 		}
-		if coordinator && (reason == "tool_budget_exceeded" || reason == "empty_response" || (runtime.toolFailures > 0 && failure != "")) && !alreadyRepaired && ctx.Err() == nil && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow {
+		if coordinator && (reason == "tool_budget_exceeded" || reason == "empty_response" || (runtime.ToolFailures > 0 && failure != "")) && !alreadyRepaired && ctx.Err() == nil && !runtime.UnsafeTool && !runtime.Invalid && !runtime.Overflow {
 			rejectionReason = reason
 			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 			finishTrace(true)
@@ -1297,10 +1297,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			repairCtx := context.WithValue(ctx, inboxSchemaRetryKey{}, true)
 			repairCtx = context.WithValue(repairCtx, inboxCoordinatorDirectKey{}, true)
 			recoverySafe := false
-			output, err := s.executeInboxCLIWithSafety(repairCtx, name, harness, prompt+runtime.publicWebRecoveryContext(), home, workspace, step, &recoverySafe, attachmentPaths...)
+			output, err := s.executeInboxCLIWithSafety(repairCtx, name, harness, prompt+runtime.PublicWebRecoveryContext(), home, workspace, step, &recoverySafe, attachmentPaths...)
 			// A failed recovery must not regain replay safety from its safe
 			// parent. Unknown/unsafe child activity remains uncertain.
-			runtime.unsafeTool = runtime.unsafeTool || !recoverySafe
+			runtime.UnsafeTool = runtime.UnsafeTool || !recoverySafe
 			if err == "" && output != "" {
 				return output, ""
 			}
@@ -1331,11 +1331,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				labels[reason] = "The response-format time budget was reached."
 			}
 			step("result_validation", labels[reason])
-			if (reason == "provider_failure" || reason == "empty_response" || reason == "tool_budget_exceeded") && ctx.Err() == nil && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow {
+			if (reason == "provider_failure" || reason == "empty_response" || reason == "tool_budget_exceeded") && ctx.Err() == nil && !runtime.UnsafeTool && !runtime.Invalid && !runtime.Overflow {
 				step("recovery_safe", "No modifying action was performed. A new reply attempt is available.")
 			}
 		}
-		log.Printf("inbox runtime result rejected reason=%s bytes=%d events=%d tool_failures=%d", reason, runtime.bytes, runtime.events, runtime.toolFailures)
+		log.Printf("inbox runtime result rejected reason=%s bytes=%d events=%d tool_failures=%d", reason, runtime.Bytes, runtime.Events, runtime.ToolFailures)
 		if reason != "" {
 			rejectionReason = reason
 			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
@@ -1345,7 +1345,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		// the same slow-capacity signal as a provider deadline, not the pinned
 		// "could not be formatted in time" failure. (When the turn itself is
 		// dead, parentStageContext says so and the pinned failure stands.)
-		if reason == "response_format_timeout" && parentStageContext.Err() == nil && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow {
+		if reason == "response_format_timeout" && parentStageContext.Err() == nil && !runtime.UnsafeTool && !runtime.Invalid && !runtime.Overflow {
 			if step != nil {
 				step("provider_wait", "The format-repair stage reached its own time budget. Trying other permitted capacity instead of failing this message.")
 			}
@@ -1356,7 +1356,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		// permitted account or model answer the same turn instead of failing it,
 		// for every stage rather than only saved-result review. A tool-free
 		// stage deadline counts the same way while the turn context lives.
-		if reason == "provider_timeout" && (ctx.Err() == nil || (readOnlyAttempt && parentStageContext.Err() == nil && ctx.Err() == context.DeadlineExceeded)) && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow {
+		if reason == "provider_timeout" && (ctx.Err() == nil || (readOnlyAttempt && parentStageContext.Err() == nil && ctx.Err() == context.DeadlineExceeded)) && !runtime.UnsafeTool && !runtime.Invalid && !runtime.Overflow {
 			if step != nil {
 				step("provider_wait", "The provider ended its turn on a deadline. Trying other permitted capacity instead of failing this message.")
 			}

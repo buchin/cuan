@@ -231,11 +231,11 @@ func TestRemoteMCPPermissionsPersistenceChatTaskAndTerminal(t *testing.T) {
 
 	// Verify inboxRuntimeStream allows permitted remote tools and blocks unpermitted ones
 	allowedMap := map[string]bool{"tebar_list_accounts": true}
-	rtAllowed := &inboxRuntimeStream{allowedTools: allowedMap}
-	if !rtAllowed.allowTool("cuan-inspect/tebar_list_accounts") || !rtAllowed.allowTool("mcp__cuan-inspect__tebar_list_accounts") {
+	rtAllowed := &inboxRuntimeStream{AllowedTools: allowedMap}
+	if !rtAllowed.AllowTool("cuan-inspect/tebar_list_accounts") || !rtAllowed.AllowTool("mcp__cuan-inspect__tebar_list_accounts") {
 		t.Fatal("expected inboxRuntimeStream to allow permitted remote MCP tool")
 	}
-	if rtAllowed.allowTool("cuan-inspect/unauthorized_tool") {
+	if rtAllowed.AllowTool("cuan-inspect/unauthorized_tool") {
 		t.Fatal("expected inboxRuntimeStream to fail closed on unpermitted tool")
 	}
 
@@ -522,8 +522,8 @@ func TestTebarGenericToolNames_EndToEndChatExposureContextAndExecution(t *testin
 			allowedMap[rt.RemoteName] = true
 		}
 	}
-	rtStream := &inboxRuntimeStream{allowedTools: allowedMap}
-	if !rtStream.allowTool("cuan-inspect/tebar__create_post") || !rtStream.allowTool("mcp__cuan-inspect__tebar__list_accounts") || !rtStream.allowTool("cuan-inspect/create_post") {
+	rtStream := &inboxRuntimeStream{AllowedTools: allowedMap}
+	if !rtStream.AllowTool("cuan-inspect/tebar__create_post") || !rtStream.AllowTool("mcp__cuan-inspect__tebar__list_accounts") || !rtStream.AllowTool("cuan-inspect/create_post") {
 		t.Fatal("expected inboxRuntimeStream to allow namespaced and raw permitted remote tools")
 	}
 	if !isInspectionTool("cuan-inspect/tebar__list_accounts") || !isInspectionTool("mcp__cuan-inspect__tebar__list_conversations") {

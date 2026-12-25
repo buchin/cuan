@@ -1,4 +1,4 @@
-package server
+package inboxsandbox
 
 import (
 	"crypto/sha256"
@@ -10,9 +10,9 @@ import (
 	"github.com/buchin/cuan/internal/browserfetch"
 )
 
-// prepareInboxBrowserMounts selects the service runtime, never the AI account's
+// PrepareBrowserMounts selects the service runtime, never the AI account's
 // ambient browser. Only a verified optional installation adds MCP capability.
-func prepareInboxBrowserMounts(home, mcpFile string) ([]string, error) {
+func PrepareBrowserMounts(home, mcpFile string) ([]string, error) {
 	selected := os.Getenv("CUAN_CHAT_BROWSER_MANIFEST")
 	if selected == "" {
 		serviceHome, err := os.UserHomeDir()
@@ -47,7 +47,7 @@ func prepareInboxBrowserMounts(home, mcpFile string) ([]string, error) {
 		return nil, err
 	}
 	defer root.Close()
-	if err := writeNativeRuntimeFile(root, relative, raw, 0600); err != nil {
+	if err := WriteNativeRuntimeFile(root, relative, raw, 0600); err != nil {
 		return nil, err
 	}
 	target := "/cuan-chat-browser/runtime.json"

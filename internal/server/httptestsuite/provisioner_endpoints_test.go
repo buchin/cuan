@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
@@ -14,9 +14,10 @@ import (
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/deployer"
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/server"
 )
 
-func setupTestServerForProvisioner(t *testing.T) (*Server, string) {
+func setupTestServerForProvisioner(t *testing.T) (*server.Server, string) {
 	t.Helper()
 	tempBase, err := os.MkdirTemp("", "cuan-srv-prov-*")
 	if err != nil {
@@ -29,7 +30,7 @@ func setupTestServerForProvisioner(t *testing.T) (*Server, string) {
 	cfg := &config.Config{
 		AuthSecret: "test-auth-secret-32-chars-long!",
 	}
-	srv := NewServer(cfg, nil)
+	srv := server.NewServer(cfg, nil)
 
 	// Configure provisioner engine with temporary base dir
 	provEngine := deployer.NewDatabaseProvisioner(deployer.ProvisionerConfig{
@@ -43,7 +44,7 @@ func setupTestServerForProvisioner(t *testing.T) (*Server, string) {
 	return srv, tempBase
 }
 
-func createDummyProject(t *testing.T, srv *Server, projectID string, baseDir string) *project.ProjectResponse {
+func createDummyProject(t *testing.T, srv *server.Server, projectID string, baseDir string) *project.ProjectResponse {
 	t.Helper()
 	projDir := filepath.Join(baseDir, projectID)
 	if err := os.MkdirAll(projDir, 0755); err != nil {
@@ -116,10 +117,10 @@ INSERT INTO orders (id, customer_id, amount) VALUES (1, 1, 99.50);
 	}
 
 	var resp struct {
-		Status         string                    `json:"status"`
-		Database       map[string]interface{}    `json:"database"`
-		TablesCount    int                       `json:"tables_count"`
-		ImportedTables []string                  `json:"imported_tables"`
+		Status         string                 `json:"status"`
+		Database       map[string]interface{} `json:"database"`
+		TablesCount    int                    `json:"tables_count"`
+		ImportedTables []string               `json:"imported_tables"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
@@ -386,4 +387,3 @@ func TestLegacyApiRoutes_ProvisionAndEnv(t *testing.T) {
 		t.Fatalf("expected 200 OK on legacy route, got %d: %s", getW.Code, getW.Body.String())
 	}
 }
-

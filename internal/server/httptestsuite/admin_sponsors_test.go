@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
@@ -8,10 +8,11 @@ import (
 	"testing"
 
 	"github.com/buchin/cuan/internal/auth"
+	"github.com/buchin/cuan/internal/server"
 	"github.com/buchin/cuan/internal/sponsorship"
 )
 
-func setupTestServerWithAdminAuth(t *testing.T) (*Server, string, func()) {
+func setupTestServerWithAdminAuth(t *testing.T) (*server.Server, string, func()) {
 	t.Helper()
 	s, cleanup := setupTestServerWithSponsorship(t)
 

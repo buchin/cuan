@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
@@ -12,6 +12,7 @@ import (
 	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/deployer"
 	"github.com/buchin/cuan/internal/domain"
+	"github.com/buchin/cuan/internal/server"
 )
 
 // mockTestDeployDriver implements deployer.DeployDriver for server handler unit tests.
@@ -52,7 +53,7 @@ func (m *mockTestDeployDriver) Get(ctx context.Context, id string) (*deployer.De
 }
 func (m *mockTestDeployDriver) Delete(ctx context.Context, id string) error { return nil }
 
-func setupTestServerWithDomain(t *testing.T) (*Server, *domain.MockDNSResolver, cuanDB.DomainRepository, *deployer.CaddyRouter) {
+func setupTestServerWithDomain(t *testing.T) (*server.Server, *domain.MockDNSResolver, cuanDB.DomainRepository, *deployer.CaddyRouter) {
 	t.Helper()
 
 	cfg := &config.Config{
@@ -60,7 +61,7 @@ func setupTestServerWithDomain(t *testing.T) (*Server, *domain.MockDNSResolver, 
 		BaseDomain: "cuan.app",
 	}
 
-	srv := NewServer(cfg, nil)
+	srv := server.NewServer(cfg, nil)
 
 	// Replace with memory store and mock drivers for fast, isolated test
 	domRepo := cuanDB.NewMemoryDomainRepository()

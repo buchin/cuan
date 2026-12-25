@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
@@ -23,6 +23,7 @@ import (
 	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/deployer"
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/server"
 )
 
 type mockCommandExecutor struct {
@@ -167,7 +168,7 @@ func (m *mockRouter) ConfigureOnDemandTLS(ctx context.Context, askURL string) er
 	return nil
 }
 
-func setupTestServerForScriptDeploy(t *testing.T) (*Server, *mockCommandExecutor, *mockProcessLauncher, string) {
+func setupTestServerForScriptDeploy(t *testing.T) (*server.Server, *mockCommandExecutor, *mockProcessLauncher, string) {
 	t.Helper()
 	tempBase, err := os.MkdirTemp("", "cuan-srv-script-deploy-*")
 	if err != nil {
@@ -180,7 +181,7 @@ func setupTestServerForScriptDeploy(t *testing.T) (*Server, *mockCommandExecutor
 	cfg := &config.Config{
 		AuthSecret: "test-auth-secret-32-chars-long!",
 	}
-	srv := NewServer(cfg, nil)
+	srv := server.NewServer(cfg, nil)
 
 	mockExec := newMockCommandExecutor()
 	runner := deployer.NewScriptRunner(mockExec)
@@ -205,7 +206,7 @@ func setupTestServerForScriptDeploy(t *testing.T) (*Server, *mockCommandExecutor
 	return srv, mockExec, mockLauncher, tempBase
 }
 
-func createDummyScriptProject(t *testing.T, srv *Server, projectID, baseDir string, stack string) *project.ProjectResponse {
+func createDummyScriptProject(t *testing.T, srv *server.Server, projectID, baseDir string, stack string) *project.ProjectResponse {
 	t.Helper()
 	projDir := filepath.Join(baseDir, projectID)
 	if err := os.MkdirAll(projDir, 0755); err != nil {
@@ -242,7 +243,7 @@ func TestScriptDeployEndpoint_Success(t *testing.T) {
 	createDummyScriptProject(t, srv, projectID, baseDir, "laravel")
 
 	skipWait := true
-	reqBody := ScriptDeployRequestBody{
+	reqBody := server.ScriptDeployRequestBody{
 		Stack:          "laravel",
 		HealthPath:     "/",
 		TimeoutSeconds: 60,
@@ -303,7 +304,7 @@ func TestScriptDeployEndpoint_BuildFailure(t *testing.T) {
 	mockExec.failOnStep = "composer install"
 	mockExec.failError = errors.New("composer out of memory")
 
-	reqBody := ScriptDeployRequestBody{
+	reqBody := server.ScriptDeployRequestBody{
 		Stack: "laravel",
 	}
 	bodyBytes, _ := json.Marshal(reqBody)
@@ -446,7 +447,7 @@ func TestScriptDeployRestartEndpoint(t *testing.T) {
 
 	// Deploy first
 	skipWait := true
-	reqBody := ScriptDeployRequestBody{
+	reqBody := server.ScriptDeployRequestBody{
 		Stack:          "html",
 		SkipHealthWait: &skipWait,
 	}
@@ -487,7 +488,7 @@ func TestScriptDeployStatusEndpoint(t *testing.T) {
 
 	// Deploy first
 	skipWait := true
-	reqBody := ScriptDeployRequestBody{
+	reqBody := server.ScriptDeployRequestBody{
 		Stack:          "html",
 		SkipHealthWait: &skipWait,
 	}
@@ -532,7 +533,7 @@ func TestScriptDeployLegacyRoutes(t *testing.T) {
 
 	// POST /api/projects/{id}/script-deploy
 	skipWait := true
-	reqBody := ScriptDeployRequestBody{
+	reqBody := server.ScriptDeployRequestBody{
 		Stack:          "html",
 		SkipHealthWait: &skipWait,
 	}

@@ -1,4 +1,4 @@
-package server
+package httptestsuite
 
 import (
 	"archive/zip"
@@ -19,9 +19,10 @@ import (
 	"github.com/buchin/cuan/internal/crypto"
 	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/deployer"
+	"github.com/buchin/cuan/internal/server"
 )
 
-func setupTestServerWithDeployer(t *testing.T) (*Server, *deployer.LocalDriver, string) {
+func setupTestServerWithDeployer(t *testing.T) (*server.Server, *deployer.LocalDriver, string) {
 	tempDir, err := os.MkdirTemp("", "cuan-deployer-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
@@ -47,7 +48,7 @@ func setupTestServerWithDeployer(t *testing.T) (*Server, *deployer.LocalDriver, 
 	router := deployer.NewCaddyRouter(caddyCfg)
 	driver := deployer.NewLocalDriverWithRouter(storage, store, pool, router)
 
-	srv := NewServer(cfg, nil)
+	srv := server.NewServer(cfg, nil)
 	srv.SetDeployerDriver(driver)
 
 	return srv, driver, tempDir

@@ -1,26 +1,53 @@
-package server
+package httptestsuite
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/creator"
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/server"
 )
 
-func setupTestServerForCreator(t *testing.T) *Server {
+func authenticateTestOwner(t *testing.T, authSvc *auth.Service) string {
+	t.Helper()
+	ctx := context.Background()
+	if err := authSvc.AutoSeedDefaultAdmin(ctx); err != nil {
+		t.Fatalf("seed default admin: %v", err)
+	}
+	ownerID, err := authSvc.OwnerID(ctx)
+	if err != nil {
+		t.Fatalf("owner id: %v", err)
+	}
+	token, err := authSvc.IssueEphemeralSession(ctx, ownerID, time.Hour)
+	if err != nil {
+		t.Fatalf("issue ephemeral session: %v", err)
+	}
+	return token
+}
+
+func setupTestServerForCreator(t *testing.T) *server.Server {
+	srv, _ := setupTestServerForCreatorWithAuth(t)
+	return srv
+}
+
+func setupTestServerForCreatorWithAuth(t *testing.T) (*server.Server, *auth.Service) {
 	t.Helper()
 	cfg := &config.Config{
 		AuthSecret: "test-auth-secret-32-chars-long!",
 	}
-	srv := NewServer(cfg, nil)
-	return srv
+	authSvc := auth.NewService(auth.NewMemoryStore())
+	srv := server.NewServer(cfg, nil, authSvc)
+	return srv, authSvc
 }
 
 func TestCreatorTemplatesEndpoints(t *testing.T) {
@@ -144,7 +171,7 @@ func TestGetCreatorTemplateByIDAndAliases(t *testing.T) {
 }
 
 func TestInstantiateCreatorProjects_AllFourBlueprints(t *testing.T) {
-	srv := setupTestServerForCreator(t)
+	srv, authSvc := setupTestServerForCreatorWithAuth(t)
 
 	blueprints := []struct {
 		templateID      string
@@ -274,7 +301,7 @@ func TestInstantiateCreatorProjects_AllFourBlueprints(t *testing.T) {
 
 			// 5. Query Project Studio endpoints to verify data is accessible via GET APIs
 			// GET /api/projects/{id}/rooms
-			ownerToken := authenticateTestOwner(t, srv)
+			ownerToken := authenticateTestOwner(t, authSvc)
 			roomReq := httptest.NewRequest(http.MethodGet, "/api/projects/"+resp.Project.ID+"/rooms", nil)
 			roomReq.Header.Set("Authorization", "Bearer "+ownerToken)
 			roomRec := httptest.NewRecorder()
@@ -463,7 +490,7 @@ func TestExecuteTaskAgent_MissingGeminiKey_GracefulError(t *testing.T) {
 }
 
 func TestExecuteTaskAgent_Success_FullWorkflow(t *testing.T) {
-	srv := setupTestServerForCreator(t)
+	srv, authSvc := setupTestServerForCreatorWithAuth(t)
 
 	// 1. Register Gemini Key via POST /api/agent-connections
 	connPayload := map[string]interface{}{
@@ -580,7 +607,7 @@ func TestExecuteTaskAgent_Success_FullWorkflow(t *testing.T) {
 	}
 
 	// 5. Verify Room Messages via GET /api/projects/rooms/{id}/messages
-	ownerToken := authenticateTestOwner(t, srv)
+	ownerToken := authenticateTestOwner(t, authSvc)
 	roomMsgReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/projects/rooms/%s/messages", instResp.Room.ID), nil)
 	roomMsgReq.Header.Set("Authorization", "Bearer "+ownerToken)
 	roomMsgW := httptest.NewRecorder()
@@ -714,4 +741,3 @@ func TestExecuteTaskAgent_ZeroCredentialLeakage(t *testing.T) {
 		t.Fatalf("CRITICAL SECURITY VIOLATION: secret API key found in HTTP response!")
 	}
 }
-

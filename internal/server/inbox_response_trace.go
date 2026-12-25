@@ -145,7 +145,7 @@ func traceInboxRuntimeSummary(ctx context.Context, phase, release string, runtim
 		ErrorEvents  int    `json:"tool_error_events"`
 		TraceLimited bool   `json:"trace_limited"`
 		ExitSignal   int    `json:"exit_signal,omitempty"`
-	}{trace.RequestID, phase, release, reason, runtime.toolCalls, runtime.toolFailures, runtime.toolDetailEvents, runtime.toolInputEvents, runtime.toolOutputEvents, runtime.toolErrorEvents, runtime.truncated, runtime.exitSignal}
+	}{trace.RequestID, phase, release, reason, runtime.ToolCalls, runtime.ToolFailures, runtime.ToolDetailEvents, runtime.ToolInputEvents, runtime.ToolOutputEvents, runtime.ToolErrorEvents, runtime.Truncated, runtime.ExitSignal}
 	raw, _ := json.Marshal(record)
 	log.Printf("inbox runtime summary %s", raw)
 }

@@ -93,7 +93,7 @@ func TestInboxOwnerProjectionOmitsEncryptedMCPContinuationState(t *testing.T) {
 
 func TestInboxToolDetailUsesExistingOwnerTimelineWithoutReasoning(t *testing.T) {
 	var trace []string
-	s := &inboxRuntimeStream{details: newInboxToolDetailRecorder("/workspace"), step: func(k, v string) { trace = append(trace, k+":"+v) }}
+	s := &inboxRuntimeStream{Details: newInboxToolDetailRecorder("/workspace"), Step: func(k, v string) { trace = append(trace, k+":"+v) }}
 	s.Write([]byte(`{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"PRIVATE_REASONING"}}` + "\n"))
 	s.Write([]byte(`{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"parameters":{"path":"/workspace/README.md"}}}}` + "\n"))
 	s.Write([]byte(`{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","step_type":"tool","tool_name":"read_file","tool_info":{"error":"File not found"}}}` + "\n"))
