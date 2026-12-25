@@ -432,7 +432,9 @@ func isBareApprovalAffirmation(clean string) bool {
 	return false
 }
 
-// isApprovalAffirmation checks if user text unambiguously affirms or approves a proposal.
+// isApprovalAffirmation is a pre-AI shortcut so a short, unambiguous reply can
+// approve the immediately preceding plan card without waiting for the model.
+// Main delegation no longer hard-rejects based on this word list (see 85d0ca20).
 func isApprovalAffirmation(text string) bool {
 	if strings.HasSuffix(strings.TrimSpace(text), "?") {
 		return false

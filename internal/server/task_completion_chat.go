@@ -919,6 +919,11 @@ func isHeldPublicationChatMessage(content string) bool {
 		"sedang menerapkannya",
 		"menunggu rilis",
 		"belum live",
+		"not live",
+		"not yet deployed",
+		"pending release",
+		"deployment pending",
+		"held for release",
 	} {
 		if strings.Contains(lower, marker) {
 			return true
@@ -954,6 +959,7 @@ func isTaskCompletionChatMessage(content, taskID string) bool {
 		"Draf balasan untuk pengunjung",
 		"Customer reply draft",
 		"```cuan-customer-reply",
+		"```cuan-details",
 	} {
 		if strings.Contains(content, marker) {
 			return true

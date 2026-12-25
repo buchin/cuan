@@ -478,6 +478,11 @@ func isPublicationGapText(text string) bool {
 		"penayangannya masih tertahan",
 		"branch tugas",
 		"rilis aktif",
+		"not live",
+		"not yet deployed",
+		"pending release",
+		"deployment pending",
+		"release is pending",
 	} {
 		if strings.Contains(lower, term) {
 			return true
