@@ -12,7 +12,7 @@ import (
 
 const (
 	lowMemoryGoGuardrailThresholdBytes = 8 * 1024 * 1024 * 1024 // 8 GiB host RAM
-	lowMemoryGoGOMEMLIMIT              = "1536MiB"
+	lowMemoryGoGOMEMLIMIT              = "1024MiB"
 )
 
 func hostMemTotalBytes(meminfoPath string) uint64 {

@@ -36,6 +36,16 @@ done
 
 echo "==> Running Cuan verification tests..."
 
+# Keep Go compiler/vet memory bounded on small OSS VPS hosts (<= 8 GiB RAM)
+# without pinning GOMAXPROCS=1 (which slows cold go vet >2.5x).
+if [[ -z "${GOMEMLIMIT:-}" && -r /proc/meminfo ]]; then
+  MEM_TOTAL_KB=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null || true)
+  if [[ -n "$MEM_TOTAL_KB" && "$MEM_TOTAL_KB" -le 8388608 ]]; then
+    export GOMEMLIMIT="1024MiB"
+    echo "==> Low-RAM host detected ($((MEM_TOTAL_KB / 1024)) MiB); setting GOMEMLIMIT=${GOMEMLIMIT}."
+  fi
+fi
+
 CHANGED_FILES=""
 if [[ -e "$ROOT_DIR/.git" ]]; then
   # Smart change detection: handles both uncommitted edits and committed task branches.
