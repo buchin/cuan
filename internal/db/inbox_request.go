@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -395,13 +396,34 @@ func (r *SQLProjectStudioRepository) ClaimInboxRequest(ctx context.Context, room
 	if err = expireInboxRequestsTx(ctx, tx, room, ""); err != nil {
 		return InboxRequest{}, false, err
 	}
+	// Decouple background task reviews (`task-review:*`) from ordinary chat
+	// turns so a slow or stuck review never blocks the user from replying in
+	// the same room (matching Fural's chat-vs-verification separation). Each
+	// lane remains strictly FIFO within itself.
+	var payloadHash string
+	if err = tx.QueryRowContext(ctx, `SELECT payload_hash FROM inbox_requests WHERE room_id=$1 AND request_id=$2`, room, id).Scan(&payloadHash); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return InboxRequest{}, false, nil
+		}
+		return InboxRequest{}, false, err
+	}
+	isReview := strings.HasPrefix(payloadHash, "task-review:")
 	var q InboxRequest
 	var steps []byte
 	err = tx.QueryRowContext(ctx, `UPDATE inbox_requests SET state='running',safe_error='',started_at=NOW(),deadline=NOW()+INTERVAL '1 second' * $3
  WHERE room_id=$1 AND request_id=$2 AND state='queued'
- AND NOT EXISTS(SELECT 1 FROM inbox_requests WHERE room_id=$1 AND state IN ('running','cancelling'))
- AND request_id=(SELECT request_id FROM inbox_requests WHERE room_id=$1 AND state='queued' ORDER BY created_at,request_id LIMIT 1)
- RETURNING room_id,request_id,payload_hash,message_id,reply_id,state,safe_error,created_at,deadline,started_at,steps,owner_id,agent_id`, room, id, int(InboxRequestWindow.Seconds())).Scan(&q.RoomID, &q.RequestID, &q.PayloadHash, &q.MessageID, &q.ReplyID, &q.State, &q.SafeError, &q.CreatedAt, &q.Deadline, &q.StartedAt, &steps, &q.OwnerID, &q.AgentID)
+ AND NOT EXISTS(
+   SELECT 1 FROM inbox_requests
+   WHERE room_id=$1 AND state IN ('running','cancelling')
+   AND ((payload_hash LIKE 'task-review:%') = $4)
+ )
+ AND request_id=(
+   SELECT request_id FROM inbox_requests
+   WHERE room_id=$1 AND state='queued'
+   AND ((payload_hash LIKE 'task-review:%') = $4)
+   ORDER BY created_at,request_id LIMIT 1
+ )
+ RETURNING room_id,request_id,payload_hash,message_id,reply_id,state,safe_error,created_at,deadline,started_at,steps,owner_id,agent_id`, room, id, int(InboxRequestWindow.Seconds()), isReview).Scan(&q.RoomID, &q.RequestID, &q.PayloadHash, &q.MessageID, &q.ReplyID, &q.State, &q.SafeError, &q.CreatedAt, &q.Deadline, &q.StartedAt, &steps, &q.OwnerID, &q.AgentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return q, false, nil
 	}
@@ -467,8 +489,12 @@ func (r *MemoryProjectStudioRepository) ClaimInboxRequest(ctx context.Context, r
 	if !ok || q.State != "queued" {
 		return q, false, nil
 	}
+	isReview := strings.HasPrefix(q.PayloadHash, "task-review:")
 	for _, other := range r.requests {
 		if other.RoomID != room {
+			continue
+		}
+		if strings.HasPrefix(other.PayloadHash, "task-review:") != isReview {
 			continue
 		}
 		if (other.State == "running" || other.State == "cancelling") || (other.State == "queued" && (other.CreatedAt.Before(q.CreatedAt) || (other.CreatedAt.Equal(q.CreatedAt) && other.RequestID < id))) {
