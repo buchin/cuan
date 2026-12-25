@@ -94,6 +94,13 @@ func TestInstaboxRunnerStatusRequiresHeartbeat(t *testing.T) {
 	}
 }
 
+func TestDescribeInstaboxRunnerStoppedState(t *testing.T) {
+	status := describeInstaboxRunner(instaboxMachine{Name: "fixture", State: "stopped"}, nil)
+	if !status.CanWake || status.CanPause || status.Changing {
+		t.Fatalf("unexpected stopped runner status: %+v", status)
+	}
+}
+
 func TestInstaboxClientRequestJSONExec(t *testing.T) {
 	var gotMethod, gotPath, gotKey, gotCmd string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
