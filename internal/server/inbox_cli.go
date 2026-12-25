@@ -1112,7 +1112,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 		if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && trace.RequestID != "" && step != nil {
 			runtime.details = newInboxToolDetailRecorder(workspace)
-			runtime.details.allowedTools = allowedRemoteTools
+			runtime.details.AllowedTools = allowedRemoteTools
 		}
 		if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && trace.RequestID != "" && trace.RoomID != "" {
 			reqID := trace.RequestID

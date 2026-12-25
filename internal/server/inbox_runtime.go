@@ -334,7 +334,7 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 			s.seen[key] = true
 		}
 		if s.details != nil && u.Type == "tool" {
-			s.details.observe(*u.Index, u.Tool, u.Info)
+			s.details.Observe(*u.Index, u.Tool, u.Info)
 			if u.State == "DONE" {
 				s.retainPublicWebResult(*u.Index, u.Tool)
 			}
@@ -514,7 +514,7 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 			}
 			text := fmt.Sprintf("Tool #%d · %s %s%s.", *u.Index, name, label, duration)
 			if s.details != nil {
-				if body := s.details.body(*u.Index); body != "" {
+				if body := s.details.Body(*u.Index); body != "" {
 					text += "\n\n" + body
 				}
 			}
@@ -566,10 +566,10 @@ func (s *inboxRuntimeStream) finish() (string, string, string) {
 // Retain only bounded, redacted results of known public web tools, never file
 // reads or arbitrary MCP output. These are evidence, not recovery instructions.
 func (s *inboxRuntimeStream) retainPublicWebResult(index int, tool string) {
-	if s.details == nil || s.details.private[index] {
+	if s.details == nil || s.details.Private[index] {
 		return
 	}
-	parts := s.details.steps[index]
+	parts := s.details.Steps[index]
 	if parts["Output"] == "" || parts["Error"] != "" {
 		return
 	}
@@ -589,7 +589,7 @@ func (s *inboxRuntimeStream) retainPublicWebResult(index int, tool string) {
 	if len(s.publicWebNotes) >= 12 {
 		return
 	}
-	s.publicWebNotes[index] = s.details.body(index)
+	s.publicWebNotes[index] = s.details.Body(index)
 }
 
 func (s *inboxRuntimeStream) publicWebRecoveryContext() string {
