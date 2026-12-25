@@ -529,11 +529,12 @@ export function InboxActivity({
     return reason
   }
   const queueLabel = formatQueueReason(q.queue_reason)
+  const isEmptyCompletedDispatch = bubble && q.state === 'completed' && !(displayedText || streamingText)
   const label = {
     queued: queueLabel || (q.safe_error?.startsWith('AI capacity is temporarily full.') ? 'Waiting for capacity' : 'Queued'),
     running: 'Running',
     cancelling: 'Cancelling…',
-    completed: 'Completed',
+    completed: isEmptyCompletedDispatch ? 'Dispatched' : 'Completed',
     failed: 'Failed',
     interrupted: 'Interrupted',
     cancelled: 'Cancelled',
@@ -613,7 +614,9 @@ export function InboxActivity({
               ? queueLabel
               : q.state === 'failed'
                 ? (waitingForCapacity ? t('Waiting for AI capacity') : t('Could not reply'))
-                : q.state === 'interrupted' ? t('Reply interrupted') : t(label)}
+                : q.state === 'interrupted' ? t('Reply interrupted')
+                : isEmptyCompletedDispatch ? (language === 'id' ? 'Diteruskan' : 'Dispatched')
+                : t(label)}
           </span>
           {!autoPending && seconds !== null && (
             <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">

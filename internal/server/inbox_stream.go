@@ -29,28 +29,31 @@ func (s *Server) handleCancelInboxRequest(w http.ResponseWriter, r *http.Request
 		respondJSONError(w, 503, "Storage is not ready")
 		return
 	}
-	id := chi.URLParam(r, "requestID")
+	id := strings.TrimSpace(chi.URLParam(r, "requestID"))
 	all, err := store.ListInboxRequests(r.Context(), resolved.RoomID)
 	if err != nil {
 		respondJSONError(w, 503, "Could not read status")
 		return
 	}
 	found := false
+	matchedRequestID := id
 	for _, q := range all {
-		if q.RequestID == id && (q.OwnerID == "" || q.OwnerID == owner) {
+		if (q.RequestID == id || q.MessageID == id) && (q.OwnerID == "" || q.OwnerID == owner) {
 			found = true
+			matchedRequestID = q.RequestID
+			break
 		}
 	}
 	if !found {
 		respondJSONError(w, 404, "Request not found")
 		return
 	}
-	_, err = store.CancelInboxRequest(r.Context(), resolved.RoomID, id)
+	_, err = store.CancelInboxRequest(r.Context(), resolved.RoomID, matchedRequestID)
 	if err != nil {
 		respondJSONError(w, 503, "Cancellation could not be saved")
 		return
 	}
-	if cancel, ok := s.inboxCancels.Load(resolved.RoomID + ":" + id); ok {
+	if cancel, ok := s.inboxCancels.Load(resolved.RoomID + ":" + matchedRequestID); ok {
 		cancel.(context.CancelFunc)()
 	}
 	s.publishInbox(resolved.RoomID)
