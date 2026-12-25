@@ -320,6 +320,7 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 	for _, raw := range rawMsgs {
 		var author, content, timeStr string
 		var attachmentLines []string
+		var approvalLine string
 		if m, ok := raw.(map[string]any); ok {
 			author, _ = m["author_name"].(string)
 			if author == "" {
@@ -330,6 +331,19 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 				content, _ = m["message"].(string)
 			}
 			timeStr, _ = m["created_at"].(string)
+			if plan, ok := m["approval_plan"].(map[string]any); ok {
+				title, _ := plan["title"].(string)
+				category, _ := plan["execution_category"].(string)
+				label := strings.TrimSpace(title)
+				if label == "" {
+					label = "Pending approval"
+				}
+				if category != "" {
+					approvalLine = fmt.Sprintf("  [Approval card: %s (%s)]", label, category)
+				} else {
+					approvalLine = fmt.Sprintf("  [Approval card: %s]", label)
+				}
+			}
 			if atts, ok := m["attachments"].([]any); ok && len(atts) > 0 {
 				for _, a := range atts {
 					if am, ok := a.(map[string]any); ok {
@@ -349,6 +363,9 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 			timeStr = im.CreatedAt
 		}
 		fmt.Fprintf(out, "--- [%s] at %s ---\n%s\n", author, timeStr, content)
+		if approvalLine != "" {
+			fmt.Fprintln(out, approvalLine)
+		}
 		for _, line := range attachmentLines {
 			fmt.Fprintln(out, line)
 		}
