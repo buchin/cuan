@@ -1259,22 +1259,33 @@ func GetSystemSettings(ctx context.Context) (any, error) {
 		}
 	}
 
+	dbInfo := map[string]any{
+		"connected": dbConnected,
+		"engine":    "PostgreSQL",
+		"source":    "mcp_runtime_database",
+	}
+	if platformDBDisabled {
+		dbInfo["status"] = "disabled_in_mcp_sandbox"
+		dbInfo["note"] = "Direct DB access is intentionally disabled in this MCP sandbox; this does NOT mean the live Cuan API database is disconnected. Check /readyz for live API database health."
+	}
+
+	platformInfo := map[string]any{
+		"name":        "Cuan Server",
+		"version":     version,
+		"app_mode":    appMode,
+		"environment": env,
+		"base_domain": baseDomain,
+		"source":      platformSource,
+		"license":     "Apache-2.0",
+		"repository":  "https://github.com/buchin/cuan",
+	}
+	if appMode == "marketing" {
+		platformInfo["app_mode_note"] = "Normal hosted/public app mode (landing + authenticated app routes enabled); not a defect."
+	}
+
 	result := map[string]any{
-		"platform": map[string]any{
-			"name":        "Cuan Server",
-			"version":     version,
-			"app_mode":    appMode,
-			"environment": env,
-			"base_domain": baseDomain,
-			"source":      platformSource,
-			"license":     "Apache-2.0",
-			"repository":  "https://github.com/buchin/cuan",
-		},
-		"database": map[string]any{
-			"connected": dbConnected,
-			"engine":    "PostgreSQL",
-			"source":    "mcp_runtime_database",
-		},
+		"platform": platformInfo,
+		"database": dbInfo,
 	}
 	if counts != nil {
 		result["counts"] = counts

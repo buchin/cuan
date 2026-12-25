@@ -69,8 +69,11 @@ func TestGetSystemSettingsUsesConnectedCuanServerMode(t *testing.T) {
 		}
 	}
 	database, ok := settings["database"].(map[string]any)
-	if !ok || database["source"] != "mcp_runtime_database" || database["connected"] != false {
+	if !ok || database["source"] != "mcp_runtime_database" || database["connected"] != false || database["status"] != "disabled_in_mcp_sandbox" {
 		t.Fatalf("database provenance or state is unclear: %#v", settings["database"])
+	}
+	if _, ok := database["note"].(string); !ok {
+		t.Fatalf("expected sandbox explanation note on disabled database: %#v", settings["database"])
 	}
 	if _, exists := settings["counts"]; exists {
 		t.Fatalf("unavailable database counts must not be reported as zero: %#v", settings["counts"])
