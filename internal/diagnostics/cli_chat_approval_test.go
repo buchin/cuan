@@ -85,6 +85,20 @@ func TestChatMessagesShowsApprovalCardIndicator(t *testing.T) {
 			forbid:   "  Deploy API  ",
 		},
 		{
+			name: "execution_category with leading and trailing spaces",
+			message: map[string]any{
+				"author_name": "Assistant",
+				"content":     "Ready to deploy.",
+				"created_at":  "2026-12-25T08:02:55Z",
+				"approval_plan": map[string]any{
+					"title":              "Deploy API",
+					"execution_category": "  ops  ",
+				},
+			},
+			wantLine: "[Approval card: Deploy API (ops)]",
+			forbid:   "(  ops  )",
+		},
+		{
 			name: "empty title fallback",
 			message: map[string]any{
 				"author_name": "Assistant",
