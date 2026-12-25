@@ -52,7 +52,7 @@ test('StudioView.tsx wires drag-drop and paste to uploads', () => {
   assert.match(content, /onDragOver=\{uploads\.onDragOver\}/)
 })
 
-test('TerminalComposer.tsx handles drag-drop with copy dropEffect, stopPropagation on paste, and space-quoted paths', () => {
+test('TerminalComposer.tsx handles drag-drop with copy dropEffect, stopPropagation on drag/paste, drag overlay reset, and space-quoted paths', () => {
   const content = fs.readFileSync(
     path.join(rootDir, 'src/features/tasks/terminal/TerminalComposer.tsx'),
     'utf8',
@@ -60,11 +60,16 @@ test('TerminalComposer.tsx handles drag-drop with copy dropEffect, stopPropagati
   assert.match(content, /e\.dataTransfer\.dropEffect\s*=\s*'copy'/)
   assert.match(content, /\/\\s\/\.test\(f\.path\)\s*\?\s*`"\$\{f\.path\}"`\s*:\s*f\.path/)
   assert.match(content, /const handleTextareaPaste\s*=[\s\S]{0,650}e\.stopPropagation\(\)/)
+  assert.match(content, /onDragEnter=\{\(e\)\s*=>\s*\{[\s\S]{0,200}e\.stopPropagation\(\)/)
+  assert.match(content, /onDragLeave=\{\(e\)\s*=>\s*\{[\s\S]{0,200}e\.stopPropagation\(\)/)
+  assert.match(content, /onDrop=\{\(e\)\s*=>\s*\{[\s\S]{0,220}onDragReset\?\.\(\)/)
   const taskTerminal = fs.readFileSync(
     path.join(rootDir, 'src/features/tasks/TaskTerminal.tsx'),
     'utf8',
   )
   assert.match(taskTerminal, /handleContainerPaste[\s\S]{0,120}if\s*\(e\.defaultPrevented\)\s*return/)
+  assert.match(taskTerminal, /onDragReset=\{resetDragOverlay\}/)
+  assert.match(taskTerminal, /addEventListener\('dragend',\s*resetDragOverlay\)/)
 })
 
 test('Visitor widget (web/public/chat/widget.js) supports drag-drop, paste, previews, and WebP', () => {

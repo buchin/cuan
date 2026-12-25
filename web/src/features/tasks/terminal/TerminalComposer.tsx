@@ -85,6 +85,7 @@ export type TerminalComposerProps = {
   readOnlyReason?: string
   className?: string
   composerRef?: React.Ref<TerminalComposerHandle>
+  onDragReset?: () => void
 }
 
 interface SlashCommand {
@@ -112,6 +113,7 @@ export function TerminalComposer({
   readOnlyReason,
   className = '',
   composerRef,
+  onDragReset,
 }: TerminalComposerProps) {
   const { t } = useLanguage()
 
@@ -649,6 +651,12 @@ export function TerminalComposer({
       data-attempt-id={attemptId}
       data-terminal-composer
       className={`wa-chat wa-composer dark relative shrink-0 select-none bg-[#141414] border-t border-[#262626] px-2.5 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-1.5 ${className}`}
+      onDragEnter={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault()
+          e.stopPropagation()
+        }
+      }}
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault()
@@ -656,10 +664,17 @@ export function TerminalComposer({
           e.dataTransfer.dropEffect = 'copy'
         }
       }}
+      onDragLeave={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault()
+          e.stopPropagation()
+        }
+      }}
       onDrop={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault()
           e.stopPropagation()
+          onDragReset?.()
           const files = e.dataTransfer.files
           if (files && files.length > 0) {
             void handleFileUpload(files)
