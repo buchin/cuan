@@ -104,7 +104,7 @@ func TestNativeVerificationFailureRepairsInsideSameAttempt(t *testing.T) {
 	if a.calls != 2 {
 		t.Fatalf("expected one initial session and one repair round, calls=%d completion=%+v", a.calls, completion)
 	}
-	if !strings.Contains(a.prompts[0], "same registered project verification the runner will run after this session ends") {
+	if !strings.Contains(a.prompts[0], "Do not duplicate the full registered verification suite") {
 		t.Fatal("developer handoff does not name the runner verification contract")
 	}
 	if !strings.Contains(a.prompts[1], "same-attempt native-check repair round") || !strings.Contains(a.prompts[1], "Native verification failure") || !strings.Contains(a.prompts[1], "feature is broken") {
