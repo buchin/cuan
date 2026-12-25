@@ -378,7 +378,7 @@ export function InboxView({
         if (!currentActiveIds.has(id)) {
           const taskObj = linkedTasks.find((t) => t.id === id)
           const st = (taskObj?.status || '').toLowerCase().trim()
-          if (st === 'done' || st === 'review') {
+          if (st === 'done') {
             newlyCompletedCount++
           }
         }
