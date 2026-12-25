@@ -1310,6 +1310,7 @@ func GetSecretsStatus(ctx context.Context) (any, error) {
 		"runner_token_configured": status.RunnerTokenConfigured,
 		"runner_token_distinct":   status.RunnerTokenDistinct,
 		"dojo_webhook_configured": status.DojoWebhookConfigured,
+		"dojo_webhook_note":       "Optional integration for sponsorship webhooks; not required for Cuan OSS or beta releases (fails closed when unset).",
 		"production_ready":        status.ProductionReady,
 	}, nil
 }
