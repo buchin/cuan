@@ -3,6 +3,7 @@ package runner
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/buchin/cuan/internal/task"
@@ -28,6 +29,22 @@ func TestStaleRegisteredTargetIsReportedBeforeWork(t *testing.T) {
 	}
 	if task.ClassifyAttemptFailure(got) != task.FailurePrerequisite {
 		t.Fatalf("stale configuration classified as %q, want prerequisite", task.ClassifyAttemptFailure(got))
+	}
+}
+
+// An empty or uncloned workspace must report a missing workspace prerequisite
+// instead of falsely blaming a valid declared PHPUnit target file.
+func TestEmptyWorkspaceReportsWorkspacePrerequisiteNotStaleTarget(t *testing.T) {
+	root := t.TempDir()
+	got := validateRegisteredVerificationTargets(root, `["tests/Unit/EmailAddressHeuristicValidatorTest.php"]`)
+	if !strings.Contains(got, "workspace is empty") {
+		t.Fatalf("expected empty-workspace prerequisite message, got: %q", got)
+	}
+	if task.RetryWorthy(got) {
+		t.Fatalf("empty workspace must not be retry-worthy: %q", got)
+	}
+	if task.ClassifyAttemptFailure(got) != task.FailurePrerequisite {
+		t.Fatalf("expected FailurePrerequisite, got %q", task.ClassifyAttemptFailure(got))
 	}
 }
 
