@@ -592,7 +592,7 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		extensions:             extensionSDK.New(),
 		extensionStateRepo:     extensionStateRepo,
 		crm:                    &crmStore{contacts: make(map[string]CRMContact)},
-		broadcastHistory:       &broadcastHistoryStore{logs: make(map[string][]CRMBroadcastLog)},
+		broadcastHistory:       newBroadcastHistoryStore(),
 		canned:                 newCannedStore(),
 		taste:                  newTasteStore(),
 		cfg:                    cfg,
