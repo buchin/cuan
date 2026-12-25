@@ -305,7 +305,7 @@ func (l *DetachedLauncher) Spawn(ctx context.Context, cfg *config.Config, claim 
 	// Prefer a transient systemd scope: the whole worker tree (agent CLI,
 	// compiler, tests) shares one cgroup, so it can be capped and killed as a
 	// unit even when descendants call setsid().
-	if terminal.WorkerScopeAvailability().Enabled {
+	if l.customCommandRunner == nil && terminal.WorkerScopeAvailability().Enabled {
 		unit := terminal.NewWorkerScopeUnit(terminal.WorkerScopeKindTask, attemptID)
 		if scoped, scopedErr := terminal.StartWorkerInScope(unit, l.registry.Dir(), binPath, workerArgs, os.Environ(), logFile, logFile); scopedErr == nil {
 			cmd = scoped
