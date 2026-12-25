@@ -109,7 +109,7 @@ def main():
             database = os.environ.get(args.database_env, '')
             if not database.startswith(('postgres://','postgresql://')):
                 parser.error('Set the PostgreSQL URL in the environment variable named by --database-env')
-            config = {'DATABASE_URL':database,'CUAN_AUTH_SECRET':secrets.token_hex(32),'PORT':str(args.port or 8080),'HOME':str(Path.home()),
+            config = {'DATABASE_URL':database,'CUAN_AUTH_SECRET':secrets.token_hex(32),'CUAN_RUNNER_TOKEN':secrets.token_hex(32),'PORT':str(args.port or 8080),'HOME':str(Path.home()),
                       'CUAN_AUTO_MIGRATE':'false','CUAN_AUTO_SYNC_README':'false','CUAN_WORKSPACES_DIR':str(root/'data/workspaces'),
                       'CUAN_STATIC_DIR':str(root/'current/static'),'PATH':str(Path.home()/'.local/bin')+':'+os.environ.get('PATH','/usr/bin:/bin')}
         (root/'data/workspaces').mkdir(parents=True, exist_ok=True, mode=0o700)
