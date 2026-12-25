@@ -178,7 +178,10 @@ export function useAttachments(storageKey: string, options?: { disableImages?: b
       if (e.dataTransfer.files.length) void add(e.dataTransfer.files)
     },
     onDragOver: (e: React.DragEvent) => {
-      if (e.dataTransfer.types.includes('Files')) e.preventDefault()
+      if (e.dataTransfer.types.includes('Files')) {
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'copy'
+      }
     },
   }
 }

@@ -64,6 +64,8 @@
   let lastMessageId = 0;
   let unreadCount = 0;
   let isSending = false;
+  let isUploading = false;
+  let pendingAttachment = null;
   let pollInterval = null;
   const acknowledgedDelivery = new Set();
   const acknowledgedRead = new Set();
@@ -321,6 +323,76 @@
       display: flex;
       align-items: flex-end;
       gap: 8px;
+      transition: background-color 0.15s, border-color 0.15s;
+    }
+    .dojo-composer.drag-over {
+      background-color: #f4f4f5;
+      border-top-color: #18181b;
+    }
+    .dojo-attachment-preview {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px 0;
+      background-color: #ffffff;
+      border-top: 1px solid #e4e4e7;
+    }
+    .dojo-attachment-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      max-width: 100%;
+      padding: 6px 8px;
+      border-radius: 10px;
+      border: 1px solid #e4e4e7;
+      background-color: #f4f4f5;
+      font-size: 12px;
+      color: #18181b;
+    }
+    .dojo-attachment-thumb {
+      width: 36px;
+      height: 36px;
+      border-radius: 6px;
+      object-fit: cover;
+      flex-shrink: 0;
+      border: 1px solid #d4d4d8;
+    }
+    .dojo-attachment-meta {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .dojo-attachment-name {
+      max-width: 180px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 500;
+      line-height: 1.25;
+    }
+    .dojo-attachment-size {
+      font-size: 11px;
+      color: #71717a;
+      line-height: 1.25;
+    }
+    .dojo-attachment-remove {
+      width: 24px;
+      height: 24px;
+      border-radius: 9999px;
+      border: none;
+      background: transparent;
+      color: #71717a;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+    .dojo-attachment-remove:hover {
+      background-color: #e4e4e7;
+      color: #18181b;
     }
     .dojo-attach-btn {
       width: 44px;
@@ -444,13 +516,14 @@
         </div>
       </div>
 
-      <div class="dojo-composer">
+      <div class="dojo-attachment-preview" id="attachment-preview"></div>
+      <div class="dojo-composer" id="composer">
         <button class="dojo-attach-btn" id="attach-btn" title="Attach file" type="button" aria-label="Attach file">
           <svg viewBox="0 0 24 24">
             <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
           </svg>
         </button>
-        <input type="file" id="file-input" style="display:none;" accept="image/png,image/jpeg,image/gif,application/pdf,text/plain,.txt,.md,.csv" />
+        <input type="file" id="file-input" style="display:none;" accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,text/plain,.txt,.md,.csv" />
         <textarea class="dojo-textarea" id="input-textarea" aria-label="Message" placeholder="Write a message…" rows="1"></textarea>
         <button class="dojo-send-btn" id="send-btn" title="Send message">
           <svg viewBox="0 0 24 24">
@@ -477,6 +550,8 @@
   const sendBtnEl = shadow.getElementById('send-btn');
   const attachBtnEl = shadow.getElementById('attach-btn');
   const fileInputEl = shadow.getElementById('file-input');
+  const composerEl = shadow.getElementById('composer');
+  const attachmentPreviewEl = shadow.getElementById('attachment-preview');
 
   function escapeHTML(str) {
     if (!str) return '';
@@ -641,10 +716,68 @@
   textareaEl.parentNode.parentNode.appendChild(errorEl);
   function showError(text) { errorEl.textContent = text; errorEl.style.display = text ? 'block' : 'none'; }
 
+  function clearPendingAttachment() {
+    if (pendingAttachment && pendingAttachment.previewUrl) {
+      try { URL.revokeObjectURL(pendingAttachment.previewUrl); } catch (e) {}
+    }
+    pendingAttachment = null;
+    if (attachmentPreviewEl) {
+      attachmentPreviewEl.innerHTML = '';
+      attachmentPreviewEl.style.display = 'none';
+    }
+  }
+
+  function renderPendingAttachment() {
+    if (!attachmentPreviewEl) return;
+    attachmentPreviewEl.innerHTML = '';
+    if (!pendingAttachment) {
+      attachmentPreviewEl.style.display = 'none';
+      return;
+    }
+    const chip = document.createElement('div');
+    chip.className = 'dojo-attachment-chip';
+
+    const isImg = (pendingAttachment.type || '').startsWith('image/');
+    if (isImg && pendingAttachment.previewUrl) {
+      const thumb = document.createElement('img');
+      thumb.className = 'dojo-attachment-thumb';
+      thumb.src = pendingAttachment.previewUrl;
+      thumb.alt = pendingAttachment.name || 'Attachment preview';
+      chip.appendChild(thumb);
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 'dojo-attachment-meta';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'dojo-attachment-name';
+    nameEl.textContent = pendingAttachment.name || 'file';
+    const sizeEl = document.createElement('span');
+    sizeEl.className = 'dojo-attachment-size';
+    sizeEl.textContent = Math.max(1, Math.ceil((pendingAttachment.size || 0) / 1024)) + ' KB';
+    meta.appendChild(nameEl);
+    meta.appendChild(sizeEl);
+    chip.appendChild(meta);
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'dojo-attachment-remove';
+    removeBtn.setAttribute('aria-label', 'Remove ' + (pendingAttachment.name || 'attachment'));
+    removeBtn.title = 'Remove attachment';
+    removeBtn.textContent = '×';
+    removeBtn.addEventListener('click', () => {
+      clearPendingAttachment();
+    });
+    chip.appendChild(removeBtn);
+
+    attachmentPreviewEl.appendChild(chip);
+    attachmentPreviewEl.style.display = 'flex';
+  }
+
   // Send Message
   async function sendMessage(text, attachment) {
+    const effectiveAttachment = attachment || pendingAttachment;
     const clean = (text || '').trim();
-    if ((!clean && !attachment) || isSending) return;
+    if ((!clean && !effectiveAttachment) || isSending || isUploading) return;
 
     if (!sessionUUID) {
       await initSession();
@@ -657,14 +790,14 @@
     try {
       const payload = {
         session_uuid: sessionUUID,
-        text: clean || (attachment ? attachment.name : ''),
+        text: clean || (effectiveAttachment ? ('Shared: ' + effectiveAttachment.name) : ''),
         product: defaultProduct,
       };
-      if (attachment) {
-        payload.attachment_url = attachment.url;
-        payload.attachment_name = attachment.name;
-        payload.attachment_type = attachment.type;
-        payload.attachment_size = attachment.size;
+      if (effectiveAttachment) {
+        payload.attachment_url = effectiveAttachment.url;
+        payload.attachment_name = effectiveAttachment.name;
+        payload.attachment_type = effectiveAttachment.type;
+        payload.attachment_size = effectiveAttachment.size;
       }
       const res = await fetch(`${apiBase}/api/chat/messages`, {
         method: 'POST',
@@ -675,6 +808,9 @@
       if (!res.ok) throw new Error('send failed');
       if (res.ok) {
         showError('');
+        if (!attachment || attachment === pendingAttachment) {
+          clearPendingAttachment();
+        }
         textareaEl.value = '';
         autoResizeTextarea();
         await fetchMessages();
@@ -683,69 +819,145 @@
       showError('Message not sent. Your text is saved. Try again.');
     } finally {
       isSending = false;
-      sendBtnEl.disabled = false;
+      sendBtnEl.disabled = isUploading;
     }
   }
 
-  // Attach button and file input handling (Customer-to-operator only)
+  function isSupportedVisitorFile(file) {
+    if (!file) return false;
+    if (/\.(png|jpe?g|gif|webp|pdf|txt|md|csv)$/i.test(file.name || '')) return true;
+    const t = (file.type || '').toLowerCase();
+    return t === 'image/png' || t === 'image/jpeg' || t === 'image/gif' || t === 'image/webp' ||
+      t === 'application/pdf' || t === 'text/plain' || t === 'text/markdown' || t === 'text/csv';
+  }
+
+  async function uploadVisitorFile(file) {
+    if (!file || isUploading || isSending) return;
+
+    if (file.size === 0 || file.size > 10 * 1024 * 1024) {
+      showError('Choose a nonempty file up to 10 MB.');
+      return;
+    }
+    if (!isSupportedVisitorFile(file)) {
+      showError('Use PNG, JPEG, GIF, WebP, PDF, TXT, Markdown or CSV.');
+      return;
+    }
+
+    if (!sessionUUID) {
+      await initSession();
+    }
+    if (!sessionUUID) {
+      showError('Live chat is not connected. Try sending again.');
+      return;
+    }
+
+    isUploading = true;
+    if (attachBtnEl) attachBtnEl.disabled = true;
+    sendBtnEl.disabled = true;
+    showError('Uploading ' + file.name + '…');
+
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('session_uuid', sessionUUID);
+      formData.append('guest_uuid', guestUUID);
+
+      const uploadRes = await fetch(`${apiBase}/api/chat/attachments`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!uploadRes.ok) {
+        const errData = await uploadRes.json().catch(() => ({}));
+        throw new Error(errData.error || 'Upload failed');
+      }
+
+      const uploaded = await uploadRes.json();
+      showError('');
+      clearPendingAttachment();
+      const mimeType = uploaded.type || file.type || '';
+      const isImg = mimeType.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(uploaded.name || file.name || '');
+      pendingAttachment = {
+        url: uploaded.url,
+        name: uploaded.name || file.name,
+        type: mimeType,
+        size: uploaded.size || file.size,
+        previewUrl: isImg ? URL.createObjectURL(file) : '',
+      };
+      renderPendingAttachment();
+      textareaEl.focus();
+    } catch (err) {
+      showError(err.message || 'Could not upload file. Try again.');
+    } finally {
+      isUploading = false;
+      if (attachBtnEl) attachBtnEl.disabled = false;
+      sendBtnEl.disabled = isSending;
+    }
+  }
+
+  // Attach button, file input, drag-and-drop, and paste handling (Customer-to-operator only)
   if (attachBtnEl && fileInputEl) {
     attachBtnEl.addEventListener('click', () => {
       fileInputEl.click();
     });
 
-    fileInputEl.addEventListener('change', async () => {
+    fileInputEl.addEventListener('change', () => {
       const file = fileInputEl.files && fileInputEl.files[0];
-      if (!file) return;
       fileInputEl.value = '';
-
-      if (file.size > 10 * 1024 * 1024) {
-        showError('File is too large. Maximum size is 10 MB.');
-        return;
-      }
-
-      if (!sessionUUID) {
-        await initSession();
-      }
-      if (!sessionUUID) {
-        showError('Live chat is not connected. Try sending again.');
-        return;
-      }
-
-      attachBtnEl.disabled = true;
-      showError('Uploading ' + file.name + '…');
-
-      try {
-        const formData = new FormData();
-        formData.append('file', file);
-        formData.append('session_uuid', sessionUUID);
-        formData.append('guest_uuid', guestUUID);
-
-        const uploadRes = await fetch(`${apiBase}/api/chat/attachments`, {
-          method: 'POST',
-          body: formData,
-        });
-
-        if (!uploadRes.ok) {
-          const errData = await uploadRes.json().catch(() => ({}));
-          throw new Error(errData.error || 'Upload failed');
-        }
-
-        const uploaded = await uploadRes.json();
-        showError('');
-
-        await sendMessage(textareaEl.value.trim() || ('Shared: ' + file.name), {
-          url: uploaded.url,
-          name: uploaded.name,
-          type: uploaded.type,
-          size: uploaded.size,
-        });
-      } catch (err) {
-        showError(err.message || 'Could not upload file. Try again.');
-      } finally {
-        attachBtnEl.disabled = false;
-      }
+      if (file) uploadVisitorFile(file);
     });
   }
+
+  function hasDraggedFiles(e) {
+    return Boolean(e.dataTransfer && e.dataTransfer.types && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') !== -1);
+  }
+
+  let dragDepth = 0;
+  windowEl.addEventListener('dragenter', (e) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepth += 1;
+    if (composerEl) composerEl.classList.add('drag-over');
+  });
+  windowEl.addEventListener('dragover', (e) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = (isUploading || isSending) ? 'none' : 'copy';
+  });
+  windowEl.addEventListener('dragleave', (e) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0 && composerEl) composerEl.classList.remove('drag-over');
+  });
+  windowEl.addEventListener('drop', (e) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    if (composerEl) composerEl.classList.remove('drag-over');
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files.length > 0) {
+      uploadVisitorFile(files[0]);
+    }
+  });
+
+  textareaEl.addEventListener('paste', (e) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    let file = cd.files && cd.files[0];
+    if (!file && cd.items) {
+      for (let i = 0; i < cd.items.length; i++) {
+        if (cd.items[i].kind === 'file') {
+          file = cd.items[i].getAsFile();
+          if (file) break;
+        }
+      }
+    }
+    if (file) {
+      e.preventDefault();
+      uploadVisitorFile(file);
+    }
+  });
 
   function autoResizeTextarea() {
     textareaEl.style.height = 'auto';
