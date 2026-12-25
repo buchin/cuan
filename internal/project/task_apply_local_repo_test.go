@@ -23,3 +23,9 @@ func TestIsLocalGitRepository(t *testing.T) {
 		t.Fatalf("expected dir with .git %q to be a git repository", repoDir)
 	}
 }
+
+func TestIsLocalGitRepositoryWhitespace(t *testing.T) {
+	if isLocalGitRepository("   ") {
+		t.Fatal("expected whitespace path not to be a git repository")
+	}
+}
