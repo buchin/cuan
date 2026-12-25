@@ -830,6 +830,12 @@ try{
      return route.fulfill({status:202,contentType:'application/json',body:JSON.stringify({accepted:true})})
    }
    else if(pathname.endsWith('/auth/status'))data={setup_required:false}
+   else if(pathname==='/api/v1/chat/attachments'&&route.request().method()==='POST'){
+     return route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({id:'dropped-fixture-img',name:'dropped-image.png',type:'image/png',size:devnullPreviewPng.length,url:'/api/v1/chat/attachments/dropped-fixture-img'})})
+   }
+   else if(pathname==='/api/v1/chat/attachments/dropped-fixture-img'){
+     return route.fulfill({status:200,contentType:'image/png',body:devnullPreviewPng})
+   }
    else if(pathname==='/api/v1/chat/attachments/mix-art'){
      return route.fulfill({status:200,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#f4f4f5"/><rect x="40" y="40" width="300" height="120" rx="12" fill="#0f766e"/><text x="60" y="112" font-family="sans-serif" font-size="28" fill="#ffffff">Diagram SVG</text><circle cx="520" cy="230" r="70" fill="#f59e0b"/></svg>'})
    }
@@ -1913,6 +1919,23 @@ try{
 
   // Verify deletion of mention restores public reply mode instantly
   await composer.fill('Draft tetap tersimpan')
+
+  // Verify drag-and-drop image upload works in customer conversations
+  await page.locator('[data-inbox-composer]').evaluate((el) => {
+    const dt = new DataTransfer()
+    dt.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'dropped-image.png', { type: 'image/png' }))
+    el.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }))
+    el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }))
+  })
+  const droppedPreviewBtn = page.locator('[data-inbox-composer] button[aria-label="Pratinjau dropped-image.png"], [data-inbox-composer] button[aria-label="Preview dropped-image.png"]')
+  await droppedPreviewBtn.waitFor({ state: 'visible' })
+  assert.equal(await droppedPreviewBtn.count(), 1, 'Dropped image preview button must appear in customer conversation composer')
+  const droppedRemoveBtn = page.locator('[data-inbox-composer] button[aria-label="Hapus dropped-image.png"], [data-inbox-composer] button[aria-label="Remove dropped-image.png"]')
+  await droppedRemoveBtn.waitFor({ state: 'visible' })
+  assert.equal(await droppedRemoveBtn.count(), 1, 'Dropped image remove button must appear in customer conversation composer')
+  await page.screenshot({ path: path.join(output, `customer-composer-drop-${width}.png`) })
+  await droppedRemoveBtn.click()
+  await droppedRemoveBtn.waitFor({ state: 'hidden' })
   const sendButton = page.locator('button[aria-label*="Kirim pesan" i], button[aria-label*="Send message" i]')
   await sendButton.waitFor({state:'visible'})
   assert.equal(await sendButton.count(), 1)
