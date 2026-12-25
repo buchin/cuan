@@ -113,11 +113,18 @@ func nativePHPPrerequisiteFailure(d *task.TaskDetailResponse) string {
 		return ""
 	}
 	a := d.LatestAttempt
-	if a.Status != task.AttemptStatusFailed || a.ExitCode == nil || *a.ExitCode != 0 || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || a.RunnerID == "" || inboxReportEvidence(d).Provenance != "current_attempt_report" {
+	if a.Status != task.AttemptStatusFailed || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || a.RunnerID == "" {
 		return ""
 	}
 	diagnostic := a.ErrorMessage
 	if diagnostic != "Registered PHPUnit target or runtime is unavailable outside the private workspace" && !strings.HasPrefix(diagnostic, "Registered PHPUnit target ") && !strings.HasPrefix(diagnostic, "Registered PHPUnit runtime ") {
+		return ""
+	}
+	// Preflight failures stop before the worker writes a report and exit non-zero.
+	if a.ExitCode == nil || *a.ExitCode != 0 {
+		return diagnostic
+	}
+	if inboxReportEvidence(d).Provenance != "current_attempt_report" {
 		return ""
 	}
 	for _, e := range d.Activities {

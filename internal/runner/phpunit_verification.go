@@ -43,15 +43,15 @@ func validateRegisteredVerificationTargets(root, configuredTargets string) strin
 					// The PHP dependency preparation step may still provide it.
 					continue
 				}
-				return fmt.Sprintf("Registered PHPUnit %s %s is missing from this project; fix the project's declared checks before running this task.", kind, target)
+				return fmt.Sprintf("Registered PHPUnit %s %s is missing from this project; update or clear CUAN_VERIFICATION_PHPUNIT_TARGETS in project environment settings before running this task.", kind, target)
 			}
-			return fmt.Sprintf("Registered PHPUnit %s %s could not be resolved; fix the project's declared checks before running this task.", kind, target)
+			return fmt.Sprintf("Registered PHPUnit %s %s could not be resolved; update or clear CUAN_VERIFICATION_PHPUNIT_TARGETS in project environment settings before running this task.", kind, target)
 		}
 		if !strings.HasPrefix(resolved, resolvedRoot+string(os.PathSeparator)) {
 			if kind == "runtime" {
 				continue
 			}
-			return fmt.Sprintf("Registered PHPUnit %s %s resolves outside the project workspace; fix the project's declared checks before running this task.", kind, target)
+			return fmt.Sprintf("Registered PHPUnit %s %s resolves outside the project workspace; update or clear CUAN_VERIFICATION_PHPUNIT_TARGETS in project environment settings before running this task.", kind, target)
 		}
 	}
 	return ""
