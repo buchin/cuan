@@ -57,7 +57,7 @@ Usage:
   cuan chat new [--title "New conversation"] [--project default] [--agent <id>] [--json]
   cuan chat send <room-id> "<message>" [--wait] [--timeout 30] [--json]
   cuan chat list [--project default] [--query "teks"] [--status all|done|working|discussion] [--limit 20] [--offset 0] [--json]
-  cuan chat messages <room-id> [--limit 50] [--all] [--json]
+  cuan chat messages <room-id> [--limit 50] [--all] [--author <name>] [--json]
   cuan chat trace <room-id> <request-id> [--after-seq 0] [--limit 100]
   cuan chat retry <room-id> <request-id>
   cuan chat download <attachment-id> --output PATH
@@ -266,7 +266,7 @@ func runChatList(ctx context.Context, args []string, out, errOut io.Writer) int 
 
 func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "Usage: cuan chat messages <room-id> [--limit 50] [--all] [--json]")
+		fmt.Fprintln(errOut, "Usage: cuan chat messages <room-id> [--limit 50] [--all] [--author <name>] [--json]")
 		return 2
 	}
 
@@ -275,6 +275,7 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 	fs.SetOutput(errOut)
 	limitFlag := fs.Int("limit", 50, "Maximum messages to retrieve")
 	allFlag := fs.Bool("all", false, "Retrieve complete message history without limit")
+	authorFlag := fs.String("author", "", "Filter messages by author_name or author_type (case-insensitive)")
 	jsonFlag := fs.Bool("json", false, "Output in JSON format")
 
 	if err := fs.Parse(args[1:]); err != nil {
@@ -295,25 +296,27 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 		return 1
 	}
 
+	resMap, _ := res.(map[string]any)
+	rawMsgs := extractChatMessages(resMap)
+	authorFilter := strings.TrimSpace(*authorFlag)
+	if authorFilter != "" {
+		filtered := make([]any, 0, len(rawMsgs))
+		for _, raw := range rawMsgs {
+			if messageMatchesAuthor(raw, authorFilter) {
+				filtered = append(filtered, raw)
+			}
+		}
+		rawMsgs = filtered
+		if resMap != nil {
+			resMap["messages"] = filtered
+		}
+	}
+
 	if *jsonFlag {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(res)
 		return 0
-	}
-
-	resMap, _ := res.(map[string]any)
-	rawMsgs, _ := resMap["messages"].([]any)
-	if rawMsgs == nil {
-		if ms, ok := resMap["messages"].([]map[string]any); ok {
-			for _, m := range ms {
-				rawMsgs = append(rawMsgs, m)
-			}
-		} else if ims, ok := resMap["messages"].([]InboxMessage); ok {
-			for _, m := range ims {
-				rawMsgs = append(rawMsgs, m)
-			}
-		}
 	}
 
 	fmt.Fprintf(out, "Conversation history for room %s (%d messages):\n\n", roomID, len(rawMsgs))
@@ -386,4 +389,44 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 	}
 
 	return 0
+}
+
+func extractChatMessages(resMap map[string]any) []any {
+	if rawMsgs, ok := resMap["messages"].([]any); ok {
+		return rawMsgs
+	}
+	if ms, ok := resMap["messages"].([]map[string]any); ok {
+		out := make([]any, 0, len(ms))
+		for _, m := range ms {
+			out = append(out, m)
+		}
+		return out
+	}
+	if ims, ok := resMap["messages"].([]InboxMessage); ok {
+		out := make([]any, 0, len(ims))
+		for _, m := range ims {
+			out = append(out, m)
+		}
+		return out
+	}
+	return nil
+}
+
+func messageMatchesAuthor(raw any, authorFilter string) bool {
+	if authorFilter == "" {
+		return true
+	}
+	var authorName, authorType string
+	switch m := raw.(type) {
+	case map[string]any:
+		authorName, _ = m["author_name"].(string)
+		authorType, _ = m["author_type"].(string)
+	case InboxMessage:
+		authorName = m.AuthorName
+		authorType = m.AuthorType
+	default:
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(authorName), authorFilter) ||
+		strings.EqualFold(strings.TrimSpace(authorType), authorFilter)
 }
