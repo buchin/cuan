@@ -170,3 +170,32 @@ func TestLastNonEmptyLine(t *testing.T) {
 		})
 	}
 }
+
+func TestReadDetachedWorkerLogTailEmptyFile(t *testing.T) {
+	emptyFile := filepath.Join(t.TempDir(), "empty.log")
+	if err := os.WriteFile(emptyFile, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name string
+		path string
+	}{
+		{
+			name: "empty file",
+			path: emptyFile,
+		},
+		{
+			name: "empty path",
+			path: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := readDetachedWorkerLogTail(tc.path, 4096, 10); got != "" {
+				t.Fatalf("readDetachedWorkerLogTail(%q) = %q, want %q", tc.path, got, "")
+			}
+		})
+	}
+}
