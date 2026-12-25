@@ -910,26 +910,7 @@ func (s *Server) PostTaskCompletionMessage(ctx context.Context, t *task.Task) er
 }
 
 func isHeldPublicationChatMessage(content string) bool {
-	lower := strings.ToLower(content)
-	for _, marker := range []string{
-		"belum berjalan di produksi",
-		"belum tayang",
-		"belum aktif di produksi",
-		"masih tertahan",
-		"sedang menerapkannya",
-		"menunggu rilis",
-		"belum live",
-		"not live",
-		"not yet deployed",
-		"pending release",
-		"deployment pending",
-		"held for release",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return false
+	return isPublicationGapFinding(strings.ToLower(content))
 }
 
 func isTaskCompletionChatMessage(content, taskID string) bool {

@@ -805,7 +805,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	if decision.Decision != "pass" && q.RoomID == d.SourceRoomID && s.isCustomerRoom(ctx, q.RoomID) {
 		decision.CustomerClarificationDraft = clarification
 	}
-	if decision.Decision != "pass" && (decision.RemainingWork == "publication" || isPublicationGapText(decision.Explanation) || isPublicationGapText(decision.Finding)) {
+	if decision.Decision != "pass" && decision.RemainingWork == "publication" {
 		decision.Finding = sanitizePublicationJargon(decision.Finding)
 		decision.Explanation = sanitizePublicationJargon(decision.Explanation)
 	}

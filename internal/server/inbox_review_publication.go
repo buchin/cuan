@@ -462,33 +462,14 @@ var publicationJargonTerms = []string{
 // also catches reviewer prose that talks about unpublished work, so the reply
 // gets sanitized instead of leaking release jargon. The two saved findings still
 // come from their canonical constants so a wording change cannot drift.
+// isPublicationGapText checks only the canonical server-generated publication
+// gap finding rather than scanning free-form prose for language-specific words.
 func isPublicationGapText(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	if lower == "" {
 		return false
 	}
-	if isPublicationGapFinding(lower) {
-		return true
-	}
-	for _, term := range []string{
-		"belum berjalan di produksi",
-		"belum tayang",
-		"belum aktif di produksi",
-		"proses rilisnya belum tuntas",
-		"penayangannya masih tertahan",
-		"branch tugas",
-		"rilis aktif",
-		"not live",
-		"not yet deployed",
-		"pending release",
-		"deployment pending",
-		"release is pending",
-	} {
-		if strings.Contains(lower, term) {
-			return true
-		}
-	}
-	return false
+	return isPublicationGapFinding(lower)
 }
 
 // sanitizePublicationJargon removes internal git/release jargon (such as "branch tugas"
