@@ -36,8 +36,11 @@ func (r *Runner) publishTaskExecution(ctx context.Context, capability *TaskAgent
 		PR     *git.PullRequestResult `json:"pull_request"`
 	}
 	decoder := json.NewDecoder(io.LimitReader(response.Body, 64<<10))
-	if decoder.Decode(&receipt) != nil || decoder.Decode(new(any)) != io.EOF || !receipt.Pushed || receipt.Commit != result.CommitSHA || receipt.Branch != branch {
-		return errors.New("The publication receipt does not confirm this exact task branch and commit")
+	if decoder.Decode(&receipt) != nil || decoder.Decode(new(any)) != io.EOF {
+		return errors.New("The publication receipt could not be parsed")
+	}
+	if !receipt.Pushed || receipt.Commit != result.CommitSHA || receipt.Branch != branch {
+		return fmt.Errorf("The publication receipt does not confirm this exact task branch and commit (expected branch=%s commit=%s, got pushed=%t branch=%s commit=%s)", branch, result.CommitSHA, receipt.Pushed, receipt.Branch, receipt.Commit)
 	}
 	if receipt.PR != nil {
 		result.PRURL, result.PRNumber = receipt.PR.HTMLURL, receipt.PR.Number
