@@ -1,4 +1,4 @@
-package server
+package githubcli
 
 import (
 	"archive/tar"
@@ -59,11 +59,11 @@ func TestGitHubCLIInstallChecksumsPrivateCacheAndExactArchiveEntry(t *testing.T)
 		}
 	}))
 	defer provider.Close()
-	oldAPI, oldBase := githubCLIReleaseAPI, githubCLIReleaseBase
-	githubCLIReleaseAPI = provider.URL + "/latest"
-	githubCLIReleaseBase = provider.URL + "/"
-	defer func() { githubCLIReleaseAPI = oldAPI; githubCLIReleaseBase = oldBase }()
-	binary, err := prepareGitHubDeviceBinary(context.Background())
+	oldAPI, oldBase := ReleaseAPI, ReleaseBase
+	ReleaseAPI = provider.URL + "/latest"
+	ReleaseBase = provider.URL + "/"
+	defer func() { ReleaseAPI = oldAPI; ReleaseBase = oldBase }()
+	binary, err := Prepare(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,12 +79,12 @@ func TestGitHubCLIInstallChecksumsPrivateCacheAndExactArchiveEntry(t *testing.T)
 		t.Fatal("binary not executable")
 	}
 	count := requests
-	if _, err := prepareGitHubDeviceBinary(context.Background()); err != nil || requests != count {
+	if _, err := Prepare(context.Background()); err != nil || requests != count {
 		t.Fatal("cache ignored", err)
 	}
 	os.Remove(binary)
 	corrupt = true
-	if _, err := prepareGitHubDeviceBinary(context.Background()); err == nil || !strings.Contains(err.Error(), "checksum") {
+	if _, err := Prepare(context.Background()); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatal("corrupt binary accepted", err)
 	}
 	if _, err := os.Stat(binary); !os.IsNotExist(err) {

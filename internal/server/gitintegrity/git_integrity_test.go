@@ -1,4 +1,4 @@
-package server
+package gitintegrity
 
 import (
 	"context"
@@ -34,8 +34,7 @@ func TestGitIntegrityInspection(t *testing.T) {
 
 	headSHA := git("rev-parse", "HEAD")
 
-	// 1. In sync / release matches HEAD
-	report := inspectGitIntegrity(ctx, dir, headSHA)
+	report := Inspect(ctx, dir, headSHA)
 	if report.Branch != "main" {
 		t.Fatalf("expected main branch, got: %s", report.Branch)
 	}
@@ -54,8 +53,7 @@ func TestGitIntegrityInspection(t *testing.T) {
 		t.Fatalf("expected matches HEAD in summary: %s", summary)
 	}
 
-	// 2. Release mismatch
-	mismatchReport := inspectGitIntegrity(ctx, dir, "old_release_sha_12345")
+	mismatchReport := Inspect(ctx, dir, "old_release_sha_12345")
 	if mismatchReport.ReleaseMatch {
 		t.Fatalf("expected release match to be false")
 	}
@@ -67,14 +65,13 @@ func TestGitIntegrityInspection(t *testing.T) {
 		t.Fatalf("expected warning banner: %s", mismatchSummary)
 	}
 
-	// 3. Unmerged task branch
 	git("checkout", "-b", "task/feature-x")
 	os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("work in progress\n"), 0600)
 	git("add", "feature.txt")
 	git("commit", "-m", "wip feature")
 	git("checkout", "main")
 
-	unmergedReport := inspectGitIntegrity(ctx, dir, headSHA)
+	unmergedReport := Inspect(ctx, dir, headSHA)
 	if len(unmergedReport.UnmergedBranches) == 0 {
 		t.Fatalf("expected unmerged branches, got none")
 	}
