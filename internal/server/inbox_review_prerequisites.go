@@ -117,7 +117,7 @@ func nativePHPPrerequisiteFailure(d *task.TaskDetailResponse) string {
 		return ""
 	}
 	diagnostic := a.ErrorMessage
-	if diagnostic != "Registered PHPUnit target or runtime is unavailable outside the private workspace" && !strings.HasPrefix(diagnostic, "Registered PHPUnit target ") && !strings.HasPrefix(diagnostic, "Registered PHPUnit runtime ") {
+	if diagnostic != "Registered PHPUnit target or runtime is unavailable outside the private workspace" && !strings.HasPrefix(diagnostic, "Registered PHPUnit target ") && !strings.HasPrefix(diagnostic, "Registered PHPUnit runtime ") && !strings.HasPrefix(diagnostic, "Registered PHPUnit checks cannot run ") {
 		return ""
 	}
 	// Preflight failures stop before the worker writes a report and exit non-zero.
@@ -142,6 +142,16 @@ func nativePHPPrerequisiteFailure(d *task.TaskDetailResponse) string {
 func requireNativePrerequisiteReview(d *task.TaskDetailResponse, decision inboxReviewEvaluation) inboxReviewEvaluation {
 	diagnostic := nativePHPPrerequisiteFailure(d)
 	if decision.Decision != "pass" || diagnostic == "" {
+		return decision
+	}
+	if strings.Contains(strings.ToLower(diagnostic), "project workspace is empty") {
+		decision.Decision, decision.RequestedOutcome, decision.SourceReview = "blocked", "unfinished", "not_checked"
+		decision.RemainingWork = "external"
+		decision.Finding = "Workspace project kosong karena repository belum terhubung atau gagal diambil."
+		decision.Explanation = "Task tidak dapat dilanjutkan sampai koneksi repository project diperbaiki di Cuan."
+		decision.Revision = ""
+		decision.ManagerAction = "wait"
+		decision.ManagerReason = "Project workspace is empty; repository must be reconnected before retrying."
 		return decision
 	}
 	decision.Decision, decision.RequestedOutcome, decision.SourceReview = "revise", "unfinished", "not_checked"

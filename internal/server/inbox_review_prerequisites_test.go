@@ -233,3 +233,22 @@ func TestNativeInspectionCheckFailureNormalizesSourceVerdict(t *testing.T) {
 		t.Fatalf("expected source verdict normalized with verification remaining, got %+v", decision)
 	}
 }
+
+func TestEmptyWorkspacePrerequisiteReviewBlocksWithoutRevise(t *testing.T) {
+	_, d := prerequisiteReviewFixture(t)
+	exitCode := 1
+	d.LatestAttempt.ExitCode = &exitCode
+	d.LatestAttempt.ErrorMessage = "Registered PHPUnit checks cannot run because the project workspace is empty (no repository files present); reconnect or re-clone the project repository before running this task."
+
+	decision := inboxReviewEvaluation{Decision: "pass", RemainingWork: "none"}
+	got := requireNativePrerequisiteReview(d, decision)
+	if got.Decision != "blocked" {
+		t.Fatalf("expected blocked decision for empty workspace, got %q (%+v)", got.Decision, got)
+	}
+	if got.RemainingWork != "external" {
+		t.Fatalf("expected remaining_work=external, got %q", got.RemainingWork)
+	}
+	if got.Revision != "" {
+		t.Fatalf("empty workspace must not trigger a revise continuation, got %q", got.Revision)
+	}
+}
