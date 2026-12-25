@@ -1494,6 +1494,15 @@ export function TaskTerminal({
               : null
             const next = measured || fit.proposeDimensions()
             if (!next || next.cols < 2 || next.rows < 1) return
+            if (readOnlyRef.current) {
+              // Remote read-only watch streams render at the runner's fixed PTY width;
+              // shrinking local cols wraps spinner redraws (\r) into duplicate scrollback lines.
+              const nextCols = Math.max(terminal.cols, next.cols)
+              if (terminal.cols !== nextCols || terminal.rows !== next.rows) {
+                terminal.resize(nextCols, next.rows)
+              }
+              return
+            }
             if (terminal.cols !== next.cols || terminal.rows !== next.rows) {
               terminal.resize(next.cols, next.rows)
               scheduleGridReport()
@@ -2358,6 +2367,8 @@ export function TaskTerminal({
           ref={mount}
           data-terminal-blurred={showCompletionModal ? 'true' : undefined}
           className={`task-terminal-viewport h-full w-full overscroll-contain touch-none block transition-all duration-200 ${
+            readOnly ? 'overflow-x-auto' : ''
+          } ${
             showCompletionModal ? 'blur-[4px] opacity-55 pointer-events-none select-none' : ''
           }`}
         />
