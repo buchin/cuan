@@ -322,6 +322,13 @@ func (s *RunnerService) Steer(ctx context.Context, attemptID string, req SteerAt
 
 type preferredTaskClaimKey struct{}
 type verificationTransportClaimKey struct{}
+type preferredExternalRunnerKey struct{}
+
+// WithPreferredExternalRunner identifies the configured external runner whose
+// isolated code executions should not block local code claims on the same project.
+func WithPreferredExternalRunner(ctx context.Context, runnerID string) context.Context {
+	return context.WithValue(ctx, preferredExternalRunnerKey{}, strings.TrimSpace(runnerID))
+}
 
 // WithExternalVerification restricts snapshot claims on a runner without
 // access to the server filesystem to transferable verification work.
