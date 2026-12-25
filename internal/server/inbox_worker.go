@@ -138,13 +138,7 @@ func (s *Server) refreshInboxSubscribers() {
 	if s.roomEventBroker == nil {
 		return
 	}
-	s.roomEventBroker.mu.RLock()
-	rooms := make([]string, 0, len(s.roomEventBroker.subscribers))
-	for room := range s.roomEventBroker.subscribers {
-		rooms = append(rooms, room)
-	}
-	s.roomEventBroker.mu.RUnlock()
-	for _, room := range rooms {
+	for _, room := range s.roomEventBroker.SubscribedRoomIDs() {
 		s.roomEventBroker.Broadcast(room, "inbox.updated", nil)
 	}
 }
