@@ -302,3 +302,36 @@ func (c *Config) ValidateProductionSecrets() error {
 	}
 	return nil
 }
+
+// SecretHealthStatus reports boolean-only readiness metadata for critical
+// server secrets. It never exposes secret values, lengths, or hashes.
+type SecretHealthStatus struct {
+	AuthSecretStrong      bool `json:"auth_secret_strong"`
+	RunnerTokenConfigured bool `json:"runner_token_configured"`
+	RunnerTokenDistinct   bool `json:"runner_token_distinct"`
+	DojoWebhookConfigured bool `json:"dojo_webhook_configured"`
+	ProductionReady       bool `json:"production_ready"`
+}
+
+// SecretHealth computes boolean-only health metadata for critical secrets.
+func (c *Config) SecretHealth() SecretHealthStatus {
+	if c == nil {
+		return SecretHealthStatus{}
+	}
+	authSecret := strings.TrimSpace(c.AuthSecret)
+	runnerToken := strings.TrimSpace(c.RunnerToken)
+	dojoSecret := strings.TrimSpace(c.DojoWebhookSecret)
+
+	authStrong := len(authSecret) >= 32 && authSecret != defaultDevAuthSecret
+	runnerOK := runnerToken != "" && runnerToken != defaultDevAuthSecret
+	runnerDistinct := runnerOK && runnerToken != authSecret
+	dojoOK := dojoSecret != "" && dojoSecret != defaultDevDojoSecret
+
+	return SecretHealthStatus{
+		AuthSecretStrong:      authStrong,
+		RunnerTokenConfigured: runnerOK,
+		RunnerTokenDistinct:   runnerDistinct,
+		DojoWebhookConfigured: dojoOK,
+		ProductionReady:       authStrong && runnerOK,
+	}
+}
