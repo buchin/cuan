@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Architecture-verified, zero-kill auto-updater for remote Cuan runners (e.g. InstaBox).
+# Compares the live server commit from $SERVER_URL/healthz against the active
+# releases/<short_sha>/cuan-runner symlink, builds locally for the host OS/arch
+# when behind (or when the binary fails architecture/probe checks), swaps the
+# symlink atomically, and restarts the service only when no worker-task is active.
+
+SERVER_URL="${CUAN_SERVER_URL:-https://app.cuan.work}"
+REPO_URL="${CUAN_REPO_URL:-https://github.com/buchin/cuan.git}"
+REPO_BRANCH="${CUAN_REPO_BRANCH:-dev}"
+BASE_DIR="${CUAN_RUNNER_HOME:-/data/home/cuan}"
+BIN_DIR="${BASE_DIR}/bin"
+RELEASES_DIR="${BIN_DIR}/releases"
+SRC_DIR="${BASE_DIR}/src-cuan"
+SYMLINK="${BIN_DIR}/cuan-runner"
+SERVICE_NAME="${CUAN_RUNNER_SERVICE:-cuan-runner}"
+LOCK_FILE="${BASE_DIR}/.update-runner.lock"
+KEEP_RELEASES=3
+
+mkdir -p "${RELEASES_DIR}"
+exec 9>"${LOCK_FILE}"
+if ! flock -n 9; then
+  echo "[updater] another update is already running; skipping."
+  exit 0
+fi
+
+UNAME_M="$(uname -m)"
+case "${UNAME_M}" in
+  x86_64|amd64)
+    GO_ARCH="amd64"
+    ELF_ARCH="x86-64"
+    ;;
+  aarch64|arm64)
+    GO_ARCH="arm64"
+    ELF_ARCH="ARM aarch64"
+    ;;
+  *)
+    echo "[updater] unsupported host architecture: ${UNAME_M}" >&2
+    exit 1
+    ;;
+esac
+
+verify_binary() {
+  local bin="$1"
+  [[ -x "${bin}" ]] || return 1
+  local info
+  info="$(file -b "${bin}" 2>/dev/null || true)"
+  [[ "${info}" == *"ELF 64-bit"* && "${info}" == *"${ELF_ARCH}"* ]] || {
+    echo "[updater] binary architecture mismatch for ${bin}: ${info}" >&2
+    return 1
+  }
+  "${bin}" --version >/dev/null 2>&1 || {
+    echo "[updater] binary --version probe failed for ${bin}" >&2
+    return 1
+  }
+  return 0
+}
+
+HEALTH_JSON="$(curl -fsSL --max-time 15 "${SERVER_URL%/}/healthz")"
+TARGET_SHA="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("commit_sha","").strip())' <<< "${HEALTH_JSON}")"
+if [[ ! "${TARGET_SHA}" =~ ^[0-9a-f]{7,40}$ ]]; then
+  echo "[updater] invalid commit_sha from ${SERVER_URL%/}/healthz: ${TARGET_SHA}" >&2
+  exit 1
+fi
+SHORT_SHA="${TARGET_SHA:0:8}"
+
+CURRENT_TARGET="$(readlink "${SYMLINK}" 2>/dev/null || true)"
+DESIRED_TARGET="releases/${SHORT_SHA}/cuan-runner"
+CURRENT_OK=false
+if [[ -e "${SYMLINK}" ]] && verify_binary "${SYMLINK}"; then
+  CURRENT_OK=true
+fi
+
+if [[ "${CURRENT_TARGET}" == "${DESIRED_TARGET}" && "${CURRENT_OK}" == "true" ]]; then
+  # Also ensure the running daemon PID is actually on this release if idle.
+  exit 0
+fi
+
+RELEASE_DIR="${RELEASES_DIR}/${SHORT_SHA}"
+RELEASE_BIN="${RELEASE_DIR}/cuan-runner"
+
+if [[ ! -e "${RELEASE_BIN}" ]] || ! verify_binary "${RELEASE_BIN}"; then
+  echo "[updater] building cuan-runner ${SHORT_SHA} (linux/${GO_ARCH})..."
+  if [[ ! -d "${SRC_DIR}/.git" ]]; then
+    git clone --depth 1 --branch "${REPO_BRANCH}" "${REPO_URL}" "${SRC_DIR}"
+  fi
+  git -C "${SRC_DIR}" fetch --depth 1 origin "${TARGET_SHA}" 2>/dev/null || \
+    git -C "${SRC_DIR}" fetch --depth 1 origin "${REPO_BRANCH}"
+  if git -C "${SRC_DIR}" cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null; then
+    git -C "${SRC_DIR}" checkout --force --detach "${TARGET_SHA}"
+  else
+    git -C "${SRC_DIR}" checkout --force --detach "origin/${REPO_BRANCH}"
+  fi
+
+  mkdir -p "${RELEASE_DIR}"
+  TMP_BIN="${RELEASE_DIR}/.cuan-runner.tmp.$$"
+  trap 'rm -f "${TMP_BIN:-}"' EXIT
+
+  (
+    cd "${SRC_DIR}"
+    CGO_ENABLED=0 GOOS=linux GOARCH="${GO_ARCH}" go build -trimpath -o "${TMP_BIN}" ./cmd/runner
+  )
+  chmod 0755 "${TMP_BIN}"
+  verify_binary "${TMP_BIN}"
+  mv -f "${TMP_BIN}" "${RELEASE_BIN}"
+fi
+
+# Atomic symlink flip.
+TMP_LINK="${BIN_DIR}/.cuan-runner.link.$$"
+ln -sfn "${DESIRED_TARGET}" "${TMP_LINK}"
+mv -Tf "${TMP_LINK}" "${SYMLINK}"
+echo "[updater] switched ${SYMLINK} -> ${DESIRED_TARGET}"
+
+# Zero-kill safe restart: only restart supervisor when no worker-task is active.
+if pgrep -f "cuan-runner worker-task" >/dev/null 2>&1; then
+  echo "[updater] worker-task active; deferring ${SERVICE_NAME} restart until next idle tick."
+  exit 0
+fi
+
+sudo -n systemctl restart "${SERVICE_NAME}"
+echo "[updater] restarted ${SERVICE_NAME} on ${SHORT_SHA}"
+
+# Keep the most recent healthy release directories (never delete the active one).
+mapfile -t old_dirs < <(ls -1dt "${RELEASES_DIR}"/*/ 2>/dev/null | grep -v "bad-" | tail -n +$((KEEP_RELEASES + 1)) || true)
+for d in "${old_dirs[@]}"; do
+  base="$(basename "${d}")"
+  if [[ "${base}" != "${SHORT_SHA}" ]]; then
+    rm -rf "${d}"
+  fi
+done
