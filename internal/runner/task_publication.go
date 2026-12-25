@@ -25,16 +25,18 @@ func (r *Runner) publishTaskExecutionWithBundle(ctx context.Context, capability 
 	var bundleFile *os.File
 	var cleanup func()
 	if wsPath != "" && r.gitClient != nil {
-		if bundlePath, clean, bundleErr := r.gitClient.CreateBranchBundle(ctx, wsPath, branch, result.CommitSHA); bundleErr == nil {
-			f, openErr := os.Open(bundlePath)
-			if openErr == nil {
-				bundleFile = f
-				cleanup = clean
-				body = f
-			} else {
-				clean()
-			}
+		bundlePath, clean, bundleErr := r.gitClient.CreateBranchBundle(ctx, wsPath, branch, result.CommitSHA)
+		if bundleErr != nil {
+			return fmt.Errorf("create branch bundle for %s (%s): %w", branch, result.CommitSHA, bundleErr)
 		}
+		f, openErr := os.Open(bundlePath)
+		if openErr != nil {
+			clean()
+			return fmt.Errorf("open branch bundle for %s (%s): %w", branch, result.CommitSHA, openErr)
+		}
+		bundleFile = f
+		cleanup = clean
+		body = f
 	}
 	if bundleFile != nil {
 		defer func() {
