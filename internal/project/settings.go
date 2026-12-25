@@ -416,6 +416,14 @@ func (s *Service) TaskWorkspace(ctx context.Context, id, instructions string) (*
 	if json.Unmarshal([]byte(raw), &original) != nil || !historicalProjectID(p, original.ProjectID) || original.Revision != revision {
 		return nil, errors.New("Original task workspace binding is invalid")
 	}
+	// If the task was originally created before any repository was connected
+	// (empty RepoURL) and the owner has now connected a repository to the
+	// project, adopt the live connected workspace instead of pinning the task
+	// to the dead empty workspace forever. Two distinct non-empty repositories
+	// remain strictly pinned.
+	if strings.TrimSpace(original.Binding.RepoURL) == "" && strings.TrimSpace(p.RepoURL) != "" {
+		return p, nil
+	}
 	p.LocalPath = original.Binding.LocalPath
 	p.RepoURL = original.Binding.RepoURL
 	p.DefaultBranch = original.Binding.Branch

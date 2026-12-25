@@ -842,7 +842,7 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 		detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed &&
 		!task.RetryWorthy(detail.LatestAttempt.ErrorMessage) &&
 		task.ClassifyAttemptFailure(detail.LatestAttempt.ErrorMessage) == task.FailurePrerequisite &&
-		(job.SourceRequestID == "" || job.SourceRequestID == job.RequestID) {
+		(job.SourceRequestID == "" || job.SourceRequestID == job.RequestID || !detail.LatestAttempt.CreatedAt.Before(job.CreatedAt)) {
 		return finish("stopped", detail.LatestAttempt.ErrorMessage)
 	}
 	if nativeRelease != nil {
