@@ -175,7 +175,7 @@ func main() {
 		fmt.Printf("Repository:     %s\n", repository)
 		fmt.Printf("Documentation:  https://github.com/buchin/cuan#readme\n")
 		fmt.Printf("Author:         Buchin <buchin@dropsugar.com>\n")
-		fmt.Printf("Release Stage:  Release Candidate (Sprint 1)\n")
+		fmt.Printf("Release Stage:  Public Alpha\n")
 		fmt.Printf("================================================================================\n")
 		os.Exit(0)
 	}

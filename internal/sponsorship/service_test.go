@@ -526,3 +526,22 @@ func TestCreateCheckoutSession(t *testing.T) {
 		t.Errorf("expected status approved, got %s", statusRes3.Status)
 	}
 }
+
+func TestProcessDojoWebhook_FailClosedWhenSecretEmpty(t *testing.T) {
+	store := NewMemoryStore()
+	svc := NewService(store, nil, "")
+	_, err := svc.ProcessDojoWebhook(context.Background(), "", &DojoWebhookPayload{
+		OrderID: "order-empty-secret",
+		Status:  "paid",
+	})
+	if err != ErrInvalidWebhookSecret {
+		t.Fatalf("expected ErrInvalidWebhookSecret when webhookSecret is empty, got %v", err)
+	}
+	_, err = svc.ProcessDojoWebhook(context.Background(), "any-token", &DojoWebhookPayload{
+		OrderID: "order-empty-secret",
+		Status:  "paid",
+	})
+	if err != ErrInvalidWebhookSecret {
+		t.Fatalf("expected ErrInvalidWebhookSecret with incoming token when webhookSecret is empty, got %v", err)
+	}
+}

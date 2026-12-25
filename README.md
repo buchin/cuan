@@ -12,7 +12,7 @@
 > ### 🚀 Komitmen Sponsorware Terpenuhi: Rilis Public Alpha (Developer Preview)
 > Berkat dukungan luar biasa dari **100 Founding Backers**, repositori Cuan resmi dibuka untuk publik!
 >
-> ⚠️ **Status Kestabilan: Masih Belum Stabil (Fase Alpha / Early Preview v0.9.x)**  
+> ⚠️ **Status Kestabilan: Masih Belum Stabil (Fase Alpha / Early Preview v0.1.0)**  
 > Cuan saat ini masih dalam tahap pengembangan aktif dan **belum stabil untuk operasional bisnis utama (*production*)**. Fitur, alur kerja, dan skema database masih dapat mengalami perubahan (*breaking changes*).
 >
 > 💡 **Tujuan Rilis Ini & Ajakan Kolaborasi Komunitas**:  

@@ -559,12 +559,10 @@ func (s *Service) ProcessDojoWebhook(ctx context.Context, incomingSecret string,
 		return nil, errors.New("Webhook payload is empty")
 	}
 
-	// 1. Verify Secret using constant-time comparison
-	expectedSecret := s.webhookSecret
-	if expectedSecret != "" {
-		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(incomingSecret)), []byte(expectedSecret)) != 1 {
-			return nil, ErrInvalidWebhookSecret
-		}
+	// 1. Verify Secret using constant-time comparison (fail-closed when unset)
+	expectedSecret := strings.TrimSpace(s.webhookSecret)
+	if expectedSecret == "" || subtle.ConstantTimeCompare([]byte(strings.TrimSpace(incomingSecret)), []byte(expectedSecret)) != 1 {
+		return nil, ErrInvalidWebhookSecret
 	}
 
 	orderID := strings.TrimSpace(payload.EffectiveOrderID())
