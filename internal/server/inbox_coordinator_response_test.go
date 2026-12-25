@@ -305,48 +305,20 @@ fi
 }
 
 func TestCoordinatorResponseSynthesizesApprovalForConfirmationQuestions(t *testing.T) {
-	raw := coordinatorJSON("Untuk pekerjaan **implementasi shortcut Cmd/Ctrl + Enter pada form Studio**, saya siap langsung menugaskan dan menjalankan eksekusinya ke tim dev sekarang. Apakah Anda ingin saya langsung jalankan eksekusinya?", "", nil)
-	out, err := decodeInboxCoordinatorResponse(raw)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	plan := parseInboxApprovalPlan(out)
-	if plan == nil {
-		t.Fatalf("expected approval plan to be synthesized, got %s", out)
-	}
-	if !strings.Contains(plan.Title, "implementasi shortcut Cmd/Ctrl + Enter pada form Studio") {
-		t.Errorf("unexpected title: %q", plan.Title)
-	}
-	if plan.ProjectName != "Cuan" {
-		t.Errorf("expected project Cuan, got %q", plan.ProjectName)
-	}
-
-	// Verify discussion closing questions automatically synthesize approval cards
-	rawDiscussion := coordinatorJSON("Berikut beberapa tool koordinasi yang dibutuhkan: 1. **Inspeksi proyek dan task terstruktur**. Ada yang ingin diperdalam?", "", nil)
-	outDiscussion, err := decodeInboxCoordinatorResponse(rawDiscussion)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	planDiscussion := parseInboxApprovalPlan(outDiscussion)
-	if planDiscussion == nil {
-		t.Fatalf("expected approval plan for discussion closing, got %s", outDiscussion)
-	}
-	if !strings.Contains(planDiscussion.Title, "Inspeksi proyek dan task terstruktur") {
-		t.Errorf("unexpected title in synthesized plan: %q", planDiscussion.Title)
-	}
-
-	// Verify proactive technical solution proposal automatically synthesizes approval card
-	rawSolution := coordinatorJSON("Pendekatan terbaik untuk implementasi di backend adalah kombinasi debounce dan collapse key per room agar tidak terjadi flooding push notification.", "", nil)
-	outSolution, err := decodeInboxCoordinatorResponse(rawSolution)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	planSolution := parseInboxApprovalPlan(outSolution)
-	if planSolution == nil {
-		t.Fatalf("expected approval plan for technical solution proposal, got %s", outSolution)
-	}
-	if planSolution.Title == "" {
-		t.Errorf("expected non-empty title in synthesized plan, got empty")
+	// Word-list synthesis was removed: Cuan is multilingual OSS, so action:null
+	// replies must remain plain conversational text without fabricated approval cards.
+	for _, reply := range []string{
+		"Untuk pekerjaan **implementasi shortcut Cmd/Ctrl + Enter pada form Studio**, saya siap langsung menugaskan dan menjalankan eksekusinya ke tim dev sekarang. Apakah Anda ingin saya langsung jalankan eksekusinya?",
+		"Berikut beberapa tool koordinasi yang dibutuhkan: 1. **Inspeksi proyek dan task terstruktur**. Ada yang ingin diperdalam?",
+		"Pendekatan terbaik untuk implementasi di backend adalah kombinasi debounce dan collapse key per room agar tidak terjadi flooding push notification.",
+	} {
+		out, err := decodeInboxCoordinatorResponse(coordinatorJSON(reply, "", nil))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if parseInboxApprovalPlan(out) != nil {
+			t.Fatalf("must not fabricate approval card from word list for %q, got %s", reply, out)
+		}
 	}
 }
 
@@ -410,17 +382,15 @@ func TestCoordinatorInstructionProactiveProblemSolving(t *testing.T) {
 }
 
 func TestCoordinatorResponseSynthesizesApprovalForAutonomousAnalysisSession(t *testing.T) {
+	// Word-list synthesis was removed: the AI coordinator decides structured
+	// approval vs plain reply across all languages.
 	raw := coordinatorJSON("Inspeksi mendalam pada komponen web/src/components/layout/AppShell.tsx memerlukan analisis menyeluruh di luar batas chat. Saya dapat mendelegasikan sesi analisis mandiri ke tim dev untuk mengaudit struktur layout dan navbar tanpa memerlukan tangkapan layar manual. Apakah Anda setuju?", "", nil)
 	out, err := decodeInboxCoordinatorResponse(raw)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	plan := parseInboxApprovalPlan(out)
-	if plan == nil {
-		t.Fatalf("expected approval plan to be synthesized for deep analysis fallback, got %s", out)
-	}
-	if plan.Title != "Sesi Analisis Mandiri" {
-		t.Errorf("expected title 'Sesi Analisis Mandiri', got %q", plan.Title)
+	if parseInboxApprovalPlan(out) != nil {
+		t.Fatalf("must not synthesize approval plan from word list, got %s", out)
 	}
 }
 
@@ -529,21 +499,14 @@ func TestRecoverCoordinatorReply_FormattingResilience(t *testing.T) {
 		}
 	})
 
-	t.Run("plain_text_with_confirmation_question_synthesizes_approval", func(t *testing.T) {
+	t.Run("plain_text_with_confirmation_question_stays_plain_text", func(t *testing.T) {
 		raw := "Ada beberapa komponen yang perlu diperbaiki: 1. **Antrean Task Runner**. Apakah Anda setuju?"
 		out, errText := recoverCoordinatorReply(raw, false)
 		if errText != "" {
 			t.Fatalf("unexpected error: %s", errText)
 		}
-		if !strings.Contains(out, "cuan-approval") {
-			t.Fatalf("expected synthesized cuan-approval card, got: %s", out)
-		}
-		plan := parseInboxApprovalPlan(out)
-		if plan == nil {
-			t.Fatal("failed to parse synthesized approval plan")
-		}
-		if !strings.Contains(plan.Title, "Antrean Task Runner") {
-			t.Errorf("unexpected synthesized title: %s", plan.Title)
+		if strings.Contains(out, "cuan-approval") || parseInboxApprovalPlan(out) != nil {
+			t.Fatalf("must not synthesize cuan-approval from word list, got: %s", out)
 		}
 	})
 

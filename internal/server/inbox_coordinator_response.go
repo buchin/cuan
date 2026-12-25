@@ -219,30 +219,9 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 		// Never turn a naming/preference question into executable approval.
 		return "", bad
 	}
-	if !analysisOnly && !limits.PostDone && value.Action == nil && isConfirmationQuestion(value.Reply) {
-		title := extractTitleFromReply(value.Reply)
-		projectName := "Default"
-		lower := strings.ToLower(value.Reply)
-		if strings.Contains(lower, "cuan") || strings.Contains(lower, "studio") || strings.Contains(lower, "form") {
-			projectName = "Cuan"
-		}
-		desc := value.Reply
-		if len([]rune(desc)) > 6000 {
-			desc = string([]rune(desc)[:6000])
-		}
-		payloadBytes, _ := json.Marshal(inboxApprovalPlan{
-			Title:       title,
-			Description: desc,
-			ProjectName: projectName,
-		})
-		value.Action = &struct {
-			Kind    string          `json:"kind"`
-			Payload json.RawMessage `json:"payload"`
-		}{
-			Kind:    "approval",
-			Payload: payloadBytes,
-		}
-	}
+	// Do not synthesize approval cards from natural-language word lists.
+	// Cuan is multilingual OSS: the AI coordinator emits structured
+	// action="approval" directly when executable approval is genuinely needed.
 	if value.Action != nil {
 		if len(value.Action.Payload) == 0 || bytes.Equal(bytes.TrimSpace(value.Action.Payload), []byte("null")) {
 			return "", bad
@@ -381,37 +360,6 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 	return strings.TrimSpace(output), nil
 }
 
-func isConfirmationQuestion(reply string) bool {
-	lower := strings.ToLower(reply)
-	markers := []string{
-		"apakah anda ingin", "apakah anda setuju", "apakah mau", "apakah perlu",
-		"bolehkah saya", "setuju?", "lanjut?", "apakah ingin", "ingin saya jalankan",
-		"mau saya jalankan", "apakah saya", "ingin saya buatkan", "mau saya buatkan",
-		"apakah kita", "bagaimana kalau saya",
-		"ada yang ingin diperdalam", "ada yang mau dikerjakan", "mau mulai dari mana",
-		"ingin kita mulai", "bagaimana menurut anda", "tertarik untuk mencoba",
-		"sesi analisis mandiri", "analisis mandiri", "investigasi mandiri",
-		"investigasi mendalam", "analisis mendalam",
-		"pendekatan terbaik untuk implementasi", "solusi terbaik adalah",
-		"solusi yang direkomendasikan", "rekomendasi perbaikan",
-		"rencana perbaikan", "rekomendasi implementasi",
-		"solusi dan standar", "rencana kerja", "kartu persetujuan",
-		"solusinya adalah", "langkah perbaikan",
-		"rencana perapian", "susun rencana", "tinggal klik", "klik gas", "balas gas",
-		"langsung dirapikan", "langsung dieksekusi", "mau dirapikan", "mau dieksekusi",
-		"apakah mau dirapikan", "bisa langsung dirapikan",
-		"best approach for implementation", "recommended implementation",
-		"would you like me to", "should i", "do you want me to", "shall i",
-		"do you approve", "please confirm",
-	}
-	for _, m := range markers {
-		if strings.Contains(lower, m) {
-			return true
-		}
-	}
-	return false
-}
-
 func isExplicitChoicePrompt(reply string) bool {
 	paragraphs := strings.Split(strings.TrimSpace(reply), "\n\n")
 	last := strings.ToLower(strings.TrimSpace(paragraphs[len(paragraphs)-1]))
@@ -424,56 +372,6 @@ func isExplicitChoicePrompt(reply string) bool {
 		}
 	}
 	return strings.Contains(last, "pilih") && strings.Contains(last, "di bawah") || strings.Contains(last, "choose") && strings.Contains(last, "below")
-}
-
-func extractTitleFromReply(reply string) string {
-	lower := strings.ToLower(reply)
-	if strings.Contains(lower, "analisis mandiri") || strings.Contains(lower, "investigasi mandiri") || strings.Contains(lower, "investigasi mendalam") {
-		return "Sesi Analisis Mandiri"
-	}
-	start := strings.Index(reply, "**")
-	if start >= 0 {
-		end := strings.Index(reply[start+2:], "**")
-		if end > 0 {
-			candidate := strings.TrimSpace(reply[start+2 : start+2+end])
-			if len([]rune(candidate)) > 3 && len([]rune(candidate)) <= 100 {
-				return candidate
-			}
-		}
-	}
-	start = strings.Index(reply, `"`)
-	if start >= 0 {
-		end := strings.Index(reply[start+1:], `"`)
-		if end > 0 {
-			candidate := strings.TrimSpace(reply[start+1 : start+1+end])
-			if len([]rune(candidate)) > 5 && len([]rune(candidate)) <= 100 {
-				return candidate
-			}
-		}
-	}
-	return "Usulan Tugas Baru"
-}
-
-func synthesizeApprovalReply(textReply string) string {
-	if strings.Contains(textReply, "```cuan-approval") || strings.Contains(textReply, "```cuan-delegate") {
-		return textReply
-	}
-	title := extractTitleFromReply(textReply)
-	projectName := "Default"
-	lower := strings.ToLower(textReply)
-	if strings.Contains(lower, "cuan") || strings.Contains(lower, "studio") || strings.Contains(lower, "form") {
-		projectName = "Cuan"
-	}
-	desc := textReply
-	if len([]rune(desc)) > 6000 {
-		desc = string([]rune(desc)[:6000])
-	}
-	payloadBytes, _ := json.Marshal(inboxApprovalPlan{
-		Title:       title,
-		Description: desc,
-		ProjectName: projectName,
-	})
-	return textReply + "\n```cuan-approval\n" + string(payloadBytes) + "\n```"
 }
 
 func stripThinkingTags(s string) string {
@@ -698,9 +596,6 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 			if isExplicitChoicePrompt(textReply) || claimsTaskDelegatedWithoutAction(textReply) {
 				return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 			}
-			if isConfirmationQuestion(textReply) {
-				return synthesizeApprovalReply(textReply), ""
-			}
 			if lenient.TopicTitle != "" && len([]rune(lenient.TopicTitle)) <= 72 {
 				encodedTitle, _ := json.Marshal(map[string]string{"title": lenient.TopicTitle})
 				return textReply + "\n```cuan-title\n" + string(encodedTitle) + "\n```", ""
@@ -728,9 +623,6 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 							}
 							if isExplicitChoicePrompt(extracted) || claimsTaskDelegatedWithoutAction(extracted) {
 								return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
-							}
-							if isConfirmationQuestion(extracted) {
-								return synthesizeApprovalReply(extracted), ""
 							}
 							return extracted, ""
 						}
@@ -770,9 +662,6 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 		}
 		if isExplicitChoicePrompt(textReply) || claimsTaskDelegatedWithoutAction(textReply) {
 			return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
-		}
-		if isConfirmationQuestion(textReply) {
-			return synthesizeApprovalReply(textReply), ""
 		}
 		return textReply, ""
 	}
