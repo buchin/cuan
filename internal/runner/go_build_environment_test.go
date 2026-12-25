@@ -139,10 +139,10 @@ func TestManagedGoBuildEnvironmentExcludesOtherProjectsAndDirectoryLinks(t *test
 }
 
 func TestApplyGoMemoryGuardrails(t *testing.T) {
-	t.Run("low memory host sets GOMAXPROCS and GOMEMLIMIT", func(t *testing.T) {
+	t.Run("low memory host sets GOMEMLIMIT without pinning GOMAXPROCS", func(t *testing.T) {
 		env := map[string]string{"GOFLAGS": "-trimpath"}
 		applyGoMemoryGuardrails(env, 4*1024*1024*1024)
-		if env["GOMAXPROCS"] != "1" || env["GOMEMLIMIT"] != lowMemoryGoGOMEMLIMIT {
+		if env["GOMAXPROCS"] != "" || env["GOMEMLIMIT"] != lowMemoryGoGOMEMLIMIT {
 			t.Fatalf("unexpected guardrails for 4 GiB host: %+v", env)
 		}
 		if env["GOFLAGS"] != "-trimpath" {

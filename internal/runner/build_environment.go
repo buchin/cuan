@@ -40,14 +40,11 @@ func hostMemTotalBytes(meminfoPath string) uint64 {
 	return 0
 }
 
-// applyGoMemoryGuardrails bounds Go compiler/vet/test parallelism on low-memory
-// hosts so parallel compile workers do not thrash the worker cgroup.
+// applyGoMemoryGuardrails sets a soft Go heap ceiling on low-memory hosts
+// without pinning GOMAXPROCS=1 (which slows cold go vet >2.5x).
 func applyGoMemoryGuardrails(env map[string]string, memTotalBytes uint64) {
 	if memTotalBytes == 0 || memTotalBytes > lowMemoryGoGuardrailThresholdBytes {
 		return
-	}
-	if env["GOMAXPROCS"] == "" {
-		env["GOMAXPROCS"] = "1"
 	}
 	if env["GOMEMLIMIT"] == "" {
 		env["GOMEMLIMIT"] = lowMemoryGoGOMEMLIMIT
