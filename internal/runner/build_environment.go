@@ -1,11 +1,58 @@
 package runner
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
+
+const (
+	lowMemoryGoGuardrailThresholdBytes = 8 * 1024 * 1024 * 1024 // 8 GiB host RAM
+	lowMemoryGoGOMEMLIMIT              = "1536MiB"
+)
+
+func hostMemTotalBytes(meminfoPath string) uint64 {
+	f, err := os.Open(meminfoPath)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "MemTotal:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return 0
+		}
+		kb, err := strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			return 0
+		}
+		return kb * 1024
+	}
+	return 0
+}
+
+// applyGoMemoryGuardrails bounds Go compiler/vet/test parallelism on low-memory
+// hosts so parallel compile workers do not thrash the worker cgroup.
+func applyGoMemoryGuardrails(env map[string]string, memTotalBytes uint64) {
+	if memTotalBytes == 0 || memTotalBytes > lowMemoryGoGuardrailThresholdBytes {
+		return
+	}
+	if env["GOMAXPROCS"] == "" {
+		env["GOMAXPROCS"] = "1"
+	}
+	if env["GOMEMLIMIT"] == "" {
+		env["GOMEMLIMIT"] = lowMemoryGoGOMEMLIMIT
+	}
+}
 
 // AI profiles own authentication, not compiler state. Keep Go caches stable
 // across an owner's brain failovers without sharing another owner's modules or
@@ -28,7 +75,9 @@ func managedGoBuildEnvironment(root, base, owner string) (map[string]string, err
 	if err != nil {
 		return nil, err
 	}
-	return map[string]string{"GOPATH": filepath.Join(directory, "go"), "GOMODCACHE": filepath.Join(directory, "go", "pkg", "mod"), "GOCACHE": filepath.Join(directory, "go-build"), "GOENV": "off", "GOTOOLCHAIN": "auto", "GOFLAGS": "-trimpath"}, nil
+	env := map[string]string{"GOPATH": filepath.Join(directory, "go"), "GOMODCACHE": filepath.Join(directory, "go", "pkg", "mod"), "GOCACHE": filepath.Join(directory, "go-build"), "GOENV": "off", "GOTOOLCHAIN": "auto", "GOFLAGS": "-trimpath"}
+	applyGoMemoryGuardrails(env, hostMemTotalBytes("/proc/meminfo"))
+	return env, nil
 }
 
 func managedOwnerCacheDirectory(base, owner string, relativePaths []string) (string, error) {

@@ -137,3 +137,42 @@ func TestManagedGoBuildEnvironmentExcludesOtherProjectsAndDirectoryLinks(t *test
 		t.Fatal("linked cross-owner cache accepted")
 	}
 }
+
+func TestApplyGoMemoryGuardrails(t *testing.T) {
+	t.Run("low memory host sets GOMAXPROCS and GOMEMLIMIT", func(t *testing.T) {
+		env := map[string]string{"GOFLAGS": "-trimpath"}
+		applyGoMemoryGuardrails(env, 4*1024*1024*1024)
+		if env["GOMAXPROCS"] != "1" || env["GOMEMLIMIT"] != lowMemoryGoGOMEMLIMIT {
+			t.Fatalf("unexpected guardrails for 4 GiB host: %+v", env)
+		}
+		if env["GOFLAGS"] != "-trimpath" {
+			t.Fatalf("GOFLAGS must remain unchanged for cache hits: %q", env["GOFLAGS"])
+		}
+	})
+
+	t.Run("large host leaves defaults untouched", func(t *testing.T) {
+		env := map[string]string{"GOFLAGS": "-trimpath"}
+		applyGoMemoryGuardrails(env, 16*1024*1024*1024)
+		if env["GOMAXPROCS"] != "" || env["GOMEMLIMIT"] != "" {
+			t.Fatalf("16 GiB host must not be throttled: %+v", env)
+		}
+	})
+
+	t.Run("preserves explicit overrides", func(t *testing.T) {
+		env := map[string]string{"GOMAXPROCS": "2", "GOMEMLIMIT": "2GiB"}
+		applyGoMemoryGuardrails(env, 4*1024*1024*1024)
+		if env["GOMAXPROCS"] != "2" || env["GOMEMLIMIT"] != "2GiB" {
+			t.Fatalf("explicit overrides must be preserved: %+v", env)
+		}
+	})
+
+	t.Run("parses proc meminfo", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "meminfo")
+		if err := os.WriteFile(p, []byte("MemTotal:        8000000 kB\nMemFree:         1000000 kB\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := hostMemTotalBytes(p); got != 8000000*1024 {
+			t.Fatalf("expected %d bytes, got %d", uint64(8000000*1024), got)
+		}
+	})
+}
