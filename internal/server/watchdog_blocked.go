@@ -384,7 +384,11 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			s.kickTaskLaunches()
 			continue
 		}
-		if !policyConflict && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && (!infraCapReached || retryReleaseVerification) && latestAssessment != nil && (cycleAttemptCount < 3 || retryAutoDeployScript || retryReleaseVerification || managerContinuation) &&
+		prerequisiteBlocked := detail.LatestAttempt != nil &&
+			detail.LatestAttempt.Status == task.AttemptStatusFailed &&
+			!task.RetryWorthy(detail.LatestAttempt.ErrorMessage) &&
+			task.ClassifyAttemptFailure(detail.LatestAttempt.ErrorMessage) == task.FailurePrerequisite
+		if !policyConflict && !prerequisiteBlocked && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && (!infraCapReached || retryReleaseVerification) && latestAssessment != nil && (cycleAttemptCount < 3 || retryAutoDeployScript || retryReleaseVerification || managerContinuation) &&
 			!exactVerification &&
 			latestAssessment.RemainingWork != "external" &&
 			(!strings.HasPrefix(latestAssessment.Revision, "Native publication reconciliation:") || retryAutoDeployScript) &&
