@@ -317,9 +317,9 @@ func TestInboxLifecycleNegativeCasesAndRetainedTaskOutput(t *testing.T) {
 		t.Fatal(e)
 	}
 	recorder := newTaskOutputRecorder(s.taskSvc, a.ID)
-	recorder.append([]byte("token=fixture-sensitive-"))
-	recorder.append([]byte("secret\nExpected output\n"))
-	recorder.flush()
+	recorder.Append([]byte("token=fixture-sensitive-"))
+	recorder.Append([]byte("secret\nExpected output\n"))
+	recorder.Flush()
 	logs, e := s.taskSvc.GetAttemptLogs(ctx, a.ID, 0, 1000)
 	if e != nil || len(logs) != 2 {
 		t.Fatal("output not retained", logs, e)

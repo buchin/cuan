@@ -959,7 +959,7 @@ func TestServer_TaskTerminal_OnExit_ExitCode137_WithAgentReviewReady(t *testing.
 	}
 	output := newTaskOutputRecorder(srv.taskSvc, attID)
 	state := task.AttemptStatusFailed
-	note := output.failureNote()
+	note := output.FailureNote()
 	isReady, e := srv.taskSvc.AgentReviewReady(ctx, taskID, attID)
 	if e == nil && isReady {
 		state = task.AttemptStatusSucceeded
@@ -1039,9 +1039,9 @@ func TestServer_TaskTerminal_OnExit_ExitCode137_WithoutAgentReviewReady(t *testi
 		EndReason: "stopped",
 	}
 	output := newTaskOutputRecorder(srv.taskSvc, attID)
-	output.append([]byte("Process killed by SIGKILL"))
+	output.Append([]byte("Process killed by SIGKILL"))
 	state := task.AttemptStatusFailed
-	note := output.failureNote()
+	note := output.FailureNote()
 	isReady, e := srv.taskSvc.AgentReviewReady(ctx, taskID, attID)
 	if e == nil && isReady {
 		state = task.AttemptStatusSucceeded

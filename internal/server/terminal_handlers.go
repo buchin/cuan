@@ -3506,11 +3506,11 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		var output *taskOutputRecorder
 		if attempt != nil {
 			output = newTaskOutputRecorder(s.taskSvc, attempt.ID)
-			output.secrets = append(output.secrets, reportToken)
-			output.onQuota = func() {
+			output.Secrets = append(output.Secrets, reportToken)
+			output.OnQuota = func() {
 				<-launchSettled
 				if selectedAccountID != "" {
-					_ = output.recordQuotaCooldown(ownerID, selectedAccountID, selectedModel)
+					_ = output.RecordQuotaCooldown(ownerID, selectedAccountID, selectedModel)
 				}
 				sess, ok := s.terminalManager.GetSession(taskID)
 				if ok && sess != nil && sess.IsPersistent() {
@@ -3530,7 +3530,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				_ = s.terminalManager.StopQuotaAttempt(taskID, attempt.ID)
 				quotaHit.Store(true)
 			}
-			output.onRegion = func() {
+			output.OnRegion = func() {
 				<-launchSettled
 				if selectedAccountID != "" {
 					_ = agent.RecordProviderModelRestriction(ownerID, selectedAccountID, selectedModel)
@@ -3573,7 +3573,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			IsDedicatedTerminal: isDedicatedTerminalTask,
 			OnOutput: func(chunk []byte) {
 				if output != nil {
-					output.append(chunk)
+					output.Append(chunk)
 				}
 			},
 			OnExit: func(h *terminal.TaskRunHistory) {
@@ -3585,8 +3585,8 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 					}
 				}()
 				if output != nil {
-					output.flush()
-					output.eventf("exit code=%d status=%s reason=%s durationMs=%d", h.ExitCode, h.Status, h.EndReason, h.DurationMs)
+					output.Flush()
+					output.Eventf("exit code=%d status=%s reason=%s durationMs=%d", h.ExitCode, h.Status, h.EndReason, h.DurationMs)
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
@@ -3595,7 +3595,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				}
 				if attempt != nil && s.taskSvc != nil {
 					state := task.AttemptStatusFailed
-					note := output.failureNote()
+					note := output.FailureNote()
 					ready := false
 					if h.EndReason != "provider_quota" && h.EndReason != "provider_restricted" {
 						isReady, e := s.taskSvc.AgentReviewReady(ctx, taskID, attempt.ID)
@@ -3712,7 +3712,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		if isOwnerInteractiveTerminal && projID != "" && repositoryBaseline == "" && len(attachmentPaths) == 0 {
 			if sessionKey, pid, ok := s.launchDetachedDedicatedTerminal(projID, taskID, ownerID, expectedBinary, selectedAccountID, selectedModel, reasoningEffort, codexProfile, workDir, taskPrompt, payload.Cols, payload.Rows, runCfg.Env); ok {
 				if output != nil {
-					output.eventf("spawned detached harness=%s model=%s session=%s pid=%d dedicated=true", expectedBinary, selectedModel, sessionKey, pid)
+					output.Eventf("spawned detached harness=%s model=%s session=%s pid=%d dedicated=true", expectedBinary, selectedModel, sessionKey, pid)
 				}
 				if sourceRoom != "" {
 					s.publishInbox(sourceRoom)
@@ -3779,7 +3779,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 
 		if !quotaHit.Load() {
 			if output != nil {
-				output.eventf("spawned harness=%s model=%s session=%s pid=%d dedicated=%t gitLaunch=%t", expectedBinary, selectedModel, sess.ID(), sess.PTY().PID(), isDedicatedTerminalTask, sess.LaunchGitEnabled())
+				output.Eventf("spawned harness=%s model=%s session=%s pid=%d dedicated=%t gitLaunch=%t", expectedBinary, selectedModel, sess.ID(), sess.PTY().PID(), isDedicatedTerminalTask, sess.LaunchGitEnabled())
 			}
 			if sourceRoom != "" {
 				s.publishInbox(sourceRoom)
