@@ -336,34 +336,47 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 					// runner does not block the local runner from claiming another code task
 					// unless a schema migration (checked above) or native-release intent is active.
 					if candidateLane == task.ExecutionCategoryCode && otherLane == task.ExecutionCategoryCode && !external && preferredExternalRunner != "" {
+						otherAttempts, err := m.taskStore.ListAttempts(ctx, otherTask.ID)
+						if err != nil {
+							return nil, nil, err
+						}
 						hasRunning := false
 						onlyPreferredExternal := true
-						if otherAttempts, err := m.taskStore.ListAttempts(ctx, otherTask.ID); err == nil {
-							for _, oa := range otherAttempts {
-								if oa.Status == task.AttemptStatusRunning {
-									hasRunning = true
-									if oa.RunnerID != preferredExternalRunner {
+						reader, hasLaunchStore := m.taskStore.(task.AttemptLaunchStore)
+						for _, oa := range otherAttempts {
+							if oa.Status == task.AttemptStatusRunning {
+								hasRunning = true
+								if oa.RunnerID != preferredExternalRunner {
+									onlyPreferredExternal = false
+									break
+								}
+								if hasLaunchStore {
+									launch, lerr := reader.LaunchForAttempt(ctx, oa.ID)
+									if lerr != nil {
+										return nil, nil, lerr
+									}
+									if launch != nil && strings.Contains(launch.Revision, "Cuan native-release intent") {
 										onlyPreferredExternal = false
 										break
-									}
-									if reader, ok := m.taskStore.(task.AttemptLaunchStore); ok {
-										if launch, lerr := reader.LaunchForAttempt(ctx, oa.ID); lerr == nil && launch != nil && strings.Contains(launch.Revision, "Cuan native-release intent") {
-											onlyPreferredExternal = false
-											break
-										}
 									}
 								}
 							}
 						}
 						candidateIsNativeRelease := false
-						if reader, ok := m.taskStore.(task.AttemptLaunchStore); ok {
-							if candAttempts, err := m.taskStore.ListAttempts(ctx, t.ID); err == nil {
-								for _, ca := range candAttempts {
-									if ca.Status == task.AttemptStatusQueued {
-										if launch, lerr := reader.LaunchForAttempt(ctx, ca.ID); lerr == nil && launch != nil && strings.Contains(launch.Revision, "Cuan native-release intent") {
-											candidateIsNativeRelease = true
-											break
-										}
+						if hasRunning && onlyPreferredExternal && hasLaunchStore {
+							candAttempts, err := m.taskStore.ListAttempts(ctx, t.ID)
+							if err != nil {
+								return nil, nil, err
+							}
+							for _, ca := range candAttempts {
+								if ca.Status == task.AttemptStatusQueued {
+									launch, lerr := reader.LaunchForAttempt(ctx, ca.ID)
+									if lerr != nil {
+										return nil, nil, lerr
+									}
+									if launch != nil && strings.Contains(launch.Revision, "Cuan native-release intent") {
+										candidateIsNativeRelease = true
+										break
 									}
 								}
 							}

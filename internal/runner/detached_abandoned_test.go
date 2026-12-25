@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -312,5 +313,146 @@ func TestLocalRunnerCodesInParallelWithExternalRunner(t *testing.T) {
 	attB, taskB, err := store.ClaimNextQueuedAttempt(localCtx, "runner-01", time.Minute)
 	if err != nil || attB == nil || taskB == nil || taskB.ID != "task_b" {
 		t.Fatalf("expected local runner to code task_b in parallel while instabox runs task_a, got att=%+v task=%+v err=%v", attB, taskB, err)
+	}
+}
+
+type faultInjectTaskStore struct {
+	*task.MemoryStore
+	listErrByTask    map[string]error
+	launchByAttempt  map[string]*task.TaskLaunch
+	launchErrByAttID map[string]error
+}
+
+func (f *faultInjectTaskStore) ListAttempts(ctx context.Context, taskID string) ([]*task.TaskAttempt, error) {
+	if err, ok := f.listErrByTask[taskID]; ok && err != nil {
+		return nil, err
+	}
+	return f.MemoryStore.ListAttempts(ctx, taskID)
+}
+
+func (f *faultInjectTaskStore) LaunchForAttempt(_ context.Context, attemptID string) (*task.TaskLaunch, error) {
+	if err, ok := f.launchErrByAttID[attemptID]; ok && err != nil {
+		return nil, err
+	}
+	return f.launchByAttempt[attemptID], nil
+}
+
+func TestLocalRunnerParallelClaimFailsClosedOnStoreErrors(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	boom := errors.New("injected store read failure")
+
+	newFixture := func() (*faultInjectTaskStore, *MemoryStore) {
+		base := task.NewMemoryStore()
+		ts := &faultInjectTaskStore{
+			MemoryStore:      base,
+			listErrByTask:    map[string]error{},
+			launchByAttempt:  map[string]*task.TaskLaunch{},
+			launchErrByAttID: map[string]error{},
+		}
+		store := NewMemoryStore(ts)
+		if err := store.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "runner-01", Status: StatusIdle}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "instabox", Status: StatusIdle}); err != nil {
+			t.Fatal(err)
+		}
+		for i, id := range []string{"task_a", "task_b"} {
+			created := &task.Task{
+				ID:                id,
+				ProjectID:         "proj_cuan",
+				Title:             "Parallel code " + id,
+				Instructions:      "isolated coding",
+				Status:            task.TaskStatusQueued,
+				ExecutionCategory: task.ExecutionCategoryCode,
+				CreatedAt:         now.Add(time.Duration(i) * time.Second),
+				UpdatedAt:         now.Add(time.Duration(i) * time.Second),
+			}
+			if err := base.CreateTask(ctx, created); err != nil {
+				t.Fatal(err)
+			}
+			if err := base.CreateAttempt(ctx, &task.TaskAttempt{
+				ID:        "att_" + id,
+				TaskID:    created.ID,
+				AgentName: "agent_dev",
+				Status:    task.AttemptStatusQueued,
+				CreatedAt: created.CreatedAt,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// External runner claims task_a first.
+		attA, _, err := store.ClaimNextQueuedAttempt(WithExternalVerification(ctx, true, "proj_cuan"), "instabox", time.Minute)
+		if err != nil || attA == nil {
+			t.Fatalf("external runner should claim task_a, got att=%+v err=%v", attA, err)
+		}
+		return ts, store
+	}
+
+	localCtx := WithPreferredExternalRunner(ctx, "instabox")
+
+	cases := []struct {
+		name      string
+		setup     func(ts *faultInjectTaskStore)
+		wantErr   error
+		wantClaim bool
+	}{
+		{
+			name:    "active attempt LaunchForAttempt error fails closed",
+			setup:   func(ts *faultInjectTaskStore) { ts.launchErrByAttID["att_task_a"] = boom },
+			wantErr: boom,
+		},
+		{
+			name:    "candidate attempt LaunchForAttempt error fails closed",
+			setup:   func(ts *faultInjectTaskStore) { ts.launchErrByAttID["att_task_b"] = boom },
+			wantErr: boom,
+		},
+		{
+			name:    "active task ListAttempts error fails closed",
+			setup:   func(ts *faultInjectTaskStore) { ts.listErrByTask["task_a"] = boom },
+			wantErr: boom,
+		},
+		{
+			name:    "candidate task ListAttempts error fails closed",
+			setup:   func(ts *faultInjectTaskStore) { ts.listErrByTask["task_b"] = boom },
+			wantErr: boom,
+		},
+		{
+			name: "active native-release intent blocks local runner",
+			setup: func(ts *faultInjectTaskStore) {
+				ts.launchByAttempt["att_task_a"] = &task.TaskLaunch{Revision: "Cuan native-release intent v1"}
+			},
+			wantClaim: false,
+		},
+		{
+			name: "candidate native-release intent blocks local runner",
+			setup: func(ts *faultInjectTaskStore) {
+				ts.launchByAttempt["att_task_b"] = &task.TaskLaunch{Revision: "Cuan native-release intent v1"}
+			},
+			wantClaim: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, store := newFixture()
+			tc.setup(ts)
+			att, gotTask, err := store.ClaimNextQueuedAttempt(localCtx, "runner-01", time.Minute)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("expected error %v, got att=%+v task=%+v err=%v", tc.wantErr, att, gotTask, err)
+				}
+				if att != nil || gotTask != nil {
+					t.Fatalf("expected no claim on error, got att=%+v task=%+v", att, gotTask)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.wantClaim != (att != nil) {
+				t.Fatalf("wantClaim=%v, got att=%+v task=%+v", tc.wantClaim, att, gotTask)
+			}
+		})
 	}
 }
