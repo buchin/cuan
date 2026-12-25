@@ -395,7 +395,7 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 
 	fresh, err := s.taskStore.GetTask(ctx, t.ID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get task: %w", err)
 	}
 	t = fresh
 
@@ -406,11 +406,11 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 
 	limits, err := task.AttemptPublicationPolicy(ctx, s.taskStore, t, att.ID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("publication policy: %w", err)
 	}
 	verification, err := task.ValidateVerificationSource(ctx, s.taskStore, t, att.ID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("verification source: %w", err)
 	}
 	nativeRelease, err := task.NativeReleaseIntentForAttempt(ctx, s.taskStore, t, att.ID)
 	if err != nil {
@@ -456,7 +456,7 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 	if runtime := s.BrowserRuntime(ctx, req.RunnerID); runtime != nil {
 		raw, _ := json.Marshal(runtime)
 		if err = s.taskStore.CreateActivity(ctx, &task.TaskActivity{ID: "verification-runtime:" + att.ID, TaskID: t.ID, AttemptID: &att.ID, ActivityType: task.ActivityVerificationRuntime, Author: req.RunnerID, Message: string(raw), CreatedAt: time.Now().UTC()}); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("record verification runtime: %w", err)
 		}
 	}
 	resp := &ClaimTaskResponse{

@@ -43,6 +43,8 @@ func ClassifyAttemptFailure(message string) AttemptFailureClass {
 		"phpunit target unavailable",
 		"registered phpunit target",
 		"project workspace is empty",
+		"verification source commit changed",
+		"verification source evidence hash changed",
 		"dependency preparation failed",
 		"locked frontend dependency preparation failed",
 		"command not found",

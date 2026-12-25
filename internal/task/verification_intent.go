@@ -261,6 +261,13 @@ func VerificationSummaryHash(summary string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func shortVerificationSHA(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
 // ValidateVerificationSource rechecks persisted runner evidence at claim and
 // completion. A launch marker alone never establishes that its source passed.
 func ValidateVerificationSource(ctx context.Context, store Store, t *Task, attemptID string) (*VerificationIntent, error) {
@@ -268,23 +275,29 @@ func ValidateVerificationSource(ctx context.Context, store Store, t *Task, attem
 	if err != nil || proof == nil {
 		return proof, err
 	}
-	if t.CommitSHA != proof.SourceCommit || proof.SourceAttemptID == attemptID {
-		return nil, ErrInvalidTaskInput
+	if t.CommitSHA != proof.SourceCommit {
+		return nil, fmt.Errorf("verification source commit changed (task=%s expected=%s): %w", shortVerificationSHA(t.CommitSHA), shortVerificationSHA(proof.SourceCommit), ErrInvalidTaskInput)
+	}
+	if proof.SourceAttemptID == attemptID {
+		return nil, fmt.Errorf("verification attempt matches source attempt: %w", ErrInvalidTaskInput)
 	}
 	source, err := store.GetAttempt(ctx, proof.SourceAttemptID)
 	if err != nil {
 		return nil, err
 	}
 	if source == nil || source.TaskID != t.ID {
-		return nil, ErrInvalidTaskInput
+		return nil, fmt.Errorf("verification source attempt missing or wrong task: %w", ErrInvalidTaskInput)
 	}
 	activities, err := store.ListActivities(ctx, t.ID)
 	if err != nil {
 		return nil, err
 	}
 	d := &TaskDetailResponse{Task: *t, LatestAttempt: source, Activities: activities}
-	if !VerificationSourceSettled(d) || VerificationSummaryHash(AttemptVerificationEvidence(d).Current) != proof.SourceVerificationHash {
-		return nil, ErrInvalidTaskInput
+	if !VerificationSourceSettled(d) {
+		return nil, fmt.Errorf("verification source attempt is not settled: %w", ErrInvalidTaskInput)
+	}
+	if VerificationSummaryHash(AttemptVerificationEvidence(d).Current) != proof.SourceVerificationHash {
+		return nil, fmt.Errorf("verification source evidence hash changed: %w", ErrInvalidTaskInput)
 	}
 	if proof.RecoveryAttemptID != "" {
 		if err := validateVerificationRuntimeRecovery(ctx, store, t, proof, activities); err != nil {
