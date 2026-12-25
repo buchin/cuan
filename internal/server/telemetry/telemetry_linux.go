@@ -1,6 +1,6 @@
 //go:build linux
 
-package server
+package telemetry
 
 import (
 	"bufio"
@@ -11,11 +11,11 @@ import (
 	"time"
 )
 
-func getSystemResources(checkPath string) ServerTelemetry {
-	var t ServerTelemetry
+// GetSystemResources samples disk, memory, uptime, and load average on Linux.
+func GetSystemResources(checkPath string) Snapshot {
+	var t Snapshot
 	t.ObservedAt = time.Now().UTC()
 
-	// Disk Telemetry
 	diskTarget := checkPath
 	if diskTarget == "" {
 		diskTarget = "/"
@@ -36,21 +36,17 @@ func getSystemResources(checkPath string) ServerTelemetry {
 		if t.DiskTotalBytes > 0 {
 			t.DiskUsedPercent = float64(t.DiskUsedBytes) / float64(t.DiskTotalBytes) * 100.0
 		}
-		t.DiskWarning, t.DiskCritical = classifyServerDiskCapacity(t.DiskUsedPercent, t.DiskFreeBytes)
+		t.DiskWarning, t.DiskCritical = ClassifyDiskCapacity(t.DiskUsedPercent, t.DiskFreeBytes)
 	}
 
-	// Memory & Load via /proc/meminfo and Sysinfo
 	readMemInfo(&t)
 
 	var si syscall.Sysinfo_t
 	if err := syscall.Sysinfo(&si); err == nil {
 		t.UptimeSeconds = uint64(si.Uptime)
-		// Linux scales si.Loads by 65536
 		t.LoadAverages[0] = float64(si.Loads[0]) / 65536.0
 		t.LoadAverages[1] = float64(si.Loads[1]) / 65536.0
 		t.LoadAverages[2] = float64(si.Loads[2]) / 65536.0
-
-		// Fallback for memory if /proc/meminfo was unreadable
 		if t.MemoryTotalBytes == 0 {
 			unit := uint64(si.Unit)
 			if unit == 0 {
@@ -66,28 +62,24 @@ func getSystemResources(checkPath string) ServerTelemetry {
 			}
 		}
 	}
-
 	return t
 }
 
-func readMemInfo(t *ServerTelemetry) {
+func readMemInfo(t *Snapshot) {
 	f, err := os.Open("/proc/meminfo")
 	if err != nil {
 		return
 	}
 	defer f.Close()
-
 	var memTotal, memAvailable, memFree, buffers, cached uint64
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := scanner.Text()
-		parts := strings.Fields(line)
+		parts := strings.Fields(scanner.Text())
 		if len(parts) < 2 {
 			continue
 		}
 		key := strings.TrimSuffix(parts[0], ":")
 		val, _ := strconv.ParseUint(parts[1], 10, 64)
-
 		switch key {
 		case "MemTotal":
 			memTotal = val * 1024
@@ -101,13 +93,11 @@ func readMemInfo(t *ServerTelemetry) {
 			cached = val * 1024
 		}
 	}
-
 	if memTotal > 0 {
 		t.MemoryTotalBytes = memTotal
 		if memAvailable > 0 {
 			t.MemoryAvailBytes = memAvailable
 		} else {
-			// Older kernels without MemAvailable
 			t.MemoryAvailBytes = memFree + buffers + cached
 		}
 		if t.MemoryTotalBytes > t.MemoryAvailBytes {

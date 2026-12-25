@@ -1,12 +1,12 @@
 //go:build !linux
 
-package server
+package telemetry
 
 import "time"
 
-func getSystemResources(checkPath string) ServerTelemetry {
-	// Fallback for non-Linux OS (macOS, Windows, BSD in development)
-	return ServerTelemetry{
+// GetSystemResources returns development defaults on non-Linux hosts.
+func GetSystemResources(checkPath string) Snapshot {
+	return Snapshot{
 		ObservedAt:        time.Now().UTC(),
 		DiskPath:          checkPath,
 		DiskTotalBytes:    100 * 1024 * 1024 * 1024,
