@@ -43,3 +43,26 @@ func TestDirectProjectWorkIntakeRouting(t *testing.T) {
 		t.Fatal("task intake did not use work priority and its short budget")
 	}
 }
+
+func TestIsTrailingQuestionLanguageAgnostic(t *testing.T) {
+	for _, q := range []string{
+		"Kenapa gagal?",
+		"What is the status?",
+		"どうなっている？",
+		"ما هي الحالة؟",
+	} {
+		if !isTrailingQuestion(q) {
+			t.Errorf("expected question to be detected: %q", q)
+		}
+	}
+	for _, nonQ := range []string{
+		"Gas, variabel R2 sudah disimpan. Tolong lanjutkan task msg_ac730d8a sekarang.",
+		"Arregla el error de login en el proyecto cuan.",
+		"cuanプロジェクトのログインバグを修正して",
+		"Check GET /api/v1/chat/contacts?view=list&q=cuan and fix it.",
+	} {
+		if isTrailingQuestion(nonQ) {
+			t.Errorf("expected non-question instruction to pass: %q", nonQ)
+		}
+	}
+}
