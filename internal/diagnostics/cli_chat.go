@@ -57,7 +57,7 @@ Usage:
   cuan chat new [--title "New conversation"] [--project default] [--agent <id>] [--json]
   cuan chat send <room-id> "<message>" [--wait] [--timeout 30] [--json]
   cuan chat list [--project default] [--query "teks"] [--status all|done|working|discussion] [--limit 20] [--offset 0] [--json]
-  cuan chat messages <room-id> [--limit 50] [--all] [--author <name>] [--json]
+  cuan chat messages <room-id> [--limit 50] [--all] [--author <name>] [--has-attachments] [--json]
   cuan chat trace <room-id> <request-id> [--after-seq 0] [--limit 100]
   cuan chat retry <room-id> <request-id>
   cuan chat download <attachment-id> --output PATH
@@ -266,7 +266,7 @@ func runChatList(ctx context.Context, args []string, out, errOut io.Writer) int 
 
 func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "Usage: cuan chat messages <room-id> [--limit 50] [--all] [--author <name>] [--json]")
+		fmt.Fprintln(errOut, "Usage: cuan chat messages <room-id> [--limit 50] [--all] [--author <name>] [--has-attachments] [--json]")
 		return 2
 	}
 
@@ -276,6 +276,7 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 	limitFlag := fs.Int("limit", 50, "Maximum messages to retrieve")
 	allFlag := fs.Bool("all", false, "Retrieve complete message history without limit")
 	authorFlag := fs.String("author", "", "Filter messages by author_name or author_type (case-insensitive)")
+	hasAttachmentsFlag := fs.Bool("has-attachments", false, "Filter messages to only those with at least one attachment")
 	jsonFlag := fs.Bool("json", false, "Output in JSON format")
 
 	if err := fs.Parse(args[1:]); err != nil {
@@ -299,12 +300,16 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 	resMap, _ := res.(map[string]any)
 	rawMsgs := extractChatMessages(resMap)
 	authorFilter := strings.TrimSpace(*authorFlag)
-	if authorFilter != "" {
+	if authorFilter != "" || *hasAttachmentsFlag {
 		filtered := make([]any, 0, len(rawMsgs))
 		for _, raw := range rawMsgs {
-			if messageMatchesAuthor(raw, authorFilter) {
-				filtered = append(filtered, raw)
+			if authorFilter != "" && !messageMatchesAuthor(raw, authorFilter) {
+				continue
 			}
+			if *hasAttachmentsFlag && !messageHasAttachments(raw) {
+				continue
+			}
+			filtered = append(filtered, raw)
 		}
 		rawMsgs = filtered
 		if resMap != nil {
@@ -432,4 +437,19 @@ func messageMatchesAuthor(raw any, authorFilter string) bool {
 	}
 	return strings.EqualFold(strings.TrimSpace(authorName), authorFilter) ||
 		strings.EqualFold(strings.TrimSpace(authorType), authorFilter)
+}
+
+func messageHasAttachments(raw any) bool {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return false
+	}
+	switch atts := m["attachments"].(type) {
+	case []any:
+		return len(atts) > 0
+	case []map[string]any:
+		return len(atts) > 0
+	default:
+		return false
+	}
 }
