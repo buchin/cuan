@@ -833,6 +833,18 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 			}
 		}
 	}
+	// A missing/invalid registered verification target is deterministic project
+	// configuration, not a transient fault. Automatic retries of the same
+	// request burn runner attempts with identical <1s failures (e.g. missing
+	// PHPUnit target). Fresh owner-authorized turns remain allowed after the
+	// prerequisite is fixed.
+	if verification == nil && liveInspection == nil && nativeRelease == nil &&
+		detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed &&
+		!task.RetryWorthy(detail.LatestAttempt.ErrorMessage) &&
+		task.ClassifyAttemptFailure(detail.LatestAttempt.ErrorMessage) == task.FailurePrerequisite &&
+		(job.SourceRequestID == "" || job.SourceRequestID == job.RequestID) {
+		return finish("stopped", detail.LatestAttempt.ErrorMessage)
+	}
 	if nativeRelease != nil {
 		if detail.LatestAttempt == nil || detail.LatestAttempt.ID != nativeRelease.PredecessorAttemptID() || task.ValidateNativeReleaseSource(ctx, s.taskSvc.Store(), &detail.Task, nativeRelease) != nil {
 			return finish("stopped", "The native release source changed or is unavailable.")
