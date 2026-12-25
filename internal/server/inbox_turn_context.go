@@ -165,6 +165,7 @@ func isDirectProjectWork(text string) bool {
 	for _, command := range []string{
 		"perbaiki ", "benahin ", "implementasikan ", "kerjakan ",
 		"jalankan task ", "jalankan perbaikan",
+		"lanjutkan task ", "lanjutkan perbaikan", "lanjut task ",
 		"tambahkan ", "tambah ", "ubah ", "ganti ", "hapus ",
 		"perbarui ", "update ", "lengkapi ", "bangun ", "integrasikan ",
 		"terapkan ", "siapkan ", "setup ", "refaktor ", "refactor ", "optimasi ",

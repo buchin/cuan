@@ -19,6 +19,8 @@ func TestDirectProjectWorkIntakeRouting(t *testing.T) {
 		"Gas jalankan perbaikan produksi dojo",
 		"Gas, buat task baru",
 		"Gas, di proyek cuan (branch dev), tolong perbaiki GET /api/v1/chat/contacts?view=list&q=cuan yang gagal",
+		"Lanjutkan task msg_ac730d8a sekarang",
+		"Gas, tolong lanjutkan task msg_ac730d8a sekarang",
 		"Please fix the project terminal",
 	} {
 		if !isDirectProjectWork(input) {
