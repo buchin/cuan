@@ -46,7 +46,7 @@ verify_binary() {
   local bin="$1"
   [[ -x "${bin}" ]] || return 1
   local info
-  info="$(file -b "${bin}" 2>/dev/null || true)"
+  info="$(file -Lb "${bin}" 2>/dev/null || true)"
   [[ "${info}" == *"ELF 64-bit"* && "${info}" == *"${ELF_ARCH}"* ]] || {
     echo "[updater] binary architecture mismatch for ${bin}: ${info}" >&2
     return 1
