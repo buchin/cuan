@@ -92,3 +92,53 @@ func TestPublishTaskArtifactsDeduplicatesIdenticalRoomFiles(t *testing.T) {
 		t.Fatalf("expected 2 messages after changed bytes delivery, got %d", len(msgs))
 	}
 }
+
+func TestPublishTaskArtifactsCoalescesUpdatedPlainTextLogsInPlace(t *testing.T) {
+	t.Setenv("CUAN_ATTACHMENTS_DIR", t.TempDir())
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	srv := &Server{projectStudioRepo: repo}
+
+	roomID := db.GenerateUUID()
+	srcMsgID := db.GenerateUUID()
+	owner := "owner-1"
+	log1 := db.GenerateUUID()
+	log2 := db.GenerateUUID()
+	now := time.Now().UTC()
+	if err := repo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "proj-1", Title: "Log Coalesce Test", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	makeDetail := func(attID string) *task.TaskDetailResponse {
+		return &task.TaskDetailResponse{
+			Task: task.Task{
+				ID:              "task-log",
+				ProjectID:       "proj-1",
+				SourceRoomID:    roomID,
+				SourceMessageID: srcMsgID,
+				AssignedAgent:   db.AgentIDCuan,
+			},
+			LatestAttempt: &task.TaskAttempt{ID: attID},
+		}
+	}
+	if err := srv.publishTaskArtifacts(ctx, makeDetail("att_1"), owner, []preparedTaskArtifact{
+		{attachment: conversationAttachment{ID: log1, Name: "test-output.txt", Type: "text/plain", Size: 10}, data: []byte("run 0.021s")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.publishTaskArtifacts(ctx, makeDetail("att_2"), owner, []preparedTaskArtifact{
+		{attachment: conversationAttachment{ID: log2, Name: "test-output.txt", Type: "text/plain", Size: 10}, data: []byte("run 0.028s")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := repo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("expected 1 coalesced log message, got %d", len(msgs))
+	}
+	_, attIDs := decodeAttachmentMessage(msgs[0].Content)
+	if len(attIDs) != 1 || attIDs[0] != log2 {
+		t.Fatalf("expected coalesced message to reference newest log %s, got %v", log2, attIDs)
+	}
+}

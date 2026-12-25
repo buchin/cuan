@@ -213,6 +213,11 @@ func taskActivityDeliveryAttachmentIDs(d *task.TaskDetailResponse, attemptID, de
 	return nil
 }
 
+func isPlainTextLogArtifact(name string) bool {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(name)))
+	return ext == ".log" || ext == ".txt"
+}
+
 // existingRoomArtifactHashes returns the set of (filename, sha256) pairs already
 // delivered in prior work-session messages in the same room (excluding message
 // currentMsgID so retries for the same attempt remain strictly idempotent).
@@ -334,6 +339,32 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 		return errors.New("A different file delivery already exists for this attempt; check it before retrying")
 	}
 	now := time.Now().UTC()
+	// Coalesce repeated plain-text log uploads with the same filename on the same
+	// task by updating the existing message to point at the newest file, keeping
+	// the Inbox feed calm without losing the latest log contents.
+	if len(files) == 1 && isPlainTextLogArtifact(files[0].attachment.Name) && d.SourceMessageID != "" {
+		if messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, d.SourceRoomID); err == nil {
+			for i := len(messages) - 1; i >= 0; i-- {
+				msg := messages[i]
+				if msg.ID == id || msg.ReplyToID == nil || *msg.ReplyToID != d.SourceMessageID {
+					continue
+				}
+				text, attIDs := decodeAttachmentMessage(msg.Content)
+				if text != "Files from this work session" || len(attIDs) != 1 {
+					continue
+				}
+				if meta, _, err := loadAttachment(owner, attIDs[0]); err == nil && meta.Name == files[0].attachment.Name {
+					msg.Content = content
+					msg.UpdatedAt = now
+					if uErr := s.projectStudioRepo.UpdateMessage(ctx, &msg); uErr == nil {
+						s.publishInbox(d.SourceRoomID)
+						return nil
+					}
+					break
+				}
+			}
+		}
+	}
 	author := d.AssignedAgent
 	if strings.HasPrefix(key, "task-visual-delivery:") {
 		author = db.AgentIDCuan
