@@ -59,6 +59,32 @@ func TestChatMessagesShowsApprovalCardIndicator(t *testing.T) {
 			forbid:   "(   )",
 		},
 		{
+			name: "whitespace-only title with execution_category",
+			message: map[string]any{
+				"author_name": "Assistant",
+				"content":     "Waiting for ops confirmation.",
+				"created_at":  "2026-12-25T08:02:45Z",
+				"approval_plan": map[string]any{
+					"title":              "   ",
+					"execution_category": "ops",
+				},
+			},
+			wantLine: "[Approval card: Pending approval (ops)]",
+		},
+		{
+			name: "title with leading and trailing spaces",
+			message: map[string]any{
+				"author_name": "Assistant",
+				"content":     "Ready to deploy.",
+				"created_at":  "2026-12-25T08:02:50Z",
+				"approval_plan": map[string]any{
+					"title": "  Deploy API  ",
+				},
+			},
+			wantLine: "[Approval card: Deploy API]",
+			forbid:   "  Deploy API  ",
+		},
+		{
 			name: "empty title fallback",
 			message: map[string]any{
 				"author_name": "Assistant",
