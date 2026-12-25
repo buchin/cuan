@@ -1015,6 +1015,10 @@ var nativeMCPTools = []mcpToolDefinition{
 					"type":        "string",
 					"description": "Optional case-insensitive substring filter",
 				},
+				"service": map[string]any{
+					"type":        "string",
+					"description": "Optional service filter: all, cuan, or cuan-runner (default: all)",
+				},
 			},
 		},
 	},
@@ -2153,7 +2157,8 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 				lines = int(rawLines)
 			}
 			filter, _ := callParams.Arguments["filter"].(string)
-			toolResult, toolErr = InspectAppLogs(ctx, lines, filter)
+			service, _ := callParams.Arguments["service"].(string)
+			toolResult, toolErr = InspectAppLogs(ctx, lines, filter, service)
 		case "list_apps":
 			toolResult, toolErr = ListApps(ctx)
 		case "inspect_connector_tools":

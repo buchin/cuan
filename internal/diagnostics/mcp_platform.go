@@ -1537,17 +1537,31 @@ func InspectDatabaseSchema(ctx context.Context, tableName string) (any, error) {
 	}, nil
 }
 
-// InspectAppLogs retrieves recent application logs via journalctl or agent_logs table.
-func InspectAppLogs(ctx context.Context, lines int, filter string) (any, error) {
-	if lines <= 0 || lines > 100 {
+// InspectAppLogs retrieves recent application logs via the authenticated Cuan API
+// when configured, falling back to local journalctl or agent_logs table.
+func InspectAppLogs(ctx context.Context, lines int, filter string, service ...string) (any, error) {
+	if lines <= 0 || lines > 200 {
 		lines = 50
 	}
 	filter = strings.TrimSpace(filter)
+	svc := "all"
+	if len(service) > 0 && strings.TrimSpace(service[0]) != "" {
+		svc = strings.TrimSpace(service[0])
+	}
+
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		if res, err := client.GetSystemLogs(ctx, lines, svc, filter); err == nil {
+			return res, nil
+		}
+	}
 
 	queryCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 
 	cmdArgs := []string{"-u", "cuan", "-u", "cuan-chat@*.service", "-u", "cuan-runner", "-n", fmt.Sprintf("%d", lines), "--no-pager"}
+	if svc == "cuan" || svc == "cuan-runner" {
+		cmdArgs = []string{"-u", svc, "-n", fmt.Sprintf("%d", lines), "--no-pager"}
+	}
 	if filter != "" {
 		cmdArgs = append(cmdArgs, "-g", filter)
 	}

@@ -308,6 +308,44 @@ func (c *CuanClient) GetSecretsStatus(ctx context.Context) (CuanSecretsStatus, e
 	return status, nil
 }
 
+// GetSystemLogs reads bounded, redacted server/runner logs from /api/v1/system/logs.
+func (c *CuanClient) GetSystemLogs(ctx context.Context, lines int, service, filter string) (map[string]any, error) {
+	if c == nil || strings.TrimSpace(c.BaseURL) == "" {
+		return nil, fmt.Errorf("Cuan API URL is not configured")
+	}
+	q := url.Values{}
+	if lines > 0 {
+		q.Set("lines", strconv.Itoa(lines))
+	}
+	if strings.TrimSpace(service) != "" {
+		q.Set("service", strings.TrimSpace(service))
+	}
+	if strings.TrimSpace(filter) != "" {
+		q.Set("filter", strings.TrimSpace(filter))
+	}
+	endpoint := "/api/v1/system/logs"
+	if encoded := q.Encode(); encoded != "" {
+		endpoint += "?" + encoded
+	}
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("read Cuan system logs: %w", err)
+	}
+	if resp == nil {
+		return nil, fmt.Errorf("read Cuan system logs: empty response")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return nil, fmt.Errorf("read Cuan system logs: HTTP %d", resp.StatusCode)
+	}
+	var out map[string]any
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode Cuan system logs: %w", err)
+	}
+	return out, nil
+}
+
 func (c *CuanClient) doRequest(ctx context.Context, method, endpoint string, body any) (*http.Response, error) {
 	return c.doRequestWithHTTPClient(ctx, method, endpoint, body, c.HTTPClient)
 }

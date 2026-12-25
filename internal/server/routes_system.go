@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +43,7 @@ func (s *Server) registerSystemRoutes(r chi.Router) {
 	r.Post("/api/system/scheduler/tasks/{id}/trigger", s.handleTriggerScheduledTask)
 	r.Get("/api/system/worker-health", s.handleGetWorkerHealth)
 	r.Get("/api/system/secrets-status", s.handleGetSecretsStatus)
+	r.Get("/api/system/logs", s.handleGetSystemLogs)
 	r.Get("/install.sh", s.handleInstallScript)
 }
 
@@ -61,6 +65,128 @@ func (s *Server) registerSystemV1Routes(r chi.Router) {
 	r.Post("/system/scheduler/tasks/{id}/trigger", s.handleTriggerScheduledTask)
 	r.Get("/system/worker-health", s.handleGetWorkerHealth)
 	r.Get("/system/secrets-status", s.handleGetSecretsStatus)
+	r.Get("/system/logs", s.handleGetSystemLogs)
+}
+
+var systemLogBearerPattern = regexp.MustCompile(`(?i)(bearer\s+)[a-zA-Z0-9._\-+/=]+`)
+var systemLogKVSecretPattern = regexp.MustCompile(`(?i)((?:token|secret|password|api[_-]?key|authorization)\s*[=:]\s*)["']?[^\s"',;]+["']?`)
+
+func redactSystemLogLine(line string) string {
+	redacted := systemLogBearerPattern.ReplaceAllString(line, "${1}[REDACTED]")
+	return systemLogKVSecretPattern.ReplaceAllString(redacted, "${1}[REDACTED]")
+}
+
+func (s *Server) handleGetSystemLogs(w http.ResponseWriter, r *http.Request) {
+	if s.authenticateOwner(w, r) == nil || !s.requireOwnerRole(w, r) {
+		return
+	}
+	service := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("service")))
+	if service == "" {
+		service = "all"
+	}
+	var units []string
+	switch service {
+	case "all":
+		units = []string{"cuan", "cuan-runner"}
+	case "cuan":
+		units = []string{"cuan"}
+	case "cuan-runner":
+		units = []string{"cuan-runner"}
+	default:
+		respondJSONError(w, http.StatusBadRequest, "invalid service parameter; allowed: all, cuan, cuan-runner")
+		return
+	}
+
+	lines := 80
+	if raw := strings.TrimSpace(r.URL.Query().Get("lines")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			respondJSONError(w, http.StatusBadRequest, "invalid lines parameter")
+			return
+		}
+		if parsed > 200 {
+			parsed = 200
+		}
+		lines = parsed
+	}
+	filter := strings.TrimSpace(r.URL.Query().Get("filter"))
+	if len(filter) > 120 {
+		filter = filter[:120]
+	}
+
+	queryCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	var cmdArgs []string
+	for _, u := range units {
+		cmdArgs = append(cmdArgs, "-u", u)
+	}
+	cmdArgs = append(cmdArgs, "-n", strconv.Itoa(lines), "--no-pager")
+	if filter != "" {
+		cmdArgs = append(cmdArgs, "-g", filter)
+	}
+	cmd := exec.CommandContext(queryCtx, "journalctl", cmdArgs...)
+	out, err := cmd.CombinedOutput()
+	if err == nil && len(strings.TrimSpace(string(out))) > 0 {
+		rawLines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		safeLines := make([]string, 0, len(rawLines))
+		for _, line := range rawLines {
+			safeLines = append(safeLines, redactSystemLogLine(line))
+		}
+		respondJSON(w, http.StatusOK, map[string]any{
+			"source":     "journalctl",
+			"service":    service,
+			"line_count": len(safeLines),
+			"lines":      safeLines,
+		})
+		return
+	}
+
+	if s.db != nil {
+		var query string
+		var args []any
+		if filter != "" {
+			query = `SELECT id, stream, line, logged_at FROM agent_logs WHERE line ILIKE $1 ORDER BY id DESC LIMIT $2`
+			args = []any{"%" + filter + "%", lines}
+		} else {
+			query = `SELECT id, stream, line, logged_at FROM agent_logs ORDER BY id DESC LIMIT $1`
+			args = []any{lines}
+		}
+		rows, qErr := s.db.QueryContext(queryCtx, query, args...)
+		if qErr == nil {
+			defer rows.Close()
+			var safeLines []string
+			for rows.Next() {
+				var id int64
+				var stream, line string
+				var loggedAt *time.Time
+				if scanErr := rows.Scan(&id, &stream, &line, &loggedAt); scanErr == nil {
+					ts := ""
+					if loggedAt != nil {
+						ts = loggedAt.UTC().Format(time.RFC3339)
+					}
+					safeLines = append(safeLines, redactSystemLogLine(ts+" ["+stream+"] "+line))
+				}
+			}
+			if len(safeLines) > 0 {
+				respondJSON(w, http.StatusOK, map[string]any{
+					"source":     "agent_logs",
+					"service":    service,
+					"line_count": len(safeLines),
+					"lines":      safeLines,
+				})
+				return
+			}
+		}
+	}
+
+	respondJSON(w, http.StatusOK, map[string]any{
+		"source":     "none",
+		"service":    service,
+		"line_count": 0,
+		"lines":      []string{},
+		"message":    "No recent logs found via journalctl or agent_logs",
+	})
 }
 
 func (s *Server) handleGetSecretsStatus(w http.ResponseWriter, r *http.Request) {
