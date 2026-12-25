@@ -460,10 +460,15 @@ func (c *CuanClient) ListTeamMembers(ctx context.Context) ([]map[string]any, err
 }
 
 // UpdateProviderAccount updates AI provider account settings.
+// Pass modelID="auto" to explicitly reset a pinned model back to Auto (empty model_id).
 func (c *CuanClient) UpdateProviderAccount(ctx context.Context, accountID, label, modelID, fallbackModelID string, allowFallback, allowFailover *bool) (map[string]any, error) {
 	endpoint := fmt.Sprintf("/api/v1/provider-accounts/%s", url.PathEscape(accountID))
+	resetToAuto := strings.EqualFold(strings.TrimSpace(modelID), "auto")
+	if resetToAuto {
+		modelID = ""
+	}
 	payload := map[string]any{}
-	if label != "" || modelID != "" {
+	if label != "" || modelID != "" || resetToAuto {
 		// Preserve existing label/model_id because PATCH /provider-accounts/{id}
 		// requires non-empty label and overwrites both fields.
 		if accounts, listErr := c.ListProviderAccounts(ctx); listErr == nil {
@@ -472,7 +477,7 @@ func (c *CuanClient) UpdateProviderAccount(ctx context.Context, accountID, label
 					if label == "" {
 						label = acct.Label
 					}
-					if modelID == "" {
+					if modelID == "" && !resetToAuto {
 						modelID = acct.ModelID
 					}
 					break
@@ -483,7 +488,9 @@ func (c *CuanClient) UpdateProviderAccount(ctx context.Context, accountID, label
 	if label != "" {
 		payload["label"] = label
 	}
-	if modelID != "" {
+	if resetToAuto {
+		payload["model_id"] = ""
+	} else if modelID != "" {
 		payload["model_id"] = modelID
 	}
 	var res map[string]any

@@ -548,8 +548,34 @@ func (s *Server) watchdogHasBoundObservation(ctx context.Context, detail *task.T
 	return err == nil && proof != nil
 }
 
+func isAutoApplyFailureNote(completeNote string) bool {
+	return strings.Contains(completeNote, "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis")
+}
+
+func autoApplyFailureReason(completeNote string) string {
+	const marker = "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis"
+	idx := strings.Index(completeNote, marker)
+	if idx < 0 {
+		return "penggabungan otomatis gagal"
+	}
+	rest := strings.TrimSpace(completeNote[idx+len(marker):])
+	if lineEnd := strings.IndexByte(rest, '\n'); lineEnd >= 0 {
+		rest = rest[:lineEnd]
+	}
+	if strings.HasPrefix(rest, "(") {
+		if closeIdx := strings.Index(rest, ")"); closeIdx > 1 {
+			return strings.TrimSpace(rest[1:closeIdx])
+		}
+	}
+	rest = strings.TrimSuffix(strings.TrimSpace(rest), ".")
+	if rest == "" {
+		return "penggabungan otomatis gagal"
+	}
+	return rest
+}
+
 func isAutoApplyMergeConflict(completeNote string) bool {
-	if !strings.Contains(completeNote, "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis") {
+	if !isAutoApplyFailureNote(completeNote) {
 		return false
 	}
 	lower := strings.ToLower(completeNote)
@@ -704,7 +730,24 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		return
 	}
 
-	// 3. Internal work with a concrete revision: build the authentic continuation
+	// 3. If publication already carries auto-apply failure evidence and the task
+	// already allows publication (allow_push/allow_deploy), do not emit a
+	// misleading "Perlu persetujuan — Lanjutkan publikasi" card asking the
+	// Owner to re-approve what they already approved. Surface the actual
+	// auto-apply blocker honestly instead.
+	if assessment.RemainingWork == "publication" && isAutoApplyFailureNote(detail.CompleteNote) && !strings.Contains(detail.Instructions, "allow_push=false") && !strings.Contains(detail.Instructions, "allow_deploy=false") {
+		reason := autoApplyFailureReason(detail.CompleteNote)
+		content := fmt.Sprintf("Perubahan sudah selesai dan lulus pemeriksaan, tetapi penggabungan otomatis ke sistem live tertahan: %s.\n\nHasil pekerjaan tetap tersimpan aman. Anda tidak perlu menyetujui ulang — periksa status repositori lalu coba terapkan kembali.", reason)
+		if detail.ProjectID != "" {
+			content += fmt.Sprintf("\n\n• [View work](%s)\n• [Pengaturan Proyek](/projects/%s/settings)", taskWebPath(detail.ProjectID, detail.ID), detail.ProjectID)
+		} else {
+			content += fmt.Sprintf("\n\n[View work](%s)", taskWebPath(detail.ProjectID, detail.ID))
+		}
+		post(content, "", "auto-apply blocker notification")
+		return
+	}
+
+	// 4. Internal work with a concrete revision: build the authentic continuation
 	// plan matching continuationPresentation.
 	planBlock := continuationPlan(detail, requestID, assessment)
 	var content string
