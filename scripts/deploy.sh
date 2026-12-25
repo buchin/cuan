@@ -160,6 +160,50 @@ if [[ "$frontend_only" == 0 && -z "${CUAN_FORCE_FRONTEND_BUILD:-}" && -f "/opt/c
   fi
 fi
 
+# The deployment coordinator itself runs under cuan.service, so run both
+# frontend builds/tests and the Go release payload inside the bounded
+# agent/build slice. This keeps Node/Vite/Go RSS and source/artifact page cache
+# outside the API's smaller cgroup budget.
+prepare_in_agent_slice=0
+if [[ "${CUAN_RELEASE_BUILD_SCOPE:-auto}" == "required" ]]; then
+  prepare_in_agent_slice=1
+elif [[ "${CUAN_RELEASE_BUILD_SCOPE:-auto}" == "auto" ]] && grep -qE '(^|/)cuan\.service($|/)' /proc/self/cgroup 2>/dev/null; then
+  prepare_in_agent_slice=1
+fi
+
+build_runner=()
+if [[ "$prepare_in_agent_slice" == 1 ]]; then
+  if ! command -v systemd-run >/dev/null 2>&1; then
+    echo "ERROR: Release builds must run in cuan-agents.slice, but systemd-run is unavailable." >&2
+    exit 1
+  fi
+  build_runner=(systemd-run)
+  if [[ "$EUID" != 0 ]]; then
+    if ! sudo -n true 2>/dev/null; then
+      echo "ERROR: Release builds must run in cuan-agents.slice, but passwordless sudo is unavailable." >&2
+      exit 1
+    fi
+    build_runner=(sudo -n systemd-run --uid="$(id -u)" --gid="$(id -g)")
+  fi
+fi
+
+run_in_agent_slice() {
+  local unit="$1"
+  shift
+  if [[ "$prepare_in_agent_slice" == 1 ]]; then
+    "${build_runner[@]}" --scope --quiet --collect \
+      --unit="$unit" --slice=cuan-agents.slice \
+      --working-directory="$PWD" \
+      --setenv="HOME=$HOME" --setenv="PATH=$PATH" --setenv="GOCACHE=${GOCACHE:-}" \
+      --setenv="GOMODCACHE=${GOMODCACHE:-}" --setenv="GOPATH=${GOPATH:-}" \
+      --setenv="TMPDIR=${TMPDIR:-/tmp}" --setenv="NODE_OPTIONS=${NODE_OPTIONS:-}" \
+      --setenv="CUAN_GO_BUILD_TEMP_ROOT=${CUAN_GO_BUILD_TEMP_ROOT:-}" \
+      -- "$@"
+  else
+    "$@"
+  fi
+}
+
 if [[ "$skip_frontend_build" == 1 ]]; then
   echo '::cuan-release-stage::dependencies'
   echo "==> No changes under web/ since $live_rev; reusing /opt/cuan/current/web/dist (skipping npm ci, build, and tests)..."
@@ -187,7 +231,7 @@ if [[ -n "$npm_cache_dir" && -d "$npm_cache_dir/node_modules" ]]; then
   rm -rf web/node_modules
   cp -a "$npm_cache_dir/node_modules" web/node_modules
 else
-  npm ci --prefix web --no-audit --no-fund
+  run_in_agent_slice "cuan-release-npm-${local_sha}" npm ci --prefix web --no-audit --no-fund
   if [[ -n "$npm_cache_dir" && -d web/node_modules ]]; then
     mkdir -p "$npm_cache_root"
     tmp_npm_cache="${npm_cache_dir}.tmp.$$"
@@ -206,11 +250,11 @@ fi
 # Frontend gates inspect generated chunks; build this exact source once before
 # testing so clean checkouts never depend on assets from an older release.
 echo "==> Building current frontend assets before verification..."
-npm run build --prefix web
+run_in_agent_slice "cuan-release-web-build-${local_sha}" npm run build --prefix web
 
 echo '::cuan-release-stage::tests'
 echo "==> Running frontend test gate..."
-npm test --prefix web
+run_in_agent_slice "cuan-release-web-test-${local_sha}" npm test --prefix web
 fi
 
 release_sha="$local_sha"
@@ -301,40 +345,10 @@ if [[ -x "$go_build_gate_dir/go" && -f "$go_build_gate_dir/build.lock" ]]; then
   export PATH
 fi
 # Each concurrent go build creates its own temporary dependency graph. Serial
-# builds reuse Go's completed cache entries and stop at the first failure. The
-# deployment coordinator itself runs under cuan.service, so prepare the whole
-# release payload in the bounded agent/build slice. This keeps compiler RSS and
-# release source/artifact page cache outside the API's smaller cgroup budget.
-prepare_in_agent_slice=0
-if [[ "${CUAN_RELEASE_BUILD_SCOPE:-auto}" == "required" ]]; then
-  prepare_in_agent_slice=1
-elif [[ "${CUAN_RELEASE_BUILD_SCOPE:-auto}" == "auto" ]] && grep -qE '(^|/)cuan\.service($|/)' /proc/self/cgroup 2>/dev/null; then
-  prepare_in_agent_slice=1
-fi
-
-if [[ "$prepare_in_agent_slice" == 1 ]]; then
-  if ! command -v systemd-run >/dev/null 2>&1; then
-    echo "ERROR: Go release builds must run in cuan-agents.slice, but systemd-run is unavailable." >&2
-    exit 1
-  fi
-  build_runner=(systemd-run)
-  if [[ "$EUID" != 0 ]]; then
-    if ! sudo -n true 2>/dev/null; then
-      echo "ERROR: Go release builds must run in cuan-agents.slice, but passwordless sudo is unavailable." >&2
-      exit 1
-    fi
-    build_runner=(sudo -n systemd-run --uid="$(id -u)" --gid="$(id -g)")
-  fi
-  "${build_runner[@]}" --scope --quiet --collect \
-    --unit="cuan-release-payload-${release_sha}" --slice=cuan-agents.slice \
-    --working-directory="$PWD" \
-    --setenv="HOME=$HOME" --setenv="PATH=$PATH" --setenv="GOCACHE=$GOCACHE" \
-    --setenv="GOMODCACHE=$GOMODCACHE" --setenv="GOPATH=$GOPATH" --setenv="TMPDIR=${TMPDIR:-/tmp}" \
-    --setenv="CUAN_GO_BUILD_TEMP_ROOT=${CUAN_GO_BUILD_TEMP_ROOT:-}" \
-    -- bash scripts/prepare-release-payload.sh "$release_dir" "$release_sha" "$release_linker_flags"
-else
+# builds reuse Go's completed cache entries and stop at the first failure. Run
+# the release payload inside the bounded agent/build slice configured above.
+run_in_agent_slice "cuan-release-payload-${release_sha}" \
   bash scripts/prepare-release-payload.sh "$release_dir" "$release_sha" "$release_linker_flags"
-fi
 
 maintenance_tool_names=()
 while IFS= read -r line || [[ -n "$line" ]]; do
