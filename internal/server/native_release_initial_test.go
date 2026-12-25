@@ -399,7 +399,7 @@ func verifyNativeDeliveryStartsIndependentInspection(t *testing.T, s *Server, to
 		t.Fatal("scheduling rewrote source or accepted task")
 	}
 	before := len(current.Attempts)
-	restarted := *s
+	restarted := restartedNativeReleaseServer(s)
 	restarted.queueInboxTaskReview(ctx, detail)
 	after, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
 	must(err)

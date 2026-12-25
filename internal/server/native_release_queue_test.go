@@ -305,7 +305,7 @@ func nativeReleaseQueueContract(t *testing.T, database *sql.DB, scenario string)
 			t.Fatal("canonical source did not schedule independent source verification")
 		}
 		// A reconstructed scan with stale source evidence cannot duplicate it.
-		restarted := *s
+		restarted := restartedNativeReleaseServer(s)
 		restarted.queueInboxTaskReview(ctx, detail)
 		if release, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(item.ID, requestID)); release != nil || (err != nil && !errors.Is(err, task.ErrTaskNotFound)) {
 			t.Fatal("unreviewed source reached publication", release, err)
@@ -340,7 +340,7 @@ func nativeReleaseQueueContract(t *testing.T, database *sql.DB, scenario string)
 	if len(current.Attempts) != 3 || current.LatestAttempt.Status != task.AttemptStatusQueued || current.Status == task.TaskStatusDone || capacityCalls.Load() != 0 {
 		t.Fatal("native admission used AI or accepted publication", capacityCalls.Load())
 	}
-	restarted := *s
+	restarted := restartedNativeReleaseServer(s)
 	restarted.taskSvc = task.NewService(store, nil)
 	restarted.startAuthorizedLaunch(ctx, q, detail, requestID, q.RequestID, task.NativeReleaseIntentMarker+string(raw))
 	after, err := restarted.taskSvc.GetTaskDetail(ctx, item.ID)
@@ -747,4 +747,64 @@ func nativeReleaseProjectFixture(t *testing.T, s *Server, tools ...string) (stri
 	s.projectSvc.SetSharedRepositoryAccess(func(context.Context) (string, error) { return "saved-owner", nil })
 	digest := sha256.Sum256([]byte(manifest))
 	return source, target, hex.EncodeToString(digest[:])
+}
+
+func restartedNativeReleaseServer(s *Server) *Server {
+	r := &Server{
+		instanceID:            s.instanceID,
+		publicationVerifier:   s.publicationVerifier,
+		publicationObserver:   s.publicationObserver,
+		deployPipelineStarter: s.deployPipelineStarter,
+		extensions:            s.extensions,
+		extensionStateRepo:    s.extensionStateRepo,
+		crm:                   s.crm,
+		broadcastHistory:      s.broadcastHistory,
+		canned:                s.canned,
+		taste:                 s.taste,
+		cfg:                   s.cfg,
+		db:                    s.db,
+		authSvc:               s.authSvc,
+		projectSvc:            s.projectSvc,
+		taskSvc:               s.taskSvc,
+		runnerSvc:             s.runnerSvc,
+		runnerSupervisor:      s.runnerSupervisor,
+		sponsorshipSvc:        s.sponsorshipSvc,
+		deployerDriver:        s.deployerDriver,
+		serverRepo:            s.serverRepo,
+		domainRepo:            s.domainRepo,
+		dnsVerifier:           s.dnsVerifier,
+		dnsPoller:             s.dnsPoller,
+		keyVault:              s.keyVault,
+		sshManager:            s.sshManager,
+		healthPoller:          s.healthPoller,
+		caddyRouter:           s.caddyRouter,
+		obsRepo:               s.obsRepo,
+		obsHealthPoller:       s.obsHealthPoller,
+		obsMetricsCollector:   s.obsMetricsCollector,
+		obsAlertDispatcher:    s.obsAlertDispatcher,
+		projectStudioRepo:     s.projectStudioRepo,
+		mediaRepo:             s.mediaRepo,
+		batchCampaignRepo:     s.batchCampaignRepo,
+		agentRepo:             s.agentRepo,
+		blueprintEngine:       s.blueprintEngine,
+		taskExecutionEngine:   s.taskExecutionEngine,
+		inspectorEngine:       s.inspectorEngine,
+		providerRegistry:      s.providerRegistry,
+		catalogCache:          s.catalogCache,
+		aiProviderStore:       s.aiProviderStore,
+		binaryManager:         s.binaryManager,
+		distillerEngine:       s.distillerEngine,
+		agentExecutionHook:    s.agentExecutionHook,
+		campaignDecompiler:    s.campaignDecompiler,
+		campaignRunner:        s.campaignRunner,
+		campaignAggregator:    s.campaignAggregator,
+		inboxSlots:            s.inboxSlots,
+		taskAgentURL:          s.taskAgentURL,
+		roomEventBroker:       s.roomEventBroker,
+		streamDrainCh:         s.streamDrainCh,
+		terminalManager:       s.terminalManager,
+		terminalHandler:       s.terminalHandler,
+	}
+	r.disableBackgroundInboxUpdates.Store(s.disableBackgroundInboxUpdates.Load())
+	return r
 }

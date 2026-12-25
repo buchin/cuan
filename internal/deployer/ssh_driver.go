@@ -698,7 +698,7 @@ func (d *RemoteSSHDriver) Health(ctx context.Context, id string) (*HealthStatus,
 			portResponding = true
 		} else {
 			// Direct TCP fallback
-			addr := fmt.Sprintf("%s:%d", srv.Host, dep.InternalPort)
+			addr := net.JoinHostPort(srv.Host, strconv.Itoa(dep.InternalPort))
 			conn, dialErr := net.DialTimeout("tcp", addr, 300*time.Millisecond)
 			if dialErr == nil {
 				portResponding = true
