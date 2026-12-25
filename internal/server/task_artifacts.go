@@ -213,9 +213,72 @@ func taskActivityDeliveryAttachmentIDs(d *task.TaskDetailResponse, attemptID, de
 	return nil
 }
 
+// existingRoomArtifactHashes returns the set of (filename, sha256) pairs already
+// delivered in prior work-session messages in the same room (excluding message
+// currentMsgID so retries for the same attempt remain strictly idempotent).
+// Only attachments whose filename matches wantedNames are read from disk.
+func (s *Server) existingRoomArtifactHashes(ctx context.Context, roomID, owner, currentMsgID string, wantedNames map[string]struct{}) map[string]struct{} {
+	if s.projectStudioRepo == nil || roomID == "" || owner == "" || len(wantedNames) == 0 {
+		return nil
+	}
+	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil || len(messages) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	for _, msg := range messages {
+		if msg.ID == currentMsgID {
+			continue
+		}
+		text, attIDs := decodeAttachmentMessage(msg.Content)
+		if text != "Files from this work session" || len(attIDs) == 0 {
+			continue
+		}
+		for _, attID := range attIDs {
+			meta, path, err := loadAttachment(owner, attID)
+			if err != nil {
+				continue
+			}
+			if _, wanted := wantedNames[meta.Name]; !wanted {
+				continue
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			sum := sha256.Sum256(data)
+			seen[meta.Name+"\x00"+hex.EncodeToString(sum[:])] = struct{}{}
+		}
+	}
+	return seen
+}
+
 func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDetailResponse, owner string, files []preparedTaskArtifact, key string) error {
 	if len(files) == 0 {
 		return nil
+	}
+	id := delegationMessageID(key)
+	if d.SourceRoomID != "" && s.projectStudioRepo != nil {
+		wantedNames := make(map[string]struct{}, len(files))
+		for _, f := range files {
+			wantedNames[f.attachment.Name] = struct{}{}
+		}
+		existingHashes := s.existingRoomArtifactHashes(ctx, d.SourceRoomID, owner, id, wantedNames)
+		if len(existingHashes) > 0 {
+			filtered := make([]preparedTaskArtifact, 0, len(files))
+			for _, f := range files {
+				sum := sha256.Sum256(f.data)
+				k := f.attachment.Name + "\x00" + hex.EncodeToString(sum[:])
+				if _, dup := existingHashes[k]; dup {
+					continue
+				}
+				filtered = append(filtered, f)
+			}
+			files = filtered
+			if len(files) == 0 {
+				return nil
+			}
+		}
 	}
 	ids := make([]string, 0, len(files))
 	for _, file := range files {
@@ -238,7 +301,6 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 		}
 		ids = append(ids, a.ID)
 	}
-	id := delegationMessageID(key)
 	content := encodeAttachmentMessage("Files from this work session", ids)
 	if d.SourceRoomID == "" {
 		attemptID := ""
