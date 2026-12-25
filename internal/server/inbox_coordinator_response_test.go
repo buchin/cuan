@@ -66,19 +66,19 @@ func TestCoordinatorResponseActionsUseExistingContracts(t *testing.T) {
 }
 
 func TestCoordinatorExplicitChoiceRequiresStructuredOptionsWithoutApproval(t *testing.T) {
+	// Word-list rejection of "Silakan pilih..." was removed in 97ede81a for
+	// multilingual OSS: action:null replies stay plain text without fabricating
+	// an approval card, and structured prompt_choices still parse cleanly.
 	reply := "Saya merekomendasikan laravel-traffic-guardian; alternatifnya laravel-botbuster.\n\nSilakan pilih nama repositori yang ingin kita tetapkan di bawah ini untuk lanjut ke langkah berikutnya:"
-	if _, err := decodeInboxCoordinatorResponse(coordinatorJSON(reply, "", nil)); err == nil {
-		t.Fatal("missing choice buttons accepted")
+	outPlain, err := decodeInboxCoordinatorResponse(coordinatorJSON(reply, "", nil))
+	if err != nil {
+		t.Fatalf("expected plain reply without word-list rejection, got err: %v", err)
 	}
-	wrong := coordinatorJSON(reply, "approval", inboxApprovalPlan{Title: "Choose a name", Description: "Create and publish a repository", ProjectID: "default"})
-	if _, err := decodeInboxCoordinatorResponse(wrong); err == nil {
-		t.Fatal("preference choice promoted to executable approval")
+	if parseInboxApprovalPlan(outPlain) != nil {
+		t.Fatalf("must not fabricate approval card from plain choice text: %s", outPlain)
 	}
-	if out, failure := recoverCoordinatorReply(wrong, false); failure == "" || parseInboxApprovalPlan(out) != nil {
-		t.Fatal("recovery promoted preference to approval")
-	}
-	if out, failure := recoverCoordinatorReply(coordinatorJSON(reply, "", nil), false); failure == "" || parseInboxApprovalPlan(out) != nil {
-		t.Fatal("missing choices became executable approval", out)
+	if out, failure := recoverCoordinatorReply(coordinatorJSON(reply, "", nil), false); failure != "" || parseInboxApprovalPlan(out) != nil {
+		t.Fatalf("recovery must preserve plain choice text without approval card: out=%s failure=%s", out, failure)
 	}
 	choices := InboxPromptChoices{Options: []InboxPromptOption{{ID: "guardian", Label: "Pakai laravel-traffic-guardian", Variant: "primary"}, {ID: "botbuster", Label: "Pakai laravel-botbuster"}}, AllowOther: true}
 	out, err := decodeInboxCoordinatorResponse(coordinatorJSON(reply, "prompt_choices", choices))
