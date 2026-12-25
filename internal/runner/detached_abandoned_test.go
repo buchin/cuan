@@ -173,6 +173,14 @@ func TestLastNonEmptyLine(t *testing.T) {
 	}
 }
 
+func TestLastNonEmptyLineSingleLine(t *testing.T) {
+	input := "  \t single line \t  "
+	want := "single line"
+	if got := lastNonEmptyLine(input); got != want {
+		t.Fatalf("lastNonEmptyLine(%q) = %q, want %q", input, got, want)
+	}
+}
+
 func TestDetachedLauncherForwardsAgentBin(t *testing.T) {
 	reg := NewWorkerRegistry(t.TempDir())
 	launcher := NewDetachedLauncher(reg)
