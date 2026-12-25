@@ -76,6 +76,9 @@ func (s *Server) taskExecutionRoot(ctx context.Context, grant taskAgentGrant, de
 	path := filepath.Join(base, grant.TaskID)
 	info, err := os.Lstat(path)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		if s.isExternalCodeRunner(attempt.RunnerID) {
+			return nil, keep, errors.New("Task workspace lives on remote runner '" + attempt.RunnerID + "' and is not present on the server host; commit locally and hand off for remote publication")
+		}
 		return nil, keep, errors.New("The native task workspace is not available yet; saved files are preserved")
 	}
 	gitInfo, err := os.Lstat(filepath.Join(path, ".git"))
