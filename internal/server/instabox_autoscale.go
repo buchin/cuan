@@ -72,7 +72,12 @@ func (s *Server) maybeAutoscaleInstaboxRunner(ctx context.Context, snap serviceP
 	queuedOrActive := 0
 	for _, status := range []string{task.TaskStatusQueued, task.TaskStatusDoing} {
 		if items, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: status}); err == nil {
-			queuedOrActive += len(items)
+			for _, item := range items {
+				if item == nil || task.IsDedicatedTerminalTitle(item.Title) {
+					continue
+				}
+				queuedOrActive++
+			}
 		}
 	}
 	var workerPct float64
