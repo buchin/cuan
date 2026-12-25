@@ -334,6 +334,7 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 			if plan, ok := m["approval_plan"].(map[string]any); ok {
 				title, _ := plan["title"].(string)
 				category, _ := plan["execution_category"].(string)
+				category = strings.TrimSpace(category)
 				label := strings.TrimSpace(title)
 				if label == "" {
 					label = "Pending approval"
