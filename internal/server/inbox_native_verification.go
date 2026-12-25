@@ -8,6 +8,35 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
+// isNonRuntimeChangedFiles reports whether every changed path is a test file or
+// markdown documentation, meaning a post-deploy live runtime inspection adds no
+// signal beyond the already-passed independent source review and test gate.
+func isNonRuntimeChangedFiles(files []string) bool {
+	if len(files) == 0 {
+		return false
+	}
+	for _, raw := range files {
+		p := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/")))
+		if p == "" {
+			return false
+		}
+		isDoc := strings.HasSuffix(p, ".md")
+		isGoTest := strings.HasSuffix(p, "_test.go")
+		isJSTest := strings.HasSuffix(p, ".test.ts") || strings.HasSuffix(p, ".test.tsx") ||
+			strings.HasSuffix(p, ".test.js") || strings.HasSuffix(p, ".test.jsx") ||
+			strings.HasSuffix(p, ".test.mjs") || strings.HasSuffix(p, ".test.cjs") ||
+			strings.HasSuffix(p, ".spec.ts") || strings.HasSuffix(p, ".spec.tsx") ||
+			strings.HasSuffix(p, ".spec.js") || strings.HasSuffix(p, ".spec.jsx") ||
+			strings.HasSuffix(p, ".spec.mjs") || strings.HasSuffix(p, ".spec.cjs")
+		isTestDir := strings.HasPrefix(p, "tests/") || strings.Contains(p, "/tests/") ||
+			strings.HasPrefix(p, "__tests__/") || strings.Contains(p, "/__tests__/")
+		if !isDoc && !isGoTest && !isJSTest && !isTestDir {
+			return false
+		}
+	}
+	return true
+}
+
 // Delivered native work enters the existing independent read-only inspection
 // lane. Successful release process/health never replace original DoD review.
 func (s *Server) recoverNativeReleaseVerification(ctx context.Context, d *task.TaskDetailResponse, requests []db.InboxRequest) bool {
@@ -62,6 +91,14 @@ func (s *Server) recoverNativeReleaseVerification(ctx context.Context, d *task.T
 	}
 	if task.ValidateLiveInspectionSource(ctx, s.taskSvc.Store(), &d.Task, proof) != nil {
 		return false
+	}
+	// When an independent read-only verifier already reviewed this exact commit
+	// and every changed file is test-only or documentation, skip a redundant
+	// post-deploy live inspection session and let normal DoD review finalize.
+	if proof.SourceVerifierAttemptID != "" {
+		if files, fErr := s.projectSvc.ChangedFilesForCommit(ctx, d.ProjectID, delivery.SourceCommit); fErr == nil && isNonRuntimeChangedFiles(files) {
+			return false
+		}
 	}
 	for _, origin := range requests {
 		if origin.RequestID == intent.SourceRequestID && origin.OwnerID == intent.OwnerID && origin.RoomID == intent.RoomID {
