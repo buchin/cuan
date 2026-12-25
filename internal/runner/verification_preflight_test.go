@@ -36,6 +36,12 @@ func TestStaleRegisteredTargetIsReportedBeforeWork(t *testing.T) {
 // instead of falsely blaming a valid declared PHPUnit target file.
 func TestEmptyWorkspaceReportsWorkspacePrerequisiteNotStaleTarget(t *testing.T) {
 	root := t.TempDir()
+	// Harness scaffolding directories must not disguise an uncloned workspace.
+	for _, dir := range []string{".git", ".agents", ".gemini"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	got := validateRegisteredVerificationTargets(root, `["tests/Unit/EmailAddressHeuristicValidatorTest.php"]`)
 	if !strings.Contains(got, "workspace is empty") {
 		t.Fatalf("expected empty-workspace prerequisite message, got: %q", got)

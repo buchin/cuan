@@ -15,6 +15,22 @@ import (
 // checks are project configuration, so a stale entry is a prerequisite problem:
 // detecting it before the agent starts keeps a valid attempt from being spent on
 // configuration the agent cannot fix within its own scope.
+func isEmptyProjectWorkspace(root string) bool {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case ".git", ".agents", ".gemini":
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func validateRegisteredVerificationTargets(root, configuredTargets string) string {
 	targets, err := executionpolicy.PHPUnitTargets(configuredTargets)
 	if err != nil {
@@ -27,17 +43,8 @@ func validateRegisteredVerificationTargets(root, configuredTargets string) strin
 	if err != nil {
 		return "Verification workspace unavailable; the attempt did not start."
 	}
-	if entries, readErr := os.ReadDir(resolvedRoot); readErr == nil {
-		hasProjectFile := false
-		for _, entry := range entries {
-			if entry.Name() != ".git" {
-				hasProjectFile = true
-				break
-			}
-		}
-		if !hasProjectFile {
-			return "Registered PHPUnit checks cannot run because the project workspace is empty (no repository files present); reconnect or re-clone the project repository before running this task."
-		}
+	if isEmptyProjectWorkspace(resolvedRoot) {
+		return "Registered PHPUnit checks cannot run because the project workspace is empty (no repository files present); reconnect or re-clone the project repository before running this task."
 	}
 	runtime := "vendor/bin/phpunit"
 	if info, err := os.Stat(filepath.Join(resolvedRoot, "vendor/bin/pest")); err == nil && info.Mode().IsRegular() {
