@@ -28,9 +28,6 @@ func inboxResponseDiagnostic(raw string) string {
 	if json.Unmarshal(fields["reply"], &reply) != nil || json.Unmarshal(fields["topic_title"], &title) != nil {
 		return "Response format: invalid reply or title field type."
 	}
-	if isExplicitChoicePrompt(reply) {
-		return "Response format: choice options missing or invalid."
-	}
 	var action struct {
 		Kind    string          `json:"kind"`
 		Payload json.RawMessage `json:"payload"`

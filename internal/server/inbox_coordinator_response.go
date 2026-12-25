@@ -214,14 +214,9 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 			return "", bad
 		}
 	}
-	if !analysisOnly && !limits.PostDone && isExplicitChoicePrompt(value.Reply) && (value.Action == nil || value.Action.Kind != "prompt_choices") {
-		// Let the existing format-only repair supply the structured options.
-		// Never turn a naming/preference question into executable approval.
-		return "", bad
-	}
-	// Do not synthesize approval cards from natural-language word lists.
+	// Do not reject replies using Indonesian/English choice-prompt word lists.
 	// Cuan is multilingual OSS: the AI coordinator emits structured
-	// action="approval" directly when executable approval is genuinely needed.
+	// action="prompt_choices" directly when interactive options are needed.
 	if value.Action != nil {
 		if len(value.Action.Payload) == 0 || bytes.Equal(bytes.TrimSpace(value.Action.Payload), []byte("null")) {
 			return "", bad
@@ -360,20 +355,6 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 	return strings.TrimSpace(output), nil
 }
 
-func isExplicitChoicePrompt(reply string) bool {
-	paragraphs := strings.Split(strings.TrimSpace(reply), "\n\n")
-	last := strings.ToLower(strings.TrimSpace(paragraphs[len(paragraphs)-1]))
-	if strings.HasPrefix(last, ">") {
-		return false
-	}
-	for _, marker := range []string{"silakan pilih", "silahkan pilih", "pilih salah satu", "please choose", "please select", "choose one", "select one"} {
-		if strings.Contains(last, marker) {
-			return true
-		}
-	}
-	return strings.Contains(last, "pilih") && strings.Contains(last, "di bawah") || strings.Contains(last, "choose") && strings.Contains(last, "below")
-}
-
 func stripThinkingTags(s string) string {
 	for {
 		start := strings.Index(s, "<think>")
@@ -489,9 +470,6 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 				}
 				return textReply, ""
 			}
-			if isExplicitChoicePrompt(textReply) && (lenient.Action == nil || strings.ToLower(strings.TrimSpace(lenient.Action.Kind)) != "prompt_choices") {
-				return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
-			}
 			if lenient.Action != nil && len(lenient.Action.Payload) > 0 && !bytes.Equal(bytes.TrimSpace(lenient.Action.Payload), []byte("null")) {
 				var marker string
 				kind := strings.ToLower(strings.TrimSpace(lenient.Action.Kind))
@@ -593,7 +571,7 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 				}
 			}
 
-			if isExplicitChoicePrompt(textReply) || claimsTaskDelegatedWithoutAction(textReply) {
+			if claimsTaskDelegatedWithoutAction(textReply) {
 				return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 			}
 			if lenient.TopicTitle != "" && len([]rune(lenient.TopicTitle)) <= 72 {
@@ -621,7 +599,7 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 							if analysisRecovery {
 								return extracted, ""
 							}
-							if isExplicitChoicePrompt(extracted) || claimsTaskDelegatedWithoutAction(extracted) {
+							if claimsTaskDelegatedWithoutAction(extracted) {
 								return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 							}
 							return extracted, ""
@@ -660,7 +638,7 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 			}
 			return textReply, ""
 		}
-		if isExplicitChoicePrompt(textReply) || claimsTaskDelegatedWithoutAction(textReply) {
+		if claimsTaskDelegatedWithoutAction(textReply) {
 			return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 		}
 		return textReply, ""
