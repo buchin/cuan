@@ -94,20 +94,64 @@ fi
 
 RELEASE_DIR="${RELEASES_DIR}/${SHORT_SHA}"
 RELEASE_BIN="${RELEASE_DIR}/cuan-runner"
+STATE_FILE="${BASE_DIR}/.runner-commit-sha"
+CURRENT_BUILT_SHA="$(cat "${STATE_FILE}" 2>/dev/null || true)"
+
+runner_relevant_change() {
+  local old_sha="$1"
+  local new_sha="$2"
+  [[ -n "${old_sha}" && "${old_sha}" =~ ^[0-9a-f]{7,40}$ ]] || return 0
+  local changed
+  if ! changed="$(git -C "${SRC_DIR}" diff --name-only "${old_sha}" "${new_sha}" 2>/dev/null)"; then
+    # Shallow history miss or unknown commit: rebuild to stay safe.
+    return 0
+  fi
+  if [[ -z "${changed}" ]]; then
+    return 1
+  fi
+  # Ignore docs, frontend, server-only, and *_test.go files.
+  if printf '%s\n' "${changed}" | grep -v '_test\.go$' | grep -Eq '^(go\.(mod|sum)$|cmd/runner/|internal/(agent|config|diagnostics|executionpolicy|git|project|prompt|runner|task|taskcli|terminal)/)'; then
+    return 0
+  fi
+  return 1
+}
+
+if [[ "${CURRENT_OK}" == "true" && "${CURRENT_BUILT_SHA}" == "${TARGET_SHA}" ]]; then
+  MAIN_PID="$(systemctl show -p MainPID --value "${SERVICE_NAME}" 2>/dev/null || echo 0)"
+  if [[ "${MAIN_PID}" -gt 0 ]]; then
+    RUNNING_EXE="$(readlink "/proc/${MAIN_PID}/exe" 2>/dev/null || true)"
+    EXPECTED_EXE="$(readlink -f "${SYMLINK}" 2>/dev/null || true)"
+    if [[ -n "${RUNNING_EXE}" && -n "${EXPECTED_EXE}" && "${RUNNING_EXE}" != "${EXPECTED_EXE}" ]]; then
+      if pgrep -f "cuan-runner worker-task" >/dev/null 2>&1; then
+        exit 0
+      fi
+      sudo -n systemctl restart "${SERVICE_NAME}"
+      echo "[updater] restarted ${SERVICE_NAME} to match ${CURRENT_TARGET}"
+    fi
+  fi
+  exit 0
+fi
 
 if [[ ! -e "${RELEASE_BIN}" ]] || ! verify_binary "${RELEASE_BIN}"; then
-  echo "[updater] building cuan-runner ${SHORT_SHA} (linux/${GO_ARCH})..."
+  echo "[updater] checking cuan-runner ${SHORT_SHA} (linux/${GO_ARCH})..."
   if [[ ! -d "${SRC_DIR}/.git" ]]; then
-    git clone --depth 1 --branch "${REPO_BRANCH}" "${REPO_URL}" "${SRC_DIR}"
+    git clone --depth 20 --branch "${REPO_BRANCH}" "${REPO_URL}" "${SRC_DIR}"
   fi
-  git -C "${SRC_DIR}" fetch --depth 1 origin "${TARGET_SHA}" 2>/dev/null || \
-    git -C "${SRC_DIR}" fetch --depth 1 origin "${REPO_BRANCH}"
+  git -C "${SRC_DIR}" fetch --depth 20 origin "${TARGET_SHA}" 2>/dev/null || \
+    git -C "${SRC_DIR}" fetch --depth 20 origin "${REPO_BRANCH}"
   if git -C "${SRC_DIR}" cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null; then
     git -C "${SRC_DIR}" checkout --force --detach "${TARGET_SHA}"
   else
     git -C "${SRC_DIR}" checkout --force --detach "origin/${REPO_BRANCH}"
   fi
 
+  if [[ "${CURRENT_OK}" == "true" ]] && ! runner_relevant_change "${CURRENT_BUILT_SHA}" "${TARGET_SHA}"; then
+    echo "[updater] no non-test runner changes between ${CURRENT_BUILT_SHA:0:8} and ${SHORT_SHA}; skipping rebuild."
+    printf '%s\n' "${TARGET_SHA}" > "${STATE_FILE}"
+    exit 0
+  fi
+
+  echo "[updater] building cuan-runner ${SHORT_SHA} (linux/${GO_ARCH})..."
   mkdir -p "${RELEASE_DIR}"
   TMP_BIN="${RELEASE_DIR}/.cuan-runner.tmp.$$"
   trap 'rm -f "${TMP_BIN:-}"' EXIT
@@ -125,6 +169,7 @@ fi
 TMP_LINK="${BIN_DIR}/.cuan-runner.link.$$"
 ln -sfn "${DESIRED_TARGET}" "${TMP_LINK}"
 mv -Tf "${TMP_LINK}" "${SYMLINK}"
+printf '%s\n' "${TARGET_SHA}" > "${STATE_FILE}"
 echo "[updater] switched ${SYMLINK} -> ${DESIRED_TARGET}"
 
 # Zero-kill safe restart: only restart supervisor when no worker-task is active.
