@@ -335,18 +335,7 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 			}
 			timeStr, _ = m["created_at"].(string)
 			if plan, ok := m["approval_plan"].(map[string]any); ok {
-				title, _ := plan["title"].(string)
-				category, _ := plan["execution_category"].(string)
-				category = strings.TrimSpace(category)
-				label := strings.TrimSpace(title)
-				if label == "" {
-					label = "Pending approval"
-				}
-				if category != "" {
-					approvalLine = fmt.Sprintf("  [Approval card: %s (%s)]", label, category)
-				} else {
-					approvalLine = fmt.Sprintf("  [Approval card: %s]", label)
-				}
+				approvalLine = formatApprovalCardLine(plan)
 			}
 			if atts, ok := m["attachments"].([]any); ok && len(atts) > 0 {
 				for _, a := range atts {
@@ -389,6 +378,20 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 	}
 
 	return 0
+}
+
+func formatApprovalCardLine(plan map[string]any) string {
+	title, _ := plan["title"].(string)
+	category, _ := plan["execution_category"].(string)
+	category = strings.TrimSpace(category)
+	label := strings.TrimSpace(title)
+	if label == "" {
+		label = "Pending approval"
+	}
+	if category != "" {
+		return fmt.Sprintf("  [Approval card: %s (%s)]", label, category)
+	}
+	return fmt.Sprintf("  [Approval card: %s]", label)
 }
 
 func extractChatMessages(resMap map[string]any) []any {
