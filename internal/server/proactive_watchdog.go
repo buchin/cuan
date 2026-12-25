@@ -175,6 +175,7 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 	if s.projectStudioRepo != nil {
 		snap, latency, dbErr := s.sampleServiceHealth(ctx)
 		s.checkServiceHealthAlert(ctx, snap, latency, dbErr)
+		s.maybeAutoscaleInstaboxRunner(ctx, snap)
 	}
 
 	// 2. Autonomous Self-Healing for Stuck/Blocked/Review Inbox Tasks & Queued Requests Sweeper (Heartbeat)
