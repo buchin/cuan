@@ -523,6 +523,22 @@ func (c *Client) SnapshotHead(ctx context.Context, root string) (string, error) 
 	return strings.TrimSpace(string(raw)), nil
 }
 
+// SnapshotRefOrHead resolves the refreshed remote-tracking ref for branch
+// (refs/remotes/origin/<branch>) when present, falling back to HEAD.
+// Standalone read-only audits use this because RefreshExecutionBase fetches the
+// remote-tracking ref without checking it out or resetting the shared tree.
+func (c *Client) SnapshotRefOrHead(ctx context.Context, root, branch string) (string, error) {
+	branch = strings.TrimSpace(branch)
+	if branch != "" && !strings.Contains(branch, "..") && !strings.HasPrefix(branch, "-") {
+		if raw, err := c.snapshotGit(ctx, root, "rev-parse", "--verify", "refs/remotes/origin/"+branch+"^{commit}"); err == nil {
+			if sha := strings.TrimSpace(string(raw)); sha != "" {
+				return sha, nil
+			}
+		}
+	}
+	return c.SnapshotHead(ctx, root)
+}
+
 func parseNullSeparatedPaths(raw []byte) []string {
 	var paths []string
 	seen := map[string]bool{}
