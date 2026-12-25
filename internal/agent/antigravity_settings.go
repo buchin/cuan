@@ -97,6 +97,7 @@ var defaultCuanMCPToolNames = []string{
 	"trigger_scheduled_task",
 	// System, diagnostics, accounts & memory
 	"get_system_settings",
+	"get_secrets_status",
 	"list_team_members",
 	"list_provider_accounts",
 	"get_provider_account_usage",
@@ -175,6 +176,7 @@ func buildDefaultAllowedPermissions() []string {
 		"get_project_environment(*)",
 		"update_project_environment(*)",
 		"get_system_settings(*)",
+		"get_secrets_status(*)",
 		"inspect_database_query(*)",
 		"inspect_database_schema(*)",
 		"inspect_app_logs(*)",

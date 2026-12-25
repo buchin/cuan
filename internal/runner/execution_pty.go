@@ -621,6 +621,7 @@ func codexTaskApprovedMCPTools(limits executionpolicy.PublicationPolicy) []strin
 		"get_inbox_messages",
 		"list_inbox_conversations",
 		"get_system_settings",
+		"get_secrets_status",
 		"list_provider_accounts",
 		"get_provider_account_usage",
 		"get_github_connection",
