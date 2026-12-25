@@ -467,7 +467,10 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 			}
 			return nil, errors.New("Saved task project context is unavailable")
 		}
-		if nativeRelease == nil && verification == nil && inspection == nil && t.ExecutionCategory == task.ExecutionCategoryCode && !limits.ReadOnlyRepository && p.RepoURL != "" {
+		shouldRefreshBase := nativeRelease == nil && verification == nil && inspection == nil && p.RepoURL != "" &&
+			((t.ExecutionCategory == task.ExecutionCategoryCode && !limits.ReadOnlyRepository) ||
+				t.ExecutionCategory == task.ExecutionCategoryReadOnly)
+		if shouldRefreshBase {
 			if refresher, ok := s.projectFinder.(interface {
 				RefreshExecutionBase(context.Context, *project.ProjectResponse) error
 			}); ok {

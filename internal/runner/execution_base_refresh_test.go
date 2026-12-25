@@ -29,7 +29,7 @@ func (f *refreshingProjectFinder) RefreshExecutionBase(_ context.Context, p *pro
 }
 
 func TestDeveloperClaimRefreshesBaselineAndStopsBeforeProviderOnFailure(t *testing.T) {
-	for _, scenario := range []string{"developer", "failed refresh", "read only", "ops", "no repository"} {
+	for _, scenario := range []string{"developer", "failed refresh", "read only", "standalone readonly", "ops", "no repository"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			p := &project.ProjectResponse{ID: "project", DefaultBranch: "dev", RepoURL: "https://github.com/owner/repo", LocalPath: t.TempDir()}
@@ -39,6 +39,10 @@ func TestDeveloperClaimRefreshesBaselineAndStopsBeforeProviderOnFailure(t *testi
 			instructions, lane := "Implement the approved source change", task.ExecutionCategoryCode
 			if scenario == "read only" {
 				instructions = "Scope: read-only repository. Do not push. Do not deploy."
+			}
+			if scenario == "standalone readonly" {
+				instructions = "Audit readiness read-only. Do not push. Do not deploy."
+				lane = task.ExecutionCategoryReadOnly
 			}
 			if scenario == "ops" {
 				lane = task.ExecutionCategoryOps
@@ -62,7 +66,7 @@ func TestDeveloperClaimRefreshesBaselineAndStopsBeforeProviderOnFailure(t *testi
 				t.Fatal("refresh admission returned invalid execution ownership", claim, err)
 			}
 			wantCalls := 0
-			if scenario == "developer" || failed {
+			if scenario == "developer" || scenario == "standalone readonly" || failed {
 				wantCalls = 1
 			}
 			if finder.calls != wantCalls {
