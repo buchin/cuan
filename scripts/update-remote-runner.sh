@@ -26,6 +26,17 @@ if ! flock -n 9; then
   exit 0
 fi
 
+# When idle, prune old task workspaces (>7 days) to keep small remote disks healthy.
+# Never touch hidden lock directories or the shared verification snapshot cache.
+prune_old_workspaces() {
+  local ws_dir="${BASE_DIR}/workspaces"
+  [[ -d "${ws_dir}" ]] || return 0
+  pgrep -f "cuan-runner worker-task" >/dev/null 2>&1 && return 0
+  find "${ws_dir}" -mindepth 1 -maxdepth 1 -type d \
+    ! -name '.*' ! -name 'verification' -mtime +7 -exec rm -rf {} + 2>/dev/null || true
+}
+prune_old_workspaces
+
 UNAME_M="$(uname -m)"
 case "${UNAME_M}" in
   x86_64|amd64)
