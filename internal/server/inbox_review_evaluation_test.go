@@ -751,6 +751,21 @@ func TestIsPostInvestigationTaskWithGapsPrefersStructuredBoolean(t *testing.T) {
 	}
 }
 
+func TestCompletionLocaleCopy(t *testing.T) {
+	if got := completionLocaleCopy("en").viewDetails; got != "View work details" {
+		t.Fatalf("en viewDetails = %q", got)
+	}
+	if got := completionLocaleCopy("es-ES").viewDetails; got != "Ver detalles del trabajo" {
+		t.Fatalf("es-ES viewDetails = %q", got)
+	}
+	if got := completionLocaleCopy("").viewDetails; got != "Lihat rincian pekerjaan" {
+		t.Fatalf("default viewDetails = %q", got)
+	}
+	if got := completionLocaleCopy("id").viewDetails; got != "Lihat rincian pekerjaan" {
+		t.Fatalf("id viewDetails = %q", got)
+	}
+}
+
 func TestRequireOperationalOutcome_PassWithAllDoDSatisfiedPreservesPass(t *testing.T) {
 	exitZero := 0
 	d := &task.TaskDetailResponse{

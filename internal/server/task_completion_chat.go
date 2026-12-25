@@ -482,6 +482,47 @@ func generatePostInvestigationApprovalPlan(d *task.TaskDetailResponse) inboxAppr
 	}
 }
 
+type completionCopyStrings struct {
+	doneWithTitle string
+	doneNoTitle   string
+	liveWithTitle string
+	liveNoTitle   string
+	viewDetails   string
+}
+
+func completionLocaleCopy(lang string) completionCopyStrings {
+	code := strings.ToLower(strings.TrimSpace(lang))
+	if idx := strings.IndexAny(code, "-_"); idx > 0 {
+		code = code[:idx]
+	}
+	switch code {
+	case "en":
+		return completionCopyStrings{
+			doneWithTitle: "**%s** is complete and verified.\n\n",
+			doneNoTitle:   "Work is complete and all results are verified.\n\n",
+			liveWithTitle: "**%s** is complete, verified, and live in production.\n\n",
+			liveNoTitle:   "Work is complete, verified, and live in production.\n\n",
+			viewDetails:   "View work details",
+		}
+	case "es":
+		return completionCopyStrings{
+			doneWithTitle: "**%s** se ha completado y verificado.\n\n",
+			doneNoTitle:   "El trabajo se ha completado y verificado.\n\n",
+			liveWithTitle: "**%s** se ha completado, verificado y ya está activo en producción.\n\n",
+			liveNoTitle:   "El trabajo se ha completado, verificado y ya está activo en producción.\n\n",
+			viewDetails:   "Ver detalles del trabajo",
+		}
+	default:
+		return completionCopyStrings{
+			doneWithTitle: "Pekerjaan **%s** telah selesai dan diverifikasi.\n\n",
+			doneNoTitle:   "Pekerjaan telah selesai dan seluruh hasil telah diverifikasi.\n\n",
+			liveWithTitle: "Pekerjaan **%s** telah selesai, diverifikasi, dan kini sudah aktif berjalan di produksi.\n\n",
+			liveNoTitle:   "Pekerjaan telah selesai, diverifikasi, dan kini sudah aktif berjalan di produksi.\n\n",
+			viewDetails:   "Lihat rincian pekerjaan",
+		}
+	}
+}
+
 func formatPostInvestigationProposalForInbox(d *task.TaskDetailResponse) string {
 	if d == nil {
 		return ""
