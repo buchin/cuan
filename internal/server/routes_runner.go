@@ -167,6 +167,7 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := s.runnerSvc.Claim(claimContext, req, s.cfg.RunnerLeaseDuration)
 	if err != nil {
+		log.Printf("runner claim failed runner=%s err=%v", req.RunnerID, err)
 		respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("claim failed: %v", err))
 		return
 	}

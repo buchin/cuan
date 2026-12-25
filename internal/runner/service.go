@@ -355,7 +355,7 @@ func WithCodeClaimGrace(ctx context.Context, projectID string, cutoff time.Time)
 }
 
 // Claim attempts to acquire the next queued task attempt for the runner.
-func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDuration time.Duration) (*ClaimTaskResponse, error) {
+func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDuration time.Duration) (retResp *ClaimTaskResponse, retErr error) {
 	if req.RunnerID == "" {
 		return nil, fmt.Errorf("runner_id is required")
 	}
@@ -380,6 +380,19 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 		return &ClaimTaskResponse{Claimed: false}, nil
 	}
 
+	claimReleased := false
+	defer func() {
+		if claimReleased || retErr == nil {
+			return
+		}
+		_, _ = s.Complete(context.WithoutCancel(ctx), att.ID, CompleteAttemptRequest{
+			RunnerID:     req.RunnerID,
+			Status:       task.AttemptStatusFailed,
+			ExitCode:     1,
+			ErrorMessage: fmt.Sprintf("claim failed: %v", retErr),
+		})
+	}()
+
 	fresh, err := s.taskStore.GetTask(ctx, t.ID)
 	if err != nil {
 		return nil, err
@@ -401,6 +414,7 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 	}
 	nativeRelease, err := task.NativeReleaseIntentForAttempt(ctx, s.taskStore, t, att.ID)
 	if err != nil {
+		claimReleased = true
 		_, finishErr := s.Complete(ctx, att.ID, CompleteAttemptRequest{RunnerID: req.RunnerID, Status: task.AttemptStatusFailed, ExitCode: 1, ErrorMessage: "Native release intent could not be verified; no release execution was started"})
 		if finishErr != nil {
 			return nil, finishErr
@@ -412,6 +426,7 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 			return nil, errors.New("runner does not support native release")
 		}
 		if err := task.ValidateNativeReleaseSource(ctx, s.taskStore, t, nativeRelease); err != nil {
+			claimReleased = true
 			_, finishErr := s.Complete(ctx, att.ID, CompleteAttemptRequest{RunnerID: req.RunnerID, Status: task.AttemptStatusFailed, ExitCode: 1, ErrorMessage: "Native release source could not be verified; no release execution was started"})
 			if finishErr != nil {
 				return nil, finishErr
