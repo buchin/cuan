@@ -122,6 +122,9 @@ func (s *Service) ApplyTaskBranch(ctx context.Context, projectID, branchName, ti
 		if p.LocalPath != "" && isLocalGitRepository(p.LocalPath) {
 			localRes, localErr := s.gitClient.MergeLocalBranch(ctx, p.LocalPath, defaultBranch, branchName, sourceCommit, mergeMsg)
 			if localErr != nil {
+				if remoteErr != nil {
+					return nil, fmt.Errorf("remote merge failed (%w); local fallback failed: %v", remoteErr, localErr)
+				}
 				return nil, localErr
 			}
 			if p.RepoURL != "" && strings.TrimSpace(token) != "" {
