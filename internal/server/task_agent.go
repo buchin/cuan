@@ -452,6 +452,18 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 				repoURL = p.RepoURL
 			}
 			remoteRef = "refs/heads/" + branch
+			if publish && strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-git-bundle") {
+				bundleBranch := strings.TrimSpace(r.Header.Get("X-Cuan-Bundle-Branch"))
+				bundleCommit := strings.TrimSpace(r.Header.Get("X-Cuan-Bundle-Commit"))
+				if bundleBranch != "" && bundleBranch != branch {
+					respondJSONError(w, 409, fmt.Sprintf("Bundle branch %q does not match bound task branch %q", bundleBranch, branch))
+					return
+				}
+				if err = git.NewClient().ImportBranchBundle(ctx, root.Name(), r.Body, branch, bundleCommit); err != nil {
+					respondJSONError(w, 409, fmt.Sprintf("Failed to import runner git bundle: %v", err))
+					return
+				}
+			}
 			commit, pr, err = s.projectSvc.PushNativeTaskBranch(ctx, latest.ID, latest.ProjectID, latest.Instructions, root.Name(), branch, publish, latest.Title)
 		} else if publish {
 			err = errors.New("The native execution workspace could not be verified. Local work is preserved")

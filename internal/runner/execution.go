@@ -374,7 +374,7 @@ func (r *Runner) postExecutionGitFlow(ctx context.Context, ws *git.TaskWorkspace
 	// Publication uses the task capability and the owner's saved connection.
 	// Never import runner-host GitHub credentials into a Cuan user's work.
 	if claim.RepoOwner != "" && claim.RepoName != "" {
-		if err := r.publishTaskExecution(ctx, claim.TaskAgent, compReq, ws.BranchName); err != nil {
+		if err := r.publishTaskExecutionWithBundle(ctx, claim.TaskAgent, compReq, ws.Path, ws.BranchName); err != nil {
 			r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Task publication not confirmed: %v. Local commit is preserved.", err))
 		} else {
 			r.streamLogLine(ctx, att.ID, "system", "Task branch saved through the project's GitHub connection.")

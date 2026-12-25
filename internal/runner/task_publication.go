@@ -7,20 +7,53 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/buchin/cuan/internal/git"
 )
 
 func (r *Runner) publishTaskExecution(ctx context.Context, capability *TaskAgentCapability, result *CompleteAttemptRequest, branch string) error {
+	return r.publishTaskExecutionWithBundle(ctx, capability, result, "", branch)
+}
+
+func (r *Runner) publishTaskExecutionWithBundle(ctx context.Context, capability *TaskAgentCapability, result *CompleteAttemptRequest, wsPath, branch string) error {
 	if capability == nil || capability.API == "" || capability.Token == "" || result.CommitSHA == "" {
 		return errors.New("The bound task publication channel or committed result is unavailable")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(capability.API, "/")+"/publish", nil)
+	var body io.Reader
+	var bundleFile *os.File
+	var cleanup func()
+	if wsPath != "" && r.gitClient != nil {
+		if bundlePath, clean, bundleErr := r.gitClient.CreateBranchBundle(ctx, wsPath, branch, result.CommitSHA); bundleErr == nil {
+			f, openErr := os.Open(bundlePath)
+			if openErr == nil {
+				bundleFile = f
+				cleanup = clean
+				body = f
+			} else {
+				clean()
+			}
+		}
+	}
+	if bundleFile != nil {
+		defer func() {
+			_ = bundleFile.Close()
+			if cleanup != nil {
+				cleanup()
+			}
+		}()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(capability.API, "/")+"/publish", body)
 	if err != nil {
 		return errors.New("The bound task publication channel is invalid")
 	}
 	req.Header.Set("Authorization", "Bearer "+capability.Token)
+	if bundleFile != nil {
+		req.Header.Set("Content-Type", "application/x-git-bundle")
+		req.Header.Set("X-Cuan-Bundle-Branch", branch)
+		req.Header.Set("X-Cuan-Bundle-Commit", result.CommitSHA)
+	}
 	response, err := r.httpClient.Do(req)
 	if err != nil {
 		return errors.New("The task publication receipt was not received")
