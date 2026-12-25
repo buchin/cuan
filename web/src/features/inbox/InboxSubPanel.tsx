@@ -676,6 +676,7 @@ export function InboxSubPanel({
   }, [searchOpen])
 
   const customerCount = contacts.filter((c) => c.type === 'customer').length
+  const hasHistory = Boolean((tabCounts?.done ?? 0) > 0 || (tabCounts?.working ?? 0) > 0 || contacts.length > 0)
 
   const [markingAll, setMarkingAll] = useState(false)
   const closeable = contacts.filter(contact => !contact.resolved && resolvableConversation(contact))
@@ -902,7 +903,7 @@ export function InboxSubPanel({
                 ? 'Belum ada percakapan selesai.'
                 : 'Belum ada diskusi yang perlu ditangani.'
             )}
-            {!query.trim() && customerCount === 0 && activeTab === 'discussion' && (
+            {!query.trim() && customerCount === 0 && !hasHistory && activeTab === 'discussion' && (
               <div className="mt-3 space-y-2">
                 <p>{t('Add live chat to your website to receive messages here.')}</p>
                 <Link className="action-secondary inline-flex" to={liveChatSettings}>
