@@ -690,12 +690,29 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		return "discussion"
 	}
 
+	// hiddenFromInboxTabs mirrors InboxSubPanel's visibility filter so backend
+	// tab_counts never advertise empty visitor sessions or unresolved
+	// system-notice-only rooms that the Inbox list intentionally hides.
+	hiddenFromInboxTabs := func(c ChatContact) bool {
+		if c.OnlySystemNotices && !c.Resolved {
+			return true
+		}
+		if c.Type == "customer" && !c.HasMessages && !c.Resolved {
+			return true
+		}
+		return false
+	}
+
 	// Counts per workflow tab in a single pass so the UI can badge tabs without
 	// issuing one request per tab.
-	tabCounts := map[string]int{"discussion": 0, "working": 0, "done": 0, "all": len(contacts)}
+	tabCounts := map[string]int{"discussion": 0, "working": 0, "done": 0, "all": 0}
 	for i := range contacts {
 		contacts[i].WorkflowStatus = classifyTab(contacts[i])
+		if hiddenFromInboxTabs(contacts[i]) {
+			continue
+		}
 		tabCounts[contacts[i].WorkflowStatus]++
+		tabCounts["all"]++
 	}
 
 	filtered := contacts
