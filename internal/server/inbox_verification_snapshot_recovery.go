@@ -22,6 +22,17 @@ func (s *Server) verificationSnapshotRecoveryProof(ctx context.Context, q db.Inb
 	if prior == nil || prior.RecoveryAttemptID != "" || prior.FinalizeAttemptID != "" || s.runnerSvc == nil || s.taskSvc == nil || d == nil || d.LatestAttempt == nil || prior.OwnerID != q.OwnerID || prior.RoomID != q.RoomID || !task.SnapshotStoppedVerification(d.LatestAttempt) || d.LatestAttempt.FinishedAt == nil {
 		return nil
 	}
+	// Do not blindly re-queue snapshot_unavailable when the source commit was
+	// created across the local/external runner boundary (e.g. instabox vs
+	// runner-01): the other runner's project cache does not hold that commit,
+	// so retrying immediately fails identically in ~0.1s.
+	if prior.SourceAttemptID != "" && d.LatestAttempt.RunnerID != "" {
+		if source, err := s.taskSvc.Store().GetAttempt(ctx, prior.SourceAttemptID); err == nil && source != nil &&
+			source.RunnerID != "" && source.RunnerID != d.LatestAttempt.RunnerID &&
+			(s.isExternalCodeRunner(source.RunnerID) || s.isExternalCodeRunner(d.LatestAttempt.RunnerID)) {
+			return nil
+		}
+	}
 	recorded := false
 	for _, a := range d.Activities {
 		if a != nil && a.ID == "snapshot-recovery:"+d.LatestAttempt.ID && a.ActivityType == task.ActivityVerificationSnapshotRecovery {
