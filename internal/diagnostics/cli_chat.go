@@ -57,7 +57,7 @@ Usage:
   cuan chat new [--title "New conversation"] [--project default] [--agent <id>] [--json]
   cuan chat send <room-id> "<message>" [--wait] [--timeout 30] [--json]
   cuan chat list [--project default] [--query "teks"] [--status all|done|working|discussion] [--limit 20] [--offset 0] [--json]
-  cuan chat messages <room-id> [--limit 50] [--all] [--author <name>] [--has-attachments] [--json]
+  cuan chat messages <room-id> [--limit 50] [--all] [--author <name>] [--has-attachments] [--only-approval] [--json]
   cuan chat trace <room-id> <request-id> [--after-seq 0] [--limit 100]
   cuan chat retry <room-id> <request-id>
   cuan chat download <attachment-id> --output PATH
@@ -266,7 +266,7 @@ func runChatList(ctx context.Context, args []string, out, errOut io.Writer) int 
 
 func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "Usage: cuan chat messages <room-id> [--limit 50] [--all] [--author <name>] [--has-attachments] [--json]")
+		fmt.Fprintln(errOut, "Usage: cuan chat messages <room-id> [--limit 50] [--all] [--author <name>] [--has-attachments] [--only-approval] [--json]")
 		return 2
 	}
 
@@ -277,6 +277,7 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 	allFlag := fs.Bool("all", false, "Retrieve complete message history without limit")
 	authorFlag := fs.String("author", "", "Filter messages by author_name or author_type (case-insensitive)")
 	hasAttachmentsFlag := fs.Bool("has-attachments", false, "Filter messages to only those with at least one attachment")
+	onlyApprovalFlag := fs.Bool("only-approval", false, "Filter messages to only those with a non-nil approval_plan")
 	jsonFlag := fs.Bool("json", false, "Output in JSON format")
 
 	if err := fs.Parse(args[1:]); err != nil {
@@ -300,13 +301,16 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 	resMap, _ := res.(map[string]any)
 	rawMsgs := extractChatMessages(resMap)
 	authorFilter := strings.TrimSpace(*authorFlag)
-	if authorFilter != "" || *hasAttachmentsFlag {
+	if authorFilter != "" || *hasAttachmentsFlag || *onlyApprovalFlag {
 		filtered := make([]any, 0, len(rawMsgs))
 		for _, raw := range rawMsgs {
 			if authorFilter != "" && !messageMatchesAuthor(raw, authorFilter) {
 				continue
 			}
 			if *hasAttachmentsFlag && !messageHasAttachments(raw) {
+				continue
+			}
+			if *onlyApprovalFlag && !messageHasApprovalPlan(raw) {
 				continue
 			}
 			filtered = append(filtered, raw)
@@ -452,4 +456,19 @@ func messageHasAttachments(raw any) bool {
 	default:
 		return false
 	}
+}
+
+func messageHasApprovalPlan(raw any) bool {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return false
+	}
+	plan := m["approval_plan"]
+	if plan == nil {
+		return false
+	}
+	if pm, ok := plan.(map[string]any); ok {
+		return pm != nil
+	}
+	return true
 }
