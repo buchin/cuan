@@ -704,59 +704,9 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 		}
 	}
 
-	// 2. Fallback seeding for any project if empty
-	if len(deployments) == 0 && repoDir != "" {
-		cmd := exec.CommandContext(ctx, "git", "log", "-n", "5", "--format=%H%x1f%s%x1f%an%x1f%aI")
-		cmd.Dir = repoDir
-		if out, err := cmd.Output(); err == nil {
-			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-			now := time.Now().UTC()
-			for i, line := range lines {
-				parts := strings.Split(line, "\x1f")
-				if len(parts) < 2 || parts[0] == "" {
-					continue
-				}
-				hSHA := parts[0]
-				hMsg := parts[1]
-				hAuthor := "Antigravity"
-				if len(parts) >= 3 && parts[2] != "" {
-					hAuthor = parts[2]
-				}
-				cTime := now.Add(-time.Duration(i*30+45) * time.Minute)
-				if len(parts) >= 4 {
-					if parsed, err := time.Parse(time.RFC3339, parts[3]); err == nil {
-						cTime = parsed.UTC()
-					}
-				}
-				compTime := cTime.Add(42 * time.Second)
-				shortSHA := hSHA
-				if len(shortSHA) > 7 {
-					shortSHA = shortSHA[:7]
-				}
-				seedDep := &cuanDB.ProjectDeployment{
-					ID:              fmt.Sprintf("dep_seed_%s", shortSHA),
-					ProjectID:       proj.ID,
-					CommitSHA:       hSHA,
-					ShortSHA:        shortSHA,
-					CommitMessage:   hMsg,
-					Branch:          branch,
-					Status:          cuanDB.DeploymentStatusSuccess,
-					TriggerSource:   cuanDB.TriggerSourceAutoDeploy,
-					TriggerAuthor:   hAuthor,
-					DurationSeconds: 42,
-					StartedAt:       cTime,
-					CompletedAt:     &compTime,
-					CreatedAt:       cTime,
-					UpdatedAt:       compTime,
-					Steps:           generateStandardDeploymentSteps(branch, hSHA, hMsg, cuanDB.DeploymentStatusSuccess),
-				}
-				if s.projectDeploymentRepo != nil {
-					_ = s.projectDeploymentRepo.Create(ctx, seedDep)
-				}
-				deployments = append(deployments, seedDep)
-			}
-		}
-	}
+	// Never fabricate synthetic deployment records ("dep_seed_*") with
+	// hardcoded cuan.service logs for projects that have not recorded any real
+	// deployment yet. An empty list is honest and OSS-safe.
 
 	// Sort deployments: Building/Queued first, then newest CreatedAt first
 	sort.Slice(deployments, func(i, j int) bool {
