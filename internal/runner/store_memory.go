@@ -189,7 +189,7 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 		}
 	}
 
-	canClaimCode := activeCodeCount == 0
+	canClaimCode := activeCodeCount < task.MaxCodeSlots()
 	canClaimOps := activeOpsCount == 0
 	canClaimRead := activeReadCount < task.MaxObservationSlots()
 
@@ -398,7 +398,7 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 							}
 						}
 					}
-					if !candidateObservation && candidateLane == task.ExecutionCategoryCode && otherLane == task.ExecutionCategoryCode && !taskObservationRunning(ctx, m.taskStore, otherTask.ID) {
+					if !candidateObservation && candidateLane == task.ExecutionCategoryCode && otherLane == task.ExecutionCategoryCode && !taskObservationRunning(ctx, m.taskStore, otherTask.ID) && task.MaxCodeSlots() <= 1 {
 						projectBusy = true
 						break
 					}

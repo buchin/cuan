@@ -311,6 +311,11 @@ func isInvestigationTask(d *task.TaskDetailResponse) bool {
 	if d.ExecutionCategory == task.ExecutionCategoryReadOnly || task.ScopePublicationPolicy(&d.Task).ReadOnlyRepository {
 		return true
 	}
+	// Trust explicit AI Coordinator classification instead of guessing from
+	// language-specific title keywords.
+	if d.ExecutionCategory == task.ExecutionCategoryCode || d.ExecutionCategory == task.ExecutionCategoryOps {
+		return false
+	}
 	lowerTitle := strings.ToLower(strings.TrimSpace(d.Title))
 	return strings.Contains(lowerTitle, "analisis mandiri") ||
 		strings.Contains(lowerTitle, "sesi analisis") ||

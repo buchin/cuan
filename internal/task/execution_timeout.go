@@ -196,8 +196,8 @@ func CalculateTaskTimeout(lane string, attemptNumber int, titleAndPrompt ...stri
 		return DefaultInvestigationTimeout
 	}
 
-	// For non-code lane (unspecified / ops), check if title explicitly indicates pure investigation/RCA
-	if normLane != "code" {
+	// For unspecified legacy lanes only, check if title explicitly indicates pure investigation/RCA.
+	if normLane == "" {
 		titleText := ""
 		if len(titleAndPrompt) > 0 {
 			titleText = strings.ToLower(titleAndPrompt[0])

@@ -36,3 +36,23 @@ func MaxObservationSlots() int {
 		return 4
 	}
 }
+
+// MaxCodeSlots returns how many writable code tasks a single runner may execute
+// concurrently in isolated task/<id> worktrees. Defaults to 1 to preserve
+// single-lane serialization; set CUAN_MAX_CODE_SLOTS (2..8) to enable
+// multi-slot parallel coding on one host while keeping schema migrations and
+// deployments strictly serialized.
+func MaxCodeSlots() int {
+	if value := strings.TrimSpace(os.Getenv("CUAN_MAX_CODE_SLOTS")); value != "" {
+		if parsed, err := strconv.Atoi(value); err == nil {
+			if parsed < 1 {
+				return 1
+			}
+			if parsed > 8 {
+				return 8
+			}
+			return parsed
+		}
+	}
+	return 1
+}

@@ -224,7 +224,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		return nil, nil, fmt.Errorf("check runner active count: %w", err)
 	}
 
-	canClaimCode := activeCode == 0
+	canClaimCode := activeCode < task.MaxCodeSlots()
 	canClaimOps := activeOps == 0
 	canClaimRead := activeRead < task.MaxObservationSlots()
 
@@ -354,7 +354,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		              -- on their own task branch, so they may code in parallel with the local
 		              -- runner as long as no schema migration or native release publish is active.
 		              OR (
-		                  $14 = true
+		                  ($14 = true OR ` + fmt.Sprintf("%t", task.MaxCodeSlots() > 1) + `)
 		                  AND ` + nativeReleaseFreeSQL + `
 		              )
 		              OR (
