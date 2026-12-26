@@ -125,8 +125,12 @@ func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry Serve
 	// only for installation-level operations and is separate from Default (the
 	// owner's general work).
 	hostProject := project.ProjectIDOps
-	alertMsg := fmt.Sprintf("Halo, kapasitas penyimpanan server mulai menipis (penggunaan ruang disk mencapai %.1f%%, tersisa %s). Agar sistem tetap berjalan optimal dan terhindar dari kendala layanan, disarankan untuk menjalankan pembersihan berkala terhadap file cache dan arsip sementara.\n\n```cuan-approval\n{\"title\":\"Optimasi & Pembersihan Ruang Penyimpanan\",\"description\":\"Menjalankan pembersihan otomatis terhadap cache build compiler, artefak sementara, dan file log usang untuk memulihkan kapasitas disk server.\",\"project_id\":\"%s\",\"execution_category\":\"ops\",\"required_stages\":[]}\n```",
-		telemetry.DiskUsedPercent, formatBytes(telemetry.DiskFreeBytes), hostProject)
+	cleanupScope := "Menjalankan pembersihan otomatis terhadap artefak sementara, file log usang, dan entri cache build lama (pertahankan cache Go/npm/Composer terbaru agar build berikutnya tidak cold-compile) untuk memulihkan kapasitas disk server."
+	if telemetry.DiskUsedPercent >= 90 {
+		cleanupScope = "Menjalankan pembersihan darurat terhadap cache build compiler, artefak sementara, dan file log usang untuk memulihkan kapasitas disk server."
+	}
+	alertMsg := fmt.Sprintf("Halo, kapasitas penyimpanan server mulai menipis (penggunaan ruang disk mencapai %.1f%%, tersisa %s). Agar sistem tetap berjalan optimal dan terhindar dari kendala layanan, disarankan untuk menjalankan pembersihan berkala terhadap file cache dan arsip sementara.\n\n```cuan-approval\n{\"title\":\"Optimasi & Pembersihan Ruang Penyimpanan\",\"description\":\"%s\",\"project_id\":\"%s\",\"execution_category\":\"ops\",\"required_stages\":[]}\n```",
+		telemetry.DiskUsedPercent, formatBytes(telemetry.DiskFreeBytes), cleanupScope, hostProject)
 
 	msg := &db.ProjectMessage{
 		ID:         db.GenerateUUID(),
