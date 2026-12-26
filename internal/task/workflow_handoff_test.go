@@ -9,7 +9,7 @@ import (
 func TestWorkflowTurnSurvivesHandoffButReleasesForOwnerAndTerminalState(t *testing.T) {
 	now := time.Now().UTC()
 	start, finish := now.Add(-time.Minute), now.Add(-time.Second)
-	for _, mode := range []string{"held", "owner", "done", "cancelled", "scope changed", "expired", "foreign receipt", "older receipt cannot override owner"} {
+	for _, mode := range []string{"held", "owner", "done", "blocked", "failed", "cancelled", "scope changed", "expired", "foreign receipt", "older receipt cannot override owner"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			store := NewMemoryStore()
@@ -57,6 +57,10 @@ func TestWorkflowTurnSurvivesHandoffButReleasesForOwnerAndTerminalState(t *testi
 				}
 			case "done":
 				owner.Status = TaskStatusDone
+			case "blocked":
+				owner.Status = TaskStatusBlocked
+			case "failed":
+				owner.Status = TaskStatusFailed
 			case "cancelled":
 				a.CancelRequested = true
 				if err := store.UpdateAttempt(ctx, a); err != nil {

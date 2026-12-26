@@ -19,7 +19,7 @@ func NewWorkflowHandoff(t *Task, a *TaskAttempt, now time.Time) *TaskActivity {
 }
 
 func managedCodeWorkflow(t *Task) bool {
-	return t != nil && t.SourceRoomID != "" && t.SourceMessageID != "" && strings.HasPrefix(t.Instructions, "Cuan managed delegation v1.\n") && (t.ExecutionCategory == "" || t.ExecutionCategory == ExecutionCategoryCode) && t.Status != TaskStatusDone && t.Status != "cancelled" && t.Status != "canceled"
+	return t != nil && t.SourceRoomID != "" && t.SourceMessageID != "" && strings.HasPrefix(t.Instructions, "Cuan managed delegation v1.\n") && (t.ExecutionCategory == "" || t.ExecutionCategory == ExecutionCategoryCode) && t.Status != TaskStatusDone && t.Status != "cancelled" && t.Status != "canceled" && t.Status != TaskStatusBlocked && t.Status != TaskStatusFailed
 }
 
 func WorkflowPrecedes(owner, candidate *Task) bool {
@@ -109,7 +109,7 @@ func WorkflowHandoffSQL(alias string) string {
 	return strings.ReplaceAll(`(
  COALESCE(@.source_room_id::text,'')<>'' AND COALESCE(@.source_message_id::text,'')<>''
  AND @.instructions LIKE E'Cuan managed delegation v1.\n%'
- AND COALESCE(@.execution_category,'code')='code' AND @.status NOT IN ('done','cancelled','canceled')
+ AND COALESCE(@.execution_category,'code')='code' AND @.status NOT IN ('done','cancelled','canceled','blocked','failed')
  AND NOT EXISTS(SELECT 1 FROM task_attempts wc WHERE wc.id=(SELECT id FROM task_attempts WHERE task_id=@.id ORDER BY created_at DESC,id DESC LIMIT 1) AND (wc.cancel_requested OR wc.canceled_at IS NOT NULL OR wc.status IN ('canceled','cancelled')))
  AND EXISTS(SELECT 1 FROM task_activities wh JOIN task_attempts wa ON wa.id=wh.attempt_id AND wa.task_id=@.id
  WHERE wh.task_id=@.id AND wh.id='workflow-handoff:'||wa.id AND wh.activity_type='workflow_handoff'
