@@ -247,6 +247,22 @@ var nativeMCPTools = []mcpToolDefinition{
 		},
 	},
 	{
+		Name:        "list_runners",
+		Description: "List registered Cuan runners (including local runner and external runners like Instabox) with status, heartbeat timestamps, and claim state. Owner-only read-only diagnostic.",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+	{
+		Name:        "get_instabox_status",
+		Description: "Get Instabox external runner lifecycle status (configured, machine state, runner online/paused/offline, can_pause, can_wake). Never returns API keys. Owner-only read-only diagnostic.",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+	{
 		Name:        "get_project_deployment_config",
 		Description: "Get deployment configuration for a project: auto_deploy enabled status, deploy_branch, and custom deploy_script.",
 		InputSchema: map[string]any{

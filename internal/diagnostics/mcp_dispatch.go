@@ -64,7 +64,7 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			filtered := make([]mcpToolDefinition, 0, len(tools))
 			for _, tool := range tools {
 				switch tool.Name {
-				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "reassign_task_project", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "delete_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task", "create_github_issue", "close_github_issue", "create_github_repository", "close_github_pull_request", "read_inbox_attachment":
+				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "reassign_task_project", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "delete_project", "list_runners", "get_instabox_status", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task", "create_github_issue", "close_github_issue", "create_github_repository", "close_github_pull_request", "read_inbox_attachment":
 					continue
 				}
 				if isOwnerOnlyGTDTool(tool.Name) {
@@ -316,6 +316,10 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 		case "delete_project":
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			toolResult, toolErr = DeleteProject(ctx, projectID)
+		case "list_runners":
+			toolResult, toolErr = ListRunners(ctx)
+		case "get_instabox_status":
+			toolResult, toolErr = GetInstaboxStatus(ctx)
 		case "get_project_deployment_config":
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			toolResult, toolErr = GetProjectDeploymentConfig(ctx, projectID)

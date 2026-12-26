@@ -272,6 +272,28 @@ func DeleteProject(ctx context.Context, id string) (any, error) {
 	return nil, fmt.Errorf("configure Cuan API connection before deleting projects")
 }
 
+// ListRunners returns registered task runners and heartbeat status from Cuan.
+func ListRunners(ctx context.Context) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.ListRunners(ctx)
+	}
+	return nil, fmt.Errorf("configure Cuan API connection before listing runners")
+}
+
+// GetInstaboxStatus returns Instabox runner lifecycle status (owner-only, no secrets).
+func GetInstaboxStatus(ctx context.Context) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.GetInstaboxStatus(ctx)
+	}
+	return nil, fmt.Errorf("configure Cuan API connection before checking Instabox status")
+}
+
 // GetProjectDeploymentConfig reads deployment configuration for a project.
 func GetProjectDeploymentConfig(ctx context.Context, projectID string) (any, error) {
 	projectID = strings.TrimSpace(projectID)
