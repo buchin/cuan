@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
@@ -23,6 +24,19 @@ func (s *Server) recoverChangedOutcomeInspection(ctx context.Context, d *task.Ta
 	reportingReplan := task.InspectionReportingFailure(d.LatestAttempt, d.Activities)
 	if reportingReplan && (previous.Purpose != task.NativeReleaseInspection || previous.ReportingRecoveryAttemptID == "") {
 		return false
+	}
+	if previous.Purpose == task.NativeReleaseInspection && d.LatestAttempt.Status == task.AttemptStatusSucceeded && !reportingReplan && len(d.DoDChecklist) > 0 && len(s.executionAcceptanceGaps(ctx, d)) == 0 {
+		allCompleted := true
+		for _, item := range d.DoDChecklist {
+			if !item.Completed {
+				allCompleted = false
+				break
+			}
+		}
+		if allCompleted {
+			log.Printf("[OutcomeRevalidation] task=%s skipped redundant second NativeReleaseInspection: all DoD completed with no acceptance gaps", d.ID)
+			return false
+		}
 	}
 	assessment, found := reviewAssessment(d, "")
 	if !found || assessment.Decision != "revise" {
