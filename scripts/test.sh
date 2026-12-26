@@ -66,7 +66,7 @@ if [[ -e "$ROOT_DIR/.git" ]]; then
     if [[ -z "$BASE_COMMIT" ]]; then
       BEST_DIST=""
       BEST_REF=""
-      for ref in "origin/${CUAN_DEPLOY_BRANCH:-dev}" "origin/dev" "origin/main" "dev" "main"; do
+      for ref in "cuan-base/${CUAN_DEPLOY_BRANCH:-dev}" "origin/${CUAN_DEPLOY_BRANCH:-dev}" "origin/dev" "origin/main" "dev" "main"; do
         candidate=$(git -C "$ROOT_DIR" merge-base HEAD "$ref" 2>/dev/null || true)
         if [[ -n "$candidate" && "$candidate" != "$HEAD_SHA" ]]; then
           dist=$(git -C "$ROOT_DIR" rev-list --count "${candidate}..HEAD" 2>/dev/null || true)

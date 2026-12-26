@@ -33,7 +33,7 @@ if [ -z "${CUAN_UI_AREAS:-}" ] && [ -z "${CUAN_UI_CHANGED_FILES:-}" ] && git -C 
     fi
     if [ -z "$base_commit" ]; then
       best_dist=""
-      for ref in "origin/${CUAN_DEPLOY_BRANCH:-dev}" "origin/dev" "origin/main" "dev" "main"; do
+      for ref in "cuan-base/${CUAN_DEPLOY_BRANCH:-dev}" "origin/${CUAN_DEPLOY_BRANCH:-dev}" "origin/dev" "origin/main" "dev" "main"; do
         candidate=$(git -C "$repository_root" merge-base HEAD "$ref" 2>/dev/null || true)
         if [ -n "$candidate" ] && [ "$candidate" != "$head_sha" ]; then
           dist=$(git -C "$repository_root" rev-list --count "${candidate}..HEAD" 2>/dev/null || true)
