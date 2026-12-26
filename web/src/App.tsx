@@ -8,6 +8,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import { useLanguage } from './context/LanguageContext'
 import { reloadApp } from './lib/reload'
+import { tryConsumeAutoReload } from './lib/auto-reload'
 import { isSelectableProject, isSystemProjectId } from './lib/system-project'
 import { AppShell, AppTab } from './components/layout/AppShell'
 import { IconButton } from './components/ui/IconButton'
@@ -340,6 +341,33 @@ export function App() {
   const [newReleaseAvailable, setNewReleaseAvailable] = useState(false)
   const [reloadingRelease, setReloadingRelease] = useState(false)
   const initialShaRef = useRef<string | null>(null)
+  const pendingReleaseShaRef = useRef<string | null>(null)
+  const reloadingReleaseRef = useRef(false)
+  const hasAppModalOpenRef = useRef(false)
+
+  const triggerReleaseReload = useCallback(() => {
+    if (reloadingReleaseRef.current) return
+    reloadingReleaseRef.current = true
+    setReloadingRelease(true)
+    void reloadApp().catch(() => {
+      reloadingReleaseRef.current = false
+      setReloadingRelease(false)
+    })
+  }, [])
+
+  const tryAutoReloadPending = useCallback(() => {
+    const pendingSha = pendingReleaseShaRef.current
+    if (!pendingSha || reloadingReleaseRef.current) return false
+    if (
+      tryConsumeAutoReload(pendingSha, {
+        hasOpenModal: hasAppModalOpenRef.current,
+      })
+    ) {
+      triggerReleaseReload()
+      return true
+    }
+    return false
+  }, [triggerReleaseReload])
 
   useEffect(() => {
     if (!isAuthenticated) return
@@ -350,12 +378,15 @@ export function App() {
         const res = await fetch('/healthz')
         if (res.ok) {
           const data = await res.json()
-          const currentSha = data.commit_sha
-          if (currentSha && typeof currentSha === 'string') {
+          const currentSha = typeof data.commit_sha === 'string' ? data.commit_sha.trim() : ''
+          if (currentSha) {
             if (!initialShaRef.current) {
               initialShaRef.current = currentSha
             } else if (initialShaRef.current !== currentSha) {
-              setNewReleaseAvailable(true)
+              pendingReleaseShaRef.current = currentSha
+              if (!tryAutoReloadPending()) {
+                setNewReleaseAvailable(true)
+              }
             }
           }
         }
@@ -364,14 +395,22 @@ export function App() {
       }
     }
 
+    const handleResumeOrFocus = () => {
+      if (document.hidden) return
+      if (tryAutoReloadPending()) return
+      void checkLiveVersion()
+    }
+
     void checkLiveVersion()
     const timer = setInterval(checkLiveVersion, 25000)
-    window.addEventListener('focus', checkLiveVersion)
+    window.addEventListener('focus', handleResumeOrFocus)
+    document.addEventListener('visibilitychange', handleResumeOrFocus)
     return () => {
       clearInterval(timer)
-      window.removeEventListener('focus', checkLiveVersion)
+      window.removeEventListener('focus', handleResumeOrFocus)
+      document.removeEventListener('visibilitychange', handleResumeOrFocus)
     }
-  }, [isAuthenticated])
+  }, [isAuthenticated, tryAutoReloadPending])
 
   // Active selections
   const [activeProject, setActiveProject] = useState<Project | undefined>(
@@ -389,6 +428,13 @@ export function App() {
   const [isCreateProjectOpen, setIsCreateProjectOpen] = useState(false)
   const [isCreateTaskOpen, setIsCreateTaskOpen] = useState(false)
   const [newFlow, setNewFlow] = useState<'contact' | null>(null)
+  hasAppModalOpenRef.current =
+    isCreateProjectOpen || isCreateTaskOpen || isSidePeekOpen || newFlow !== null
+
+  useEffect(() => {
+    if (!isAuthenticated || !pendingReleaseShaRef.current) return
+    tryAutoReloadPending()
+  }, [isAuthenticated, location.pathname, location.search, tryAutoReloadPending])
   const [contactRevision, setContactRevision] = useState(0)
   const [agentCreateRequested, setAgentCreateRequested] = useState(false)
   const openNew = (
@@ -1626,9 +1672,7 @@ export function App() {
             variant="default"
             disabled={reloadingRelease}
             onClick={() => {
-              if (reloadingRelease) return
-              setReloadingRelease(true)
-              void reloadApp().catch(() => setReloadingRelease(false))
+              triggerReleaseReload()
             }}
             className="h-8 px-3 text-xs shadow-none"
           >

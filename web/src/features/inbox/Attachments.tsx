@@ -11,6 +11,7 @@ import {
   resolveAttachmentUrl,
 } from '../../components/dialogs/filePreviewUtils'
 import { cn } from '../../lib/utils'
+import { setPendingActivity } from '../../lib/auto-reload'
 
 export { resolveAttachmentUrl }
 
@@ -49,6 +50,11 @@ export function useAttachments(storageKey: string, options?: { disableImages?: b
     uploading = useRef(false)
   key.current = storageKey
   const disableImages = Boolean(options?.disableImages)
+  useEffect(() => {
+    const activityKey = `upload:${storageKey}`
+    setPendingActivity(activityKey, busy)
+    return () => setPendingActivity(activityKey, false)
+  }, [storageKey, busy])
   useEffect(() => {
     try {
       const stored = JSON.parse(localStorage.getItem(storageKey) || '[]')

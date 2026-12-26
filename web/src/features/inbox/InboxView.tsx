@@ -35,6 +35,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { type Agent, isModelVisionCapable } from '../../api/agents'
 import { ContactStatus } from '../agents/ContactStatus'
 import { agentForContact } from '../agents/connection'
+import { setDraftActivity, setPendingActivity } from '../../lib/auto-reload'
 import {
   useState,
   useEffect,
@@ -680,6 +681,18 @@ export function InboxView({
   }, [contactSupportsVision, activeContact?.id])
   const [loading, setLoading] = useState(false)
   const [sending, setSending] = useState(false)
+  useEffect(() => {
+    setPendingActivity('inbox-send', sending)
+    return () => setPendingActivity('inbox-send', false)
+  }, [sending])
+  const hasAnyInboxDraft =
+    inputMessage.trim().length > 0 ||
+    uploads.items.length > 0 ||
+    Object.values(unsentDrafts.current).some((v) => v.trim().length > 0)
+  useEffect(() => {
+    setDraftActivity('inbox-composer', hasAnyInboxDraft)
+    return () => setDraftActivity('inbox-composer', false)
+  }, [hasAnyInboxDraft])
   const [approving, setApproving] = useState<string | null>(null)
   const [approvedTasks, setApprovedTasks] = useState<Record<string, boolean>>(
     {},
