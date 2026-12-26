@@ -5,6 +5,7 @@ export const VISUAL_AREAS = [
   'diagrams',
   'inbox',
   'inbox-activity',
+  'inbox-tabs',
   'task-completion',
   'session',
   'studio',
@@ -112,6 +113,10 @@ const AREA_CAPTURES = {
     'inbox-activity-1440-light.png',
     'inbox-activity-step-390.png',
     'inbox-activity-step-1440.png',
+  ],
+  'inbox-tabs': [
+    'inbox-discussion-390.png',
+    'inbox-discussion-1440.png',
   ],
   'task-completion': [
     'task-completion-calm-390.png',
@@ -342,6 +347,7 @@ function changedFileAreas(value) {
   if (lower.startsWith('web/src/features/inbox/')) {
     if (base === 'inboxactivity.tsx') return ['inbox-activity']
     if (base === 'taskcompletioncard.tsx') return ['task-completion']
+    if (base === 'conversation-workflow.ts' || base === 'conversation-status.ts') return ['inbox-tabs']
     if (/studio/.test(base)) return ['studio']
     if (/markdown|mermaid/.test(base)) return ['inbox', 'diagrams']
     return ['inbox']

@@ -402,7 +402,7 @@ try{
    ? process.env.CUAN_UI_SELECTED_AREAS.split(',').map(s=>s.trim()).filter(Boolean)
    : null
  const selectedAreaSet=rawSelectedAreas&&rawSelectedAreas.length>0&&!rawSelectedAreas.includes('navigation')
-   ? new Set(rawSelectedAreas)
+   ? new Set(rawSelectedAreas.map(area=>area==='inbox-tabs'?'inbox':area))
    : null
  const wantsArea=(...areas)=>!selectedAreaSet||areas.some(area=>selectedAreaSet.has(area))
  const wants1920Capture=[...(wantedCaptures||[])].some(name=>name.startsWith('media-')&&name.includes('-1920'))

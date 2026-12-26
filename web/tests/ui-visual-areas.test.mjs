@@ -227,6 +227,20 @@ test('TaskCompletionCard routes to its lightweight fixture without launching the
   assert.deepEqual(captureNamesForAreas(areas), ['task-completion-calm-390.png', 'task-completion-calm-1440.png'])
 })
 
+test('conversation-workflow and conversation-status route to inbox-tabs fast path', () => {
+  for (const file of [
+    'web/src/features/inbox/conversation-workflow.ts',
+    'web/src/features/inbox/conversation-status.ts',
+  ]) {
+    const { areas, full } = selectVisualAreas({ changedFiles: [file] })
+    assert.deepEqual(areas, ['inbox-tabs'], `${file} must select inbox-tabs`)
+    assert.equal(full, false)
+    assert.deepEqual(captureNamesForAreas(areas), ['inbox-discussion-390.png', 'inbox-discussion-1440.png'])
+  }
+  const verifyUiSrc = fs.readFileSync(new URL('../scripts/verify-ui.mjs', import.meta.url), 'utf8')
+  assert.ok(verifyUiSrc.includes('CUAN_INBOX_TABS_ONLY'), 'verify-ui.mjs must pass CUAN_INBOX_TABS_ONLY for inbox-tabs-only runs')
+})
+
 test('explicit areas accept only known names', () => {
   assert.deepEqual(parseVisualAreas('inbox,navigation'), ['inbox', 'navigation'])
   assert.deepEqual(parseVisualAreas('all'), VISUAL_AREAS)
