@@ -41,7 +41,7 @@ const conversationStatusUrl = dataUrl(conversationStatusSource)
 
 const workflowSource = fs.readFileSync(path.join(srcRoot, 'conversation-workflow.ts'), 'utf8')
   .replace("'./conversation-status'", `'${conversationStatusUrl}'`)
-const { conversationWorkflowTab } = await import(dataUrl(workflowSource))
+const { conversationWorkflowTab, parseInboxWorkflowTab, buildInboxTabSearch, inboxTabOnlySearch } = await import(dataUrl(workflowSource))
 
 test('a new chat with no running work waits in Diskusi', () => {
   assert.equal(conversationWorkflowTab({ id: 'r', type: 'customer', name: 'Pelanggan', last_message: 'Tanya harga' }), 'discussion')
@@ -79,4 +79,31 @@ test('a completed conversation with new user feedback or pending proposal reopen
   assert.equal(conversationWorkflowTab(doneChat), 'done')
   assert.equal(conversationWorkflowTab({ ...doneChat, has_followup_activity: true }), 'discussion')
   assert.equal(conversationWorkflowTab({ ...doneChat, has_followup_activity: true, resolved: true }), 'done')
+})
+
+test('parseInboxWorkflowTab maps valid tab query params and falls back safely to discussion', () => {
+  assert.equal(parseInboxWorkflowTab(''), 'discussion')
+  assert.equal(parseInboxWorkflowTab('?tab='), 'discussion')
+  assert.equal(parseInboxWorkflowTab('?tab=discussion'), 'discussion')
+  assert.equal(parseInboxWorkflowTab('?tab=working'), 'working')
+  assert.equal(parseInboxWorkflowTab('?tab=done'), 'done')
+  assert.equal(parseInboxWorkflowTab('?tab=WORKING'), 'working')
+  assert.equal(parseInboxWorkflowTab('?tab=unknown'), 'discussion')
+  assert.equal(parseInboxWorkflowTab('?work=t1&tab=invalid'), 'discussion')
+})
+
+test('buildInboxTabSearch updates tab while preserving other query params and clearing default', () => {
+  assert.equal(buildInboxTabSearch('', 'working'), 'tab=working')
+  assert.equal(buildInboxTabSearch('', 'done'), 'tab=done')
+  assert.equal(buildInboxTabSearch('?tab=working', 'discussion'), '')
+  assert.equal(buildInboxTabSearch('?tab=discussion&work=t1', 'discussion'), 'work=t1')
+  assert.equal(buildInboxTabSearch('?work=t1&work_view=terminal&message=m1', 'working'), 'work=t1&work_view=terminal&message=m1&tab=working')
+  assert.equal(buildInboxTabSearch('?tab=working&work=t1&work_view=details', 'done'), 'tab=done&work=t1&work_view=details')
+  assert.equal(buildInboxTabSearch('?tab=done&work=t1&work_view=details', 'discussion'), 'work=t1&work_view=details')
+})
+
+test('inboxTabOnlySearch omits default discussion tab and formats non-default tabs', () => {
+  assert.equal(inboxTabOnlySearch('discussion'), '')
+  assert.equal(inboxTabOnlySearch('working'), '?tab=working')
+  assert.equal(inboxTabOnlySearch('done'), '?tab=done')
 })
