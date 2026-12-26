@@ -21,6 +21,15 @@ function resolveSessionRoomName(
   return contactsByRoomId.get(roomId) || ''
 }
 
+export function formatActiveTerminalsMenuLabel(
+  sessionCount: number,
+  t: (key: string) => string,
+): string {
+  return sessionCount > 1
+    ? `${t('Active terminals')} (${sessionCount})`
+    : t('Active terminals')
+}
+
 export function InboxTerminalShortcut({
   sessions,
   contacts = [],
@@ -136,7 +145,7 @@ export function InboxTerminalShortcut({
         <div
           ref={menuRef}
           role="menu"
-          aria-label={t('Active terminals')}
+          aria-label={formatActiveTerminalsMenuLabel(sessions.length, t)}
           data-inbox-terminal-menu
           onKeyDown={(event) => {
             if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
