@@ -223,6 +223,16 @@ run_in_agent_slice() {
   fi
 }
 
+if command -v flock >/dev/null 2>&1; then
+  mkdir -p "$persistent_cache_base"
+  build_lock_file="$persistent_cache_base/cuan-deploy-build.lock"
+  exec 9>"$build_lock_file"
+  if ! flock -n 9; then
+    echo "==> Another release build is running on this host; waiting for it to finish..."
+    flock 9
+  fi
+fi
+
 if [[ "$skip_frontend_build" == 1 ]]; then
   echo '::cuan-release-stage::dependencies'
   echo "==> No changes under web/ since $live_rev; reusing /opt/cuan/current/web/dist (skipping npm ci, build, and tests)..."
@@ -268,12 +278,13 @@ else
 fi
 # Frontend gates inspect generated chunks; build this exact source once before
 # testing so clean checkouts never depend on assets from an older release.
+echo '::cuan-release-stage::build'
 echo "==> Building current frontend assets before verification..."
 run_in_agent_slice "cuan-release-web-build-${local_sha}" npm run build --prefix web
 
 echo '::cuan-release-stage::tests'
-echo "==> Running frontend test gate..."
-run_in_agent_slice "cuan-release-web-test-${local_sha}" npm test --prefix web
+echo "==> Running frontend test gate (skipping duplicate tsc; build already ran it)..."
+run_in_agent_slice "cuan-release-web-test-${local_sha}" npm run test:unit --prefix web
 fi
 
 release_sha="$local_sha"

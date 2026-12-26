@@ -169,7 +169,7 @@ if [[ "$1 $2" == "run build" ]]; then
   echo current-source > web/dist/assets/current-source
   echo current-source > web/dist/index.html
 fi
-if [[ "$1" == "test" ]]; then
+if [[ "$1" == "test" || "$1 $2" == "run test:unit" ]]; then
   [[ -f web/dist/assets/current-source ]] || exit 18
   [[ ! -f "$BUILD_TRACK_DIR/frontend-test-fail" ]] || exit 19
 fi
@@ -308,7 +308,7 @@ exec "$@"
         self.assertIn("Checking stale Go build temporary directories", result.stdout)
         self.assertIn(str(self.base / "go-build-temp"), result.stdout)
         events = (self.track_dir / "frontend-events.txt").read_text().splitlines()
-        self.assertEqual(events, ["ci --prefix web --no-audit --no-fund", "run build --prefix web", "test --prefix web"])
+        self.assertEqual(events, ["ci --prefix web --no-audit --no-fund", "run build --prefix web", "run test:unit --prefix web"])
         self.assertEqual((self._get_release_dir() / "web/dist/assets/current-source").read_text().strip(), "current-source")
 
     def test_frontend_build_or_gate_failure_never_publishes(self):
