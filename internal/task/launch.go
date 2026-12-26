@@ -242,6 +242,12 @@ func recoverableStoppedLaunch(reason string) bool {
 
 // Presentation only: these envelopes are saved by the native handoff. This enum
 // conveys no authority, payload, credentials or claim that a process is active.
+// LaunchPresentationKind returns the canonical attempt/launch phase kind
+// ("native_release", "verification", "inspection", or "") encoded in revision.
+func LaunchPresentationKind(revision string) string {
+	return launchPresentationKind(revision)
+}
+
 func launchPresentationKind(revision string) string {
 	kind := ""
 	for _, item := range []struct{ marker, kind string }{{NativeReleaseIntentMarker, "native_release"}, {VerificationIntentMarker, "verification"}, {LiveInspectionMarker, "inspection"}} {

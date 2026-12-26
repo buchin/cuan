@@ -94,6 +94,7 @@ type ChatContact struct {
 	DoneTasks            int                  `json:"done_tasks"`
 	FailedTasks          int                  `json:"failed_tasks"`
 	CanceledTasks        int                  `json:"canceled_tasks"`
+	ActiveSubstage       string               `json:"active_substage,omitempty"`
 }
 
 // ContactRelatedTask is a compact task reference attached to search results.
@@ -284,7 +285,8 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				roomID = db.GenerateDeterministicUUID("agent", a.ID)
 			}
 			tc, at, qt, dt, ft, rt, ct := getRoomTaskCounts(roomID, "contact_"+a.ID, a.ID)
-			if summary := getRoomTaskSummary(roomID, "contact_"+a.ID, a.ID); !summary.LatestUpdatedAt.IsZero() {
+			summary := getRoomTaskSummary(roomID, "contact_"+a.ID, a.ID)
+			if !summary.LatestUpdatedAt.IsZero() {
 				latestTaskUpdatedAtByRoom[roomID] = summary.LatestUpdatedAt
 			}
 			projectID := ""
@@ -315,6 +317,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				FailedTasks:    ft,
 				CanceledTasks:  ct,
 				ReviewTasks:    rt,
+				ActiveSubstage: summary.ActiveSubstage,
 			}
 			if !hasRoom && tc == 0 && len(allRooms) > 0 {
 				continue
@@ -361,10 +364,11 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				tc == 0 && room.ResolvedAt == nil && searchQuery == "" {
 				continue
 			}
-			if summary := getRoomTaskSummary(room.ID, "topic_"+room.ID, room.Topic); !summary.LatestUpdatedAt.IsZero() {
+			summary := getRoomTaskSummary(room.ID, "topic_"+room.ID, room.Topic)
+			if !summary.LatestUpdatedAt.IsZero() {
 				latestTaskUpdatedAtByRoom[room.ID] = summary.LatestUpdatedAt
 			}
-			contacts = append(contacts, ChatContact{ID: "topic_" + room.ID, ProjectID: room.ProjectID, ProjectName: projectNames[room.ProjectID], AgentID: a.ID, AgentName: a.Name, Type: "agent", Name: room.Title, Avatar: a.Avatar, Status: "idle", ConversationID: room.ID, ActorType: room.ActorType, ActorHandle: room.ActorHandle, CreatedByTaskID: room.CreatedByTaskID, UnreadCount: unread, LastMessage: attachmentPreview(last), LastMessageAt: at, UpdatedAt: at, HasMessages: messageCount > 0, MessageCount: messageCount, IsOnline: true, TaskCount: tc, ActiveTasks: activeCnt, QueuedTasks: queuedCnt, DoneTasks: doneCnt, FailedTasks: failedCnt, ReviewTasks: reviewCnt, CanceledTasks: canceledCnt})
+			contacts = append(contacts, ChatContact{ID: "topic_" + room.ID, ProjectID: room.ProjectID, ProjectName: projectNames[room.ProjectID], AgentID: a.ID, AgentName: a.Name, Type: "agent", Name: room.Title, Avatar: a.Avatar, Status: "idle", ConversationID: room.ID, ActorType: room.ActorType, ActorHandle: room.ActorHandle, CreatedByTaskID: room.CreatedByTaskID, UnreadCount: unread, LastMessage: attachmentPreview(last), LastMessageAt: at, UpdatedAt: at, HasMessages: messageCount > 0, MessageCount: messageCount, IsOnline: true, TaskCount: tc, ActiveTasks: activeCnt, QueuedTasks: queuedCnt, DoneTasks: doneCnt, FailedTasks: failedCnt, ReviewTasks: reviewCnt, CanceledTasks: canceledCnt, ActiveSubstage: summary.ActiveSubstage})
 		}
 	}
 
@@ -446,7 +450,8 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 			globalChatManager.RUnlock()
 
 			tc, at, qt, dt, ft, rt, ct := getRoomTaskCounts(sess.UUID, "cust_"+sess.UUID)
-			if summary := getRoomTaskSummary(sess.UUID, "cust_"+sess.UUID); !summary.LatestUpdatedAt.IsZero() {
+			summary := getRoomTaskSummary(sess.UUID, "cust_"+sess.UUID)
+			if !summary.LatestUpdatedAt.IsZero() {
 				latestTaskUpdatedAtByRoom[sess.UUID] = summary.LatestUpdatedAt
 			}
 			if !hasMessages && (tc > 0 || len(allMessages[sess.UUID]) >= 5) {
@@ -520,6 +525,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				FailedTasks:    ft,
 				CanceledTasks:  ct,
 				ReviewTasks:    rt,
+				ActiveSubstage: summary.ActiveSubstage,
 			}
 			contacts = append(contacts, custContact)
 		}
