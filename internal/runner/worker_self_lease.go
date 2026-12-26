@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 )
@@ -80,8 +81,9 @@ func (r *Runner) sendOwnLeaseHeartbeat(ctx context.Context, attemptID string, on
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		// A rejected heartbeat renews nothing. The attempt's own execution
-		// deadline still bounds it, so a persistent failure is not a hot loop.
+		// A rejected heartbeat renews nothing. Log it so lease loss is visible
+		// rather than dying silently with exit 137.
+		log.Printf("[Worker %s] own-lease heartbeat rejected for attempt %s: HTTP %d", r.cfg.RunnerID, attemptID, resp.StatusCode)
 		return
 	}
 

@@ -176,7 +176,13 @@ func (s *RunnerService) Heartbeat(ctx context.Context, req HeartbeatRequest, lea
 			delete(s.pendingCancels, attID)
 		}
 		s.cancelMu.Unlock()
-		if err != nil || canceled || pendingCancel {
+		if err != nil && !errors.Is(err, task.ErrAttemptFinal) {
+			// A transient database/connection error during a 3s heartbeat must
+			// never instruct a healthy detached worker to SIGKILL itself.
+			log.Printf("[RunnerService] transient lease renewal error for attempt %s runner %s: %v", attID, req.RunnerID, err)
+			continue
+		}
+		if errors.Is(err, task.ErrAttemptFinal) || canceled || pendingCancel {
 			shouldCancel = true
 			canceledIDs = append(canceledIDs, attID)
 		}
