@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/buchin/cuan/internal/db"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
-	"github.com/buchin/cuan/internal/db"
 )
 
 func (c *CuanClient) CreateConversation(ctx context.Context, agentID, projectID, title string) (map[string]any, error) {
@@ -575,7 +575,7 @@ func (c *CuanClient) ListConversationsPageWithSearch(ctx context.Context, projec
 		for _, optKey := range []string{
 			"project_id", "project_name", "type", "product", "actor_type", "actor_handle", "created_by_task_id",
 			"message_count", "task_count", "active_tasks", "review_tasks", "queued_tasks",
-			"done_tasks", "failed_tasks", "canceled_tasks",
+			"done_tasks", "failed_tasks", "canceled_tasks", "active_substage",
 			"name", "email", "last_message_at", "workflow_status",
 			"search_snippet", "search_message_id", "related_tasks",
 		} {

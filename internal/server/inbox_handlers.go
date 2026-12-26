@@ -17,22 +17,23 @@ import (
 
 // InboxThreadItem represents a summarized thread item for the inbox sub-panel list.
 type InboxThreadItem struct {
-	ID           string                `json:"id"`
-	ProjectID    string                `json:"project_id"`
-	ProjectName  string                `json:"project_name"`
-	Title        string                `json:"title"`
-	Topic        string                `json:"topic"`
-	Status       string                `json:"status"` // 'unread', 'in_progress', 'done'
-	LastMessage  *db.ProjectMessageDTO `json:"last_message,omitempty"`
-	MessageCount int                   `json:"message_count"`
-	TaskCount    int                   `json:"task_count"`
-	ReviewTasks  int                   `json:"review_tasks"`
-	ActiveTasks  int                   `json:"active_tasks"`
-	QueuedTasks  int                   `json:"queued_tasks"`
-	DoneTasks    int                   `json:"done_tasks"`
-	FailedTasks  int                   `json:"failed_tasks"`
-	CreatedAt    time.Time             `json:"created_at"`
-	UpdatedAt    time.Time             `json:"updated_at"`
+	ID             string                `json:"id"`
+	ProjectID      string                `json:"project_id"`
+	ProjectName    string                `json:"project_name"`
+	Title          string                `json:"title"`
+	Topic          string                `json:"topic"`
+	Status         string                `json:"status"` // 'unread', 'in_progress', 'done'
+	LastMessage    *db.ProjectMessageDTO `json:"last_message,omitempty"`
+	MessageCount   int                   `json:"message_count"`
+	TaskCount      int                   `json:"task_count"`
+	ReviewTasks    int                   `json:"review_tasks"`
+	ActiveTasks    int                   `json:"active_tasks"`
+	QueuedTasks    int                   `json:"queued_tasks"`
+	DoneTasks      int                   `json:"done_tasks"`
+	FailedTasks    int                   `json:"failed_tasks"`
+	ActiveSubstage string                `json:"active_substage"`
+	CreatedAt      time.Time             `json:"created_at"`
+	UpdatedAt      time.Time             `json:"updated_at"`
 }
 
 // CreateInboxThreadRequest defines the payload for creating a new conversation thread.
@@ -148,22 +149,23 @@ func (s *Server) handleListInboxThreads(w http.ResponseWriter, r *http.Request) 
 		}
 
 		threadItems = append(threadItems, InboxThreadItem{
-			ID:           rm.ID,
-			ProjectID:    rm.ProjectID,
-			ProjectName:  projName,
-			Title:        rm.Title,
-			Topic:        rm.Topic,
-			Status:       derivedStatus,
-			LastMessage:  lastMsgDTO,
-			MessageCount: messageCount,
-			TaskCount:    taskCount,
-			ActiveTasks:  activeTasks,
-			ReviewTasks:  reviewTasks,
-			QueuedTasks:  queuedTasks,
-			DoneTasks:    doneTasks,
-			FailedTasks:  failedTasks,
-			CreatedAt:    rm.CreatedAt,
-			UpdatedAt:    rm.UpdatedAt,
+			ID:             rm.ID,
+			ProjectID:      rm.ProjectID,
+			ProjectName:    projName,
+			Title:          rm.Title,
+			Topic:          rm.Topic,
+			Status:         derivedStatus,
+			LastMessage:    lastMsgDTO,
+			MessageCount:   messageCount,
+			TaskCount:      taskCount,
+			ActiveTasks:    activeTasks,
+			ReviewTasks:    reviewTasks,
+			QueuedTasks:    queuedTasks,
+			DoneTasks:      doneTasks,
+			FailedTasks:    failedTasks,
+			ActiveSubstage: c.ActiveSubstage,
+			CreatedAt:      rm.CreatedAt,
+			UpdatedAt:      rm.UpdatedAt,
 		})
 	}
 
