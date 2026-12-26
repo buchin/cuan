@@ -11,6 +11,7 @@ import (
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/runner"
+	"github.com/buchin/cuan/internal/server/deploycoord"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -250,14 +251,41 @@ func (s *Server) handleDeployCoordinatorFailure(ctx context.Context, job DeployJ
 		}
 		note += fmt.Sprintf("%s: %v", failMarker, deployErr)
 	}
+	autoRepair := shouldAutoRepairDeployDependencyFailure(detail, deployErr)
+	if autoRepair {
+		note += "\n" + autoRepairDeployMarker + "\nAuto-repair: queued one bounded review attempt for this clean-checkout dependency failure."
+	}
 	blockedStatus := task.TaskStatusBlocked
 	_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "system", task.UpdateTaskRequest{
 		Status:       &blockedStatus,
 		CompleteNote: &note,
 	})
+	if autoRepair {
+		if updated, uErr := s.taskSvc.GetTaskDetail(ctx, detail.ID); uErr == nil && updated != nil {
+			s.queueInboxTaskReview(ctx, updated)
+		}
+	}
 	if detail.SourceRoomID != "" {
 		s.publishInbox(detail.SourceRoomID)
 	}
+}
+
+const autoRepairDeployMarker = "<!-- cuan-auto-repair-deploy -->"
+
+// shouldAutoRepairDeployDependencyFailure allows at most one bounded review
+// wakeup when a deploy script fails due to missing local dependencies in an
+// isolated clean checkout. Auth/env/infra errors and repeated failures stay blocked.
+func shouldAutoRepairDeployDependencyFailure(detail *task.TaskDetailResponse, deployErr error) bool {
+	if detail == nil || deployErr == nil || detail.Status == task.TaskStatusDone {
+		return false
+	}
+	if detail.ProjectID == "" || detail.SourceRoomID == "" {
+		return false
+	}
+	if strings.Contains(detail.Instructions, autoRepairDeployMarker) || strings.Contains(detail.CompleteNote, autoRepairDeployMarker) {
+		return false
+	}
+	return deploycoord.CleanCheckoutDependencyHint(deployErr.Error()) != ""
 }
 
 // handleRunnerAttemptCompleted processes the completion of an attempt (exit 0 or non-zero/failed),
