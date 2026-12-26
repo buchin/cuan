@@ -1300,6 +1300,11 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 			return nil, false, err
 		}
 		if b != nil {
+			// If the active deployment is already building this exact commit on the
+			// same branch, reuse it instead of canceling and rebuilding identical code.
+			if b.Branch == branch && commitSHA != "" && b.CommitSHA == commitSHA {
+				return b, false, nil
+			}
 			// If the active deployment is still in Checkout or Compile & Build (step 3+ hasn't started)
 			// and targets the same branch, supersede it immediately instead of wasting 20m building an obsolete commit.
 			canSupersedeActive := b.Branch == branch && len(b.Steps) >= 3 && b.Steps[2].Status == cuanDB.StepStatusPending
