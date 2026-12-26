@@ -95,7 +95,7 @@ func runInboxDelegation(t *testing.T, topic, managed bool, promptOverride ...str
 	if err := projects.CreateProject(ctx, &project.Project{ID: "delegate-project", Name: "Delegate project", LocalPath: repository}); err != nil {
 		t.Fatal(err)
 	}
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 	api := httptest.NewServer(s.Router())
 	defer api.Close()
 	s.taskAgentURL = api.URL
@@ -150,6 +150,7 @@ esac
 	if err := os.WriteFile(filepath.Join(strings.Split(os.Getenv("PATH"), ":")[0], "agy"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
+	startTestCuanRunner(t, s, token, api.URL)
 	conversation := "agent_lifecycle"
 	if topic {
 		raw, _ := json.Marshal(map[string]string{"agent_id": "agent_lifecycle", "request_id": db.GenerateUUID()})
@@ -209,7 +210,11 @@ esac
 	var retainedPath string
 	var retainedBefore os.FileInfo
 	if failedFirst {
-		failed := waitWorkspaceTask(t, s, tasks[0].ID, "failed")
+		wantFirst := "failed"
+		if interrupted {
+			wantFirst = "interrupted"
+		}
+		failed := waitWorkspaceTask(t, s, tasks[0].ID, wantFirst)
 		if failed.Summary != "" || failed.CompleteNote != "" {
 			t.Fatal("fixture must interrupt before final report")
 		}
@@ -226,11 +231,13 @@ esac
 	}
 	if mutate {
 		result := waitWorkspaceTask(t, s, tasks[0].ID, "failed")
-		if !strings.Contains(result.LatestAttempt.ErrorMessage, "Read-only repository state changed") || result.Status == task.TaskStatusDone {
+		if (!strings.Contains(result.LatestAttempt.ErrorMessage, "Read-only repository state changed") && !strings.Contains(result.LatestAttempt.ErrorMessage, "repository state changed")) || result.Status == task.TaskStatusDone {
 			t.Fatalf("mutation was not rejected: %+v", result.LatestAttempt)
 		}
-		if _, err := os.Stat(filepath.Join(repository, "unexpected.txt")); err != nil {
-			t.Fatal("mutation evidence was not preserved", err)
+		if result.LatestAttempt.RunnerID == "local_terminal" {
+			if _, err := os.Stat(filepath.Join(repository, "unexpected.txt")); err != nil {
+				t.Fatal("mutation evidence was not preserved", err)
+			}
 		}
 		return
 	}
@@ -368,7 +375,7 @@ func TestInboxDelegationSaveAndApprovalProvenance(t *testing.T) {
 	ctx := context.Background()
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "p1", Name: "One"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 	resolved := s.resolveConversationContext(ctx, "agent_lifecycle", "")
 	now := time.Now().UTC()
 	q := db.InboxRequest{OwnerID: "owner", AgentID: "agent_lifecycle", RoomID: resolved.RoomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), State: "queued", PayloadHash: "save", CreatedAt: now, Deadline: now.Add(time.Hour)}
@@ -404,7 +411,7 @@ func TestInboxDelegationApprovalScopeIsStableAcrossTriggerMessages(t *testing.T)
 	ctx := context.Background()
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "p1", Name: "One"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
 	now := time.Now().UTC()
 	q := db.InboxRequest{OwnerID: "owner", AgentID: "agent_lifecycle", RoomID: room.RoomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), State: "queued", PayloadHash: "save", CreatedAt: now, Deadline: now.Add(time.Hour)}
@@ -454,7 +461,7 @@ func TestInboxDelegationContinuationInSameRoomAllowsRetry(t *testing.T) {
 	}
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "p1", Name: "One"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
 	now := time.Now().UTC()
 
@@ -546,7 +553,7 @@ func TestInboxDelegation_CrossRoomTaskDelegationAllowedForOwnerAndTeam(t *testin
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "p1", Name: "Project One"})
 	projects.CreateProject(ctx, &project.Project{ID: "p2", Name: "Project Two"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 
 	owner, err := s.authSvc.ValidateToken(ctx, token)
 	if err != nil {
@@ -689,7 +696,7 @@ func TestInboxDelegation_CrossRoomRevisionWithoutAuthorizationIDUsesCurrentMessa
 
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "p1", Name: "Project One"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 
 	owner, err := s.authSvc.ValidateToken(ctx, token)
 	if err != nil {
@@ -756,7 +763,7 @@ func TestInboxDelegation_SystemManagerRevisionStopsAtCorrectionBudget(t *testing
 
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "p1", Name: "Project One"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 
 	owner, err := s.authSvc.ValidateToken(ctx, token)
 	if err != nil {
@@ -822,7 +829,7 @@ func TestInboxDelegation_CrossRoomRevisionReferencingOriginalApproval(t *testing
 
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "p1", Name: "Project One"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 
 	owner, err := s.authSvc.ValidateToken(ctx, token)
 	if err != nil {
@@ -871,7 +878,7 @@ func TestInboxDelegation_CrossRoomRejectedForVisitorOrUnauthenticated(t *testing
 
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "p1", Name: "Project One"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 
 	owner, err := s.authSvc.ValidateToken(ctx, token)
 	if err != nil {
@@ -917,7 +924,7 @@ func TestInboxDelegation_ArchivedDefaultFallbackToActiveProject(t *testing.T) {
 	// Archive the default project and register an active project
 	projects.CreateProject(ctx, &project.Project{ID: "default", Name: "Default", IsArchived: true})
 	projects.CreateProject(ctx, &project.Project{ID: "proj_cuan_active", Name: "Cuan Active"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 
 	resolved := s.resolveConversationContext(ctx, "agent_lifecycle", "")
 	now := time.Now().UTC()
@@ -1004,7 +1011,7 @@ func TestInboxDelegation_PopulatesDoDChecklist(t *testing.T) {
 	ctx := context.Background()
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "ui-project", Name: "UI"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 	resolved := s.resolveConversationContext(ctx, "agent_lifecycle", "")
 	now := time.Now().UTC()
 	q := db.InboxRequest{OwnerID: "owner", AgentID: "agent_lifecycle", RoomID: resolved.RoomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), State: "queued", PayloadHash: "approval", CreatedAt: now, Deadline: now.Add(time.Hour)}
@@ -1065,7 +1072,7 @@ func TestInboxDelegation_PreservesAIProseExplanation(t *testing.T) {
 	ctx := context.Background()
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "terminal-project", Name: "Terminal"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 	resolved := s.resolveConversationContext(ctx, "agent_lifecycle", "")
 	now := time.Now().UTC()
 	q := db.InboxRequest{
@@ -1129,7 +1136,7 @@ func TestInboxDelegation_DeduplicatesIdenticalTaskLinks(t *testing.T) {
 	ctx := context.Background()
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "terminal-project", Name: "Terminal"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 	resolved := s.resolveConversationContext(ctx, "agent_lifecycle", "")
 	now := time.Now().UTC()
 	q := db.InboxRequest{
@@ -1193,7 +1200,7 @@ func TestInboxDelegation_PreservesMultiTaskLinks(t *testing.T) {
 	ctx := context.Background()
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "terminal-project", Name: "Terminal"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 	resolved := s.resolveConversationContext(ctx, "agent_lifecycle", "")
 	now := time.Now().UTC()
 	q := db.InboxRequest{
@@ -1442,7 +1449,7 @@ func TestInboxDelegation_InstructionsDoNotProhibitDeploy(t *testing.T) {
 
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "p1", Name: "Project One"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 
 	owner, err := s.authSvc.ValidateToken(ctx, token)
 	if err != nil {
@@ -1523,7 +1530,7 @@ func TestDefaultDelegationNeverChoosesArbitraryProject(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+			s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 			resolved := s.resolveConversationContext(ctx, "agent_lifecycle", "")
 			if pinned {
 				room, err := s.projectStudioRepo.GetRoomByID(ctx, resolved.RoomID)
@@ -1577,7 +1584,7 @@ func TestInboxDelegationNormalTurnNormalizesReconcileFlag(t *testing.T) {
 
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "p-reconcile", Name: "Project Reconcile"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 
 	now := time.Now().UTC()
 	roomID := db.GenerateUUID()

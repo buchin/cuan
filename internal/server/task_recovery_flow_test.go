@@ -14,6 +14,7 @@ import (
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -37,12 +38,12 @@ func runInboxProcessLossRecovery(t *testing.T, structured, repository bool, reco
 	if testing.Short() {
 		t.Skip("skipping slow recovery flow test in short mode")
 	}
-	s, _, call, home := inboxFixture(t)
+	s, token, call, home := inboxFixture(t)
 	s.SetDisableBackgroundInboxUpdates(true)
 	ctx := context.Background()
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "recovery-project", Name: "Recovery"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 	var source string
 	git := func(args ...string) string {
 		t.Helper()
@@ -84,7 +85,9 @@ func runInboxProcessLossRecovery(t *testing.T, structured, repository bool, reco
 		}
 		t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 		s.SetProjectService(svc)
-		s.taskSvc = task.NewService(task.NewMemoryStore(), svc)
+		freshTaskStore := task.NewMemoryStore()
+		s.taskSvc = task.NewService(freshTaskStore, svc)
+		s.runnerSvc = runner.NewService(runner.NewMemoryStore(freshTaskStore), freshTaskStore, svc)
 	}
 
 	api := httptest.NewServer(s.Router())
@@ -110,7 +113,7 @@ func runInboxProcessLossRecovery(t *testing.T, structured, repository bool, reco
 	final := string(finalRaw)
 	script := `#!/bin/sh
 if [ "$1" = "--dangerously-skip-permissions" ]; then
- guide="${3##*Read the session guidance at }"; guide="${guide%% before proceeding*}"
+guide=""; for _a in "$@"; do case "$_a" in *"Read the session guidance at "*) guide="${_a##*Read the session guidance at }"; guide="${guide%% before proceeding*}"; break;; esac; done
  sed -n 's/^Approval message: //p' "$guide" | head -n 1 > "$HOME/recovery-auth"
  if [ ! -f "$HOME/recovery-artifact" ]; then
   if [ -f .git ]; then
@@ -165,6 +168,7 @@ esac
 	if err := os.WriteFile(filepath.Join(strings.Split(os.Getenv("PATH"), ":")[0], "agy"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
+	startTestCuanRunner(t, s, token, api.URL)
 	requestID := db.GenerateUUID()
 	body, _ := json.Marshal(map[string]string{"request_id": requestID, "message": scope + " Run this now."})
 	w := call("POST", "/api/v1/chat/conversations/agent_lifecycle/messages", string(body))

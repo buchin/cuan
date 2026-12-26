@@ -7,13 +7,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/terminal"
 )
@@ -62,6 +67,114 @@ func inboxFixture(t *testing.T) (*Server, string, func(string, string, string) *
 		return w
 	}
 	return s, token, call, home
+}
+
+// startTestCuanRunner registers an explicitly connected agy provider account
+// inside the test's isolated HOME and starts an embedded in-process cuan-runner
+// polling serverURL so queued task launches execute authentically through the
+// full cuan-runner contract instead of relying on hardcoded local_terminal hacks.
+func startTestCuanRunner(t *testing.T, s *Server, token, serverURL string) {
+	t.Helper()
+	owner, err := s.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := agent.CreateProviderAccount(owner.ID, "@fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acctHome, err := agent.ProviderAccountHome(owner.ID, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(agent.AntigravityConfigDirPath(acctHome), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agent.AntigravityCredentialsFilePath(acctHome), []byte("fixture-credential-token"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(agent.ConfigHome(), ".local", "share", "cuan", "accounts", a.ID, "account.json")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(data, &meta); err != nil {
+		t.Fatal(err)
+	}
+	meta["provider"] = "agy"
+	meta["credentials_present"] = true
+	meta["state"] = "unknown"
+	data, err = json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	agyPath, err := exec.LookPath("agy")
+	if err != nil {
+		t.Fatalf("fixture agy binary not on PATH: %v", err)
+	}
+	rawScript, err := os.ReadFile(agyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fake agy fixture scripts record prompts and sentinel files under $HOME,
+	// whereas cuan-runner isolates the provider execution with HOME=acctHome.
+	// Redirect those script references back to the test fixture's HOME so
+	// assertions read the exact files produced by the executed provider.
+	fixtureHome := os.Getenv("HOME")
+	script := string(rawScript)
+	if strings.HasPrefix(script, "#!/bin/sh\n") {
+		header := "#!/bin/sh\n"
+		if fixtureHome != "" {
+			header += "HOME=" + strconv.Quote(fixtureHome) + "\nexport HOME\n"
+		}
+		if !strings.Contains(script, "--version") {
+			header += "if [ \"$1\" = \"--version\" ]; then echo \"agy 0.1.0\"; exit 0; fi\n"
+		}
+		script = strings.Replace(script, "#!/bin/sh\n", header, 1)
+	}
+	if script != string(rawScript) {
+		if err := os.WriteFile(agyPath, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runnerToken := "test-runner-token-32-chars-minimum!!"
+	s.cfg.RunnerToken = runnerToken
+	s.cfg.RunnerServerURL = serverURL
+	if s.cfg.RunnerLeaseDuration <= 0 {
+		s.cfg.RunnerLeaseDuration = 2 * time.Minute
+	}
+	adapter, err := agent.NewAGYAdapter(agyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rcfg := &config.Config{
+		RunnerID:                "cuan-runner",
+		RunnerToken:             runnerToken,
+		RunnerServerURL:         serverURL,
+		RunnerInterval:          50 * time.Millisecond,
+		WorkspacesDir:           t.TempDir(),
+		RunnerWorkerRegistryDir: t.TempDir(),
+	}
+	r := runner.NewRunner(rcfg, adapter)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = r.Start(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+	})
 }
 func waitInboxState(t *testing.T, s *Server, room, id, state string) {
 	t.Helper()

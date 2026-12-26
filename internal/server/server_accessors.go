@@ -35,6 +35,9 @@ func (s *Server) ProjectService() *project.Service {
 
 func (s *Server) SetProjectService(svc *project.Service) {
 	s.projectSvc = svc
+	if s.runnerSvc != nil {
+		s.runnerSvc.SetProjectFinder(svc)
+	}
 	s.configureSharedGitHubAccess()
 }
 

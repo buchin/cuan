@@ -225,11 +225,11 @@ func runInboxPlanApproval(t *testing.T, deferFirst bool, deniedFirst ...bool) {
 	if testing.Short() {
 		t.Skip("skipping slow plan approval test in short mode")
 	}
-	s, _, call, home := inboxFixture(t)
+	s, token, call, home := inboxFixture(t)
 	ctx := context.Background()
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "plan-project", Name: "Plan project"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 	api := httptest.NewServer(s.Router())
 	defer api.Close()
 	s.taskAgentURL = api.URL
@@ -239,7 +239,7 @@ func runInboxPlanApproval(t *testing.T, deferFirst bool, deniedFirst ...bool) {
 	response, _ := json.Marshal(map[string]any{"event": "result", "result": map[string]string{"status": "SUCCESS", "response": coordinatorFixtureResponse(content)}})
 	script := `#!/bin/sh
 if [ "$1" = "--dangerously-skip-permissions" ]; then
- guide="${3##*Read the session guidance at }";guide="${guide%% before proceeding*}"
+guide=""; for _a in "$@"; do case "$_a" in *"Read the session guidance at "*) guide="${_a##*Read the session guidance at }"; guide="${guide%% before proceeding*}"; break;; esac; done
  grep -q 'Read-only navigation audit. Report evidence. Do not modify or deploy.' "$guide" || exit 21
  "$CUAN_TASK_EXECUTABLE" task report --state done --summary 'Audit complete' --complete-note 'Read-only fixture verified; no deployment' >/dev/null || exit 22
  while :;do sleep 1;done
@@ -256,6 +256,7 @@ fi
 echo provider >>`, 1)
 	}
 	os.WriteFile(filepath.Join(strings.Split(os.Getenv("PATH"), ":")[0], "agy"), []byte(script), 0700)
+	startTestCuanRunner(t, s, token, api.URL)
 	post := func(payload map[string]string) db.InboxRequest {
 		t.Helper()
 		raw, _ := json.Marshal(payload)
@@ -394,7 +395,7 @@ func TestInboxPlanApprovalWorksInCustomerRoom(t *testing.T) {
 	ctx := context.Background()
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "plan-project", Name: "Plan project"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 	api := httptest.NewServer(s.Router())
 	defer api.Close()
 	s.taskAgentURL = api.URL
@@ -458,7 +459,7 @@ func TestInboxPlanApprovalWithPriorAttachmentAndQuote(t *testing.T) {
 	ctx := context.Background()
 	projects := project.NewMemoryStore()
 	projects.CreateProject(ctx, &project.Project{ID: "plan-project", Name: "Plan project"})
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.SetProjectService(project.NewService(projects, nil, "", t.TempDir()))
 	api := httptest.NewServer(s.Router())
 	defer api.Close()
 	s.taskAgentURL = api.URL
