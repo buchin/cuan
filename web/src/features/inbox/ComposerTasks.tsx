@@ -240,7 +240,7 @@ export function TaskStatusIcon({ task, size = 'md' }: { task: Task; size?: 'sm' 
   if (status === 'Completed' || work === 'Answered') {
     return <CheckCircle2 className={cn(sizeClass, 'shrink-0 text-[color:var(--status-success)]')} aria-label={t(status)} />
   }
-  if (taskExecutionActive(task)) {
+  if (taskExecutionActive(task) || status === 'Waiting to deploy' || status === 'Deploying') {
     return <StatusDot status={activePhaseDotStatus(status)} pulse size="xs" label={t(status)} />
   }
   if (work === 'Queued') {

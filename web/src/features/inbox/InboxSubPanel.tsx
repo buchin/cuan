@@ -437,7 +437,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                   aria-label={t('Menunggu antrean')}
                 />
               ) : convStatus === 'review' ? (
-                <StatusDot status="review" pulse size="md" className="m-0.5" label={t('Ready for review')} />
+                <StatusDot status={activePhaseDotStatus(getRoomActiveSubstage(id) || 'Checking result')} pulse size="md" className="m-0.5" label={t(getRoomActiveSubstage(id) || 'Ready for review')} />
               ) : hasTasks ? (
                 <svg
                   viewBox="0 0 16 16"
