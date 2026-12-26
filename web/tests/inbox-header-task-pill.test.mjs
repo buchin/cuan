@@ -21,8 +21,8 @@ test('1. InboxView header active task pill exists and connects to SlideDrawer', 
     'Clicking header-active-task-pill must open SlideDrawer for the active task'
   )
   assert.ok(
-    inboxViewSrc.includes('StatusDot status="working"'),
-    'Header pill must use StatusDot micro-indicator'
+    inboxViewSrc.includes('StatusDot status={activePhaseDotStatus('),
+    'Header pill must use phase-aware StatusDot micro-indicator'
   )
 })
 
