@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"strings"
 
 	"github.com/buchin/cuan/internal/task"
@@ -24,14 +25,17 @@ func (s *Server) tryDeterministicNativeReleaseCompletion(ctx context.Context, de
 		return false
 	}
 	if len(detail.DoDChecklist) == 0 {
+		log.Printf("[DeterministicReleaseDone] task=%s skipped: empty dod_checklist", detail.ID)
 		return false
 	}
 	for _, item := range detail.DoDChecklist {
 		if !item.Completed {
+			log.Printf("[DeterministicReleaseDone] task=%s skipped: incomplete DoD item %q", detail.ID, item.Text)
 			return false
 		}
 	}
-	if len(s.executionAcceptanceGaps(ctx, detail)) > 0 {
+	if gaps := s.executionAcceptanceGaps(ctx, detail); len(gaps) > 0 {
+		log.Printf("[DeterministicReleaseDone] task=%s skipped: %d acceptance gap(s): %v", detail.ID, len(gaps), gaps)
 		return false
 	}
 	hasSourceApproval := false
@@ -58,12 +62,14 @@ func (s *Server) tryDeterministicNativeReleaseCompletion(ctx context.Context, de
 		}
 	}
 	if !hasSourceApproval || !hasHealthyDeploy {
+		log.Printf("[DeterministicReleaseDone] task=%s skipped: source_approval=%v healthy_deploy=%v attempt=%s", detail.ID, hasSourceApproval, hasHealthyDeploy, detail.LatestAttempt.ID)
 		return false
 	}
 	done := task.TaskStatusDone
 	if detail.Status != task.TaskStatusReview {
 		review := task.TaskStatusReview
 		if _, err := s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", task.UpdateTaskRequest{Status: &review}); err != nil {
+			log.Printf("[DeterministicReleaseDone] task=%s skipped: review transition failed: %v", detail.ID, err)
 			return false
 		}
 	}
@@ -71,6 +77,7 @@ func (s *Server) tryDeterministicNativeReleaseCompletion(ctx context.Context, de
 		Status: &done,
 	})
 	if err != nil || updated == nil {
+		log.Printf("[DeterministicReleaseDone] task=%s skipped: done transition failed: %v", detail.ID, err)
 		return false
 	}
 	_ = s.PostTaskCompletionMessage(ctx, updated)
