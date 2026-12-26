@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"strings"
 
+	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -83,4 +85,26 @@ func allDoDItemsCompleted(items []task.DoDItem) bool {
 		}
 	}
 	return true
+}
+
+// dispatchPostExecutionStage runs the single canonical post-execution stage
+// transition order for a reviewed task. Returning (gate, true) means the stage
+// handled the task (either closed it to done or scheduled its next exact stage).
+func (s *Server) dispatchPostExecutionStage(ctx context.Context, detail *task.TaskDetailResponse, origin db.InboxRequest, requests []db.InboxRequest) (string, bool) {
+	if (task.IsAccountOutcome(&detail.Task) || legacyAccountPublicationMismatch(detail) || s.accountOutcomeSourceVerification(ctx, detail) != nil) && !s.accountOutcomeIndependentlyVerified(ctx, detail) && s.recoverSavedEvidence(ctx, detail, origin) {
+		return "account_outcome_inspection", true
+	}
+	if s.tryDeterministicNativeReleaseCompletion(ctx, detail) {
+		return "deterministic_release_done", true
+	}
+	if s.recoverNativeReleaseVerification(ctx, detail, requests) {
+		return "native_release_verification", true
+	}
+	if s.recoverNativeReleaseHandoff(ctx, detail, requests) {
+		return "native_release", true
+	}
+	if s.recoverPendingAutoApplyRelease(ctx, detail) {
+		return "pending_auto_apply", true
+	}
+	return "", false
 }

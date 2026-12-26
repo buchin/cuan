@@ -218,24 +218,8 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 			}
 		}
 	}
-	gate = "account_outcome_inspection"
-	if (task.IsAccountOutcome(&detail.Task) || legacyAccountPublicationMismatch(detail) || s.accountOutcomeSourceVerification(ctx, detail) != nil) && !s.accountOutcomeIndependentlyVerified(ctx, detail) && s.recoverSavedEvidence(ctx, detail, *origin) {
-		return true
-	}
-	gate = "deterministic_release_done"
-	if s.tryDeterministicNativeReleaseCompletion(ctx, detail) {
-		return true
-	}
-	gate = "native_release_verification"
-	if s.recoverNativeReleaseVerification(ctx, detail, requests) {
-		return true
-	}
-	gate = "native_release"
-	if s.recoverNativeReleaseHandoff(ctx, detail, requests) {
-		return true
-	}
-	gate = "pending_auto_apply"
-	if s.recoverPendingAutoApplyRelease(ctx, detail) {
+	if nextGate, handled := s.dispatchPostExecutionStage(ctx, detail, *origin, requests); handled {
+		gate = nextGate
 		return true
 	}
 	s.observeInboxPublicationConfiguration(ctx, detail, *origin)
