@@ -435,6 +435,13 @@ func isBareApprovalAffirmation(clean string) bool {
 // isApprovalAffirmation is a pre-AI shortcut so a short, unambiguous reply can
 // approve the immediately preceding plan card without waiting for the model.
 // Main delegation no longer hard-rejects based on this word list (see 85d0ca20).
+func hasApprovalNegation(clean string) bool {
+	return strings.Contains(clean, "tapi") ||
+		strings.Contains(clean, "namun") ||
+		strings.Contains(clean, "jangan") ||
+		strings.Contains(clean, "batal")
+}
+
 func isApprovalAffirmation(text string) bool {
 	if strings.HasSuffix(strings.TrimSpace(text), "?") {
 		return false
@@ -445,22 +452,25 @@ func isApprovalAffirmation(text string) bool {
 	}
 	// Prefix and compound phrase matches (e.g. "setuju, gas sesuai rekomendasi", "gas aja")
 	if strings.HasPrefix(clean, "setuju") {
-		if strings.Contains(clean, "tapi") || strings.Contains(clean, "namun") || strings.Contains(clean, "jangan") || strings.Contains(clean, "batal") {
+		if hasApprovalNegation(clean) {
 			return false
 		}
 		return true
 	}
 	if strings.HasPrefix(clean, "gas ") || strings.HasPrefix(clean, "gass ") || strings.HasPrefix(clean, "gaskeun ") {
-		if strings.Contains(clean, "tapi") || strings.Contains(clean, "jangan") || strings.Contains(clean, "batal") {
+		if hasApprovalNegation(clean) {
 			return false
 		}
 		return true
 	}
 	if strings.HasPrefix(clean, "oke gas") || strings.HasPrefix(clean, "ok gas") {
+		if hasApprovalNegation(clean) {
+			return false
+		}
 		return true
 	}
 	if strings.HasPrefix(clean, "lanjut ") || strings.HasPrefix(clean, "lanjutkan ") || strings.HasPrefix(clean, "jalankan ") {
-		if strings.Contains(clean, "tapi") || strings.Contains(clean, "jangan") || strings.Contains(clean, "batal") {
+		if hasApprovalNegation(clean) {
 			return false
 		}
 		return true
