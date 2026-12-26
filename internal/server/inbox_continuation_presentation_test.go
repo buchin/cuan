@@ -43,3 +43,46 @@ func TestContinuationSeparatesPlainRecommendationFromBoundRevision(t *testing.T)
 		t.Fatal("changed visible promise accepted")
 	}
 }
+
+func TestCleanStaleContinuationText(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "removes untuk melanjutkan intro with tombol di bawah",
+			input: "Ringkasan hasil pekerjaan.\n\nUntuk melanjutkan perbaikan, silakan klik tombol di bawah.\nDetail tetap ada.",
+			want:  "Ringkasan hasil pekerjaan.\n\nDetail tetap ada.",
+		},
+		{
+			name:  "removes silakan konfirmasi intro with tombol di bawah",
+			input: "Hasil pemeriksaan awal.\n\n  Silakan konfirmasi rencana melalui tombol di bawah ini.  \nCatatan akhir.",
+			want:  "Hasil pemeriksaan awal.\n\nCatatan akhir.",
+		},
+		{
+			name:  "removes default finding gap lead-in sentence",
+			input: "Temuan utama sudah dirangkum.\n\nBerdasarkan temuan di atas, terdapat celah/langkah perbaikan yang perlu ditindaklanjuti untuk mencapai gol yang diharapkan. Berikut usulan rencana eksekusi perbaikannya:\nLangkah 1: Periksa konfigurasi.",
+			want:  "Temuan utama sudah dirangkum.\n\nLangkah 1: Periksa konfigurasi.",
+		},
+		{
+			name:  "keeps ordinary text intact",
+			input: "Untuk melanjutkan diskusi besok, kita bahas prioritas kuartal ini.\nSilakan konfirmasi jadwal rapat via email.\nSemua tes berjalan lancar.",
+			want:  "Untuk melanjutkan diskusi besok, kita bahas prioritas kuartal ini.\nSilakan konfirmasi jadwal rapat via email.\nSemua tes berjalan lancar.",
+		},
+		{
+			name:  "collapses excess blank lines",
+			input: "\n\nParagraf pertama.\n\n\n\nUntuk melanjutkan, tekan tombol di bawah.\n\n\n\nParagraf kedua.\n\n",
+			want:  "Paragraf pertama.\n\nParagraf kedua.",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := cleanStaleContinuationText(tc.input)
+			if got != tc.want {
+				t.Fatalf("cleanStaleContinuationText() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
