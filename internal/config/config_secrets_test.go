@@ -66,24 +66,46 @@ func TestSecretHealth(t *testing.T) {
 			DojoWebhookSecret: strings.Repeat("c", 32),
 		}
 		got := cfg.SecretHealth()
-		if !got.AuthSecretStrong || !got.RunnerTokenConfigured || !got.RunnerTokenDistinct || !got.DojoWebhookConfigured || !got.ProductionReady {
+		if !got.AuthSecretStrong || !got.RunnerTokenConfigured || !got.RunnerTokenStrong || !got.RunnerTokenDistinct || !got.DojoWebhookConfigured || !got.ProductionReady {
 			t.Fatalf("expected all flags true, got %+v", got)
 		}
 	})
 
-	t.Run("shared auth and runner secret marks distinct false", func(t *testing.T) {
+	t.Run("distinct strong secrets with optional dojo unset", func(t *testing.T) {
+		cfg := &Config{
+			AuthSecret:  strings.Repeat("a", 32),
+			RunnerToken: strings.Repeat("b", 32),
+		}
+		got := cfg.SecretHealth()
+		if !got.AuthSecretStrong || !got.RunnerTokenConfigured || !got.RunnerTokenStrong || !got.RunnerTokenDistinct || got.DojoWebhookConfigured || !got.ProductionReady {
+			t.Fatalf("expected production ready with optional dojo unset, got %+v", got)
+		}
+	})
+
+	t.Run("shared auth and runner secret is not production ready", func(t *testing.T) {
 		shared := strings.Repeat("x", 32)
 		cfg := &Config{AuthSecret: shared, RunnerToken: shared}
 		got := cfg.SecretHealth()
-		if !got.AuthSecretStrong || !got.RunnerTokenConfigured || got.RunnerTokenDistinct || got.DojoWebhookConfigured || !got.ProductionReady {
+		if !got.AuthSecretStrong || !got.RunnerTokenConfigured || !got.RunnerTokenStrong || got.RunnerTokenDistinct || got.DojoWebhookConfigured || got.ProductionReady {
 			t.Fatalf("unexpected health status: %+v", got)
+		}
+	})
+
+	t.Run("short distinct runner token is not strong or production ready", func(t *testing.T) {
+		cfg := &Config{
+			AuthSecret:  strings.Repeat("a", 32),
+			RunnerToken: "short-runner-token",
+		}
+		got := cfg.SecretHealth()
+		if !got.AuthSecretStrong || !got.RunnerTokenConfigured || got.RunnerTokenStrong || !got.RunnerTokenDistinct || got.ProductionReady {
+			t.Fatalf("expected short runner token to fail readiness, got %+v", got)
 		}
 	})
 
 	t.Run("dev placeholders are not ready", func(t *testing.T) {
 		cfg := &Config{AuthSecret: defaultDevAuthSecret, RunnerToken: defaultDevAuthSecret, DojoWebhookSecret: defaultDevDojoSecret}
 		got := cfg.SecretHealth()
-		if got.AuthSecretStrong || got.RunnerTokenConfigured || got.RunnerTokenDistinct || got.DojoWebhookConfigured || got.ProductionReady {
+		if got.AuthSecretStrong || got.RunnerTokenConfigured || got.RunnerTokenStrong || got.RunnerTokenDistinct || got.DojoWebhookConfigured || got.ProductionReady {
 			t.Fatalf("expected all flags false for dev defaults, got %+v", got)
 		}
 	})

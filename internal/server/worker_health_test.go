@@ -137,3 +137,52 @@ func TestWorkerHealthEndpoint(t *testing.T) {
 		t.Errorf("unexpected response from v1 alias: %+v", v1Resp)
 	}
 }
+
+func TestWorkerHealthPrefersAliveRunnerOverStaleDefault(t *testing.T) {
+	cfg := &config.Config{
+		AppVersion: "0.1.0",
+		CommitSHA:  "workerhealth456",
+	}
+	s := NewServer(cfg, nil)
+	ctx := context.Background()
+
+	// Seed a stale legacy cuan-runner row directly through the runner store.
+	if err := s.runnerSvc.Store().RegisterOrUpdateHeartbeat(ctx, &runner.RunnerInfo{
+		ID:              "cuan-runner",
+		Name:            "cuan-runner",
+		Hostname:        "legacy-host",
+		Status:          runner.StatusOffline,
+		LastHeartbeatAt: time.Now().UTC().Add(-10 * time.Minute),
+	}); err != nil {
+		t.Fatalf("failed to seed stale cuan-runner: %v", err)
+	}
+
+	// Register a fresh alive runner with a different ID.
+	if _, err := s.runnerSvc.Heartbeat(ctx, runner.HeartbeatRequest{
+		RunnerID: "instabox",
+		Hostname: "active-host",
+	}, 60*time.Second); err != nil {
+		t.Fatalf("failed to seed active runner: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/system/worker-health", nil)
+	rr := httptest.NewRecorder()
+	s.Router().ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp WorkerHealthResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if !resp.IsAlive {
+		t.Fatalf("expected is_alive=true when another runner is alive, got %+v", resp)
+	}
+	if resp.Status != "ready" {
+		t.Fatalf("expected status='ready', got %q (%+v)", resp.Status, resp)
+	}
+	if resp.RunnerID != "instabox" {
+		t.Fatalf("expected active runner 'instabox', got %q", resp.RunnerID)
+	}
+}

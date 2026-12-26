@@ -147,6 +147,7 @@ func GetSecretsStatus(ctx context.Context) (any, error) {
 		"source":                  "connected_cuan_api",
 		"auth_secret_strong":      status.AuthSecretStrong,
 		"runner_token_configured": status.RunnerTokenConfigured,
+		"runner_token_strong":     status.RunnerTokenStrong,
 		"runner_token_distinct":   status.RunnerTokenDistinct,
 		"dojo_webhook_configured": status.DojoWebhookConfigured,
 		"dojo_webhook_note":       "Optional integration for sponsorship webhooks; not required for Cuan OSS or beta releases (fails closed when unset).",

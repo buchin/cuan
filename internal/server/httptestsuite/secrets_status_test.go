@@ -30,6 +30,7 @@ func TestSystemSecretsStatusRequiresOwnerAndNeverLeaksValues(t *testing.T) {
 	for _, want := range []string{
 		`"auth_secret_strong"`,
 		`"runner_token_configured"`,
+		`"runner_token_strong"`,
 		`"runner_token_distinct"`,
 		`"dojo_webhook_configured"`,
 		`"production_ready"`,
