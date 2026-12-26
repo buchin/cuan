@@ -3,6 +3,7 @@ package terminal
 import (
 	"context"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -181,6 +182,9 @@ func TestProjectWorker_CLI_Validation(t *testing.T) {
 }
 
 func TestSpawnDetachedProjectWorker_RealBinary(t *testing.T) {
+	if os.Getenv("CUAN_TEST_REAL_BINARY") != "1" {
+		t.Skip("skipping ambient binary spawn test; set CUAN_TEST_REAL_BINARY=1 to exercise an installed cuan-runner binary")
+	}
 	projectID := "test_proj_spawn_detached_789"
 	workDir := t.TempDir()
 
