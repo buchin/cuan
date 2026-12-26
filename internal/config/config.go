@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -308,6 +309,7 @@ func (c *Config) ValidateProductionSecrets() error {
 type SecretHealthStatus struct {
 	AuthSecretStrong      bool `json:"auth_secret_strong"`
 	RunnerTokenConfigured bool `json:"runner_token_configured"`
+	RunnerTokenStrong     bool `json:"runner_token_strong"`
 	RunnerTokenDistinct   bool `json:"runner_token_distinct"`
 	DojoWebhookConfigured bool `json:"dojo_webhook_configured"`
 	ProductionReady       bool `json:"production_ready"`
@@ -324,14 +326,16 @@ func (c *Config) SecretHealth() SecretHealthStatus {
 
 	authStrong := len(authSecret) >= 32 && authSecret != defaultDevAuthSecret
 	runnerOK := runnerToken != "" && runnerToken != defaultDevAuthSecret
-	runnerDistinct := runnerOK && runnerToken != authSecret
+	runnerStrong := len(runnerToken) >= 32 && runnerToken != defaultDevAuthSecret
+	runnerDistinct := runnerOK && subtle.ConstantTimeCompare([]byte(runnerToken), []byte(authSecret)) != 1
 	dojoOK := dojoSecret != "" && dojoSecret != defaultDevDojoSecret
 
 	return SecretHealthStatus{
 		AuthSecretStrong:      authStrong,
 		RunnerTokenConfigured: runnerOK,
+		RunnerTokenStrong:     runnerStrong,
 		RunnerTokenDistinct:   runnerDistinct,
 		DojoWebhookConfigured: dojoOK,
-		ProductionReady:       authStrong && runnerOK,
+		ProductionReady:       authStrong && runnerStrong && runnerDistinct,
 	}
 }

@@ -36,8 +36,10 @@ func (s *Server) runnerAuthMiddleware(next http.Handler) http.Handler {
 		}
 
 		if token != "" {
+			hasDistinctRunnerToken := s.cfg.RunnerToken != "" &&
+				subtle.ConstantTimeCompare([]byte(s.cfg.RunnerToken), []byte(s.cfg.AuthSecret)) != 1
 			runnerTokenMatch := s.cfg.RunnerToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.RunnerToken)) == 1
-			authSecretMatch := s.cfg.AuthSecret != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.AuthSecret)) == 1
+			authSecretMatch := !hasDistinctRunnerToken && s.cfg.AuthSecret != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.AuthSecret)) == 1
 			if runnerTokenMatch || authSecretMatch {
 				next.ServeHTTP(w, r)
 				return

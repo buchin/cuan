@@ -659,25 +659,45 @@ func (s *Server) handleGetWorkerHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	const heartbeatThreshold = 45 * time.Second
+
 	var matchedRunner *runner.RunnerInfo
 	if s.runnerSvc != nil {
 		runners, err := s.runnerSvc.ListRunners(ctx)
 		if err == nil && len(runners) > 0 {
-			// Prioritize runner matching "cuan-runner"
+			// First prefer an alive runner: "cuan-runner" if alive, otherwise
+			// the alive runner with the latest heartbeat so a stale legacy
+			// runner row never masks an active worker.
+			var latestAlive, staleDefault, latestAny *runner.RunnerInfo
 			for _, rn := range runners {
-				if rn.ID == "cuan-runner" || rn.Name == "cuan-runner" {
-					matchedRunner = rn
-					break
+				if rn == nil {
+					continue
 				}
-			}
-			// If not found, pick the runner with the latest heartbeat
-			if matchedRunner == nil {
-				matchedRunner = runners[0]
-				for _, rn := range runners[1:] {
-					if rn.LastHeartbeatAt.After(matchedRunner.LastHeartbeatAt) {
-						matchedRunner = rn
+				isDefault := rn.ID == "cuan-runner" || rn.Name == "cuan-runner"
+				alive := !rn.LastHeartbeatAt.IsZero() && now.Sub(rn.LastHeartbeatAt) <= heartbeatThreshold
+				if alive {
+					if isDefault {
+						latestAlive = rn
+						break
+					}
+					if latestAlive == nil || rn.LastHeartbeatAt.After(latestAlive.LastHeartbeatAt) {
+						latestAlive = rn
 					}
 				}
+				if isDefault && staleDefault == nil {
+					staleDefault = rn
+				}
+				if latestAny == nil || rn.LastHeartbeatAt.After(latestAny.LastHeartbeatAt) {
+					latestAny = rn
+				}
+			}
+			switch {
+			case latestAlive != nil:
+				matchedRunner = latestAlive
+			case staleDefault != nil:
+				matchedRunner = staleDefault
+			default:
+				matchedRunner = latestAny
 			}
 		}
 		if matchedRunner == nil {
@@ -697,8 +717,6 @@ func (s *Server) handleGetWorkerHealth(w http.ResponseWriter, r *http.Request) {
 		Timestamp:          now,
 		LastSeenSecondsAgo: -1,
 	}
-
-	const heartbeatThreshold = 45 * time.Second
 
 	if matchedRunner != nil {
 		resp.RunnerID = matchedRunner.ID

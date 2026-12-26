@@ -274,6 +274,7 @@ func (c *CuanClient) GetSystemMode(ctx context.Context) (CuanSystemMode, error) 
 type CuanSecretsStatus struct {
 	AuthSecretStrong      bool `json:"auth_secret_strong"`
 	RunnerTokenConfigured bool `json:"runner_token_configured"`
+	RunnerTokenStrong     bool `json:"runner_token_strong"`
 	RunnerTokenDistinct   bool `json:"runner_token_distinct"`
 	DojoWebhookConfigured bool `json:"dojo_webhook_configured"`
 	ProductionReady       bool `json:"production_ready"`
