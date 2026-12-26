@@ -735,7 +735,7 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	// misleading "Perlu persetujuan — Lanjutkan publikasi" card asking the
 	// Owner to re-approve what they already approved. Surface the actual
 	// auto-apply blocker honestly instead.
-	if assessment.RemainingWork == "publication" && isAutoApplyFailureNote(detail.CompleteNote) && !strings.Contains(detail.Instructions, "allow_push=false") && !strings.Contains(detail.Instructions, "allow_deploy=false") {
+	if pol := executionpolicy.FromInstructions(detail.Instructions); assessment.RemainingWork == "publication" && isAutoApplyFailureNote(detail.CompleteNote) && !pol.DenyPush && !pol.DenyDeploy {
 		reason := autoApplyFailureReason(detail.CompleteNote)
 		content := fmt.Sprintf("Perubahan sudah selesai dan lulus pemeriksaan, tetapi penggabungan otomatis ke sistem live tertahan: %s.\n\nHasil pekerjaan tetap tersimpan aman. Anda tidak perlu menyetujui ulang — periksa status repositori lalu coba terapkan kembali.", reason)
 		if detail.ProjectID != "" {
