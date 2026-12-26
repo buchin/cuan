@@ -54,3 +54,28 @@ func TestMaskKeepsNonSecretSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskAPIKeyPreservesWordSubstringsAndMasksTokens(t *testing.T) {
+	preserved := []string{
+		"web/scripts/fixtures/task-session-actor-checks.mjs",
+		"Ekstrak fixtures/task-session-actor-checks.mjs dari verify-inbox-work-panel.mjs",
+		"disk-usage-collector-stats-report.json",
+		"my_ghp_1234567890123456789012",
+	}
+	for _, input := range preserved {
+		if got := MaskSecrets(input, nil); got != input {
+			t.Fatalf("ordinary identifier was redacted: %q -> %q", input, got)
+		}
+	}
+	masked := []struct{ input, secret string }{
+		{"OPENAI_API_KEY=sk-proj-1234567890abcdef1234", "sk-proj-1234567890abcdef1234"},
+		{`"api_key":"sk-1234567890abcdef1234"`, "sk-1234567890abcdef1234"},
+		{"token ghp_1234567890123456789012", "ghp_1234567890123456789012"},
+	}
+	for _, tc := range masked {
+		got := MaskSecrets(tc.input, nil)
+		if strings.Contains(got, tc.secret) || !strings.Contains(got, "[REDACTED]") {
+			t.Fatalf("expected secret %q to be redacted in %q, got %q", tc.secret, tc.input, got)
+		}
+	}
+}

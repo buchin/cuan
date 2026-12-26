@@ -7,11 +7,11 @@ import (
 )
 
 var (
-	githubPATRegex         = regexp.MustCompile(`(ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,})`)
+	githubPATRegex         = regexp.MustCompile(`\b(ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,})`)
 	bearerRegex            = regexp.MustCompile(`(?i)(Bearer\s+)[a-zA-Z0-9_\-\.]{12,}`)
 	dbURIRegex             = regexp.MustCompile(`(postgres(?:ql)?:\/\/[^:]+:)([^@]+)(@)`)
 	passwordRegex          = regexp.MustCompile(`(?i)(password|secret|token|api_key)\s*[:=]\s*["']?([^\s"']{6,})["']?`)
-	apiKeyRegex            = regexp.MustCompile(`(sk-[a-zA-Z0-9_\-]{15,}|AIzaSy[a-zA-Z0-9_\-]{30,}|xai-[a-zA-Z0-9_\-]{20,}|gsk_[a-zA-Z0-9_\-]{20,})`)
+	apiKeyRegex            = regexp.MustCompile(`\b(sk-[a-zA-Z0-9_\-]{15,}|AIzaSy[a-zA-Z0-9_\-]{30,}|xai-[a-zA-Z0-9_\-]{20,}|gsk_[a-zA-Z0-9_\-]{20,})`)
 	labeledCredentialRegex = regexp.MustCompile(`(?im)^([ \t]*(?:[-*+]\s*)?(?:\*\*)?(?:kredensial|credentials?|password|kata sandi|ssh password|root password)[^:\r\n]{0,40}[:=])[^\r\n]*`)
 	// SSH host keys and private keys are credentials: they pin trust for release
 	// publication and must never be copied into stored task or chat text. The
