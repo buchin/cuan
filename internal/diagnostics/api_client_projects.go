@@ -344,6 +344,9 @@ func (c *CuanClient) UpdateProject(ctx context.Context, id, name, description, r
 	if err != nil {
 		return nil, fmt.Errorf("get current project: %w", err)
 	}
+	if errCode, _ := proj["error"].(string); errCode != "" {
+		return nil, fmt.Errorf("cannot resolve project %q: %s", id, errCode)
+	}
 	realID, _ := proj["id"].(string)
 	if realID == "" {
 		realID = id
@@ -426,6 +429,9 @@ func (c *CuanClient) GetProjectDeploymentConfig(ctx context.Context, id string) 
 	if err != nil {
 		return nil, fmt.Errorf("get current project: %w", err)
 	}
+	if errCode, _ := proj["error"].(string); errCode != "" {
+		return nil, fmt.Errorf("cannot resolve project %q: %s", id, errCode)
+	}
 	realID, _ := proj["id"].(string)
 	if realID == "" {
 		realID = id
@@ -452,6 +458,9 @@ func (c *CuanClient) UpdateProjectDeploymentConfig(ctx context.Context, id strin
 	proj, err := c.GetProject(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("get current project: %w", err)
+	}
+	if errCode, _ := proj["error"].(string); errCode != "" {
+		return nil, fmt.Errorf("cannot resolve project %q: %s", id, errCode)
 	}
 	realID, _ := proj["id"].(string)
 	if realID == "" {
@@ -519,6 +528,43 @@ func (c *CuanClient) pushProjectRepo(ctx context.Context, id, branch, terminalCo
 	var res map[string]any
 	if err := json.Unmarshal(bodyBytes, &res); err != nil {
 		return nil, fmt.Errorf("unmarshal push result: %w", err)
+	}
+	return res, nil
+}
+
+// DeleteProject permanently deletes a project workspace in Cuan via DELETE /api/v1/projects/{id}.
+func (c *CuanClient) DeleteProject(ctx context.Context, id string) (map[string]any, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, fmt.Errorf("project_id is required")
+	}
+	proj, err := c.GetProject(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("get current project: %w", err)
+	}
+	if errCode, _ := proj["error"].(string); errCode != "" {
+		return nil, fmt.Errorf("cannot resolve project %q: %s", id, errCode)
+	}
+	realID, _ := proj["id"].(string)
+	if realID == "" {
+		realID = id
+	}
+	endpoint := fmt.Sprintf("/api/v1/projects/%s", url.PathEscape(realID))
+	resp, err := c.doRequest(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("delete project: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("delete project failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+	}
+	res := map[string]any{"id": realID, "status": "deleted"}
+	if len(strings.TrimSpace(string(bodyBytes))) > 0 {
+		var parsed map[string]any
+		if err := json.Unmarshal(bodyBytes, &parsed); err == nil && len(parsed) > 0 {
+			return parsed, nil
+		}
 	}
 	return res, nil
 }

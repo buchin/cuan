@@ -64,7 +64,7 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			filtered := make([]mcpToolDefinition, 0, len(tools))
 			for _, tool := range tools {
 				switch tool.Name {
-				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "reassign_task_project", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task", "create_github_issue", "close_github_issue", "create_github_repository", "close_github_pull_request", "read_inbox_attachment":
+				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "reassign_task_project", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "delete_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task", "create_github_issue", "close_github_issue", "create_github_repository", "close_github_pull_request", "read_inbox_attachment":
 					continue
 				}
 				if isOwnerOnlyGTDTool(tool.Name) {
@@ -313,6 +313,9 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			repoURL, _ := callParams.Arguments["repo_url"].(string)
 			branch, _ := callParams.Arguments["branch"].(string)
 			toolResult, toolErr = UpdateProject(ctx, projectID, name, desc, repoURL, branch)
+		case "delete_project":
+			projectID, _ := callParams.Arguments["project_id"].(string)
+			toolResult, toolErr = DeleteProject(ctx, projectID)
 		case "get_project_deployment_config":
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			toolResult, toolErr = GetProjectDeploymentConfig(ctx, projectID)

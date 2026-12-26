@@ -29,6 +29,7 @@ func RunProjectCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 Usage:
   cuan project list [--limit N]
   cuan project get PROJECT_ID
+  cuan project delete PROJECT_ID
   cuan project commit PROJECT_ID SHA
   cuan project deployments PROJECT_ID [--limit N]
   cuan project deployment PROJECT_ID DEPLOY_ID
@@ -59,6 +60,9 @@ Changes apply to new tasks; existing tasks retain their environment snapshot.`
 	}
 	if args[0] == "get" {
 		return runProjectGetCLI(args[1:], out, errOut)
+	}
+	if args[0] == "delete" {
+		return runProjectDeleteCLI(args[1:], out, errOut)
 	}
 	if args[0] == "commit" {
 		return runProjectCommitCLI(args[1:], out, errOut)
@@ -241,6 +245,29 @@ func runProjectGetCLI(args []string, out, errOut io.Writer) int {
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(proj)
+	return 0
+}
+
+func runProjectDeleteCLI(args []string, out, errOut io.Writer) int {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		fmt.Fprintln(errOut, "usage: cuan project delete PROJECT_ID")
+		return 2
+	}
+	client := GetCuanClient()
+	if client == nil || !client.IsConfigured() {
+		fmt.Fprintln(errOut, "configure Cuan API URL and auth token first")
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	res, err := client.DeleteProject(ctx, args[0])
+	if err != nil {
+		fmt.Fprintln(errOut, err)
+		return 1
+	}
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(res)
 	return 0
 }
 

@@ -257,6 +257,21 @@ func UpdateProject(ctx context.Context, id, name, description, repoURL, branch s
 	return map[string]any{"id": id, "status": "updated"}, nil
 }
 
+// DeleteProject deletes an existing project in Cuan.
+func DeleteProject(ctx context.Context, id string) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, fmt.Errorf("project_id is required")
+	}
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.DeleteProject(ctx, id)
+	}
+	return nil, fmt.Errorf("configure Cuan API connection before deleting projects")
+}
+
 // GetProjectDeploymentConfig reads deployment configuration for a project.
 func GetProjectDeploymentConfig(ctx context.Context, projectID string) (any, error) {
 	projectID = strings.TrimSpace(projectID)

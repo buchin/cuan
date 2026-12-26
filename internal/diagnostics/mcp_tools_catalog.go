@@ -236,6 +236,17 @@ var nativeMCPTools = []mcpToolDefinition{
 		},
 	},
 	{
+		Name:        "delete_project",
+		Description: "Permanently delete a project workspace in Cuan via DELETE /api/v1/projects/{id}. Owner-only destructive action.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"project_id": map[string]any{"type": "string", "description": "Project ID or name"},
+			},
+			"required": []string{"project_id"},
+		},
+	},
+	{
 		Name:        "get_project_deployment_config",
 		Description: "Get deployment configuration for a project: auto_deploy enabled status, deploy_branch, and custom deploy_script.",
 		InputSchema: map[string]any{
