@@ -195,6 +195,14 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		// already sees the user message and chooses between discussion, an
 		// approval card (cuan-approval), or delegation (cuan-delegate); button
 		// clicks carry their own structured decision envelope.
+		//
+		// An approval proposal card (```cuan-approval) explicitly asks the
+		// Owner for consent to start work; running the prose claim grammar on
+		// it caused false positives whenever the proposal described tasks,
+		// runners, or deployments (production: room 5a17ecd4).
+		if strings.Contains(content, "```cuan-approval") {
+			return deduplicateWorkLinks(content)
+		}
 		isDelegationClaim := claimsTaskDelegatedWithoutAction(content)
 		if isDelegationClaim {
 			log.Printf("inbox delegation claim without action room=%s message=%s", q.RoomID, q.MessageID)
