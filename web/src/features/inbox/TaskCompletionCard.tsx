@@ -23,7 +23,7 @@ import type { Task } from '../../api/types'
 import { tasksApi } from '../../api/tasks'
 import { useLanguage } from '../../context/LanguageContext'
 import { cn } from '../../lib/utils'
-import { taskRef, agentDisplayName, relativeTime, taskTerminalUrl, taskDetailUrl, workStatus, workDisplayStatus, taskExecutionActive } from '../tasks/task-ui'
+import { activePhaseDotStatus, taskRef, agentDisplayName, relativeTime, taskTerminalUrl, taskDetailUrl, workStatus, workDisplayStatus, taskExecutionActive } from '../tasks/task-ui'
 import { TaskDuration } from '../tasks/TaskDuration'
 import { ChatMarkdown } from './ChatMarkdown'
 import { parseTaskReviewEnvelope } from './task-envelope'
@@ -195,7 +195,7 @@ export const TaskCompletionCard = memo(function TaskCompletionCard({
             )}
           >
             {isWorking ? (
-              <StatusDot status="working" size="xs" aria-hidden />
+              <StatusDot status={activePhaseDotStatus(workDisplayStatus(currentTask))} pulse size="xs" aria-hidden />
             ) : isDone ? (
               <CheckCircle2 className="h-3.5 w-3.5 text-[color:var(--status-success)] shrink-0" />
             ) : isQueued ? (

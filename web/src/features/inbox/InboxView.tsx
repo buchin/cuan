@@ -10,7 +10,7 @@ import { ComposerInput, resizeComposerInput } from '../../components/ui/Composer
 import { ReplyDraftCard } from './ReplyDraftCard'
 import { useMessageReceipts } from './useMessageReceipts'
 import { InternalVisibility } from '../../components/ui/InternalVisibility'
-import { workStatus, workDisplayStatus, taskExecutionActive } from '../tasks/task-ui'
+import { activePhaseDotStatus, workStatus, workDisplayStatus, taskExecutionActive } from '../tasks/task-ui'
 import { TaskStatusIcon } from './ComposerTasks'
 import { setRoomActiveSubstage } from './task-substage'
 import { pickPriorityTask, resolveConversationStatus } from './conversation-status'
@@ -2740,7 +2740,7 @@ export function InboxView({
                     title={t('View active task details')}
                     aria-hidden="true"
                   >
-                    <StatusDot status="working" size="xs" label={t('In progress')} />
+                    <StatusDot status={activePhaseDotStatus(workDisplayStatus(activeConversationTasks[0]))} pulse size="xs" label={t(workDisplayStatus(activeConversationTasks[0]))} />
                     <span className="truncate">
                       {activeConversationTasks.length === 1
                         ? activeConversationTasks[0].title || t('Task in progress')
