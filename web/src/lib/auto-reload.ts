@@ -158,7 +158,8 @@ export function getAutoReloadBlockReason(
   commitSha: string,
   options: AutoReloadCheckOptions = {},
 ): AutoReloadBlockReason | null {
-  if (!commitSha || typeof commitSha !== 'string') return 'invalid_sha'
+  const normalizedSha = typeof commitSha === 'string' ? commitSha.trim() : ''
+  if (!normalizedSha) return 'invalid_sha'
 
   const doc = options.document ?? (typeof document !== 'undefined' ? document : null)
   const loc = options.location ?? (typeof window !== 'undefined' ? window.location : null)
@@ -190,7 +191,7 @@ export function getAutoReloadBlockReason(
   if (!storage) return 'storage_unavailable'
 
   try {
-    if (storage.getItem(AUTO_RELOAD_SHA_KEY) === commitSha) {
+    if (storage.getItem(AUTO_RELOAD_SHA_KEY) === normalizedSha) {
       return 'already_reloaded'
     }
   } catch {
@@ -224,7 +225,8 @@ export function tryConsumeAutoReload(
   commitSha: string,
   options: AutoReloadCheckOptions = {},
 ): boolean {
-  if (getAutoReloadBlockReason(commitSha, options) !== null) return false
+  const normalizedSha = typeof commitSha === 'string' ? commitSha.trim() : ''
+  if (getAutoReloadBlockReason(normalizedSha, options) !== null) return false
 
   const storage =
     options.sessionStorage !== undefined
@@ -242,7 +244,7 @@ export function tryConsumeAutoReload(
   if (!storage) return false
 
   try {
-    storage.setItem(AUTO_RELOAD_SHA_KEY, commitSha)
+    storage.setItem(AUTO_RELOAD_SHA_KEY, normalizedSha)
     return true
   } catch {
     // Fail safe to the manual reload pill if sessionStorage cannot persist the guard.

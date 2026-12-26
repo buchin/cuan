@@ -108,6 +108,19 @@ test('auto-reload fails safe when sessionStorage is missing or throws', () => {
   const loc = { pathname: '/chat', search: '' }
 
   assert.equal(
+    getAutoReloadBlockReason('', { document: doc, location: loc, sessionStorage: createMemoryStorage() }),
+    'invalid_sha',
+  )
+  assert.equal(
+    getAutoReloadBlockReason('   ', { document: doc, location: loc, sessionStorage: createMemoryStorage() }),
+    'invalid_sha',
+  )
+  assert.equal(
+    tryConsumeAutoReload('   ', { document: doc, location: loc, sessionStorage: createMemoryStorage() }),
+    false,
+  )
+
+  assert.equal(
     tryConsumeAutoReload('sha-1', { document: doc, location: loc, sessionStorage: null }),
     false,
   )
