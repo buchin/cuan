@@ -451,6 +451,7 @@ try{
  const projectTerminalOnly=process.env.CUAN_PROJECT_TERMINAL_ONLY==='1'
  const schedulesOnly=process.env.CUAN_SCHEDULES_ONLY==='1'
  const resolutionApprovalOnly=process.env.CUAN_INBOX_RESOLUTION_APPROVAL_ONLY==='1'
+ const inboxTabsOnly=process.env.CUAN_INBOX_TABS_ONLY==='1'
  const rawSelectedAreas=process.env.CUAN_UI_SELECTED_AREAS
    ? process.env.CUAN_UI_SELECTED_AREAS.split(',').map(s=>s.trim()).filter(Boolean)
    : null
@@ -459,7 +460,7 @@ try{
    : null
  const wantsArea=(...areas)=>!selectedAreaSet||areas.some(area=>selectedAreaSet.has(area))
  const wants1920Capture=[...(wantedCaptures||[])].some(name=>name.startsWith('media-')&&name.includes('-1920'))
- for(const width of ((projectTerminalOnly||schedulesOnly||resolutionApprovalOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
+ for(const width of ((projectTerminalOnly||schedulesOnly||resolutionApprovalOnly||inboxTabsOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
   // Each viewport starts with the same task state. The completion scenario
   // only changes the responses for its own browser context.
   let workTaskOverride=null
@@ -1812,6 +1813,14 @@ try{
         await urlPage.close()
       }
     }
+  }
+  if(inboxTabsOnly){
+    assert.deepEqual(errors,[],'Inbox tabs scenario must render without browser errors')
+    checks.push({width,inbox_tabs_only:true})
+    await context.close()
+    await browser.close()
+    browser=null
+    continue
   }
   // Tasks live in the composer disclosure, not as duplicate chat cards.
   const tasks=page.locator('.composer-tasks > div > button[aria-expanded]')
