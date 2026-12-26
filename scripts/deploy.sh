@@ -172,7 +172,7 @@ skip_frontend_build=0
 if [[ "$frontend_only" == 0 && -z "${CUAN_FORCE_FRONTEND_BUILD:-}" && -f "/opt/cuan/current/REVISION" && -d "/opt/cuan/current/web/dist" ]]; then
   live_rev="$(tr -d '[:space:]' < /opt/cuan/current/REVISION 2>/dev/null || true)"
   if [[ "$live_rev" =~ ^[a-f0-9]{40}$ ]] && git cat-file -e "$live_rev^{commit}" 2>/dev/null; then
-    if git diff --quiet "$live_rev" HEAD -- web/ 2>/dev/null; then
+    if git diff --quiet "$live_rev" HEAD -- web/ ':!web/scripts' ':!web/tests' 2>/dev/null; then
       skip_frontend_build=1
     fi
   fi
