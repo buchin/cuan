@@ -56,13 +56,13 @@ test('Apps & Skills keeps its localized OAuth screen captures in the settings ar
   assert.ok(captures.includes('apps-skills-1440.png'))
   assert.ok(captures.includes('apps-skills-workspace-390.png'))
   assert.ok(captures.length <= 32)
-  assert.ok(fixtureSource.includes('apps_skills_google_sheets_oauth_setup_state'))
-  assert.ok(fixtureSource.includes('apps_skills_google_drive_oauth_setup_state'))
-  assert.ok(fixtureSource.includes('apps_skills_google_tasks_oauth_setup_state'))
-  assert.ok(fixtureSource.includes('apps_skills_google_gmail_oauth_setup_state'))
-  assert.ok(fixtureSource.includes('apps_skills_google_calendar_oauth_setup_state'))
-  assert.ok(fixtureSource.includes('apps_skills_google_docs_oauth_setup_state'))
-  assert.ok(fixtureSource.includes('apps_skills_google_chat_oauth_setup_state'))
+  assert.ok(allFixtureSources.includes('apps_skills_google_sheets_oauth_setup_state'))
+  assert.ok(allFixtureSources.includes('apps_skills_google_drive_oauth_setup_state'))
+  assert.ok(allFixtureSources.includes('apps_skills_google_tasks_oauth_setup_state'))
+  assert.ok(allFixtureSources.includes('apps_skills_google_gmail_oauth_setup_state'))
+  assert.ok(allFixtureSources.includes('apps_skills_google_calendar_oauth_setup_state'))
+  assert.ok(allFixtureSources.includes('apps_skills_google_docs_oauth_setup_state'))
+  assert.ok(allFixtureSources.includes('apps_skills_google_chat_oauth_setup_state'))
 })
 
 test('integration overview keeps generic MCP discovery in settings screenshots', () => {
@@ -75,7 +75,7 @@ test('integration overview keeps generic MCP discovery in settings screenshots',
   const captures = workflowCaptureNamesForAreas(areas)
   assert.ok(captures.includes('settings-integrations-mcp-390.png'))
   assert.ok(captures.includes('settings-integrations-mcp-1440.png'))
-  assert.ok(fixtureSource.includes('settings-integrations-mcp-${width}.png'))
+  assert.ok(allFixtureSources.includes('settings-integrations-mcp-${width}.png'))
 })
 
 // The shared markdown/diagram surfaces own diagrams+inbox+session, whose
