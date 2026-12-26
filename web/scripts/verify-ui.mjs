@@ -79,6 +79,7 @@ const mermaidCaptures = mermaidCaptureNamesForAreas(areas)
 const workflowCaptures = workflowCaptureNamesForAreas(areas).filter((name) =>
   !name.startsWith('project-deployments-secret-'))
 const inboxTabsOnlyRun = areas.length === 1 && areas[0] === 'inbox-tabs'
+const inboxTerminalOnlyRun = areas.length === 1 && areas[0] === 'inbox-terminal'
 const inboxActivityCaptures = captureNamesForAreas(areas).filter((name) =>
   name.startsWith('inbox-activity-'))
 const taskCompletionCaptures = captureNamesForAreas(areas).filter((name) =>
@@ -144,8 +145,9 @@ try {
            // Bound screenshot writes to selected captures and pass narrow areas
            // so unrelated Playwright route blocks are skipped when safe.
            CUAN_UI_WANTED_CAPTURES: workflowCaptures.join(','),
-           CUAN_UI_SELECTED_AREAS: selection.full ? '' : areas.map((a) => (a === 'inbox-terminal' ? 'inbox' : a)).join(','),
+           CUAN_UI_SELECTED_AREAS: selection.full ? '' : areas.join(','),
            ...(inboxTabsOnlyRun ? { CUAN_INBOX_TABS_ONLY: '1' } : {}),
+           ...(inboxTerminalOnlyRun ? { CUAN_INBOX_TERMINAL_ONLY: '1' } : {}),
          } })
     if (workflow.error || workflow.status !== 0)
       throw new Error('Application workflow verification failed; diagrams alone do not establish UI coverage', {cause: workflow.error})

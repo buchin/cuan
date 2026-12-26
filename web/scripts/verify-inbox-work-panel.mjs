@@ -398,18 +398,19 @@ try{
  const schedulesOnly=process.env.CUAN_SCHEDULES_ONLY==='1'
  const resolutionApprovalOnly=process.env.CUAN_INBOX_RESOLUTION_APPROVAL_ONLY==='1'
  const inboxTabsOnly=process.env.CUAN_INBOX_TABS_ONLY==='1'
+ const inboxTerminalOnly=process.env.CUAN_INBOX_TERMINAL_ONLY==='1'
  const rawSelectedAreas=process.env.CUAN_UI_SELECTED_AREAS
    ? process.env.CUAN_UI_SELECTED_AREAS.split(',').map(s=>s.trim()).filter(Boolean)
    : null
  const selectedAreaSet=rawSelectedAreas&&rawSelectedAreas.length>0&&!rawSelectedAreas.includes('navigation')
-   ? new Set(rawSelectedAreas.map(area=>area==='inbox-tabs'?'inbox':area))
+   ? new Set(rawSelectedAreas.map(area=>area==='inbox-tabs'||area==='inbox-terminal'?'inbox':area))
    : null
  const wantsArea=(...areas)=>!selectedAreaSet||areas.some(area=>selectedAreaSet.has(area))
  const wantedCaptures=process.env.CUAN_UI_WANTED_CAPTURES!==undefined
    ? process.env.CUAN_UI_WANTED_CAPTURES.split(',').map(s=>s.trim()).filter(Boolean)
    : []
  const wants1920Capture=wantedCaptures.some(name=>name.startsWith('media-')&&name.includes('-1920'))
- for(const width of ((projectTerminalOnly||schedulesOnly||resolutionApprovalOnly||inboxTabsOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
+ for(const width of ((projectTerminalOnly||schedulesOnly||resolutionApprovalOnly||inboxTabsOnly||inboxTerminalOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
   // Each viewport starts with the same task state. The completion scenario
   // only changes the responses for its own browser context.
   let workTaskOverride=null
@@ -1219,7 +1220,7 @@ try{
    continue
   }
   let terminalBox=null,box=null,menuMetrics=null
-  if(wantsArea('inbox')){
+  if(wantsArea('inbox')&&!inboxTerminalOnly){
   await page.goto(new URL('/inbox/work-fixture?contacts-refresh-fixture=1',origin).href,{waitUntil:'domcontentloaded'})
   const refreshCount=page.getByTestId('contacts-refresh-count')
   try{
@@ -3648,7 +3649,7 @@ try{
   }
 
   // Verify circular TypingDots & bubble-contained InboxActivity (light & dark mode)
-  if(wantsArea('inbox')){
+  if(wantsArea('inbox')&&!inboxTerminalOnly){
   await verifyResolutionApproval()
   const activityBubble = page.locator('[data-response-state="running"].wa-message-bubble.wa-incoming[data-bubble-tail="incoming"]')
   await activityBubble.waitFor({ state: 'visible', timeout:setupTimeoutMs })

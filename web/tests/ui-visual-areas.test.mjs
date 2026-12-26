@@ -332,8 +332,13 @@ test('InboxTerminalShortcut routes to inbox-terminal instead of all 32 inbox cap
 test('verify-ui scopes Playwright blocks via CUAN_UI_SELECTED_AREAS only for narrow non-navigation runs', () => {
   const verifyUiSource = fs.readFileSync(path.join(scripts, 'verify-ui.mjs'), 'utf8')
   assert.ok(
-    verifyUiSource.includes("CUAN_UI_SELECTED_AREAS: selection.full ? '' : areas.map((a) => (a === 'inbox-terminal' ? 'inbox' : a)).join(',')"),
+    verifyUiSource.includes("CUAN_UI_SELECTED_AREAS: selection.full ? '' : areas.join(',')"),
     'verify-ui must clear CUAN_UI_SELECTED_AREAS on full selections and forward narrow areas',
+  )
+  assert.ok(
+    verifyUiSource.includes("CUAN_INBOX_TERMINAL_ONLY: '1'") &&
+      fixtureSource.includes("const inboxTerminalOnly=process.env.CUAN_INBOX_TERMINAL_ONLY==='1'"),
+    'verify-ui and verify-inbox-work-panel must support the CUAN_INBOX_TERMINAL_ONLY fast path',
   )
   assert.ok(
     fixtureSource.includes("rawSelectedAreas.includes('navigation')"),
