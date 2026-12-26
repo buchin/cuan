@@ -15,6 +15,7 @@ export type StatusDotVariant =
   | "working"
   | "queued"
   | "review"
+  | "deploying"
 
 export interface StatusDotProps extends React.HTMLAttributes<HTMLSpanElement> {
   status?: StatusDotVariant
@@ -41,7 +42,7 @@ export const StatusDot = React.forwardRef<HTMLSpanElement, StatusDotProps>(
     // Resolve variant styling following the "Status-by-Exception" principle:
     // Restrict high-contrast/screaming colors ONLY for exceptions/errors.
     // Normal states are calm, understated, and non-distracting.
-    const isPulse = pulse || status === "running" || status === "pulse" || status === "working"
+    const isPulse = pulse || status === "running" || status === "pulse" || status === "working" || status === "deploying"
 
     const sizeClasses = {
       xs: "h-1.5 w-1.5", // 6px
@@ -64,6 +65,7 @@ export const StatusDot = React.forwardRef<HTMLSpanElement, StatusDotProps>(
       working: "bg-blue-500/90 dark:bg-blue-400",
       queued: "bg-muted-foreground/40 dark:bg-muted-foreground/50",
       review: "bg-purple-500/90 dark:bg-purple-400",
+      deploying: "bg-teal-500/90 dark:bg-teal-400",
     }[status] || "bg-muted-foreground/40"
 
     const defaultTitle = typeof label === "string" ? label : status

@@ -241,7 +241,13 @@ export function TaskStatusIcon({ task, size = 'md' }: { task: Task; size?: 'sm' 
     return <CheckCircle2 className={cn(sizeClass, 'shrink-0 text-[color:var(--status-success)]')} aria-label={t(status)} />
   }
   if (taskExecutionActive(task)) {
-    return <StatusDot status="working" size="xs" label={t(status)} />
+    const dotStatus =
+      status === 'Deploying'
+        ? 'deploying'
+        : status === 'Checking result'
+          ? 'review'
+          : 'working'
+    return <StatusDot status={dotStatus} pulse size="xs" label={t(status)} />
   }
   if (work === 'Queued') {
     return <Clock3 className={cn(sizeClass, 'shrink-0 text-muted-foreground')} aria-label={t(status)} />
