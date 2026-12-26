@@ -222,16 +222,16 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 	if (task.IsAccountOutcome(&detail.Task) || legacyAccountPublicationMismatch(detail) || s.accountOutcomeSourceVerification(ctx, detail) != nil) && !s.accountOutcomeIndependentlyVerified(ctx, detail) && s.recoverSavedEvidence(ctx, detail, *origin) {
 		return true
 	}
+	gate = "deterministic_release_done"
+	if s.tryDeterministicNativeReleaseCompletion(ctx, detail) {
+		return true
+	}
 	gate = "native_release_verification"
 	if s.recoverNativeReleaseVerification(ctx, detail, requests) {
 		return true
 	}
 	gate = "native_release"
 	if s.recoverNativeReleaseHandoff(ctx, detail, requests) {
-		return true
-	}
-	gate = "deterministic_release_done"
-	if s.tryDeterministicNativeReleaseCompletion(ctx, detail) {
 		return true
 	}
 	gate = "pending_auto_apply"
