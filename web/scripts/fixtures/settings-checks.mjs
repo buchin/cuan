@@ -1,5 +1,6 @@
 // Isolated Playwright assertions for Settings, Apps & Skills, Integrations,
 // Instabox runner controls, Account, and Personal Access Tokens.
+import fs from 'node:fs/promises'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 

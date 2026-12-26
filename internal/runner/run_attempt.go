@@ -276,6 +276,11 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 	if claim.DeployBranch != "" {
 		env["CUAN_DEPLOY_BRANCH"] = claim.DeployBranch
 	}
+	if ws != nil && workingDir != "" {
+		if base := resolveWorkspaceComparisonCommit(ctx, workingDir, workspaceComparisonBase(ws, claim.DefaultBranch)); base != "" {
+			env["CUAN_TEST_BASE_COMMIT"] = base
+		}
+	}
 	env["GIT_OPTIONAL_LOCKS"] = "0"
 	if claim.Environment != "" {
 		for k, v := range project.ParseEnvironment(claim.Environment) {

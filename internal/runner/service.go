@@ -483,6 +483,7 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 			// No provider has started. Keep a terminal, attributable failure
 			// rather than executing against unrelated current defaults.
 			log.Printf("[RunnerService] task=%s project=%s saved project context unavailable: %v", t.ID, t.ProjectID, err)
+			claimReleased = true
 			_, finishErr := s.Complete(ctx, att.ID, CompleteAttemptRequest{RunnerID: req.RunnerID, Status: task.AttemptStatusFailed, ExitCode: 1, ErrorMessage: "Saved task project context is unavailable; no provider execution was started"})
 			if finishErr != nil {
 				return nil, finishErr
@@ -500,6 +501,7 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 				// it when resuming its private branch; retained files and commits
 				// remain untouched, including unresolved conflict state.
 				if err := refresher.RefreshExecutionBase(ctx, p); err != nil {
+					claimReleased = true
 					_, finishErr := s.Complete(ctx, att.ID, CompleteAttemptRequest{RunnerID: req.RunnerID, Status: task.AttemptStatusFailed, ExitCode: 1, ErrorMessage: "The registered project baseline could not be refreshed; saved work is preserved and no provider execution was started"})
 					if finishErr != nil {
 						return nil, finishErr

@@ -153,4 +153,35 @@ func TestRunProjectVerificationPropagatesBaseCommitAndSkipsGoForFrontendCommits(
 			t.Fatalf("expected worktree change detection to scope to ./internal/demo and skip frontend, got summary:\n%s", res.Summary)
 		}
 	})
+
+	t.Run("fallback picks closest ancestor ref instead of stale origin/dev", func(t *testing.T) {
+		root, baseCommit, _ := setupRepo()
+		// Create a stale origin/dev pointing at the old commit, then advance dev
+		// with a web/src change, and create a backend-only commit on task/backend-only.
+		runGit(root, "update-ref", "refs/remotes/origin/dev", baseCommit)
+		if err := os.WriteFile(filepath.Join(root, "web", "src", "app.tsx"), []byte("export const a = 42;\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(root, "add", "web/src/app.tsx")
+		runGit(root, "commit", "-m", "feat(ui): unrelated earlier commit on dev")
+		runGit(root, "checkout", "-b", "task/backend-only")
+		if err := os.WriteFile(filepath.Join(root, "internal", "demo", "demo.go"), []byte("package demo\nfunc Z() {}\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(root, "add", "internal/demo/demo.go")
+		runGit(root, "commit", "-m", "fix(demo): backend only")
+
+		// No CUAN_TEST_BASE_COMMIT passed: script must pick local `dev` (dist=1),
+		// not stale `origin/dev` (dist=2), and skip frontend build/tests.
+		res := runProjectVerification(context.Background(), root)
+		if !res.Passed {
+			t.Fatalf("expected verification to pass, got error=%q summary=%q", res.Error, res.Summary)
+		}
+		if !strings.Contains(res.Summary, "Change detection base: dev (") || !strings.Contains(res.Summary, "1 file(s) changed") {
+			t.Fatalf("expected closest ancestor dev with 1 changed file, got summary:\n%s", res.Summary)
+		}
+		if !strings.Contains(res.Summary, "skipping frontend build & tests") {
+			t.Fatalf("expected frontend to be skipped for backend-only commit, got summary:\n%s", res.Summary)
+		}
+	})
 }

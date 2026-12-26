@@ -14,6 +14,7 @@ export async function runInboxActivityChecks({
   verifyResolutionApproval,
   fixtureCannedResponses,
   handleApiRoute,
+  browser,
   context,
   state,
 }) {

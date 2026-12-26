@@ -2573,6 +2573,8 @@ try{
       get releaseSession() { return releaseSession }, set releaseSession(v) { releaseSession = v },
       get activeTerminalSessionsFixture() { return activeTerminalSessionsFixture }, set activeTerminalSessionsFixture(v) { activeTerminalSessionsFixture = v },
       get interruptedTerminalLive() { return interruptedTerminalLive }, set interruptedTerminalLive(v) { interruptedTerminalLive = v },
+      get interruptedTerminalSocket() { return interruptedTerminalSocket },
+      get interruptedTerminalDials() { return interruptedTerminalDials },
       get taskRefreshStateRequests() { return taskRefreshStateRequests },
       get taskDetailRequests() { return taskDetailRequests },
       get receivedTerminalInputs() { return receivedTerminalInputs },
@@ -2615,7 +2617,7 @@ try{
   // Verify circular TypingDots & bubble-contained InboxActivity (light & dark mode)
   if (wantsArea('inbox') && !inboxTerminalOnly) {
     const activityState = { get menuMetrics() { return menuMetrics }, set menuMetrics(v) { menuMetrics = v } }
-    await runInboxActivityChecks({ page, output, origin, width, now, setupTimeoutMs, shouldCapture, verifyResolutionApproval, fixtureCannedResponses, handleApiRoute, context, state: activityState })
+    await runInboxActivityChecks({ page, output, origin, width, now, setupTimeoutMs, shouldCapture, verifyResolutionApproval, fixtureCannedResponses, handleApiRoute, browser, context, state: activityState })
   }
 
   // Verify isolated task-session room header and message actor badge use the

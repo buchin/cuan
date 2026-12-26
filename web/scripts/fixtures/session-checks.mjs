@@ -376,15 +376,15 @@ export async function runSessionChecks({
   assert.equal(await session.getByText(restartError,{exact:true}).count(),0)
   assert.equal(await session.getByText('Session needs attention · View detail',{exact:true}).count(),0)
   await session.locator('#terminal_composer_input').waitFor({state:'visible'})
-  interruptedTerminalSocket.close({code:1012})
+  state.interruptedTerminalSocket.close({code:1012})
   // Prove the second socket painted output while the attempt history stayed unchanged.
   await session.locator('.xterm-screen').getByText('go test ./internal/server — still running',{exact:false}).waitFor({state:'visible'})
-  assert.equal(interruptedTerminalDials,2)
+  assert.equal(state.interruptedTerminalDials,2)
   assert.equal(await stoppedBanner.count(),0)
   await session.locator('#terminal_composer_input').waitFor({state:'visible'})
   await page.screenshot({path:path.join(output,`terminal-reconnected-${width}.png`)})
   state.interruptedTerminalLive=false
-  interruptedTerminalSocket.close({code:1000})
+  state.interruptedTerminalSocket.close({code:1000})
   await stoppedBanner.waitFor({state:'visible'})
   await session.getByRole('button',{name:/Mulai Sesi Baru|Start new session/}).waitFor({state:'visible'})
   await session.locator('#terminal_composer_input').waitFor({state:'hidden'})

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
 import {
   captureNamesForAreas,
   mermaidCaptureNamesForAreas,
@@ -353,4 +354,26 @@ test('verify-ui scopes Playwright blocks via CUAN_UI_SELECTED_AREAS only for nar
     fixtureSource.includes("wantsArea('settings')") && fixtureSource.includes("wantsArea('account')"),
     'verify-inbox-work-panel must gate settings and account blocks independently',
   )
+})
+
+test('web/scripts and fixture modules have no undeclared identifier errors (TS2304/TS2552)', () => {
+  const files = [
+    ...fs.readdirSync(scripts).filter((f) => f.endsWith('.mjs')).map((f) => path.join(scripts, f)),
+    ...fs.readdirSync(fixturesDir).filter((f) => f.endsWith('.mjs')).map((f) => path.join(fixturesDir, f)),
+  ]
+  const program = ts.createProgram(files, {
+    allowJs: true,
+    checkJs: true,
+    noEmit: true,
+    target: ts.ScriptTarget.ESNext,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+  })
+  const undeclared = ts.getPreEmitDiagnostics(program)
+    .filter((d) => d.code === 2304 || d.code === 2552)
+    .map((d) => {
+      const { line, character } = d.file.getLineAndCharacterOfPosition(d.start)
+      return `${path.relative(scripts, d.file.fileName)}:${line + 1}:${character + 1} TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`
+    })
+  assert.deepEqual(undeclared, [], `Found undeclared identifiers in web/scripts:\n${undeclared.join('\n')}`)
 })
