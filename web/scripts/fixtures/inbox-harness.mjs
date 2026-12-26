@@ -29,6 +29,23 @@ export function createCaptureFilter(envValue = process.env.CUAN_UI_WANTED_CAPTUR
   }
 }
 
+export function equivalentCssColor(left, right) {
+  const toOklab = (value) => {
+    const lab = value.match(/^oklab\(\s*([\d.e+-]+)%?\s+([\d.e+-]+)%?\s+([\d.e+-]+)%?/i)
+    if (lab) return lab.slice(1, 4).map(Number)
+    const lch = value.match(/^oklch\(\s*([\d.e+-]+)%?\s+([\d.e+-]+)%?\s+([\d.e+-]+)(?:deg)?/i)
+    if (lch) {
+      const [, l, c, h] = lch.map(Number)
+      const angle = (h * Math.PI) / 180
+      return [l, c * Math.cos(angle), c * Math.sin(angle)]
+    }
+    return null
+  }
+  const a = toOklab(left)
+  const b = toOklab(right)
+  return Boolean(a && b && a.every((value, index) => Math.abs(value - b[index]) < 0.00001))
+}
+
 export async function launchChromium(options = {}) {
   const modulePath =
     process.env.CUAN_BROWSER_MODULE ||
