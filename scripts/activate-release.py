@@ -1000,6 +1000,14 @@ def main():
         assert_task_worktree_support(manifest)
         if args.release and not args.rollback:
             assert_no_accidental_downgrade(old, target, BASE, args.allow_divergent)
+        if not args.rollback and not args.no_restart and old.resolve() == target.resolve() and healthy(manifest.get('sha')):
+            print(f'==> Release {target.name} is already live and healthy; skipping redundant activation.', flush=True)
+            retained_environment = database_environment()
+            try:
+                record_task_deployment(retained_environment, manifest.get('sha'))
+            except Exception:
+                print('==> Deployment evidence was not saved; no task was accepted.', flush=True)
+            return
         if args.release:
             backup_database(args.release)
             apply_pending_migrations(target, database_environment())
