@@ -470,8 +470,10 @@ func (c *Client) linkWorkspaceDependencies(workspacePath, baseRepoDir string) {
 
 }
 
-// CommitChanges stages all changes in workspace and commits with configured author identity.
-// Returns the commit SHA, or empty string if there are no changes.
+// CommitChanges stages changed paths in workspace (explicit paths, never bare
+// `git add -A`, excluding untracked agent-tool state) and commits with the
+// configured author identity. Returns the commit SHA, or current HEAD if there
+// are no changes.
 func (c *Client) CommitChanges(ctx context.Context, workspacePath, message, authorName, authorEmail string) (string, error) {
 	// Cuan writes harness config into every workspace it runs. Keep that
 	// plumbing out of the user's commit instead of staging it with everything
@@ -480,25 +482,134 @@ func (c *Client) CommitChanges(ctx context.Context, workspacePath, message, auth
 		return "", err
 	}
 
-	// Stage all changes with index lock retry resilience
-	if out, err := executeGitWithRetry(ctx, func() *exec.Cmd {
-		cmd := exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "add", "-A")
-		cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
-		return cmd
-	}, 2, 250*time.Millisecond); err != nil {
-		return "", fmt.Errorf("git add: %s", string(out))
-	}
-
-	// Check if there are changes to commit
-	statusCmd := exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "status", "--porcelain")
+	statusCmd := exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	statusCmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	statusOut, err := statusCmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("git status: %w", err)
 	}
 
-	if len(strings.TrimSpace(string(statusOut))) == 0 {
-		// Nothing to commit, return current HEAD commit
+	paths := parseChangedPathsForStaging(statusOut)
+	if len(paths) > 0 {
+		if err := c.stageExplicitPaths(ctx, workspacePath, paths); err != nil {
+			return "", err
+		}
+	}
+
+	return c.commitStagedChanges(ctx, workspacePath, message, authorName, authorEmail)
+}
+
+// CommitExplicitChanges stages and commits ONLY the specified repository-relative
+// paths, leaving any unrelated dirty or untracked files untouched in the worktree.
+func (c *Client) CommitExplicitChanges(ctx context.Context, workspacePath string, paths []string, message, authorName, authorEmail string) (string, error) {
+	if err := c.excludeHarnessWorkspaceFiles(ctx, workspacePath); err != nil {
+		return "", err
+	}
+
+	cleaned := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		rel := filepath.ToSlash(filepath.Clean(strings.TrimSpace(p)))
+		if rel == "" || rel == "." || strings.HasPrefix(rel, "/") || rel == ".." || strings.HasPrefix(rel, "../") {
+			return "", fmt.Errorf("invalid explicit path for commit: %q", p)
+		}
+		if IsUntrackedAgentToolState(rel) {
+			continue
+		}
+		if _, exists := seen[rel]; exists {
+			continue
+		}
+		seen[rel] = struct{}{}
+		cleaned = append(cleaned, rel)
+	}
+	if len(cleaned) == 0 {
+		return c.GetLatestCommitSHA(ctx, workspacePath)
+	}
+
+	if err := c.stageExplicitPaths(ctx, workspacePath, cleaned); err != nil {
+		return "", err
+	}
+	return c.commitStagedChanges(ctx, workspacePath, message, authorName, authorEmail)
+}
+
+// parseChangedPathsForStaging parses `git status --porcelain=v1 -z` output into
+// explicit repository-relative paths that have unstaged or untracked changes,
+// skipping already-staged-only entries (such as the old path of a `git mv`) and
+// untracked agent-tool state files.
+func parseChangedPathsForStaging(porcelainZ []byte) []string {
+	if len(porcelainZ) == 0 {
+		return nil
+	}
+	tokens := strings.Split(string(porcelainZ), "\x00")
+	paths := make([]string, 0, len(tokens))
+	seen := make(map[string]struct{}, len(tokens))
+	add := func(p string) {
+		rel := strings.TrimPrefix(strings.TrimPrefix(p, "./"), "/")
+		if rel == "" {
+			return
+		}
+		if _, ok := seen[rel]; ok {
+			return
+		}
+		seen[rel] = struct{}{}
+		paths = append(paths, rel)
+	}
+	for i := 0; i < len(tokens); i++ {
+		entry := tokens[i]
+		if len(entry) < 4 {
+			continue
+		}
+		status := entry[:2]
+		path := entry[3:]
+		// Renames and copies in -z format are followed by the original path token.
+		isRenameOrCopy := status[0] == 'R' || status[0] == 'C' || status[1] == 'R' || status[1] == 'C'
+		if isRenameOrCopy && i+1 < len(tokens) {
+			i++
+		}
+		// Only stage entries that have unstaged or untracked worktree changes.
+		if status[1] == ' ' {
+			continue
+		}
+		if status == "??" && IsUntrackedAgentToolState(path) {
+			continue
+		}
+		add(path)
+	}
+	return paths
+}
+
+func (c *Client) stageExplicitPaths(ctx context.Context, workspacePath string, paths []string) error {
+	// Stage only explicit paths with index lock retry resilience.
+	const chunkSize = 100
+	for start := 0; start < len(paths); start += chunkSize {
+		end := start + chunkSize
+		if end > len(paths) {
+			end = len(paths)
+		}
+		args := make([]string, 0, 5+(end-start))
+		args = append(args, "-C", workspacePath, "add", "-A", "--")
+		args = append(args, paths[start:end]...)
+		if out, err := executeGitWithRetry(ctx, func() *exec.Cmd {
+			cmd := exec.CommandContext(ctx, c.gitBinary, args...)
+			cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+			return cmd
+		}, 2, 250*time.Millisecond); err != nil {
+			return fmt.Errorf("git add: %s", string(out))
+		}
+	}
+	return nil
+}
+
+func (c *Client) commitStagedChanges(ctx context.Context, workspacePath, message, authorName, authorEmail string) (string, error) {
+
+	// Verify there are staged changes (ignoring unrelated unstaged files).
+	diffCmd := exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "diff", "--cached", "--name-only")
+	diffCmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	diffOut, err := diffCmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git diff --cached: %w", err)
+	}
+	if len(strings.TrimSpace(string(diffOut))) == 0 {
 		return c.GetLatestCommitSHA(ctx, workspacePath)
 	}
 
