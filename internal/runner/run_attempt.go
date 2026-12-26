@@ -445,7 +445,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			verificationRuntimeFingerprint = evidence.Fingerprint
 		}
 	}
-	if err == nil && claim.LiveInspection != nil && ((claim.LiveInspection.Purpose == task.CurrentOutcomeInspection && claim.RequiresVision && hasFrontendVerificationScopeForClaim(&claim)) || claim.VisualRecipe != nil) {
+	if err == nil && claim.LiveInspection != nil && (((claim.LiveInspection.Purpose == task.CurrentOutcomeInspection || claim.LiveInspection.Purpose == task.NativeReleaseInspection) && claim.RequiresVision && hasFrontendVerificationScopeForClaim(&claim)) || claim.VisualRecipe != nil) {
 		base := r.cfg.WorkspacesDir
 		if base == "" {
 			base = filepath.Join("data", "workspaces")
