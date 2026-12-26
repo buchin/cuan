@@ -571,9 +571,39 @@
   max-width: 100%;
 }
 
+.message-menu-trigger {
+  position: static;
+  opacity: 0.45;
+  pointer-events: auto;
+  background: transparent;
+  transition: opacity 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.message-menu-trigger:active,
+.message-menu-trigger:focus-visible,
+.message-menu-trigger[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.wa-message-row.items-end .message-actions .item-action-row {
+  flex-direction: row-reverse;
+}
+
 @media (hover: hover) and (pointer: fine) {
+  .message-menu-trigger {
+    position: absolute;
+    top: 0;
+    right: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .wa-message-row.items-end .message-actions .item-action-row {
+    flex-direction: row;
+  }
   .message-actions:hover .message-menu-trigger,
-  .message-actions:focus-within .message-menu-trigger {
+  .message-actions:focus-within .message-menu-trigger,
+  .message-menu-trigger[aria-expanded="true"],
+  .message-menu-trigger:focus-visible {
     opacity: 1;
     pointer-events: auto;
     background: var(--wa-incoming);
