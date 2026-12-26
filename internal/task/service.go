@@ -795,16 +795,33 @@ func (s *Service) updateTask(ctx context.Context, id string, author string, req 
 					if t.CompleteNote == "" {
 						return nil, fmt.Errorf("%w: add completion notes and verification evidence before approval", ErrInvalidTaskInput)
 					}
+					var unverified []string
 					for _, item := range t.DoDChecklist {
 						if item.Completed && item.NotApplicable {
 							return nil, fmt.Errorf("%w: an acceptance criterion cannot be both completed and not applicable", ErrInvalidTaskInput)
 						}
 						if !item.Completed && !item.NotApplicable {
-							return nil, fmt.Errorf("%w: verify every acceptance criterion before approval", ErrInvalidTaskInput)
+							label := strings.TrimSpace(item.Text)
+							if label == "" {
+								label = strings.TrimSpace(item.ID)
+							}
+							if label == "" {
+								label = "unnamed criterion"
+							}
+							unverified = append(unverified, label)
 						}
 						if item.NotApplicable && strings.TrimSpace(item.Evidence) == "" {
 							return nil, fmt.Errorf("%w: a not-applicable criterion requires a reason", ErrInvalidTaskInput)
 						}
+					}
+					if len(unverified) > 0 {
+						preview := unverified
+						suffix := ""
+						if len(preview) > 3 {
+							suffix = fmt.Sprintf(" (+%d more)", len(preview)-3)
+							preview = preview[:3]
+						}
+						return nil, fmt.Errorf("%w: verify every acceptance criterion before approval (unverified: %s%s; if this task was superseded by a completed follow-up task, cancel it with a note referencing that task)", ErrInvalidTaskInput, strings.Join(preview, ", "), suffix)
 					}
 					if archiveVerified && latest != nil && (latest.CancelRequested || latest.CanceledAt != nil || latest.Status == AttemptStatusCanceled) {
 						return nil, fmt.Errorf("%w: the Inbox task was cancelled", ErrInvalidTaskInput)
