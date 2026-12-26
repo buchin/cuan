@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"os/exec"
@@ -387,9 +388,31 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 	}
 	contextWG.Wait()
 
+	// Keep the coordinator's read-only base workspace fresh when clean so chat
+	// turns never delegate with a stale snapshot (e.g. hundreds of commits
+	// behind origin/dev or lagging behind the active live release SHA).
+	// PreflightSyncProject is strictly fast-forward-only on clean checkouts.
+	if validDir != "" && s.projectSvc != nil && (integrity.BehindCount > 0 || (isRunningSourceProject && integrity.LiveReleaseSHA != "" && !integrity.ReleaseMatch)) {
+		syncCtx, syncCancel := context.WithTimeout(ctx, 10*time.Second)
+		if err := s.projectSvc.PreflightSyncProject(syncCtx, selected); err != nil {
+			log.Printf("[InboxProject] Preflight sync skipped for project %s: %v", selected.ID, err)
+		} else {
+			integrityCtx, integrityCancel := context.WithTimeout(ctx, 4*time.Second)
+			integritySHA := rel
+			if !isRunningSourceProject && integritySHA == "development" {
+				integritySHA = ""
+			}
+			integrity = inspectGitIntegrity(integrityCtx, validDir, integritySHA)
+			integrityCancel()
+			recentLog = gitRead("log", "-10", "--format=%h (%an, %ar) %s")
+			diffstat = gitRead("show", "--stat", "--oneline", "-n", "1", "HEAD")
+		}
+		syncCancel()
+	}
+
 	if validDir != "" {
 		b.WriteString(integrity.Summary())
-		b.WriteString("Recent commits (local snapshot, not fetched from GitHub):\n" + truncateProjectText(recentLog, 3000) + "\n")
+		b.WriteString("Recent commits (local snapshot, synced when clean):\n" + truncateProjectText(recentLog, 3000) + "\n")
 		if !strings.Contains(diffstat, "Git is unavailable") && !strings.Contains(diffstat, "timed out") && strings.TrimSpace(diffstat) != "" {
 			b.WriteString("Recent changes (HEAD diffstat):\n" + truncateProjectText(diffstat, 2000) + "\n")
 		}
