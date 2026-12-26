@@ -241,8 +241,12 @@ func (c *Coordinator) defaultExecute(ctx context.Context, job Job) error {
 		}
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			log.Printf("[DeployCoordinator] Project deploy script failed for %s: %v: %s", job.ProjectID, err, string(out))
-			return fmt.Errorf("deploy script failed: %w: %s", err, string(out))
+			outStr := string(out)
+			if hint := CleanCheckoutDependencyHint(outStr); hint != "" {
+				outStr = strings.TrimRight(outStr, "\n") + "\n" + hint
+			}
+			log.Printf("[DeployCoordinator] Project deploy script failed for %s: %v: %s", job.ProjectID, err, outStr)
+			return fmt.Errorf("deploy script failed: %w: %s", err, outStr)
 		}
 		log.Printf("[DeployCoordinator] Project deploy script succeeded for %s", job.ProjectID)
 		return nil
@@ -264,4 +268,25 @@ func (c *Coordinator) defaultExecute(ctx context.Context, job Job) error {
 		}
 	}
 	return nil
+}
+
+// CleanCheckoutDependencyHint appends a concise, OSS-generic hint when a deploy
+// script fails because local dependencies were not installed in the isolated
+// clean release checkout.
+func CleanCheckoutDependencyHint(output string) string {
+	lower := strings.ToLower(output)
+	missing := strings.Contains(lower, "not found") || strings.Contains(lower, "no such file or directory")
+	if !missing {
+		return ""
+	}
+	if strings.Contains(lower, "vendor/bin/") {
+		return "Hint: deploy scripts run in an isolated clean checkout; install Composer dependencies (e.g. composer install --no-interaction --prefer-dist) before invoking vendor/bin/*."
+	}
+	if strings.Contains(lower, "node_modules/.bin/") ||
+		strings.Contains(lower, "tsc: not found") ||
+		strings.Contains(lower, "vite: not found") ||
+		strings.Contains(lower, "wrangler: not found") {
+		return "Hint: deploy scripts run in an isolated clean checkout; install Node dependencies (e.g. npm ci --no-audit --no-fund --prefer-offline) before building."
+	}
+	return ""
 }
