@@ -242,14 +242,28 @@ func GetTaskLogs(ctx context.Context, taskID, attemptID string, afterID int64, l
 	return decodeAPIJSONResponse(resp, "get task logs")
 }
 
-// ListGitHubIssuesMCP lists open GitHub issues through the saved Cuan connection.
-func ListGitHubIssuesMCP(ctx context.Context, repo, localPath string) (any, error) {
+func prepareGitHubListMCP(action, repo, localPath string) (*CuanClient, string, string, error) {
 	client := GetCuanClient()
+	if boundTaskSession() {
+		// In a bound task session the server authenticates via the task
+		// capability and fixes the repository to the task's project; no Owner
+		// API credentials are expected or used.
+		return client, "", "", nil
+	}
 	if client == nil || !client.IsConfigured() {
-		return nil, fmt.Errorf("Connect Cuan to list GitHub issues")
+		return nil, "", "", fmt.Errorf("Connect Cuan to %s", action)
 	}
 	ownerName, repoName, err := resolveGitHubRepoTarget(strings.TrimSpace(localPath), strings.TrimSpace(repo))
-	if err != nil && !boundTaskSession() {
+	if err != nil {
+		return nil, "", "", err
+	}
+	return client, ownerName, repoName, nil
+}
+
+// ListGitHubIssuesMCP lists open GitHub issues through the saved Cuan connection.
+func ListGitHubIssuesMCP(ctx context.Context, repo, localPath string) (any, error) {
+	client, ownerName, repoName, err := prepareGitHubListMCP("list GitHub issues", repo, localPath)
+	if err != nil {
 		return nil, err
 	}
 	return client.ListGitHubIssues(ctx, ownerName, repoName)
@@ -257,12 +271,8 @@ func ListGitHubIssuesMCP(ctx context.Context, repo, localPath string) (any, erro
 
 // ListGitHubPullRequestsMCP lists open GitHub pull requests through the saved Cuan connection.
 func ListGitHubPullRequestsMCP(ctx context.Context, repo, localPath string) (any, error) {
-	client := GetCuanClient()
-	if client == nil || !client.IsConfigured() {
-		return nil, fmt.Errorf("Connect Cuan to list GitHub pull requests")
-	}
-	ownerName, repoName, err := resolveGitHubRepoTarget(strings.TrimSpace(localPath), strings.TrimSpace(repo))
-	if err != nil && !boundTaskSession() {
+	client, ownerName, repoName, err := prepareGitHubListMCP("list GitHub pull requests", repo, localPath)
+	if err != nil {
 		return nil, err
 	}
 	return client.ListGitHubPullRequests(ctx, ownerName, repoName)
