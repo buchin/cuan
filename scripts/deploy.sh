@@ -223,13 +223,28 @@ run_in_agent_slice() {
   fi
 }
 
-if [[ -z "${CUAN_SKIP_DEPLOY_BUILD_LOCK:-}" ]] && command -v flock >/dev/null 2>&1; then
+if command -v flock >/dev/null 2>&1 && [[ -z "${CUAN_SKIP_DEPLOY_BUILD_LOCK:-}" ]]; then
   mkdir -p "$persistent_cache_base"
   build_lock_file="${CUAN_DEPLOY_BUILD_LOCK_FILE:-$persistent_cache_base/cuan-deploy-build.lock}"
   exec 9>"$build_lock_file"
   if ! flock -n 9; then
     echo "==> Another release build is running on this host; waiting for it to finish..."
     flock 9
+  fi
+fi
+
+# After acquiring the host build lock, check whether another lane (e.g. webhook
+# auto_deploy or native_release) already deployed and verified this exact commit.
+if [[ "$frontend_only" == 0 && -z "${CUAN_FORCE_DEPLOY:-}" && -f "/opt/cuan/current/REVISION" ]]; then
+  current_live_sha="$(tr -d '[:space:]' < /opt/cuan/current/REVISION 2>/dev/null || true)"
+  if [[ "$current_live_sha" == "$local_sha" ]]; then
+    health_check_url="${CUAN_PUBLICATION_HEALTH_URL:-http://127.0.0.1:8080/healthz}"
+    health_body="$(curl -fsS --max-time 5 "$health_check_url" 2>/dev/null || true)"
+    if [[ "$health_body" == *"\"status\":\"healthy\""* && "$health_body" == *"\"commit_sha\":\"$local_sha\""* ]]; then
+      echo '::cuan-release-stage::health'
+      echo "==> Release $local_sha is already live and healthy; skipping duplicate build & switch."
+      exit 0
+    fi
   fi
 fi
 
