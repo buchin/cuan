@@ -86,3 +86,36 @@ func TestCleanStaleContinuationText(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanStaleContinuationTextEdgeCases(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "empty string",
+			input: "",
+			want:  "",
+		},
+		{
+			name:  "whitespace only",
+			input: "   \n\t\n  ",
+			want:  "",
+		},
+		{
+			name:  "valid line surrounded by stale lines at start and end",
+			input: "Untuk melanjutkan, silakan tekan tombol di bawah.\nBerdasarkan temuan di atas, terdapat celah/langkah perbaikan yang perlu ditindaklanjuti untuk mencapai gol yang diharapkan. Berikut usulan rencana eksekusi perbaikannya:\nBaris valid yang harus dipertahankan.\nSilakan konfirmasi melalui tombol di bawah.\nUntuk melanjutkan perbaikan, klik tombol di bawah ini.",
+			want:  "Baris valid yang harus dipertahankan.",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := cleanStaleContinuationText(tc.input)
+			if got != tc.want {
+				t.Fatalf("cleanStaleContinuationText(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
+	}
+}
