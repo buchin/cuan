@@ -230,6 +230,10 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 	if s.recoverNativeReleaseHandoff(ctx, detail, requests) {
 		return true
 	}
+	gate = "deterministic_release_done"
+	if s.tryDeterministicNativeReleaseCompletion(ctx, detail) {
+		return true
+	}
 	gate = "pending_auto_apply"
 	if s.recoverPendingAutoApplyRelease(ctx, detail) {
 		return true

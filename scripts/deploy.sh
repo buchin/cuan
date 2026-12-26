@@ -132,6 +132,18 @@ echo '::cuan-release-stage::checks'
 echo "==> Checking release activation safety..."
 python3 scripts/test-activate-release.py
 python3 scripts/test-release-ancestry.py
+skip_script_tests=0
+if [[ -z "${CUAN_FORCE_SCRIPT_TESTS:-}" && -f "/opt/cuan/current/REVISION" ]]; then
+  script_live_rev="$(tr -d '[:space:]' < /opt/cuan/current/REVISION 2>/dev/null || true)"
+  if [[ "$script_live_rev" =~ ^[a-f0-9]{40}$ ]] && git cat-file -e "$script_live_rev^{commit}" 2>/dev/null; then
+    if git diff --quiet "$script_live_rev" HEAD -- scripts/ 2>/dev/null; then
+      skip_script_tests=1
+    fi
+  fi
+fi
+if [[ "$skip_script_tests" == 1 ]]; then
+  echo "==> No changes under scripts/ since $script_live_rev; skipping release helper unit tests."
+else
 python3 scripts/test-release-target.py
 python3 scripts/test-authorized-release.py
 python3 scripts/test-cuan-disk-guard.py
@@ -144,6 +156,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   python3 scripts/test-prune-runtime-build-cache.py
   python3 scripts/test-prune-go-build-temp.py
   python3 scripts/test-runtime-cache-maintenance.py
+fi
 fi
 
 persistent_cache_base=""
