@@ -12,6 +12,23 @@ import { resolveConversationStatus } from './conversation-status'
  */
 export type InboxWorkflowTab = 'discussion' | 'working' | 'done'
 
+export function parseInboxWorkflowTab(search: string): InboxWorkflowTab {
+  const raw = new URLSearchParams(search).get('tab')?.trim().toLowerCase()
+  if (raw === 'working' || raw === 'done') return raw
+  return 'discussion'
+}
+
+export function buildInboxTabSearch(search: string, tab: InboxWorkflowTab): string {
+  const params = new URLSearchParams(search)
+  if (tab === 'discussion') params.delete('tab')
+  else params.set('tab', tab)
+  return params.toString()
+}
+
+export function inboxTabOnlySearch(tab: InboxWorkflowTab): string {
+  return tab === 'discussion' ? '' : `?tab=${tab}`
+}
+
 // A release that is still in flight is work in progress even when the task
 // aggregate has not caught up yet. These are the display states produced by
 // workDisplayStatus; a finished release is never in this set.

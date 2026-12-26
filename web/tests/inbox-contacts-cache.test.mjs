@@ -169,7 +169,8 @@ test('App.tsx hydrates contacts from cache and revalidates in background; AuthCo
   const appSource = fs.readFileSync(path.resolve(__dirname, '../src/App.tsx'), 'utf8')
   const authSource = fs.readFileSync(path.resolve(__dirname, '../src/context/AuthContext.tsx'), 'utf8')
 
-  assert.match(appSource, /readInboxContactsCache\(user\?\.id,\s*'discussion'\)/)
+  assert.match(appSource, /readInboxContactsCache\(user\?\.id,\s*contactTab\)/)
+  assert.match(appSource, /readInboxContactsCache\(user\.id,\s*contactTabRef\.current\)/)
   assert.match(appSource, /writeInboxContactsCache\(userIdRef\.current,\s*merged,\s*tab\)/)
   assert.match(authSource, /clearInboxContactsCache\(\)/)
   // Both 401 and logout paths must call clearInboxContactsCache()
