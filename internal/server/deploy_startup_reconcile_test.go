@@ -136,3 +136,36 @@ func TestReconcileOrphanedDeploymentsOnStartup(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileDeploymentWithActiveSHAPrefixBoundary(t *testing.T) {
+	const activeSHA = "AbCdEf0123456789abcdef0123456789abcdef01"
+
+	cases := []struct {
+		name       string
+		commitSHA  string
+		wantUpdate bool
+	}{
+		{name: "seven_character_prefix_case_insensitive", commitSHA: "abcdef0", wantUpdate: true},
+		{name: "six_character_prefix_rejected", commitSHA: "abcdef", wantUpdate: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &cuanDB.ProjectDeployment{
+				Status:    cuanDB.DeploymentStatusBuilding,
+				CommitSHA: tc.commitSHA,
+			}
+			updated := reconcileDeploymentWithActiveSHA(d, activeSHA, time.Now().UTC())
+			if updated != tc.wantUpdate {
+				t.Fatalf("updated = %t, want %t", updated, tc.wantUpdate)
+			}
+			wantStatus := cuanDB.DeploymentStatusBuilding
+			if tc.wantUpdate {
+				wantStatus = cuanDB.DeploymentStatusSuccess
+			}
+			if d.Status != wantStatus {
+				t.Fatalf("status = %q, want %q", d.Status, wantStatus)
+			}
+		})
+	}
+}
