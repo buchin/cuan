@@ -304,6 +304,7 @@ func TestLocalRunnerCodesInParallelWithExternalRunner(t *testing.T) {
 	}
 
 	// Without preferred external runner context, local runner must remain serialized.
+	t.Setenv("CUAN_MAX_CODE_SLOTS", "1")
 	if att, _, err := store.ClaimNextQueuedAttempt(ctx, "runner-01", time.Minute); err != nil || att != nil {
 		t.Fatalf("expected local runner without preferred external runner to wait, got att=%+v err=%v", att, err)
 	}
@@ -435,6 +436,7 @@ func TestLocalRunnerParallelClaimFailsClosedOnStoreErrors(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CUAN_MAX_CODE_SLOTS", "1")
 			ts, store := newFixture()
 			tc.setup(ts)
 			att, gotTask, err := store.ClaimNextQueuedAttempt(localCtx, "runner-01", time.Minute)

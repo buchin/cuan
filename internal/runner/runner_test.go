@@ -88,6 +88,7 @@ func TestRunner_QueueAndConcurrencyLimit(t *testing.T) {
 
 	runnerID := "runner_test_01"
 
+	t.Setenv("CUAN_MAX_CODE_SLOTS", "1")
 	// 1. Runner 01 claims first task
 	claimedAttempt, claimedTask, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerID, 10*time.Second)
 	if err != nil {
@@ -603,6 +604,7 @@ func TestRunner_ProjectConcurrencyLock(t *testing.T) {
 	runner1 := "runner_p1"
 	runner2 := "runner_p2"
 
+	t.Setenv("CUAN_MAX_CODE_SLOTS", "1")
 	// 1. Runner 1 claims task 1
 	claimed1, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runner1, 10*time.Second)
 	if err != nil || claimed1 == nil || claimed1.ID != a1.ID {
@@ -954,6 +956,7 @@ func TestRunner_MultiLaneQueue_Concurrency(t *testing.T) {
 	}
 	_ = taskStore.CreateAttempt(ctx, aOps2)
 
+	t.Setenv("CUAN_MAX_CODE_SLOTS", "1")
 	// --- VERIFICATION STEP A: Code Task 1 is claimed by Runner A ---
 	runnerA := "runner_node_a"
 	claimedCode1, taskC1, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerA, 10*time.Second)

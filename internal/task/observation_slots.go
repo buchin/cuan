@@ -38,10 +38,11 @@ func MaxObservationSlots() int {
 }
 
 // MaxCodeSlots returns how many writable code tasks a single runner may execute
-// concurrently in isolated task/<id> worktrees. Defaults to 1 to preserve
-// single-lane serialization; set CUAN_MAX_CODE_SLOTS (2..8) to enable
-// multi-slot parallel coding on one host while keeping schema migrations and
-// deployments strictly serialized.
+// concurrently in isolated task/<id> worktrees. Defaults conservatively based
+// on host CPU count (<=2 cores: 1, 3-5 cores: 2, >=6 cores: 3) so
+// non-developer users get Fural-like parallelism out of the box without
+// exhausting a shared VPS. Set CUAN_MAX_CODE_SLOTS (1..8) to override.
+// Schema migrations and deployments remain strictly serialized.
 func MaxCodeSlots() int {
 	if value := strings.TrimSpace(os.Getenv("CUAN_MAX_CODE_SLOTS")); value != "" {
 		if parsed, err := strconv.Atoi(value); err == nil {
@@ -54,5 +55,16 @@ func MaxCodeSlots() int {
 			return parsed
 		}
 	}
-	return 1
+	return maxCodeSlotsForCores(runtime.NumCPU())
+}
+
+func maxCodeSlotsForCores(cores int) int {
+	switch {
+	case cores <= 2:
+		return 1
+	case cores <= 5:
+		return 2
+	default:
+		return 3
+	}
 }

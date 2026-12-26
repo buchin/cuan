@@ -19,6 +19,7 @@ func TestExpiredAcceptedAttemptReleasesRunnerLaneWithoutReopeningTask(t *testing
 	queued := &task.Task{ID: "next", Title: "Next approved work", Status: task.TaskStatusQueued, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now, UpdatedAt: now}
 	tasks.CreateTask(ctx, queued)
 	tasks.CreateAttempt(ctx, &task.TaskAttempt{ID: "next-att", TaskID: queued.ID, Status: task.AttemptStatusQueued, CreatedAt: now, AttemptNumber: 1})
+	t.Setenv("CUAN_MAX_CODE_SLOTS", "1")
 	before, _, err := store.ClaimNextQueuedAttempt(ctx, "runner", time.Minute)
 	if err != nil || before != nil {
 		t.Fatal("stale lane fixture incorrect", err)
