@@ -546,8 +546,14 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 		view.Instructions = project.TaskPromptInstructions(latest.Instructions)
 		sourceAttachments := s.taskAgentSourceAttachments(r.Context(), latest)
 		liveReleaseSHA := ""
-		if s.cfg != nil {
-			liveReleaseSHA = strings.TrimSpace(s.cfg.CommitSHA)
+		if s.cfg != nil && s.cfg.SourceRepository != "" && s.projectSvc != nil && latest.ProjectID != "" {
+			if p, err := s.projectSvc.Get(r.Context(), latest.ProjectID); err == nil && p != nil {
+				if owner, name, parseErr := git.ParseGitHubURL(p.RepoURL); parseErr == nil {
+					if strings.EqualFold(owner+"/"+name, s.cfg.SourceRepository) {
+						liveReleaseSHA = strings.TrimSpace(s.cfg.CommitSHA)
+					}
+				}
+			}
 		}
 		respondJSON(w, 200, struct {
 			*task.TaskDetailResponse
