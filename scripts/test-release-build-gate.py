@@ -299,6 +299,7 @@ exec "$@"
             env.pop(cap, None)
 
         cmd = ["bash", "scripts/deploy.sh", "--branch", "dev"]
+        env["CUAN_DEPLOY_BUILD_LOCK_FILE"] = str(self.base / "deploy-build.lock")
         return subprocess.run(cmd, cwd=str(self.repo), env=env, capture_output=True, text=True)
 
     def test_clean_frontend_builds_once_before_its_gate(self):

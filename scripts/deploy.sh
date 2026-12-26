@@ -223,9 +223,9 @@ run_in_agent_slice() {
   fi
 }
 
-if command -v flock >/dev/null 2>&1; then
+if [[ -z "${CUAN_SKIP_DEPLOY_BUILD_LOCK:-}" ]] && command -v flock >/dev/null 2>&1; then
   mkdir -p "$persistent_cache_base"
-  build_lock_file="$persistent_cache_base/cuan-deploy-build.lock"
+  build_lock_file="${CUAN_DEPLOY_BUILD_LOCK_FILE:-$persistent_cache_base/cuan-deploy-build.lock}"
   exec 9>"$build_lock_file"
   if ! flock -n 9; then
     echo "==> Another release build is running on this host; waiting for it to finish..."
