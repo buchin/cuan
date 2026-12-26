@@ -147,11 +147,16 @@ export function resolveConversationStatus(
   const hasFailed = failedTasks > 0
   const isComplete = isResolved || allTasksDone || (!hasFollowupActivity && !isWorking && !isQueued && !hasReview && !hasFailed && isCompletionNotice)
 
+  const isSubstageChecking = !isComplete && (substage === 'Checking result' || substage === 'Memeriksa hasil')
+  const isSubstageDeploying = !isComplete && (substage === 'Deploying' || substage === 'Merilis' || substage === 'Waiting to deploy' || substage === 'Menunggu rilis')
+
   let status: ConversationStatusKey = 'none'
   if (isComplete) {
     status = 'done'
-  } else if (isWorking) {
+  } else if (isWorking || isSubstageDeploying) {
     status = 'active'
+  } else if (isSubstageChecking) {
+    status = 'review'
   } else if (isQueued) {
     status = 'queued'
   } else if (hasReview) {
