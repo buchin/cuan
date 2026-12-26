@@ -162,7 +162,8 @@ if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
       # reuse compiled packages instead of keying them by workspace directory.
       # -short selects the fast cases. The timeout bounds the whole package,
       # including its many native process fixtures on constrained workers.
-      go -C "$ROOT_DIR" test -trimpath -short -timeout 180s "${FAST_PKGS[@]}"
+      env -u CUAN_TASK_CAPABILITY_JSON -u CUAN_TASK_CAPABILITY_FILE -u CUAN_TASK_EXECUTABLE \
+        go -C "$ROOT_DIR" test -trimpath -short -timeout 180s "${FAST_PKGS[@]}"
     fi
     if [[ "$SERVER_TOUCHED" == "true" ]]; then
       echo "==> Verifying ./internal/server compilation and fast coordinator/delegation tests..."
@@ -177,9 +178,11 @@ if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
         SERVER_RUN_REGEX="${SERVER_RUN_REGEX}TestTaskAgentReportStatusAndCreateProjectRepository|TestFormatTaskCompletion|TestFormatUnifiedTaskCompletion"
       fi
       if [[ -n "$SERVER_RUN_REGEX" ]]; then
-        go -C "$ROOT_DIR" test -trimpath -short -timeout 120s ./internal/server -run "$SERVER_RUN_REGEX"
+        env -u CUAN_TASK_CAPABILITY_JSON -u CUAN_TASK_CAPABILITY_FILE -u CUAN_TASK_EXECUTABLE \
+          go -C "$ROOT_DIR" test -trimpath -short -timeout 120s ./internal/server -run "$SERVER_RUN_REGEX"
       else
-        go -C "$ROOT_DIR" test -trimpath -run=^$ ./internal/server
+        env -u CUAN_TASK_CAPABILITY_JSON -u CUAN_TASK_CAPABILITY_FILE -u CUAN_TASK_EXECUTABLE \
+          go -C "$ROOT_DIR" test -trimpath -run=^$ ./internal/server
       fi
     fi
   else
@@ -188,7 +191,8 @@ if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
     if [[ "$VERBOSE" == "true" ]]; then
       GO_VERBOSE_FLAG=("-v")
     fi
-    go -C "$ROOT_DIR" test -trimpath "${GO_VERBOSE_FLAG[@]}" -timeout 600s ./internal/... ./pkg/... ./extensions/... ./examples/...
+    env -u CUAN_TASK_CAPABILITY_JSON -u CUAN_TASK_CAPABILITY_FILE -u CUAN_TASK_EXECUTABLE \
+      go -C "$ROOT_DIR" test -trimpath "${GO_VERBOSE_FLAG[@]}" -timeout 600s ./internal/... ./pkg/... ./extensions/... ./examples/...
   fi
   echo "✓ Go tests passed successfully."
 fi

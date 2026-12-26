@@ -151,6 +151,10 @@ func TestDirectProjectWorkAuthorizesScopedIndonesianInstructions(t *testing.T) {
 }
 
 func TestApprovalTurnAfterCancelledTaskExplainsCancellation(t *testing.T) {
+	// Per b27050c1, applyInboxDelegation no longer guesses execution-approval turns
+	// from a free-text wordlist (like "gas") to discard the coordinator's reply.
+	// A conversational reply without a cuan-delegate block passes through without
+	// reviving or launching the cancelled task.
 	s, ctx, room, ownerID := inboxInvariantFixture(t)
 	orig := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Bikinkan fitur ringkasan token aktif")
 	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
@@ -166,9 +170,20 @@ func TestApprovalTurnAfterCancelledTaskExplainsCancellation(t *testing.T) {
 	}
 
 	replyTurn := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "gas")
-	out := s.applyInboxDelegation(ctx, replyTurn, "Oke, mau lanjutkan yang mana?")
-	if !strings.Contains(out, "was cancelled") || !strings.Contains(out, "Ringkasan jumlah access token aktif") {
-		t.Fatalf("expected clear cancelled-task explanation, got %q", out)
+	reply := "Oke, mau lanjutkan yang mana?"
+	out := s.applyInboxDelegation(ctx, replyTurn, reply)
+	if out != reply {
+		t.Fatalf("expected conversational reply to pass through without wordlist override, got %q", out)
+	}
+	refreshed, err := s.taskSvc.Store().GetTask(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.Status != task.TaskStatusCancelled {
+		t.Fatalf("expected cancelled task to stay cancelled, got %q", refreshed.Status)
+	}
+	if launch, err := s.taskSvc.LatestLaunch(ctx, created.ID); err != nil || launch != nil {
+		t.Fatalf("expected no launch for cancelled task on free-text reply, got launch=%+v err=%v", launch, err)
 	}
 }
 
