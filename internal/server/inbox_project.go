@@ -392,10 +392,12 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 	// turns never delegate with a stale snapshot (e.g. hundreds of commits
 	// behind origin/dev or lagging behind the active live release SHA).
 	// PreflightSyncProject is strictly fast-forward-only on clean checkouts.
+	preflightSyncNote := ""
 	if validDir != "" && s.projectSvc != nil && (integrity.BehindCount > 0 || (isRunningSourceProject && integrity.LiveReleaseSHA != "" && !integrity.ReleaseMatch)) {
-		syncCtx, syncCancel := context.WithTimeout(ctx, 10*time.Second)
+		syncCtx, syncCancel := context.WithTimeout(ctx, 30*time.Second)
 		if err := s.projectSvc.PreflightSyncProject(syncCtx, selected); err != nil {
 			log.Printf("[InboxProject] Preflight sync skipped for project %s: %v", selected.ID, err)
+			preflightSyncNote = fmt.Sprintf("Preflight sync skipped: %s\n", truncateProjectText(err.Error(), 240))
 		} else {
 			integrityCtx, integrityCancel := context.WithTimeout(ctx, 4*time.Second)
 			integritySHA := rel
@@ -412,6 +414,9 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 
 	if validDir != "" {
 		b.WriteString(integrity.Summary())
+		if preflightSyncNote != "" {
+			b.WriteString(preflightSyncNote)
+		}
 		b.WriteString("Recent commits (local snapshot, synced when clean):\n" + truncateProjectText(recentLog, 3000) + "\n")
 		if !strings.Contains(diffstat, "Git is unavailable") && !strings.Contains(diffstat, "timed out") && strings.TrimSpace(diffstat) != "" {
 			b.WriteString("Recent changes (HEAD diffstat):\n" + truncateProjectText(diffstat, 2000) + "\n")
