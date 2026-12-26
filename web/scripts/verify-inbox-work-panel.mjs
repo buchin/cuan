@@ -1546,7 +1546,7 @@ try{
       assert.equal(await mobileMixedItem.locator('svg.lucide-eye').count(),0,'Mixed queued+review item must not show purple eye icon')
       const mobileReviewItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Peringatan Kapasitas Server")').first()
       assert.ok(await mobileReviewItem.locator(':text("Siap ditinjau")').count()>=1,'Review-only item must show "Siap ditinjau"')
-      assert.ok(await mobileReviewItem.locator('svg.lucide-eye').count()>=1,'Review-only item must show eye icon')
+      assert.ok(await mobileReviewItem.locator('[data-testid="workflow-status-indicator"] [data-status-dot="review"]').count()>=1,'Review-only item must show pulsing review StatusDot')
       await page.waitForTimeout(300)
       await page.screenshot({path:path.join(output,'inbox-mobile-tabs-working-390.png')})
       assert.equal(new URL(page.url()).searchParams.get('tab'),'working','Mobile tab switch to Dikerjakan must set ?tab=working')
