@@ -45,10 +45,18 @@ func isNonRuntimeChangedFiles(files []string) bool {
 func (s *Server) recoverNativeReleaseVerification(ctx context.Context, d *task.TaskDetailResponse, requests []db.InboxRequest) bool {
 	if d != nil && d.LatestAttempt != nil && (d.LatestAttempt.Status == task.AttemptStatusSucceeded || task.InspectionReportingFailure(d.LatestAttempt, d.Activities)) && (d.Status == task.TaskStatusBlocked || d.Status == task.TaskStatusReview) {
 		if previous, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID); err == nil && previous != nil && previous.Purpose == task.NativeReleaseInspection {
-			// A completed post-release inspection with no reporting failure is
-			// terminal for this release stage unless genuine acceptance gaps remain
-			// or the review explicitly asked for missing verification evidence.
-			if assessment, found := reviewAssessment(d, ""); (!found || assessment.RemainingWork != "verification") && d.LatestAttempt.Status == task.AttemptStatusSucceeded && !task.InspectionReportingFailure(d.LatestAttempt, d.Activities) && len(d.DoDChecklist) > 0 && len(s.executionAcceptanceGaps(ctx, d)) == 0 {
+			assessment, found := reviewAssessment(d, "")
+			stage := resolveTaskCompletionStage(taskStageInput{
+				TaskStatus:                  d.Status,
+				LatestAttemptKind:           d.LatestAttempt.Kind,
+				LatestAttemptStatus:         d.LatestAttempt.Status,
+				AllDoDCompleted:             allDoDItemsCompleted(d.DoDChecklist),
+				AcceptanceGapCount:          len(s.executionAcceptanceGaps(ctx, d)),
+				IsNativeReleaseInspection:   true,
+				InspectionReportingFailure:  task.InspectionReportingFailure(d.LatestAttempt, d.Activities),
+				ExplicitVerificationRequest: found && assessment.RemainingWork == "verification",
+			})
+			if stage == taskStageDone {
 				return false
 			}
 			for _, origin := range requests {

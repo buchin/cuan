@@ -24,17 +24,21 @@ func (s *Server) tryDeterministicNativeReleaseCompletion(ctx context.Context, de
 	if detail.LatestAttempt.Kind != "native_release" || detail.LatestAttempt.Status != task.AttemptStatusSucceeded {
 		return false
 	}
-	if len(detail.DoDChecklist) == 0 {
-		log.Printf("[DeterministicReleaseDone] task=%s skipped: empty dod_checklist", detail.ID)
+	if !allDoDItemsCompleted(detail.DoDChecklist) {
+		if len(detail.DoDChecklist) == 0 {
+			log.Printf("[DeterministicReleaseDone] task=%s skipped: empty dod_checklist", detail.ID)
+		} else {
+			for _, item := range detail.DoDChecklist {
+				if !item.Completed {
+					log.Printf("[DeterministicReleaseDone] task=%s skipped: incomplete DoD item %q", detail.ID, item.Text)
+					break
+				}
+			}
+		}
 		return false
 	}
-	for _, item := range detail.DoDChecklist {
-		if !item.Completed {
-			log.Printf("[DeterministicReleaseDone] task=%s skipped: incomplete DoD item %q", detail.ID, item.Text)
-			return false
-		}
-	}
-	if gaps := s.executionAcceptanceGaps(ctx, detail); len(gaps) > 0 {
+	gaps := s.executionAcceptanceGaps(ctx, detail)
+	if len(gaps) > 0 {
 		log.Printf("[DeterministicReleaseDone] task=%s skipped: %d acceptance gap(s): %v", detail.ID, len(gaps), gaps)
 		return false
 	}
@@ -61,8 +65,17 @@ func (s *Server) tryDeterministicNativeReleaseCompletion(ctx context.Context, de
 			}
 		}
 	}
-	if !hasSourceApproval || !hasHealthyDeploy {
-		log.Printf("[DeterministicReleaseDone] task=%s skipped: source_approval=%v healthy_deploy=%v attempt=%s", detail.ID, hasSourceApproval, hasHealthyDeploy, detail.LatestAttempt.ID)
+	stage := resolveTaskCompletionStage(taskStageInput{
+		TaskStatus:          detail.Status,
+		LatestAttemptKind:   detail.LatestAttempt.Kind,
+		LatestAttemptStatus: detail.LatestAttempt.Status,
+		AllDoDCompleted:     true,
+		AcceptanceGapCount:  len(gaps),
+		HasSourceApproval:   hasSourceApproval,
+		HasHealthyDeploy:    hasHealthyDeploy,
+	})
+	if stage != taskStageDone {
+		log.Printf("[DeterministicReleaseDone] task=%s skipped: stage=%s source_approval=%v healthy_deploy=%v attempt=%s", detail.ID, stage, hasSourceApproval, hasHealthyDeploy, detail.LatestAttempt.ID)
 		return false
 	}
 	done := task.TaskStatusDone

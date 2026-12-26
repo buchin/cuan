@@ -29,16 +29,19 @@ func (s *Server) recoverChangedOutcomeInspection(ctx context.Context, d *task.Ta
 	if !found || assessment.Decision != "revise" {
 		return false
 	}
-	if previous.Purpose == task.NativeReleaseInspection && d.LatestAttempt.Status == task.AttemptStatusSucceeded && !reportingReplan && assessment.RemainingWork != "verification" && len(d.DoDChecklist) > 0 && len(s.executionAcceptanceGaps(ctx, d)) == 0 {
-		allCompleted := true
-		for _, item := range d.DoDChecklist {
-			if !item.Completed {
-				allCompleted = false
-				break
-			}
-		}
-		if allCompleted {
-			log.Printf("[OutcomeRevalidation] task=%s skipped redundant second NativeReleaseInspection: all DoD completed with no verification request or acceptance gaps", d.ID)
+	if previous.Purpose == task.NativeReleaseInspection {
+		stage := resolveTaskCompletionStage(taskStageInput{
+			TaskStatus:                  d.Status,
+			LatestAttemptKind:           d.LatestAttempt.Kind,
+			LatestAttemptStatus:         d.LatestAttempt.Status,
+			AllDoDCompleted:             allDoDItemsCompleted(d.DoDChecklist),
+			AcceptanceGapCount:          len(s.executionAcceptanceGaps(ctx, d)),
+			IsNativeReleaseInspection:   true,
+			InspectionReportingFailure:  reportingReplan,
+			ExplicitVerificationRequest: assessment.RemainingWork == "verification",
+		})
+		if stage == taskStageDone {
+			log.Printf("[OutcomeRevalidation] task=%s skipped redundant second NativeReleaseInspection via stage=done", d.ID)
 			return false
 		}
 	}
