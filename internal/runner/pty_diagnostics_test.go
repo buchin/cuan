@@ -310,6 +310,36 @@ func TestPTYDiagnosticsPreservesQuotaResetAcrossPeriod(t *testing.T) {
 	}
 }
 
+func TestPTYDiagnosticsIgnoresQuotaPhraseInPromptEchoButCatchesRealModal(t *testing.T) {
+	prompt := "Tambahkan unit test isInboxQuotaDiagnostic termasuk pesan Antigravity 'quota limit reached' dan literal rate_limit_exceeded tanpa ubah web/."
+	c := &ptyDiagnosticCollector{promptEcho: normalizeEchoText(prompt)}
+
+	// Echoing the prompt must not falsely classify the route as quota-limited.
+	echoed := "Tambahkan unit test isInboxQuotaDiagnostic termasuk pesan Antigravity 'quota limit reached'\n"
+	if _, quota := c.Feed([]byte(echoed)); quota != "" {
+		t.Fatalf("expected prompt echo mentioning quota phrase to be ignored, got %q", quota)
+	}
+	literalEcho := "dan literal rate_limit_exceeded tanpa ubah web/.\n"
+	if _, quota := c.Feed([]byte(literalEcho)); quota != "" {
+		t.Fatalf("expected prompt echo mentioning literal signal to be ignored, got %q", quota)
+	}
+
+	// Real provider refusal modal mentioning the same phrase must still be caught.
+	if _, quota := c.Feed([]byte("Quota limit reached  (Google AI Pro · Trial)\n")); !strings.Contains(quota, "Quota limit reached") {
+		t.Fatalf("expected real Antigravity quota modal to be caught, got %q", quota)
+	}
+	var c2 ptyDiagnosticCollector
+	c2.promptEcho = normalizeEchoText(prompt)
+	if _, quota := c2.Feed([]byte("Quota limit reached\n")); !strings.Contains(quota, "Quota limit reached") {
+		t.Fatalf("expected standalone real quota modal line to be caught, got %q", quota)
+	}
+	var c3 ptyDiagnosticCollector
+	c3.promptEcho = normalizeEchoText(prompt)
+	if _, quota := c3.Feed([]byte("termasuk pesan Antigravity 'quota limit reached' dan\nrate_limit_exceeded: try again later\n")); !strings.Contains(quota, "rate_limit_exceeded") {
+		t.Fatalf("expected real quota signal after echoed prompt in same chunk to be caught, got %q", quota)
+	}
+}
+
 func TestPTYDiagnosticsFiltersTUIChromeAndDoesNotFakeProgress(t *testing.T) {
 	now := time.Unix(100, 0)
 	c := &ptyDiagnosticCollector{now: func() time.Time { return now }}
