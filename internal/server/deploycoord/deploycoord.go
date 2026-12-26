@@ -1,6 +1,7 @@
 package deploycoord
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/server/deploycheckout"
 )
 
 // Job represents a requested auto-deployment execution.
@@ -188,10 +190,26 @@ func (c *Coordinator) PendingCount(projectID string) int {
 }
 
 func (c *Coordinator) defaultExecute(ctx context.Context, job Job) error {
-	if strings.TrimSpace(job.DeployScript) != "" && job.LocalPath != "" {
-		log.Printf("[DeployCoordinator] Executing project deploy script for %s in %s", job.ProjectID, job.LocalPath)
+	workDir := job.LocalPath
+	actualSHA := job.CommitSHA
+	if job.LocalPath != "" && job.Branch != "" {
+		if _, err := os.Stat(filepath.Join(job.LocalPath, ".git")); err == nil {
+			var checkoutLog bytes.Buffer
+			releaseDir, resolvedSHA, err := deploycheckout.Prepare(ctx, job.LocalPath, job.ProjectID, job.Branch, job.CommitSHA, &checkoutLog, nil, nil)
+			if err != nil {
+				log.Printf("[DeployCoordinator] Isolated checkout failed for %s (%s@%s): %v\n%s", job.ProjectID, job.Branch, job.CommitSHA, err, checkoutLog.String())
+				return fmt.Errorf("isolated checkout failed: %w", err)
+			}
+			workDir = releaseDir
+			if resolvedSHA != "" {
+				actualSHA = resolvedSHA
+			}
+		}
+	}
+	if strings.TrimSpace(job.DeployScript) != "" && workDir != "" {
+		log.Printf("[DeployCoordinator] Executing project deploy script for %s in %s", job.ProjectID, workDir)
 		cmd := exec.CommandContext(ctx, "bash", "-c", job.DeployScript)
-		cmd.Dir = job.LocalPath
+		cmd.Dir = workDir
 		baseEnv := append(os.Environ(),
 			"CI=true",
 			"npm_config_yes=true",
@@ -201,8 +219,8 @@ func (c *Coordinator) defaultExecute(ctx context.Context, job Job) error {
 		if job.Branch != "" {
 			baseEnv = append(baseEnv, "CUAN_BRANCH="+job.Branch, "CUAN_DEPLOY_BRANCH="+job.Branch)
 		}
-		if job.CommitSHA != "" {
-			baseEnv = append(baseEnv, "CUAN_COMMIT_SHA="+job.CommitSHA)
+		if actualSHA != "" {
+			baseEnv = append(baseEnv, "CUAN_COMMIT_SHA="+actualSHA)
 		}
 		if job.Environment != "" {
 			envMap := project.ParseEnvironment(job.Environment)
@@ -222,12 +240,12 @@ func (c *Coordinator) defaultExecute(ctx context.Context, job Job) error {
 		log.Printf("[DeployCoordinator] Project deploy script succeeded for %s", job.ProjectID)
 		return nil
 	}
-	if job.LocalPath != "" {
-		deployScript := filepath.Join(job.LocalPath, "scripts", "deploy.sh")
+	if workDir != "" {
+		deployScript := filepath.Join(workDir, "scripts", "deploy.sh")
 		if info, err := os.Stat(deployScript); err == nil && !info.IsDir() {
-			log.Printf("[DeployCoordinator] Executing native Cuan auto-deploy in %s", job.LocalPath)
+			log.Printf("[DeployCoordinator] Executing native Cuan auto-deploy in %s", workDir)
 			cmd := exec.CommandContext(ctx, "bash", deployScript, "--local", "--native-sync")
-			cmd.Dir = job.LocalPath
+			cmd.Dir = workDir
 			cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
