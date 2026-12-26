@@ -42,7 +42,7 @@ const earlierTasks=[
   {id:'task-2',title:'Remediasi dan Perbaikan Pengiriman Magic Link Login Nerd di Server Baru',status:'done',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,created_at:new Date(Date.parse(now)-30000).toISOString(),updated_at:now},
   {id:'task-3',title:'Sinkronisasi dan Deploy Release HEAD ke Production VPS',status:'done',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,created_at:new Date(Date.parse(now)-20000).toISOString(),updated_at:now,complete_note:'Ringkasan rilis:\n\n- Sinkronisasi branch utama dan verifikasi build aset produksi selesai.\n- Migrasi skema database berjalan tanpa downtime.\n- Health check endpoint `/healthz` mengembalikan status 200 OK.'},
   {id:'task-4',title:'Validasi Status dan Respons Server Baru Pasca Migrasi',status:'done',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,created_at:new Date(Date.parse(now)-10000).toISOString(),updated_at:now,complete_note:'Pemeriksaan pasca migrasi:\n\n- Verifikasi DNS, sertifikat TLS, dan reverse proxy Nginx.\n- Pengujian login magic link, pengiriman email SMTP, dan antrean background worker.\n- Pemantauan metrik CPU, memori, serta log aplikasi selama 15 menit tanpa error.'},
-  {id:'task-review',title:'Optimasi & Pembersihan Ruang Penyimpanan',status:'review',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,created_at:new Date(Date.parse(now)-5000).toISOString(),updated_at:now,latest_progress:'Menunggu pemeriksaan',summary:'Identified disk usage bottlenecks (89% used, 9.0 GiB free)...'},
+  {id:'task-review',title:'Optimasi & Pembersihan Ruang Penyimpanan',status:'review',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,created_at:new Date(Date.parse(now)-5000).toISOString(),updated_at:now,latest_attempt:{id:'attempt-review',task_id:'task-review',status:'failed',agent_name:'agent_cuan',runner_id:'runner',finished_at:now},attempts:[{id:'attempt-review',task_id:'task-review',status:'failed',started_at:now,finished_at:now}],latest_progress:'Menunggu pemeriksaan',summary:'Identified disk usage bottlenecks (89% used, 9.0 GiB free)...'},
   {id:'task-attention',title:'Investigasi dan perbaiki pemutaran video dracin',status:'blocked',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,latest_attempt:{id:'attempt-attention',task_id:'task-attention',status:'failed',created_at:new Date(Date.parse(now)-4000).toISOString()},created_at:new Date(Date.parse(now)-4000).toISOString(),updated_at:now,summary:'Pemutaran video langsung terhalang karena layanan API upstream mengembalikan error 502.'},
   {
     id:'task-done-live',
@@ -977,9 +977,9 @@ try{
    else if(pathname==='/api/v1/tasks/task-review'){
     data={
       id:'task-review',title:'Optimasi & Pembersihan Ruang Penyimpanan',status:'review',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,created_at:now,updated_at:now,
-      latest_attempt:{id:'attempt-review',task_id:'task-review',status:'succeeded',agent_name:'agent_cuan',runner_id:'runner',finished_at:now},
+      latest_attempt:{id:'attempt-review',task_id:'task-review',status:'failed',agent_name:'agent_cuan',runner_id:'runner',finished_at:now},
       latest_progress:'Menunggu pemeriksaan',summary:'Pembersihan cache berhasil dieksekusi.',
-      attempts:[{id:'attempt-review',task_id:'task-review',status:'succeeded',started_at:now,finished_at:now}],
+      attempts:[{id:'attempt-review',task_id:'task-review',status:'failed',started_at:now,finished_at:now}],
       activities:[
         {id:'act-1',task_id:'task-review',activity_type:'created',message:'Work created',created_at:now},
         {id:'act-2',task_id:'task-review',activity_type:'agent_report',new_status:'review',message:'Eksekusi selesai, menunggu pemeriksaan',created_at:now}
@@ -1498,6 +1498,7 @@ try{
       const mobileReviewItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Peringatan Kapasitas Server")').first()
       assert.ok(await mobileReviewItem.locator(':text("Siap ditinjau")').count()>=1,'Review-only item must show "Siap ditinjau"')
       assert.ok(await mobileReviewItem.locator('[data-testid="workflow-status-indicator"] [data-status-dot="review"]').count()>=1,'Review-only item must show pulsing review StatusDot')
+      assert.equal(await mobileReviewItem.locator('[data-testid="workflow-status-indicator"] svg.lucide-circle-alert, [data-testid="workflow-status-indicator"] svg.lucide-alert-circle').count(),0,'Review-only item with a failed historical attempt must not show a red attention icon')
       await page.waitForTimeout(300)
       await page.screenshot({path:path.join(output,'inbox-mobile-tabs-working-390.png')})
       assert.equal(new URL(page.url()).searchParams.get('tab'),'working','Mobile tab switch to Dikerjakan must set ?tab=working')
@@ -1836,6 +1837,7 @@ try{
   const reviewCard = page.locator('.composer-tasks-panel [data-timeline-item="task-review"]')
   await reviewCard.waitFor({state:'visible'})
   assert.equal(await reviewCard.locator('[data-status-dot="review"]').count(), 1, 'Task in review must display pulsing review StatusDot')
+  assert.equal(await reviewCard.locator('svg.lucide-circle-alert, svg.lucide-alert-circle').count(), 0, 'Task in review with a failed historical attempt must not display a red attention icon')
   const attentionCard = page.locator('.composer-tasks-panel [data-timeline-item="task-attention"]')
   await attentionCard.waitFor({state:'visible'})
   assert.equal(await attentionCard.locator('svg.lucide-circle-alert, svg.lucide-alert-circle').count(), 1, 'Stopped/failed task in drawer must display AlertCircle icon')
