@@ -6,6 +6,26 @@ import (
 	"time"
 )
 
+func TestExplicitPushGrantOverridesAccountOperationWording(t *testing.T) {
+	item := &Task{
+		Title:             "Aktifkan Akses Langsung Pasca-DP, Cicilan Min. 100rb & Reminder Bulanan",
+		ExecutionCategory: ExecutionCategoryCode,
+		Instructions: "Cuan managed delegation v1.\n" +
+			"Approved scope digest: 97c8a474b581fcde85ef14a18ce4cd254b237de41fb544c4c4fd2741cace2e16\n" +
+			"Publication policy contract: allow_push=true allow_deploy=true read_only_repository=false\n" +
+			"Perbarui alur DP dan aktifkan akses langsung setelah pembayaran DP terkonfirmasi.\n\n" +
+			"## Authoritative Conversation History (Single Source of Truth)\n" +
+			"Publication policy contract: allow_push=false allow_deploy=false read_only_repository=true\n",
+	}
+	if IsAccountOutcome(item) {
+		t.Fatalf("expected IsAccountOutcome=false for explicit push grant code task")
+	}
+	policy := ScopePublicationPolicy(item)
+	if policy.ReadOnlyRepository || policy.DenyPush || policy.DenyDeploy {
+		t.Fatalf("expected writable/push/deploy policy, got %+v", policy)
+	}
+}
+
 func TestReadOnlyCategoryBindsPublicationWithoutPromptKeywords(t *testing.T) {
 	item := &Task{ExecutionCategory: ExecutionCategoryReadOnly, Instructions: "Read current account state and deliver an attached report."}
 	policy := ScopePublicationPolicy(item)
