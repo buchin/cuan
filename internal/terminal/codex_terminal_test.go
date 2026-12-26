@@ -57,7 +57,9 @@ func TestProjectTerminalUsesAutomaticallyAssignedCodexProfile(t *testing.T) {
 }
 
 // Without the server-granted Git flag the terminal must stay in the locked
-// down launch: no terminal-wide MCP approvals and no sandbox network.
+// down launch: no sandbox network, no writable sibling worktree roots, and no
+// per-tool Git approvals. Cuan's MCP server enforces authorization server-side,
+// so agent.CodexMCPServerArgs may pre-approve cuan-inspect under never-prompt.
 func TestCodexProjectTerminalWithoutGitFlagStaysLockedDown(t *testing.T) {
 	bin := t.TempDir()
 	writeFakeCLI(t, bin, "codex")
@@ -73,11 +75,16 @@ func TestCodexProjectTerminalWithoutGitFlagStaysLockedDown(t *testing.T) {
 		"CUAN_PROJECT_TERMINAL_ID=fixture-project",
 		"CUAN_PROJECT_TERMINAL_GIT=0",
 	})
-	if slices.Contains(args, projectTerminalMCPApproveAllArg) {
-		t.Fatalf("terminal-wide MCP approvals leaked into a locked-down launch: %v", args)
-	}
 	if slices.Contains(args, projectTerminalNetworkAccessArg) {
 		t.Fatalf("sandbox network opened in a locked-down launch: %v", args)
+	}
+	if slices.Contains(args, "--add-dir") {
+		t.Fatalf("writable sibling worktree roots leaked into a locked-down launch: %v", args)
+	}
+	for _, tool := range projectTerminalGitTools {
+		if slices.Contains(args, projectTerminalGitApprovalArg(tool)) {
+			t.Fatalf("Git tool approval %s leaked into a locked-down launch: %v", tool, args)
+		}
 	}
 	if projectTerminalGitLaunchApproved(args) {
 		t.Fatalf("locked-down launch reads as capability-complete: %v", args)
