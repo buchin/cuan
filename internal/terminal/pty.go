@@ -372,25 +372,29 @@ func (p *PTYProcess) NudgeRepaint() error {
 // before the real width is restored.
 const repaintSettleDelay = 120 * time.Millisecond
 
-// ForceRepaint makes a TUI paint its whole frame again by narrowing the terminal
-// by one column and restoring it.
+// ForceRepaint makes a TUI paint its whole frame again by nudging the terminal
+// dimensions on both axes and restoring them.
 //
-// SIGWINCH is not enough on its own: Ink-based CLIs (Command Code) compare the
-// reported size against what they last drew, so a signal that leaves the size
-// unchanged produces no output at all. A real width change does force a full
-// redraw, and restoring the width leaves the final layout correct.
+// SIGWINCH is not enough on its own: Ink-based CLIs (and Codex/Gemini TUIs)
+// compare the reported size against what they last drew, so a signal that
+// leaves either axis unchanged can be debounced. Nudging both cols and rows
+// forces a full redraw, and restoring them leaves the final layout correct.
 func (p *PTYProcess) ForceRepaint() error {
 	cols, rows := p.GetSize()
 	if cols < 2 || rows == 0 {
 		return nil
 	}
-	if err := p.SetSize(cols-1, rows); err != nil {
+	nudgeRows := rows
+	if rows >= 2 {
+		nudgeRows = rows - 1
+	}
+	if err := p.SetSize(cols-1, nudgeRows); err != nil {
 		return err
 	}
 	time.Sleep(repaintSettleDelay)
 	// A client resize during the wait is authoritative: it already asks the
 	// program to redraw, and restoring the old width would undo it.
-	if current, currentRows := p.GetSize(); current != cols-1 || currentRows != rows {
+	if current, currentRows := p.GetSize(); current != cols-1 || currentRows != nudgeRows {
 		return nil
 	}
 	return p.SetSize(cols, rows)
