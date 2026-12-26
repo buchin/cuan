@@ -16,6 +16,11 @@ const NON_DIAGRAM_AREAS = VISUAL_AREAS.filter((area) => area !== 'diagrams')
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts')
 const fixtureSource = fs.readFileSync(path.join(scripts, 'verify-inbox-work-panel.mjs'), 'utf8')
+const fixturesDir = path.join(scripts, 'fixtures')
+const allFixtureSources = [
+  fixtureSource,
+  ...fs.readdirSync(fixturesDir).filter((f) => f.endsWith('.mjs')).map((f) => fs.readFileSync(path.join(fixturesDir, f), 'utf8')),
+].join('\n')
 const projectsFixtureSource = fs.readFileSync(path.join(scripts, 'verify-projects-ui.mjs'), 'utf8')
 const mermaidSource = fs.readFileSync(path.join(scripts, 'mermaid-browser-checks.mjs'), 'utf8')
 
@@ -261,7 +266,7 @@ test('every curated capture exists in the real fixtures', () => {
     const template = templateFor(name)
     const source = name.startsWith('mermaid-')
       ? mermaidSource
-      : name.startsWith('project-deployments-secret-') ? projectsFixtureSource : fixtureSource
+      : name.startsWith('project-deployments-secret-') ? projectsFixtureSource : allFixtureSources
     if (template.includes('${width}') || template.includes('${theme}')) {
       assert.ok(source.includes(template), `${name} must be captured via ${template}`)
     } else {
