@@ -17,7 +17,7 @@ import { useState, useEffect, useRef, memo } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ChatContact, chatApi } from '../../api/chat'
 import type { ActiveTerminalSession } from '../../api/tasks'
-import { CheckCircle2, CheckCheck, Search, X, Eye, Clock3, SlidersHorizontal } from 'lucide-react'
+import { CheckCircle2, CheckCheck, Search, X, Clock3, SlidersHorizontal } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { TASK_STATUS_THEMES, workDisplayStatus, workStatus } from '../tasks/task-ui'
 import { useActiveTerminals } from '../tasks/terminal/useActiveTerminals'
@@ -437,7 +437,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                   aria-label={t('Menunggu antrean')}
                 />
               ) : convStatus === 'review' ? (
-                <Eye className="h-3.5 w-3.5" strokeWidth={2} aria-label={t('Ready for review')} />
+                <StatusDot status="review" pulse size="md" className="m-0.5" label={t('Ready for review')} />
               ) : hasTasks ? (
                 <svg
                   viewBox="0 0 16 16"
