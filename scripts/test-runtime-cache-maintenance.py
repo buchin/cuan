@@ -37,7 +37,7 @@ class MaintenanceInstall(unittest.TestCase):
                 'fi\n'
                 'echo "$*"\n')
             (real / 'go').chmod(0o755)
-            env = {**os.environ, 'fixture': directory, 'PATH': f'{gate}:{real}:' + os.environ['PATH']}
+            env = {**os.environ, 'fixture': directory, 'CUAN_GO_BUILD_PARALLEL': '1', 'PATH': f'{gate}:{real}:' + os.environ['PATH']}
             with subprocess.Popen(['go', 'test', 'first'], env=env, stdout=subprocess.PIPE, text=True) as first:
                 try:
                     deadline = time.monotonic() + 3

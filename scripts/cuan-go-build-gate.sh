@@ -31,6 +31,18 @@ case "${1:-}" in
     ;;
 esac
 
+go_parallel="${CUAN_GO_BUILD_PARALLEL:-}"
+if [[ ! "$go_parallel" =~ ^[1-9][0-9]*$ ]]; then
+  go_parallel=1
+  if [[ -r /proc/meminfo ]] && command -v nproc >/dev/null 2>&1; then
+    mem_total_kb=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null || true)
+    cpu_count=$(nproc 2>/dev/null || echo 1)
+    if [[ "$mem_total_kb" =~ ^[0-9]+$ && "$cpu_count" =~ ^[0-9]+$ ]] && (( mem_total_kb >= 4194304 && cpu_count >= 2 )); then
+      go_parallel=2
+    fi
+  fi
+fi
+
 case "${1:-}" in
   build|test|run|vet|install)
     # Test binaries and go run programs can invoke Go themselves. A live
@@ -39,7 +51,7 @@ case "${1:-}" in
     owner=${CUAN_GO_BUILD_LOCK_PID:-}
     while [[ -n "$owner" && "$ancestor" -gt 1 ]]; do
       if [[ "$ancestor" == "$owner" ]]; then
-        exec "$go_binary" "${global_flags[@]}" "$1" -p=1 "${@:2}"
+        exec "$go_binary" "${global_flags[@]}" "$1" "-p=${go_parallel}" "${@:2}"
       fi
       if [[ ! -r "/proc/$ancestor/status" ]]; then
         break
@@ -55,7 +67,7 @@ case "${1:-}" in
       /usr/bin/flock --exclusive 9
     fi
     export CUAN_GO_BUILD_LOCK_PID=$$
-    exec "$go_binary" "${global_flags[@]}" "$1" -p=1 "${@:2}"
+    exec "$go_binary" "${global_flags[@]}" "$1" "-p=${go_parallel}" "${@:2}"
     ;;
   *)
     exec "$go_binary" "${global_flags[@]}" "$@"
