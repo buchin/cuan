@@ -104,7 +104,7 @@ test('DoD 5: Saat task berstatus working, badge avatar menampilkan pulsating dot
   // Checks StatusDot rendering on avatar badge when isWorking is true
   assert.ok(
     subPanelSource.includes('isWorking ? (') &&
-      subPanelSource.includes('<StatusDot status={activePhaseDotStatus(getRoomActiveSubstage(id) || \'\')} pulse'),
+      subPanelSource.includes('<StatusDot status={activePhaseDotStatus(contact.active_substage || getRoomActiveSubstage(id) || \'\')} pulse'),
     'Left avatar badge renders pulsing phase-aware StatusDot when task is working'
   )
   assert.ok(

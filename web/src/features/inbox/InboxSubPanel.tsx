@@ -429,7 +429,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
               {isComplete ? (
                 <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
               ) : isWorking ? (
-                <StatusDot status={activePhaseDotStatus(getRoomActiveSubstage(id) || '')} pulse size="md" className="m-0.5" />
+                <StatusDot status={activePhaseDotStatus(contact.active_substage || getRoomActiveSubstage(id) || '')} pulse size="md" className="m-0.5" />
               ) : isQueued ? (
                 <Clock3
                   className="h-3.5 w-3.5 rounded-full bg-background"
@@ -437,7 +437,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                   aria-label={t('Menunggu antrean')}
                 />
               ) : convStatus === 'review' ? (
-                <StatusDot status={activePhaseDotStatus(getRoomActiveSubstage(id) || 'Checking result')} pulse size="md" className="m-0.5" label={t(getRoomActiveSubstage(id) || 'Ready for review')} />
+                <StatusDot status={activePhaseDotStatus(contact.active_substage || getRoomActiveSubstage(id) || 'Checking result')} pulse size="md" className="m-0.5" label={t(contact.active_substage || getRoomActiveSubstage(id) || 'Ready for review')} />
               ) : hasTasks ? (
                 <svg
                   viewBox="0 0 16 16"
