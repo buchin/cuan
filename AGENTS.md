@@ -81,6 +81,7 @@ Deployment is fully decoupled from developer and verifier agent execution:
 2. **Lean Frontend Unit Tests:** Keep `web/tests/*.test.mjs` as fast pure JS unit tests; never run hidden `execSync('npm run build')` or duplicate Python deploy-gate scripts inside web unit tests.
 3. **Component-Scoped UI Verification:** Route components that have standalone lightweight fixtures (e.g. `InboxActivity.tsx`, `TaskCompletionCard.tsx`) in `web/scripts/ui-visual-areas.mjs` and `web/scripts/verify-ui.mjs` so narrow UI edits do not trigger the full `verify-inbox-work-panel.mjs` suite.
 4. **Uniform Calm Phase Indicators:** Reuse `activePhaseDotStatus()` + `StatusDot` across active task and conversation surfaces (`working` blue, `review` purple, `deploying` teal, pulsing calmly when active). Never hardcode `status="working"` for checking/deploying phases or mix static `<Eye>` icons for active checks.
+5. **Semantic UI Assertions & Stale-Selector Check:** Whenever replacing an icon, status primitive, or selector in UI components, grep the old selector across `web/tests/` and `web/scripts/` before committing. Prefer semantic assertions (`data-status-dot`, `data-testid`, `aria-label`) over brittle icon-class or JSX-literal checks (e.g. `svg.lucide-eye`, `StatusDot status="working"`).
 
 
 

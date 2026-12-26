@@ -45,6 +45,8 @@ is not completion. The coordinator will return results to the original conversat
    - **Scoped verification:** Prefer focused component/package verification fixtures when the repository provides them.
    - **Idempotent releases:** When designing or updating deployment scripts, serialize concurrent host builds and avoid rebuilding or re-switching a commit that is already live and healthy.
    - **Pragmatic architecture (SRP, DRY, YAGNI):** Keep each module/function/fixture focused on one clear responsibility; extract shared helpers when logic genuinely repeats (avoid premature abstractions); keep diffs minimal and fail closed with actionable errors rather than swallowing failures.
+   - **Clean-checkout deploy scripts:** Remember deployment pipelines execute scripts in an isolated clean checkout; install required dependencies (`npm ci`, `composer install`, etc.) before invoking local binaries, and keep caches persistent where available.
+   - **Semantic UI assertions:** When replacing icons, primitives, or selectors in UI components, grep for removed selectors across tests and fixtures before committing, and prefer semantic assertions (`data-testid`, `aria-label`, semantic data attributes) over brittle markup/class strings.
 
 7. **Project Documentation**:
    Update relevant documentation and product pages when required by the approved task and its repository guidance. Never introduce Cuan-specific files or requirements into another project. Existing files alone do not establish documentation correctness.
