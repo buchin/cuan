@@ -15,6 +15,7 @@ import (
 
 	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/task"
 )
 
 const (
@@ -90,6 +91,41 @@ func (s *Server) lockDeployEnqueue(projectID string) func() {
 // retries, however, the failures are the only evidence there is and rebuilding
 // would repeat the same host problem forever. Returning the last one lets an
 // automatic trigger acknowledge the commit without creating a new deployment.
+// hasActiveNativeRelease reports whether this project already has a queued or
+// running native_release attempt or launch. Automatic triggers (webhook and
+// branch watcher) yield to it instead of starting a second build that collides
+// during service activation. Any newer commit pushed during the release is
+// picked up automatically by the branch watcher once the release finishes.
+func (s *Server) hasActiveNativeRelease(ctx context.Context, projectID string) bool {
+	if s.taskSvc == nil || strings.TrimSpace(projectID) == "" {
+		return false
+	}
+	items, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{
+		ProjectID: projectID,
+		Status:    task.TaskStatusDoing,
+		Limit:     20,
+	})
+	if err != nil {
+		return false
+	}
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		if item.LatestAttempt != nil &&
+			item.LatestAttempt.Kind == "native_release" &&
+			(item.LatestAttempt.Status == task.AttemptStatusRunning || item.LatestAttempt.Status == task.AttemptStatusQueued) {
+			return true
+		}
+		if item.Launch != nil &&
+			item.Launch.Kind == "native_release" &&
+			(item.Launch.State == "queued" || item.Launch.State == "claimed" || item.Launch.State == "started") {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) findDeploymentForCommit(ctx context.Context, projectID, commitSHA string) (*cuanDB.ProjectDeployment, error) {
 	if s.projectDeploymentRepo == nil || strings.TrimSpace(commitSHA) == "" {
 		return nil, nil

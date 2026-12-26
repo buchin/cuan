@@ -1062,6 +1062,13 @@ func (s *Server) handleProjectDeployWebhook(w http.ResponseWriter, r *http.Reque
 	// GitHub retries a delivery and the branch watcher may already have covered
 	// this commit. Acknowledging the duplicate is honest: the push is deployed.
 	if !created {
+		if dep == nil {
+			respondJSON(w, http.StatusOK, map[string]interface{}{
+				"status":  "deferred_to_native_release",
+				"message": "A native release is already running for this project; skipping duplicate webhook build",
+			})
+			return
+		}
 		respondJSON(w, http.StatusOK, map[string]interface{}{
 			"status":     "already_deployed",
 			"deployment": toDeploymentItem(dep),
@@ -1285,6 +1292,10 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 		}
 		if existing != nil {
 			return existing, false, nil
+		}
+		if s.hasActiveNativeRelease(ctx, proj.ID) {
+			log.Printf("[DeployLane] Skipping automatic %s trigger for project %s (commit %s): active native_release owns deployment", triggerSource, proj.ID, shortSHA)
+			return nil, false, nil
 		}
 	}
 
