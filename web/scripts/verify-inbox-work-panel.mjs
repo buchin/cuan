@@ -405,7 +405,10 @@ try{
    ? new Set(rawSelectedAreas.map(area=>area==='inbox-tabs'?'inbox':area))
    : null
  const wantsArea=(...areas)=>!selectedAreaSet||areas.some(area=>selectedAreaSet.has(area))
- const wants1920Capture=[...(wantedCaptures||[])].some(name=>name.startsWith('media-')&&name.includes('-1920'))
+ const wantedCaptures=process.env.CUAN_UI_WANTED_CAPTURES!==undefined
+   ? process.env.CUAN_UI_WANTED_CAPTURES.split(',').map(s=>s.trim()).filter(Boolean)
+   : []
+ const wants1920Capture=wantedCaptures.some(name=>name.startsWith('media-')&&name.includes('-1920'))
  for(const width of ((projectTerminalOnly||schedulesOnly||resolutionApprovalOnly||inboxTabsOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
   // Each viewport starts with the same task state. The completion scenario
   // only changes the responses for its own browser context.
@@ -4359,6 +4362,109 @@ try{
     await openedTerminalPanel.locator('[data-work-back]').first().click()
     await openedTerminalPanel.waitFor({state:'detached',timeout:setupTimeoutMs})
     activeTerminalSessionsFixture=[]
+
+    // Chat room header (InboxView.tsx) contextual terminal shortcut:
+    // - <1200px: visible when active, hidden when 0, popover z-30 stacks above ComposerTasks (z-10)
+    // - >=1200px: hidden duplicate so only InboxSubPanel shortcut is visible
+    {
+      await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
+      await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)
+      const chatHeader=page.locator('.wa-chat-header').first()
+      await chatHeader.waitFor({state:'visible',timeout:setupTimeoutMs})
+
+      // 0 active terminals: no trigger or empty wrapper in chat header
+      activeTerminalSessionsFixture=[]
+      await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+      await page.waitForTimeout(150)
+      assert.equal(await chatHeader.locator('[data-inbox-terminal-trigger]').count(),0,`Chat header terminal icon must stay absent when 0 terminals are active (${width}px)`)
+      assert.equal(await page.locator('[data-inbox-terminal-trigger]:visible').count(),0,`No terminal icon should be visible when 0 terminals are active (${width}px)`)
+
+      // 1 active terminal
+      activeTerminalSessionsFixture=[
+        {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',source_room_id:'c-agent',room_name:'Penyederhanaan Timeline Task Chat',agent_name:'agent_cuan',status:'running',is_dedicated:false},
+      ]
+      await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+      if(width<1200){
+        const chatTermTrigger=chatHeader.locator('[data-inbox-terminal-trigger]')
+        await chatTermTrigger.waitFor({state:'visible',timeout:setupTimeoutMs})
+        assert.equal(await chatTermTrigger.locator('[data-inbox-terminal-count]').count(),0,`Single active terminal in chat header must not show count badge (${width}px)`)
+        assert.equal(await chatTermTrigger.locator('svg[class*="chevron"]').count(),0,`Chat header terminal icon must not include a chevron (${width}px)`)
+        const [chatTermBox,chatHeaderBox]=await Promise.all([
+          chatTermTrigger.boundingBox(),
+          chatHeader.boundingBox(),
+        ])
+        assert.ok(chatTermBox&&chatHeaderBox,`Chat header and terminal trigger must have bounding boxes (${width}px)`)
+        assert.ok(chatTermBox.width>=44&&chatTermBox.height>=44,`Chat header terminal trigger must satisfy 44px touch target (${width}px)`)
+        assert.ok(chatTermBox.x>=chatHeaderBox.x&&chatTermBox.x+chatTermBox.width<=chatHeaderBox.x+chatHeaderBox.width+1,`Chat header terminal trigger must fit cleanly inside header (${width}px)`)
+        assert.equal(await page.locator('[data-inbox-terminal-trigger]:visible').count(),1,`Exactly 1 terminal trigger must be visible at ${width}px`)
+        const resolveBtn=chatHeader.locator('button[aria-label*="Resolve"], button[aria-label*="Selesaikan"], button[aria-label*="Reopen"], button[aria-label*="Buka kembali"]').first()
+        if(await resolveBtn.count()>0&&await resolveBtn.isVisible()){
+          const resolveBox=await resolveBtn.boundingBox()
+          assert.ok(resolveBox&&chatTermBox.x+chatTermBox.width<=resolveBox.x+1,`Chat header terminal trigger must sit left of ConversationResolutionAction (${width}px)`)
+        }
+        await page.screenshot({path:path.join(output,`chat-header-terminal-1-${width}.png`)})
+        await chatTermTrigger.click()
+        await openedTerminalPanel.waitFor({state:'visible',timeout:setupTimeoutMs})
+        await openedTerminalPanel.locator('[data-work-title]',{hasText:'Perbaiki API checkout & sinkronisasi stok'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+        await openedTerminalPanel.locator('[data-work-back]').first().click()
+        await openedTerminalPanel.waitFor({state:'detached',timeout:setupTimeoutMs})
+      }else{
+        await page.locator('.inbox-list [data-inbox-terminal-trigger]').first().waitFor({state:'visible',timeout:setupTimeoutMs})
+        assert.equal(await chatHeader.locator('[data-inbox-terminal-trigger]:visible').count(),0,`Chat header duplicate terminal trigger must be hidden at ${width}px`)
+        assert.equal(await page.locator('[data-inbox-terminal-trigger]:visible').count(),1,`Exactly 1 terminal trigger must be visible on desktop (${width}px)`)
+        await page.screenshot({path:path.join(output,`chat-header-terminal-desktop-${width}.png`)})
+      }
+
+      // >1 active terminals (3): popover from chat header must render above ComposerTasks (z-10)
+      activeTerminalSessionsFixture=[
+        {id:'sess-work',task_id:'work',attempt_id:'attempt',title:baseTask.title,project_id:'project',project_name:'Website',source_room_id:room,room_name:'Website pelanggan',agent_name:'agent_cuan',harness:'Codex',model_id:'gpt-6.2-sol',model_label:'GPT 6.2 Sol',brain_label:'@cuan',status:'running',is_dedicated:false},
+        {id:'project-term-proj-website--term-website',task_id:'term-website',attempt_id:'att-website',title:'Terminal · Website Utama',project_id:'proj-website',project_name:'Website Utama',agent_name:'agent_cuan',harness:'OpenCode',model_id:'deepseek-chat',model_label:'DeepSeek Chat',brain_label:'@tim5',status:'running',is_dedicated:true},
+        {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',agent_name:'agent_cuan',harness:'Codex',model_id:'gpt-6.1-terra',model_label:'GPT 6.1 Terra',brain_label:'@cuan',status:'running',is_dedicated:false},
+      ]
+      await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+      if(width<1200){
+        const chatTermTrigger=chatHeader.locator('[data-inbox-terminal-trigger]')
+        await chatTermTrigger.locator('[data-inbox-terminal-count]').waitFor({state:'visible',timeout:setupTimeoutMs})
+        assert.equal((await chatTermTrigger.locator('[data-inbox-terminal-count]').innerText()).trim(),'3',`Chat header badge must show 3 active terminals (${width}px)`)
+        await chatTermTrigger.click()
+        const chatTermMenu=chatHeader.locator('[data-inbox-terminal-menu]')
+        await chatTermMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
+        const [chatHeaderBox,chatMenuBox,taskBannerBox]=await Promise.all([
+          chatHeader.boundingBox(),
+          chatTermMenu.boundingBox(),
+          page.locator('[data-testid="task-banner"]').first().boundingBox().catch(()=>null),
+        ])
+        assert.ok(chatMenuBox&&chatMenuBox.x>=0&&chatMenuBox.x+chatMenuBox.width<=width,`Chat header terminal popover must fit inside ${width}px viewport`)
+        assert.ok(chatHeaderBox&&chatMenuBox.y>=chatHeaderBox.y+chatHeaderBox.height-4,`Chat header terminal popover must anchor right below chat header (${width}px)`)
+        if(taskBannerBox){
+          const overlapCheck=await page.evaluate(({menuRect,bannerRect})=>{
+            const x=Math.max(menuRect.x,bannerRect.x)+Math.min(menuRect.width,bannerRect.width)/2
+            const y=Math.max(menuRect.y,bannerRect.y)+Math.max(2,Math.min(menuRect.y+menuRect.height,bannerRect.y+bannerRect.height)-Math.max(menuRect.y,bannerRect.y))/2
+            const el=document.elementFromPoint(x,y)
+            return Boolean(el&&el.closest('[data-inbox-terminal-menu]'))
+          },{menuRect:chatMenuBox,bannerRect:taskBannerBox})
+          assert.ok(overlapCheck,`Chat header terminal popover (z-30) must paint above ComposerTasks banner (z-10) without being covered (${width}px)`)
+        }
+        await page.screenshot({path:path.join(output,`chat-header-terminal-many-${width}.png`)})
+        await chatTermMenu.locator('[data-inbox-terminal-item="term-website"]').click()
+        await chatTermMenu.waitFor({state:'detached',timeout:setupTimeoutMs})
+        await openedTerminalPanel.waitFor({state:'visible',timeout:setupTimeoutMs})
+        await openedTerminalPanel.locator('[data-work-title]',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+        await openedTerminalPanel.locator('[data-work-back]').first().click()
+        await openedTerminalPanel.waitFor({state:'detached',timeout:setupTimeoutMs})
+      }else{
+        assert.equal(await chatHeader.locator('[data-inbox-terminal-trigger]:visible').count(),0,`Chat header duplicate terminal trigger must stay hidden with many terminals (${width}px)`)
+        assert.equal(await page.locator('[data-inbox-terminal-trigger]:visible').count(),1,`Exactly 1 terminal trigger must be visible with many terminals on desktop (${width}px)`)
+      }
+      activeTerminalSessionsFixture=[]
+      await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+      await page.waitForTimeout(100)
+      if(width<1200){
+        const back=page.locator('button[aria-label="Kembali ke percakapan"], button[aria-label="Back to conversations"]').first()
+        if(await back.count()>0&&await back.isVisible()){await back.click();await page.waitForTimeout(200)}
+        await inboxList.waitFor({state:'visible',timeout:setupTimeoutMs})
+      }
+    }
 
     // Verify simplified Inbox search bar: header Search toggles open/close with active state,
     // no separate outer Close (X) button next to filter, and in-input Clear button appears only when typing.

@@ -94,6 +94,8 @@ import { isApprovalCardStale } from './ApprovalCard'
 import { PromptChoiceChips } from './PromptChoiceChips'
 import { ReceiptPreviewCard, parseReceiptExtraction } from './ReceiptPreviewCard'
 import { InboxWorkPanel } from './InboxWorkPanel'
+import { InboxTerminalShortcut } from './InboxTerminalShortcut'
+import { useActiveTerminals } from '../tasks/terminal/useActiveTerminals'
 import { ComposerTasks } from './ComposerTasks'
 import { StatusDot } from '../../components/ui/StatusDot'
 
@@ -392,6 +394,7 @@ export function InboxView({
   }, [activeConversationTasks, linkedTasks])
   const [peekTask, setPeekTask] = useState<Task | null>(null)
   const [peekTab, setPeekTab] = useState<'details' | 'terminal'>('details')
+  const { sessions: activeTerminals, refresh: refreshTerminals } = useActiveTerminals()
   const workChatScroll = useRef<number | null>(null)
   const [escalatingMessage, setEscalatingMessage] = useState<ChatMessage | null>(null)
 
@@ -2660,7 +2663,7 @@ export function InboxView({
         ) : (
           <>
             {/* ── Top Header (aligning with shadcn Mail h-13) ── */}
-            <PageHeader className="wa-chat-header border-b-0 min-[1200px]:border-b">
+            <PageHeader className="wa-chat-header relative border-b-0 min-[1200px]:border-b">
               <div className="flex flex-1 items-center gap-1.5 sm:gap-2.5 min-w-0">
                 {/* Mobile Back Button (<) */}
                 <IconButton label={t('Back to conversations')} onClick={handleBackToContacts} className="min-[1200px]:hidden"><ChevronLeft /></IconButton>
@@ -2747,6 +2750,18 @@ export function InboxView({
                         : t('{{count}} tasks in progress').replace('{{count}}', String(activeConversationTasks.length))}
                     </span>
                   </button>
+                )}
+                {activeTerminals.length > 0 && (
+                  <div className="inline-flex items-center min-[1200px]:hidden">
+                    <InboxTerminalShortcut
+                      sessions={activeTerminals}
+                      contacts={contacts}
+                      activeWorkTaskId={peekTask && peekTab === 'terminal' ? peekTask.id : ''}
+                      onSelectSession={(session) => handleOpenTaskDrawer(session.task_id, 'terminal')}
+                      onRefreshSessions={() => void refreshTerminals()}
+                      t={t}
+                    />
+                  </div>
                 )}
                 <ConversationResolutionAction
                   key={activeContact.conversation_id}

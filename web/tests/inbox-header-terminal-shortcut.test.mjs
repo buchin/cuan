@@ -14,6 +14,10 @@ const subPanelSource = readFileSync(
   path.resolve(__dirname, '../src/features/inbox/InboxSubPanel.tsx'),
   'utf8',
 )
+const inboxViewSource = readFileSync(
+  path.resolve(__dirname, '../src/features/inbox/InboxView.tsx'),
+  'utf8',
+)
 const switcherSource = readFileSync(
   path.resolve(__dirname, '../src/features/tasks/terminal/ActiveTerminalSwitcher.tsx'),
   'utf8',
@@ -134,6 +138,29 @@ test('InboxSubPanel places InboxTerminalShortcut beside Search toggle and naviga
     subPanelSource.includes("query.set('work', session.task_id)") &&
       subPanelSource.includes("query.set('work_view', 'terminal')"),
     'Selecting a terminal must open InboxWorkPanel in terminal view via URL query state',
+  )
+})
+
+test('InboxView mounts InboxTerminalShortcut in relative chat header hidden on >=1200px before ConversationResolutionAction', () => {
+  const headerMarker = '<PageHeader className="wa-chat-header relative border-b-0 min-[1200px]:border-b">'
+  const headerStart = inboxViewSource.indexOf(headerMarker)
+  assert.ok(headerStart !== -1, 'InboxView chat PageHeader must have relative positioning so z-30 popover anchors above ComposerTasks')
+  const headerEnd = inboxViewSource.indexOf('</PageHeader>', headerStart)
+  assert.ok(headerEnd !== -1, 'InboxView chat PageHeader must close cleanly')
+  const headerBlock = inboxViewSource.slice(headerStart, headerEnd)
+  const shortcutIdx = headerBlock.indexOf('<InboxTerminalShortcut')
+  const resolveIdx = headerBlock.indexOf('<ConversationResolutionAction')
+  assert.ok(
+    shortcutIdx !== -1 && resolveIdx !== -1 && shortcutIdx < resolveIdx,
+    'InboxTerminalShortcut must sit before ConversationResolutionAction in chat room header',
+  )
+  assert.ok(
+    headerBlock.includes('activeTerminals.length > 0') && headerBlock.includes('min-[1200px]:hidden'),
+    'InboxView must only mount wrapper when activeTerminals > 0 and hide duplicate on >=1200px viewports',
+  )
+  assert.ok(
+    headerBlock.includes("handleOpenTaskDrawer(session.task_id, 'terminal')"),
+    'Selecting a terminal from chat header must open InboxWorkPanel in terminal view',
   )
 })
 
