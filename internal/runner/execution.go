@@ -31,6 +31,9 @@ func runProjectVerification(parent context.Context, workingDir string, defaultBr
 		if result := verifyDocumentationChanges(parent, workingDir, defaultBranch[0]); result != nil {
 			return *result
 		}
+		if result := verifyGoTestOnlyChanges(parent, workingDir, defaultBranch[0]); result != nil {
+			return *result
+		}
 	}
 	if workingDir == "" {
 		return verificationResult{Passed: true, Summary: "No workspace was assigned; no project verifier available."}
