@@ -68,6 +68,21 @@ try {
     await typingDotsEl.waitFor({ state: 'visible', timeout: 5000 })
     assert.ok(await typingDotsEl.isVisible(), 'Typing dots indicator must be visible')
 
+    // Bubble stop button must be icon-only, filled square, >= 44x44px touch target, with localized aria-label & title
+    const activityWrapper = page.locator('[data-testid="inbox-activity-wrapper"]')
+    const bubbleStopBtn = activityWrapper.getByRole('button', { name: /Hentikan respons|Stop reply/i })
+    await bubbleStopBtn.waitFor({ state: 'visible', timeout: 5000 })
+    const stopVisibleText = (await bubbleStopBtn.innerText()).trim()
+    assert.equal(stopVisibleText, '', `Bubble stop button must be icon-only, got "${stopVisibleText}"`)
+    const stopAria = await bubbleStopBtn.getAttribute('aria-label')
+    const stopTitle = await bubbleStopBtn.getAttribute('title')
+    assert.match(stopAria || '', /^(Hentikan respons|Stop reply)$/i, `Expected localized aria-label, got "${stopAria}"`)
+    assert.equal(stopTitle, stopAria, `Expected title matching aria-label, got title="${stopTitle}" aria-label="${stopAria}"`)
+    const stopBox = await bubbleStopBtn.boundingBox()
+    assert.ok(stopBox && stopBox.width >= 44 && stopBox.height >= 44, `Stop button must be >= 44x44px, got ${stopBox?.width}x${stopBox?.height}`)
+    const stopFill = await bubbleStopBtn.locator('svg').first().evaluate(el => getComputedStyle(el).fill)
+    assert.ok(stopFill && stopFill !== 'none' && stopFill !== 'rgba(0, 0, 0, 0)', `Stop icon must be filled, got "${stopFill}"`)
+
     // Initial phrase must be Exploring workspace…
     const initialText = await activityTextEl.innerText()
     console.log(`[${width}px Dark] Initial text: "${initialText}"`)
