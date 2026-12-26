@@ -23,6 +23,7 @@ import { sameTaskRefreshState, tasksApi, type TaskRefreshState } from '../../api
 import { useLanguage } from '../../context/LanguageContext'
 import { cn } from '../../lib/utils'
 import {
+  activePhaseDotStatus,
   workStatus,
   workDisplayStatus,
   taskAgentPending,
@@ -446,7 +447,7 @@ export const TaskCard = memo(function TaskCard({
             )}
           >
             {taskExecutionActive(currentTask) ? (
-              <StatusDot status="working" size="xs" label={t(workDisplayStatus(currentTask))} />
+              <StatusDot status={activePhaseDotStatus(workDisplayStatus(currentTask))} pulse size="xs" label={t(workDisplayStatus(currentTask))} />
             ) : isDone ? (
               <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[color:var(--status-success)]" />
             ) : isQueued ? (

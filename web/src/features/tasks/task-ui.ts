@@ -213,6 +213,12 @@ export function workDisplayStatus(task: Task) {
   return status
 }
 
+export function activePhaseDotStatus(displayStatus: string): 'working' | 'review' | 'deploying' {
+  if (displayStatus === 'Deploying') return 'deploying'
+  if (displayStatus === 'Checking result') return 'review'
+  return 'working'
+}
+
 // Active execution means a runner or review worker is actively executing right now.
 export function taskExecutionActive(task: Task): boolean {
   if (['done', 'cancelled', 'canceled'].includes(task.status as string)) return false

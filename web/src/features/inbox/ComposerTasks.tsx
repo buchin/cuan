@@ -8,7 +8,7 @@ import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { SlideDrawer } from '../../components/ui/SlideDrawer'
 import { CollapsibleChatText } from './CollapsibleChatText'
-import { workStatus, workDisplayStatus, taskExecutionActive, taskConversationSummary, TASK_STATUS_THEMES, type TaskStateKey } from '../tasks/task-ui'
+import { activePhaseDotStatus, workStatus, workDisplayStatus, taskExecutionActive, taskConversationSummary, TASK_STATUS_THEMES, type TaskStateKey } from '../tasks/task-ui'
 import { tasksApi } from '../../api/tasks'
 import { CardActions } from './CardActions'
 import { TaskDuration } from '../tasks/TaskDuration'
@@ -241,13 +241,7 @@ export function TaskStatusIcon({ task, size = 'md' }: { task: Task; size?: 'sm' 
     return <CheckCircle2 className={cn(sizeClass, 'shrink-0 text-[color:var(--status-success)]')} aria-label={t(status)} />
   }
   if (taskExecutionActive(task)) {
-    const dotStatus =
-      status === 'Deploying'
-        ? 'deploying'
-        : status === 'Checking result'
-          ? 'review'
-          : 'working'
-    return <StatusDot status={dotStatus} pulse size="xs" label={t(status)} />
+    return <StatusDot status={activePhaseDotStatus(status)} pulse size="xs" label={t(status)} />
   }
   if (work === 'Queued') {
     return <Clock3 className={cn(sizeClass, 'shrink-0 text-muted-foreground')} aria-label={t(status)} />
