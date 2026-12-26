@@ -36,6 +36,9 @@ const COMPONENTS_BY_AREA = {
     'web/src/features/inbox/conversation-workflow.ts',
     'web/src/features/inbox/conversation-status.ts',
   ],
+  'inbox-terminal': [
+    'web/src/features/inbox/InboxTerminalShortcut.tsx',
+  ],
   'task-completion': [
     'web/src/features/inbox/TaskCompletionCard.tsx',
   ],
@@ -141,7 +144,7 @@ try {
            // Bound screenshot writes to selected captures and pass narrow areas
            // so unrelated Playwright route blocks are skipped when safe.
            CUAN_UI_WANTED_CAPTURES: workflowCaptures.join(','),
-           CUAN_UI_SELECTED_AREAS: selection.full ? '' : areas.join(','),
+           CUAN_UI_SELECTED_AREAS: selection.full ? '' : areas.map((a) => (a === 'inbox-terminal' ? 'inbox' : a)).join(','),
            ...(inboxTabsOnlyRun ? { CUAN_INBOX_TABS_ONLY: '1' } : {}),
          } })
     if (workflow.error || workflow.status !== 0)

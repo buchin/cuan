@@ -321,10 +321,18 @@ test('combined area selections never exceed the native receipt budget', () => {
   assert.ok(mermaidCaptureNamesForAreas(areas).length > 0)
 })
 
+test('InboxTerminalShortcut routes to inbox-terminal instead of all 32 inbox captures', () => {
+  const selection = selectVisualAreas({ changedFiles: ['web/src/features/inbox/InboxTerminalShortcut.tsx'] })
+  assert.deepEqual(selection.areas, ['inbox-terminal'])
+  const captures = captureNamesForAreas(selection.areas)
+  assert.equal(captures.length, 10)
+  assert.ok(captures.every((name) => name.startsWith('inbox-terminal-')))
+})
+
 test('verify-ui scopes Playwright blocks via CUAN_UI_SELECTED_AREAS only for narrow non-navigation runs', () => {
   const verifyUiSource = fs.readFileSync(path.join(scripts, 'verify-ui.mjs'), 'utf8')
   assert.ok(
-    verifyUiSource.includes("CUAN_UI_SELECTED_AREAS: selection.full ? '' : areas.join(',')"),
+    verifyUiSource.includes("CUAN_UI_SELECTED_AREAS: selection.full ? '' : areas.map((a) => (a === 'inbox-terminal' ? 'inbox' : a)).join(',')"),
     'verify-ui must clear CUAN_UI_SELECTED_AREAS on full selections and forward narrow areas',
   )
   assert.ok(
