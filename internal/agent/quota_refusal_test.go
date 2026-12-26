@@ -24,6 +24,13 @@ func TestIsQuotaRefusalMatchesProviderWordings(t *testing.T) {
 		"Insufficient credits  esc to interrupt • 1s • ↓ 0",
 		"credit balance exhausted",
 		"out of credits, please top up",
+		// Antigravity CLI modal wording: "quota limit reached" reversed the
+		// usual "reached ... limit" word order, so the PTY collector missed it
+		// and left the session parked on the upgrade menu instead of failing over.
+		"Antigravity CLI  quota limit reached",
+		"Quota limit reached  (Google AI Pro · Trial)",
+		"plan limit reached for this billing cycle",
+		"request limit exceeded",
 	}
 	for _, raw := range refusals {
 		if !IsQuotaRefusal(raw) {
