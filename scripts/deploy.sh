@@ -450,6 +450,9 @@ if [[ "$is_local" == 1 ]]; then
   if [[ "${allow_divergent:-0}" == 1 || "${CUAN_DEPLOY_ALLOW_DIVERGENT:-0}" == 1 ]]; then
     extra_activate_flags="--allow-divergent"
   fi
+  # Release the build lock before activation; activate-release.py has its own
+  # activation lock and must not leak fd 9 into restarted services or workers.
+  exec 9>&-
   sudo -n CUAN_PUBLIC_APP_URL="${CUAN_PUBLIC_APP_URL:-}" CUAN_DEPLOY_ALLOW_RESUME="${CUAN_DEPLOY_ALLOW_RESUME:-1}" CUAN_DEPLOY_EXCLUDE_TASK="${CUAN_DEPLOY_EXCLUDE_TASK:-${TASK_ID:-}}" CUAN_DEPLOY_EXCLUDE_ATTEMPT="${CUAN_DEPLOY_EXCLUDE_ATTEMPT:-}" CUAN_TASK_CAPABILITY_FILE="${CUAN_TASK_CAPABILITY_FILE:-}" python3 scripts/activate-release.py --release "$release_sha" $extra_activate_flags
 else
   extra_activate_flags=""

@@ -1501,6 +1501,17 @@ func runDeployBuildCommand(ctx context.Context, name string, args []string, dir 
 	cmd := exec.CommandContext(cmdCtx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		return nil
+	}
+	cmd.WaitDelay = 5 * time.Second
 	out := &deployBuildOutputWriter{}
 	out.lastActivity.Store(time.Now().UnixNano())
 	cmd.Stdout = out
