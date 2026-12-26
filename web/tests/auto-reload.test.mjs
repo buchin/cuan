@@ -58,7 +58,7 @@ function createDoc({
     },
     querySelectorAll(selector) {
       if (selector === 'textarea') return textareas
-      if (selector === '[contenteditable="true"]') return editables
+      if (selector.includes('contenteditable')) return editables
       return []
     },
   }
@@ -152,12 +152,36 @@ test('auto-reload fails safe when sessionStorage is missing or throws', () => {
   )
 })
 
-test('isTerminalSessionRoute detects /tasks/.../sessions and ?terminal=open', () => {
+test('isTerminalSessionRoute detects legacy, project task, and inbox work_view=terminal routes while honoring view=detail|full', () => {
+  // Legacy /tasks/:id/sessions routes
   assert.equal(isTerminalSessionRoute('/tasks/abc-123/sessions', ''), true)
   assert.equal(isTerminalSessionRoute('/tasks/abc-123/sessions/start', ''), true)
+  assert.equal(isTerminalSessionRoute('/tasks/abc-123/sessions/', ''), true)
+  assert.equal(isTerminalSessionRoute('/tasks/abc-123/sessions', '?view=detail'), false)
+  assert.equal(isTerminalSessionRoute('/tasks/abc-123/sessions', '?view=full'), false)
+  assert.equal(isTerminalSessionRoute('/tasks/abc-123/sessions-log', ''), false)
+  assert.equal(isTerminalSessionRoute('/tasks//sessions', ''), false)
+
+  // Canonical project task session routes (/projects/:projectId/tasks/:taskId/sessions)
+  assert.equal(isTerminalSessionRoute('/projects/proj-1/tasks/task-123/sessions', ''), true)
+  assert.equal(isTerminalSessionRoute('/projects/proj-1/tasks/task-123/sessions/sess-1', ''), true)
+  assert.equal(isTerminalSessionRoute('/projects/proj-1/tasks/task-123/sessions/', ''), true)
+  assert.equal(isTerminalSessionRoute('/projects/proj-1/tasks/task-123/sessions', '?view=detail'), false)
+  assert.equal(isTerminalSessionRoute('/projects/proj-1/tasks/task-123/sessions', '?view=full'), false)
+  assert.equal(isTerminalSessionRoute('/projects/proj-1/tasks/task-123/sessions-log', ''), false)
+  assert.equal(isTerminalSessionRoute('/projects//tasks/task-123/sessions', ''), false)
+
+  // Query param terminal routes
   assert.equal(isTerminalSessionRoute('/tasks', '?terminal=open'), true)
   assert.equal(isTerminalSessionRoute('/tasks/abc-123', '?tab=detail&terminal=open'), true)
+  assert.equal(isTerminalSessionRoute('/projects/proj-1/tasks/task-123', '?terminal=open'), true)
+  assert.equal(isTerminalSessionRoute('/projects/proj-1/tasks/task-123', '?terminal=open&view=detail'), false)
   assert.equal(isTerminalSessionRoute('/tasks', '?terminal=closed'), false)
+
+  // Canonical inbox work panel terminal route
+  assert.equal(isTerminalSessionRoute('/inbox/room-1', '?work=task-123&work_view=terminal'), true)
+  assert.equal(isTerminalSessionRoute('/inbox/room-1', '?work=task-123&work_view=details'), false)
+
   assert.equal(isTerminalSessionRoute('/tasks/abc-123', ''), false)
   assert.equal(isTerminalSessionRoute('/chat', ''), false)
 })

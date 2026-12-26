@@ -378,8 +378,8 @@ export function App() {
         const res = await fetch('/healthz')
         if (res.ok) {
           const data = await res.json()
-          const currentSha = data.commit_sha
-          if (currentSha && typeof currentSha === 'string') {
+          const currentSha = typeof data.commit_sha === 'string' ? data.commit_sha.trim() : ''
+          if (currentSha) {
             if (!initialShaRef.current) {
               initialShaRef.current = currentSha
             } else if (initialShaRef.current !== currentSha) {

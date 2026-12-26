@@ -70,17 +70,31 @@ export function resetAutoReloadActivity(): void {
 }
 
 export function isTerminalSessionRoute(pathname: string, search = ''): boolean {
-  if (/^\/tasks\/[^/]+\/sessions(?:\/|$)/.test(pathname)) {
-    return true
-  }
+  let params: URLSearchParams | null = null
   if (search) {
     try {
-      const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
-      if (params.get('terminal') === 'open') return true
+      params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
     } catch {
-      // ignore malformed search string
+      params = null
     }
   }
+
+  const viewParam = params?.get('view') || ''
+  const isDetailView = viewParam === 'detail' || viewParam === 'full'
+
+  if (params?.get('terminal') === 'open' && !isDetailView) {
+    return true
+  }
+  if (params?.get('work_view') === 'terminal') {
+    return true
+  }
+
+  const isLegacyTaskSession = /^\/tasks\/[^/]+\/sessions(?:\/|$)/.test(pathname)
+  const isProjectTaskSession = /^\/projects\/[^/]+\/tasks\/[^/]+\/sessions(?:\/|$)/.test(pathname)
+  if ((isLegacyTaskSession || isProjectTaskSession) && !isDetailView) {
+    return true
+  }
+
   return false
 }
 
@@ -117,7 +131,7 @@ export function hasUnsentDraftInput(doc?: DocumentLike | null): boolean {
       return true
     }
   }
-  const editables = doc.querySelectorAll('[contenteditable="true"]')
+  const editables = doc.querySelectorAll('[contenteditable="true"], [contenteditable=""]')
   for (let i = 0; i < editables.length; i += 1) {
     const text = editables[i]?.textContent
     if (typeof text === 'string' && text.trim().length > 0) {

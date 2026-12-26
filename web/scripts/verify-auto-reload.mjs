@@ -197,6 +197,37 @@ async function setupApiMocks(page) {
     if (p === '/api/v1/tasks') {
       return route.fulfill({ json: { tasks: [] } })
     }
+    if (p === '/api/v1/tasks/task-123') {
+      return route.fulfill({
+        json: {
+          task: {
+            id: 'task-123',
+            title: 'Project Terminal Task Fixture',
+            status: 'doing',
+            priority: 'normal',
+            project_id: 'proj-1',
+            created_at: now,
+            updated_at: now,
+          },
+        },
+      })
+    }
+    if (p === '/api/v1/tasks/task-inbox') {
+      return route.fulfill({
+        json: {
+          task: {
+            id: 'task-inbox',
+            title: 'Inbox Terminal Task Fixture',
+            status: 'doing',
+            priority: 'normal',
+            project_id: '',
+            source_room_id: 'room-1',
+            created_at: now,
+            updated_at: now,
+          },
+        },
+      })
+    }
     if (p === '/api/v1/notifications') {
       return route.fulfill({ json: { notifications: [], unread_count: 0 } })
     }
@@ -347,6 +378,57 @@ try {
   assert.equal(documentReloadCount, reloadsBeforeTerminal, 'Active terminal route (?terminal=open) must block auto-reload')
   await page.locator('[role="status"]').filter({ hasText: /Versi baru aktif|New version live/i }).waitFor({ state: 'visible', timeout: 5000 })
   results.push('PASS Scenario 4: Active terminal route (?terminal=open) blocked auto-reload and showed manual pill')
+
+  // ── Scenario 4b: Redirected canonical project task session route (/projects/proj-1/tasks/task-123/sessions) ──
+  await page.evaluate(() => sessionStorage.clear())
+  currentSha = 'sha-base-006b'
+  await page.goto(`${baseUrl}/tasks/task-123/sessions`, { waitUntil: 'domcontentloaded' })
+  await page.waitForURL('**/projects/proj-1/tasks/task-123/sessions', { timeout: 5000 })
+  await page.waitForTimeout(300)
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  })
+  const reloadsBeforeProjSession = documentReloadCount
+  currentSha = 'sha-release-007b'
+  await waitForHealthzDelta(page, () => dispatchFocus(page))
+  await page.waitForTimeout(300)
+  assert.equal(
+    documentReloadCount,
+    reloadsBeforeProjSession,
+    'Canonical project task session route (/projects/proj-1/tasks/task-123/sessions) must block auto-reload',
+  )
+  assert.notEqual(
+    await page.evaluate(() => sessionStorage.getItem('cuan-auto-reload-sha')),
+    'sha-release-007b',
+    'Blocked project task session reload must not consume sessionStorage guard',
+  )
+  await page.locator('[role="status"]').filter({ hasText: /Versi baru aktif|New version live/i }).waitFor({ state: 'visible', timeout: 5000 })
+  results.push('PASS Scenario 4b: Redirected canonical /projects/proj-1/tasks/task-123/sessions blocked auto-reload and showed manual pill')
+
+  // ── Scenario 4c: Canonical Inbox work panel terminal route (/inbox/room-1?work=task-inbox&work_view=terminal) ──
+  await page.evaluate(() => sessionStorage.clear())
+  currentSha = 'sha-base-006c'
+  await page.goto(`${baseUrl}/inbox/room-1?work=task-inbox&work_view=terminal`, { waitUntil: 'domcontentloaded' })
+  await page.waitForTimeout(300)
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  })
+  const reloadsBeforeInboxTerminal = documentReloadCount
+  currentSha = 'sha-release-007c'
+  await waitForHealthzDelta(page, () => dispatchFocus(page))
+  await page.waitForTimeout(300)
+  assert.equal(
+    documentReloadCount,
+    reloadsBeforeInboxTerminal,
+    'Canonical Inbox terminal route (?work_view=terminal) must block auto-reload',
+  )
+  assert.notEqual(
+    await page.evaluate(() => sessionStorage.getItem('cuan-auto-reload-sha')),
+    'sha-release-007c',
+    'Blocked Inbox terminal reload must not consume sessionStorage guard',
+  )
+  await page.locator('[role="status"]').filter({ hasText: /Versi baru aktif|New version live/i }).waitFor({ state: 'visible', timeout: 5000 })
+  results.push('PASS Scenario 4c: Canonical /inbox/room-1?work=task-inbox&work_view=terminal blocked auto-reload and showed manual pill')
 
   // ── Scenario 5: Manual Muat Ulang button triggers reload even on guarded terminal route ──
   const reloadsBeforeManual = documentReloadCount
