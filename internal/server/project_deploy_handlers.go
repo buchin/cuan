@@ -2084,3 +2084,45 @@ func (s *Server) handleCancelProjectDeployment(w http.ResponseWriter, r *http.Re
 		"message":    "Deployment canceled",
 	})
 }
+
+// reconcileOrphanedDeploymentsOnStartup marks any in-progress "building"
+// deployments left behind by a previous process restart as failed so they do
+// not permanently wedge the project's deployment lane or UI status.
+func (s *Server) reconcileOrphanedDeploymentsOnStartup(ctx context.Context) {
+	if s.projectDeploymentRepo == nil || s.projectSvc == nil {
+		return
+	}
+	projects, err := s.projectSvc.List(ctx)
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	for _, proj := range projects {
+		if proj == nil {
+			continue
+		}
+		dep, err := s.projectDeploymentRepo.GetActiveBuilding(ctx, proj.ID)
+		if err != nil || dep == nil || dep.Status != cuanDB.DeploymentStatusBuilding {
+			continue
+		}
+		if _, active := s.deployCancels.Load(dep.ID); active {
+			continue
+		}
+		dep.Status = cuanDB.DeploymentStatusFailed
+		dep.CompletedAt = &now
+		if !dep.StartedAt.IsZero() {
+			dep.DurationSeconds = max(0, int(now.Sub(dep.StartedAt).Seconds()))
+		}
+		dep.ErrorMessage = "Deployment interrupted by server restart"
+		for i := range dep.Steps {
+			if dep.Steps[i].Status == cuanDB.StepStatusBuilding {
+				dep.Steps[i].Status = cuanDB.StepStatusFailed
+				dep.Steps[i].Summary = "Interrupted by server restart"
+				dep.Steps[i].CompletedAt = &now
+			}
+		}
+		if err := s.projectDeploymentRepo.Update(ctx, dep); err == nil {
+			log.Printf("[DeployStartup] Reconciled orphaned building deployment %s (%s) for project %s", dep.ID, dep.ShortSHA, proj.ID)
+		}
+	}
+}
