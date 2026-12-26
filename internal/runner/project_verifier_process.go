@@ -41,7 +41,7 @@ func projectVerifierActivityCallback(ctx context.Context) func() {
 // settings: task/provider credentials and project secrets are not inherited here.
 func withProjectVerifierBuildEnvironment(ctx context.Context, settings map[string]string) context.Context {
 	build := make(map[string]string)
-	for _, key := range []string{"GOPATH", "GOMODCACHE", "GOCACHE", "GOENV", "GOTOOLCHAIN", "NPM_CONFIG_CACHE", "COMPOSER_CACHE_DIR", "CUAN_TASK_ARTIFACTS_DIR"} {
+	for _, key := range []string{"GOPATH", "GOMODCACHE", "GOCACHE", "GOENV", "GOTOOLCHAIN", "GOFLAGS", "GOMEMLIMIT", "GOTMPDIR", "NPM_CONFIG_CACHE", "COMPOSER_CACHE_DIR", "CUAN_TASK_ARTIFACTS_DIR"} {
 		if value := settings[key]; value != "" {
 			build[key] = value
 		}
