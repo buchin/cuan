@@ -6,6 +6,7 @@ export default defineConfig({
   plugins: [react(), mermaidAssets()],
   build: {
     cssCodeSplit: false,
+    reportCompressedSize: false,
     rollupOptions: {
       output: {
         manualChunks(id) {

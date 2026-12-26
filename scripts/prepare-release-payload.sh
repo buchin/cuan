@@ -41,6 +41,13 @@ python3 - "$release_dir" "$release_sha" <<'PY'
 import hashlib,json,pathlib,sys
 root=pathlib.Path(sys.argv[1])
 (root/'REVISION').write_text(sys.argv[2].strip()+'\n')
-checks={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*') if p.is_file() and not p.is_symlink() and p.name!='release.json'}
+def sha256_file(path):
+  digest = hashlib.sha256()
+  with path.open('rb') as handle:
+    for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+      digest.update(chunk)
+  return digest.hexdigest()
+
+checks={str(p.relative_to(root)):sha256_file(p) for p in root.rglob('*') if p.is_file() and not p.is_symlink() and p.name!='release.json'}
 (root/'release.json').write_text(json.dumps({'sha':sys.argv[2],'sha256':checks,'features':{'project_workspace_revisions':1,'task_execution_worktrees':1,'inbox_worker':1}})+'\n')
 PY
