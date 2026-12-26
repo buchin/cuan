@@ -682,7 +682,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			}
 			if compReq.Status == task.AttemptStatusSucceeded {
 				skipOpsTests := false
-				if lane == task.ExecutionCategoryOps && !policy.ReadOnlyRepository && ws != nil && r.gitClient != nil {
+				if lane == task.ExecutionCategoryOps && !policy.ReadOnlyRepository {
 					if hasChanges, _, compErr := r.detectRepoCodeChanges(ctx, ws, claim.DefaultBranch); compErr == nil && !hasChanges {
 						skipOpsTests = true
 						compReq.TestSummary = "Ops task made no repository changes; skipped project test suite."
