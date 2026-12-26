@@ -29,6 +29,9 @@ const COMPONENTS_BY_AREA = {
     'web/src/features/inbox/RoomCard.tsx',
     'web/src/features/inbox/PromptChoiceChips.tsx',
   ],
+  'inbox-activity': [
+    'web/src/features/inbox/InboxActivity.tsx',
+  ],
   session: [
     'web/src/features/tasks/TaskSessionPage.tsx',
     'web/src/features/tasks/TaskTerminal.tsx',
@@ -65,6 +68,8 @@ const areas = selection.areas
 const mermaidCaptures = mermaidCaptureNamesForAreas(areas)
 const workflowCaptures = workflowCaptureNamesForAreas(areas).filter((name) =>
   !name.startsWith('project-deployments-secret-'))
+const inboxActivityCaptures = captureNamesForAreas(areas).filter((name) =>
+  name.startsWith('inbox-activity-'))
 const agentPermissionCaptures = captureNamesForAreas(areas).filter((name) =>
   name.startsWith('agent-tool-permissions-'))
 const projectCaptures = captureNamesForAreas(areas).filter((name) =>
@@ -135,6 +140,21 @@ try {
     const stat = await fs.stat(path.join(workflowDirectory, name))
     if (!stat.isFile() || stat.size === 0) throw new Error(`Missing visual evidence: ${name}`)
     captures.push('workflow/' + name)
+  }
+
+  if (inboxActivityCaptures.length > 0) {
+    const activityFixture = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./verify-inbox-activity-visual.mjs', import.meta.url)),
+      workflowDirectory,
+    ], { cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: 'inherit',
+         env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=512' } })
+    if (activityFixture.error || activityFixture.status !== 0)
+      throw new Error('InboxActivity visual verification failed', { cause: activityFixture.error })
+    for (const name of inboxActivityCaptures) {
+      const stat = await fs.stat(path.join(workflowDirectory, name))
+      if (!stat.isFile() || stat.size === 0) throw new Error(`Missing visual evidence: ${name}`)
+      captures.push('workflow/' + name)
+    }
   }
 
   if (agentPermissionCaptures.length > 0) {

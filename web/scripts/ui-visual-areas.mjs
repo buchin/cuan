@@ -4,6 +4,7 @@
 export const VISUAL_AREAS = [
   'diagrams',
   'inbox',
+  'inbox-activity',
   'session',
   'studio',
   'settings',
@@ -102,6 +103,14 @@ const AREA_CAPTURES = {
     'inbox-search-open-typed-1440.png',
     'answered-by-footer-390.png',
     'answered-by-footer-1440.png',
+  ],
+  'inbox-activity': [
+    'inbox-activity-thinking-390-dark.png',
+    'inbox-activity-thinking-1440-dark.png',
+    'inbox-activity-390-light.png',
+    'inbox-activity-1440-light.png',
+    'inbox-activity-step-390.png',
+    'inbox-activity-step-1440.png',
   ],
   session: [
     'audit-task-peek-390.png',
@@ -326,6 +335,7 @@ function changedFileAreas(value) {
     return ['diagrams', 'inbox', 'session']
   }
   if (lower.startsWith('web/src/features/inbox/')) {
+    if (base === 'inboxactivity.tsx') return ['inbox-activity']
     if (/studio/.test(base)) return ['studio']
     if (/markdown|mermaid/.test(base)) return ['inbox', 'diagrams']
     return ['inbox']
@@ -416,12 +426,16 @@ const AGENT_TOOL_PERMISSION_CAPTURES = new Set([
   'agent-tool-permissions-desktop-1440.png',
 ])
 
+const INBOX_ACTIVITY_CAPTURES = new Set(AREA_CAPTURES['inbox-activity'])
+
 // Workflow captures are produced by the real-component fixture; mermaid
 // captures come from the diagram browser check. Agent connector permissions
-// have a dedicated real-component fixture because they live in the team modal.
+// and InboxActivity have dedicated lightweight real-component fixtures.
 export function workflowCaptureNamesForAreas(areas) {
   return captureNamesForAreas(areas).filter((name) =>
-    !name.startsWith('mermaid-') && !AGENT_TOOL_PERMISSION_CAPTURES.has(name))
+    !name.startsWith('mermaid-') &&
+    !AGENT_TOOL_PERMISSION_CAPTURES.has(name) &&
+    !INBOX_ACTIVITY_CAPTURES.has(name))
 }
 
 export function mermaidCaptureNamesForAreas(areas) {

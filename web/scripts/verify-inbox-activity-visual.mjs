@@ -14,8 +14,9 @@ const playwrightPath = process.env.CUAN_BROWSER_MODULE ||
     : path.join(os.homedir(), '.local/lib/node_modules/playwright'))
 const { chromium } = require(playwrightPath)
 
-const output = process.argv[2] || process.env.CUAN_TASK_ARTIFACTS_DIR
-if (!output) throw new Error('Supply an output directory')
+const outputArg = process.argv[2] || process.env.CUAN_TASK_ARTIFACTS_DIR
+if (!outputArg) throw new Error('Supply an output directory')
+const output = path.resolve(outputArg)
 await fs.mkdir(output, { recursive: true, mode: 0o700 })
 
 const webRoot = path.resolve('web')

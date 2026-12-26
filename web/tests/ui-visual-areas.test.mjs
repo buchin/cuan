@@ -207,6 +207,18 @@ test('native Inbox archive approval selects before and after evidence', () => {
   }
 })
 
+test('InboxActivity routes to its lightweight fixture without launching the full inbox workflow', () => {
+  const { areas, full } = selectVisualAreas({ changedFiles: ['web/src/features/inbox/InboxActivity.tsx'] })
+  assert.deepEqual(areas, ['inbox-activity'])
+  assert.equal(full, false)
+  assert.deepEqual(workflowCaptureNamesForAreas(areas), [])
+  assert.ok(captureNamesForAreas(areas).includes('inbox-activity-thinking-390-dark.png'))
+  assert.ok(captureNamesForAreas(areas).includes('inbox-activity-thinking-1440-dark.png'))
+  assert.ok(captureNamesForAreas(areas).includes('inbox-activity-390-light.png'))
+  assert.ok(captureNamesForAreas(areas).includes('inbox-activity-1440-light.png'))
+  assert.ok(captureNamesForAreas(areas).length <= 32)
+})
+
 test('explicit areas accept only known names', () => {
   assert.deepEqual(parseVisualAreas('inbox,navigation'), ['inbox', 'navigation'])
   assert.deepEqual(parseVisualAreas('all'), VISUAL_AREAS)
