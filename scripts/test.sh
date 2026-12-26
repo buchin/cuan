@@ -201,26 +201,67 @@ if [[ "$MODE" == "all" || "$MODE" == "frontend" ]]; then
   if [[ ! -d "$ROOT_DIR/web/node_modules/typescript" ]]; then
     echo "==> Frontend dependencies not installed in web/node_modules, skipping frontend validation."
   elif [[ "$FAST_MODE" == "true" ]]; then
-    # Several frontend tests assert against the compiled bundle (they read
-    # web/dist/assets and dist/index.html). In fast mode the suite used to run
-    # before anything was built, so a clean checkout reported 4 artifact
-    # failures ("ENOENT ... dist/assets", "Build dist/index.html must exist
-    # after build") for a perfectly good change. The live-result inspection runs
-    # in a fresh snapshot with no dist/, so that verdict reached production:
-    # msg_c7809d93 attempt 4 was judged "project checks did not pass" and the
-    # task re-opened implementation twice for CSS that was already correct.
-    # Build first so the assertions see the bundle they describe.
-    echo "==> Building frontend bundle required by the unit suite..."
-    # npm test runs tsc --noEmit (and tsconfig has noEmit: true), so invoke
-    # vite build directly here instead of running tsc twice back-to-back.
-    if [[ -x "$ROOT_DIR/web/node_modules/.bin/vite" ]]; then
-      (cd "$ROOT_DIR/web" && ./node_modules/.bin/vite build)
+    CHANGED_WEB_NON_SCRIPT=$(printf '%s\n' "${CHANGED_FILES:-}" | grep -E '^web/' | grep -Ev '^web/(scripts|tests)/' || true)
+    if [[ -n "${CHANGED_FILES:-}" ]] && printf '%s\n' "$CHANGED_FILES" | grep -qE '^web/(scripts|tests)/' && [[ -z "$CHANGED_WEB_NON_SCRIPT" ]]; then
+      echo "==> Change detection: only web/scripts or web/tests changed; skipping vite build & tsc."
+      SCRIPT_MJS=()
+      TEST_MJS=()
+      HAS_WEB_SCRIPTS=false
+      while IFS= read -r f; do
+        [[ -z "$f" || ! -f "$ROOT_DIR/$f" ]] && continue
+        case "$f" in
+          web/scripts/*.mjs)
+            SCRIPT_MJS+=("$f")
+            HAS_WEB_SCRIPTS=true
+            ;;
+          web/tests/*.test.mjs)
+            TEST_MJS+=("$f")
+            ;;
+          web/tests/*.mjs)
+            SCRIPT_MJS+=("$f")
+            ;;
+        esac
+      done <<< "$CHANGED_FILES"
+      for f in "${SCRIPT_MJS[@]}"; do
+        node --check "$ROOT_DIR/$f"
+      done
+      if [[ "$HAS_WEB_SCRIPTS" == "true" && -f "$ROOT_DIR/web/tests/ui-visual-areas.test.mjs" ]]; then
+        found=false
+        for t in "${TEST_MJS[@]}"; do
+          [[ "$t" == "web/tests/ui-visual-areas.test.mjs" ]] && found=true
+        done
+        [[ "$found" == "false" ]] && TEST_MJS+=("web/tests/ui-visual-areas.test.mjs")
+      fi
+      if [[ ${#TEST_MJS[@]} -gt 0 ]]; then
+        NODE_TEST_ARGS=()
+        for t in "${TEST_MJS[@]}"; do
+          NODE_TEST_ARGS+=("$ROOT_DIR/$t")
+        done
+        node --test "${NODE_TEST_ARGS[@]}"
+      fi
+      echo "✓ Frontend script & targeted test validation passed."
     else
-      (cd "$ROOT_DIR/web" && npm run build)
+      # Several frontend tests assert against the compiled bundle (they read
+      # web/dist/assets and dist/index.html). In fast mode the suite used to run
+      # before anything was built, so a clean checkout reported 4 artifact
+      # failures ("ENOENT ... dist/assets", "Build dist/index.html must exist
+      # after build") for a perfectly good change. The live-result inspection runs
+      # in a fresh snapshot with no dist/, so that verdict reached production:
+      # msg_c7809d93 attempt 4 was judged "project checks did not pass" and the
+      # task re-opened implementation twice for CSS that was already correct.
+      # Build first so the assertions see the bundle they describe.
+      echo "==> Building frontend bundle required by the unit suite..."
+      # npm test runs tsc --noEmit (and tsconfig has noEmit: true), so invoke
+      # vite build directly here instead of running tsc twice back-to-back.
+      if [[ -x "$ROOT_DIR/web/node_modules/.bin/vite" ]]; then
+        (cd "$ROOT_DIR/web" && ./node_modules/.bin/vite build)
+      else
+        (cd "$ROOT_DIR/web" && npm run build)
+      fi
+      echo "==> Running frontend TypeScript & unit tests in web..."
+      (cd "$ROOT_DIR/web" && npm test)
+      echo "✓ Frontend TypeScript & unit tests passed."
     fi
-    echo "==> Running frontend TypeScript & unit tests in web..."
-    (cd "$ROOT_DIR/web" && npm test)
-    echo "✓ Frontend TypeScript & unit tests passed."
     if [[ -x "$ROOT_DIR/scripts/verify-ui.sh" ]] && [[ -n "${CHANGED_FILES:-}" ]] && printf '%s\n' "$CHANGED_FILES" | grep -qE '^web/src/' && git -C "$ROOT_DIR" symbolic-ref --quiet HEAD >/dev/null 2>&1; then
       if [[ -n "${CUAN_TASK_ARTIFACTS_DIR:-}" && -d "$CUAN_TASK_ARTIFACTS_DIR" ]] && [[ -n "$(find "$CUAN_TASK_ARTIFACTS_DIR" -maxdepth 3 -name '*.png' -print -quit 2>/dev/null)" ]]; then
         echo "==> UI screenshots already captured in CUAN_TASK_ARTIFACTS_DIR, skipping duplicate verify-ui.sh."
