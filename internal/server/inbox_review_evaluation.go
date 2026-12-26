@@ -843,7 +843,19 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			// The durable assessment plus watchdog recovery re-drive the
 			// release handoff if the first application was interrupted.
 			if pendingPublicationFromAssessment(decision) {
-				return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
+				if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
+					if requests, err := store.ListInboxRequests(ctx, d.SourceRoomID); err == nil && s.recoverNativeReleaseHandoff(ctx, d, requests) {
+						return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
+					}
+				}
+				if s.projectSvc != nil && d.ProjectID != "" {
+					if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil && project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+						verificationSettled := decision.RemainingWork != "verification" || s.independentVerificationCompletedForCommit(ctx, d)
+						if verificationSettled && !s.visualAcceptancePending(ctx, d) && s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
+							return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
+						}
+					}
+				}
 			}
 			if text := strings.TrimSpace(decision.Explanation); text != "" {
 				return deduplicateWorkLinks(text + "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")")
@@ -876,7 +888,10 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 					// before Attempt 3 claimed 606df479). Fall through to
 					// the revise handling below, which owns verification
 					// scheduling; auto-apply runs after verification settles.
-					if decision.RemainingWork != "verification" && !s.visualAcceptancePending(ctx, d) {
+					// If independent verification already succeeded for this
+					// exact commit, proceed to auto-apply instead of looping.
+					verificationSettled := decision.RemainingWork != "verification" || s.independentVerificationCompletedForCommit(ctx, d)
+					if verificationSettled && !s.visualAcceptancePending(ctx, d) {
 						if s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
 							return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 						}
@@ -1330,4 +1345,21 @@ func writeTaskCompletionResults(sb *strings.Builder, summary, explanation string
 		sb.WriteString(deliverablesBlock)
 		sb.WriteString("\n\n")
 	}
+}
+
+// independentVerificationCompletedForCommit reports whether the latest attempt
+// already succeeded as an independent read-only verifier bound to d.CommitSHA.
+func (s *Server) independentVerificationCompletedForCommit(ctx context.Context, d *task.TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil || s.taskSvc == nil || d.CommitSHA == "" {
+		return false
+	}
+	latest := d.LatestAttempt
+	if latest.Status != task.AttemptStatusSucceeded || latest.CancelRequested || latest.CanceledAt != nil || latest.ExitCode == nil || *latest.ExitCode != 0 || latest.FinishedAt == nil {
+		return false
+	}
+	latestProof, err := task.ValidateVerificationSource(ctx, s.taskSvc.Store(), &d.Task, latest.ID)
+	if err != nil || latestProof == nil {
+		return false
+	}
+	return latestProof.SourceCommit == d.CommitSHA
 }
