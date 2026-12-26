@@ -19,9 +19,9 @@ import { ChatContact, chatApi } from '../../api/chat'
 import type { ActiveTerminalSession } from '../../api/tasks'
 import { CheckCircle2, CheckCheck, Search, X, Clock3, SlidersHorizontal } from 'lucide-react'
 import { cn } from '../../lib/utils'
-import { TASK_STATUS_THEMES, workDisplayStatus, workStatus } from '../tasks/task-ui'
+import { activePhaseDotStatus, TASK_STATUS_THEMES, workDisplayStatus, workStatus } from '../tasks/task-ui'
 import { useActiveTerminals } from '../tasks/terminal/useActiveTerminals'
-import { setRoomActiveSubstage } from './task-substage'
+import { getRoomActiveSubstage, setRoomActiveSubstage } from './task-substage'
 import { resolveConversationStatus, resolveScopedSubstage, pickPriorityTask } from './conversation-status'
 import { conversationWorkflowTab, type InboxWorkflowTab } from './conversation-workflow'
 import { InboxTerminalShortcut } from './InboxTerminalShortcut'
@@ -429,7 +429,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
               {isComplete ? (
                 <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
               ) : isWorking ? (
-                <StatusDot status="working" size="md" className="m-0.5" />
+                <StatusDot status={activePhaseDotStatus(getRoomActiveSubstage(id) || '')} pulse size="md" className="m-0.5" />
               ) : isQueued ? (
                 <Clock3
                   className="h-3.5 w-3.5 rounded-full bg-background"
