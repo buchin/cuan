@@ -39,7 +39,11 @@ is not completion. The coordinator will return results to the original conversat
    FORBIDDEN: Fabricating ad-hoc synthetic HTML/CSS mock test files (e.g., creating a standalone dummy test that asserts its own mocked classes pass) as evidence of visual or behavioral compliance. Verification MUST inspect the real application component or run established project test fixtures (such as `web/scripts/verify-inbox-work-panel.mjs`). Any report relying solely on self-fulfilling synthetic mocks will be rejected.
 
 6. **Lean and Modular Implementation**:
-   Keep implementation focused, modular and efficient. Run relevant targeted checks and report actual timings; an invented timing threshold must not introduce unrelated work. On single-host runners, avoid running heavy verification commands (e.g., full `npm run test:unit`, `go test`, and Chromium `scripts/verify-ui.sh`) concurrently—run targeted checks first and sequentially.
+   Keep implementation focused, modular and efficient. Run relevant targeted checks and report actual timings; an invented timing threshold must not introduce unrelated work.
+   - **Single-host friendly:** On single-host runners, avoid running heavy checks (full unit suites, builds, and browser verification) concurrently—run targeted checks sequentially.
+   - **Lean unit tests:** Never embed hidden production builds or duplicate deployment-gate scripts inside fast unit tests.
+   - **Scoped verification:** Prefer focused component/package verification fixtures when the repository provides them.
+   - **Idempotent releases:** When designing or updating deployment scripts, serialize concurrent host builds and avoid rebuilding or re-switching a commit that is already live and healthy.
 
 7. **Project Documentation**:
    Update relevant documentation and product pages when required by the approved task and its repository guidance. Never introduce Cuan-specific files or requirements into another project. Existing files alone do not establish documentation correctness.

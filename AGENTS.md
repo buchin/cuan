@@ -76,5 +76,11 @@ Deployment is fully decoupled from developer and verifier agent execution:
    - If user accepts: generate the build script and configure `auto_deploy: true` via `set_deployment` action or `update_project_deployment_config` tool.
    - If user declines / uses other hosting: respect external architecture, set `auto_deploy: false`, and offer relevant integrations (e.g., WordPress REST API for shared hosting, or focusing on task dev for Laravel Cloud).
 
+## Performance & Visual Consistency Standards (Cuan Repo)
+1. **Single-VPS OSS-First Builds:** Keep `scripts/deploy.sh` serialized with the isolated host build lock (`flock`), emit accurate `::cuan-release-stage::` milestones, skip unchanged `scripts/` and non-bundle `web/scripts`/`web/tests` diffs, and keep releases idempotent (exit 0 when the exact commit is already live and healthy after acquiring the lock).
+2. **Lean Frontend Unit Tests:** Keep `web/tests/*.test.mjs` as fast pure JS unit tests; never run hidden `execSync('npm run build')` or duplicate Python deploy-gate scripts inside web unit tests.
+3. **Component-Scoped UI Verification:** Route components that have standalone lightweight fixtures (e.g. `InboxActivity.tsx`, `TaskCompletionCard.tsx`) in `web/scripts/ui-visual-areas.mjs` and `web/scripts/verify-ui.mjs` so narrow UI edits do not trigger the full `verify-inbox-work-panel.mjs` suite.
+4. **Uniform Calm Phase Indicators:** Reuse `activePhaseDotStatus()` + `StatusDot` across active task and conversation surfaces (`working` blue, `review` purple, `deploying` teal, pulsing calmly when active). Never hardcode `status="working"` for checking/deploying phases or mix static `<Eye>` icons for active checks.
+
 
 
