@@ -1153,11 +1153,12 @@ func (s *Server) handleGetProjectDeploymentConfig(w http.ResponseWriter, r *http
 
 	settings := project.SettingsFromMetadata(proj.Metadata)
 	respondJSON(w, http.StatusOK, map[string]interface{}{
-		"project_id":    proj.ID,
-		"project_name":  proj.Name,
-		"auto_deploy":   settings.IsAutoDeployEnabled(),
-		"deploy_branch": settings.DeployBranch,
-		"deploy_script": settings.DeployScript,
+		"project_id":              proj.ID,
+		"project_name":            proj.Name,
+		"auto_deploy":             settings.IsAutoDeployEnabled(),
+		"deploy_branch":           settings.DeployBranch,
+		"deploy_script":           settings.DeployScript,
+		"effective_deploy_script": project.EffectiveDeployScript(proj.Metadata, proj.LocalPath),
 	})
 }
 

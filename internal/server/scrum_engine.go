@@ -203,21 +203,30 @@ func (s *Server) handleDeployCoordinatorFailure(ctx context.Context, job DeployJ
 		depID := fmt.Sprintf("dep_%s", job.CommitSHA[:16])
 		existing, _ := s.projectDeploymentRepo.GetByID(ctx, depID)
 		recorded := false
+		errMsg := ""
+		if deployErr != nil {
+			errMsg = strings.TrimSpace(deployErr.Error())
+			if len(errMsg) > 2000 {
+				errMsg = errMsg[:2000] + "..."
+			}
+		}
 		if existing == nil {
 			recorded = s.projectDeploymentRepo.Create(ctx, &db.ProjectDeployment{
-				ID:          depID,
-				ProjectID:   job.ProjectID,
-				CommitSHA:   job.CommitSHA,
-				ShortSHA:    job.CommitSHA[:7],
-				Branch:      branch,
-				Status:      db.DeploymentStatusFailed,
-				StartedAt:   job.EnqueuedAt,
-				CompletedAt: &now,
-				CreatedAt:   now,
-				UpdatedAt:   now,
+				ID:           depID,
+				ProjectID:    job.ProjectID,
+				CommitSHA:    job.CommitSHA,
+				ShortSHA:     job.CommitSHA[:7],
+				Branch:       branch,
+				Status:       db.DeploymentStatusFailed,
+				ErrorMessage: errMsg,
+				StartedAt:    job.EnqueuedAt,
+				CompletedAt:  &now,
+				CreatedAt:    now,
+				UpdatedAt:    now,
 			}) == nil
 		} else {
 			existing.Status = db.DeploymentStatusFailed
+			existing.ErrorMessage = errMsg
 			existing.CompletedAt = &now
 			existing.UpdatedAt = now
 			recorded = s.projectDeploymentRepo.Update(ctx, existing) == nil

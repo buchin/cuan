@@ -106,6 +106,9 @@ func TestDeployCoordinatorSuccessAndFailureLifecycle(t *testing.T) {
 	if err != nil || depFail == nil || depFail.Status != cuanDB.DeploymentStatusFailed {
 		t.Fatalf("expected failed ProjectDeployment record, got %+v (err=%v)", depFail, err)
 	}
+	if strings.TrimSpace(depFail.ErrorMessage) == "" {
+		t.Fatalf("expected failed ProjectDeployment ErrorMessage to be persisted, got empty string")
+	}
 }
 
 func TestApplyInboxReviewEvaluation_AutoApplyPendingReleaseForDeployScript(t *testing.T) {
