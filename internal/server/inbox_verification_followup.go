@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 
 	"github.com/buchin/cuan/internal/db"
@@ -225,7 +226,10 @@ func (s *Server) resumeApprovedVerification(ctx context.Context, owner db.InboxR
 		if notice, started := s.startApprovedVerifiedContinuation(ctx, owner, reviewed, d, assessment); started {
 			return deduplicateWorkLinks(notice + link)
 		}
-		return "Pemeriksaan terakhir sudah tersimpan, tetapi langkah berikutnya belum bisa dimulai dalam batas izin tugas yang tercatat. Belum ada pekerjaan baru yang dijalankan." + link
+		if d.PRURL != "" {
+			return "Pemeriksaan kode sudah lulus dan tersimpan, tetapi langkah lanjutan otomatis belum bisa dijalankan karena izin tugas saat ini tidak mengizinkannya. Ente bisa meninjau atau menggabungkan perubahan langsung di " + d.PRURL + "." + link
+		}
+		return "Pemeriksaan terakhir sudah tersimpan, tetapi langkah berikutnya belum bisa dimulai otomatis dalam batas izin tugas yang tercatat. Belum ada pekerjaan baru yang dijalankan." + link
 	}
 	return refusal + link
 }
@@ -236,46 +240,55 @@ func (s *Server) resumeApprovedVerification(ctx context.Context, owner db.InboxR
 // original task under its saved owner scope, using the owner's explicit
 // approval of this review. Keep the completed verifier and its exact-source
 // receipt as immutable history.
+func declineVerifiedContinuation(taskID, reviewID, reason string) (string, bool) {
+	log.Printf("[VerifiedContinuation] task=%s review=%s declined: %s", taskID, reviewID, reason)
+	return "", false
+}
+
 func (s *Server) startApprovedVerifiedContinuation(ctx context.Context, owner, reviewed db.InboxRequest, d *task.TaskDetailResponse, assessment inboxReviewEvaluation) (string, bool) {
+	taskID := ""
+	if d != nil {
+		taskID = d.ID
+	}
 	if d == nil || d.LatestAttempt == nil || d.SourceRoomID == "" || owner.OwnerID == "" || owner.RoomID != d.SourceRoomID || owner.RequestID == "" || owner.RequestID == reviewed.RequestID ||
 		assessment.Decision != "revise" || assessment.RemainingWork != "verification" || assessment.RequestedOutcome == "needs_input" || assessment.ManagerReason == "" || assessment.Revision == "" ||
 		(assessment.ManagerAction != "continue" && assessment.ManagerAction != "replan") || !s.taskContinuationAfterCancel(ctx, owner, d) {
-		return "", false
+		return declineVerifiedContinuation(taskID, reviewed.RequestID, "assessment_or_owner_precondition_failed")
 	}
 	if saved, ok := reviewAssessment(d, reviewed.RequestID); !ok || !saved.Equal(assessment) {
-		return "", false
+		return declineVerifiedContinuation(d.ID, reviewed.RequestID, "saved_assessment_mismatch")
 	}
 	approvalMessage, err := s.projectStudioRepo.GetMessageByID(ctx, owner.MessageID)
 	if err != nil || approvalMessage == nil || approvalMessage.RoomID != owner.RoomID || approvalMessage.AuthorType != "user" || approvalMessage.AuthorID != owner.OwnerID {
-		return "", false
+		return declineVerifiedContinuation(d.ID, reviewed.RequestID, "approval_message_invalid")
 	}
 	approvedScope, _ := s.inboxApprovedTaskScope(ctx, d)
 	if approvedScope == nil || approvedScope.ReadOnlyRepository {
-		return "", false
+		return declineVerifiedContinuation(d.ID, reviewed.RequestID, "approved_scope_missing_or_readonly")
 	}
 	// Require a completed successful verifier of the same, unchanged commit.
 	// This path must not turn a failed verifier or an unverified report into
 	// permission for a writable execution.
 	latest := d.LatestAttempt
 	if latest.Status != task.AttemptStatusSucceeded || latest.CancelRequested || latest.CanceledAt != nil || latest.ExitCode == nil || *latest.ExitCode != 0 || latest.FinishedAt == nil {
-		return "", false
+		return declineVerifiedContinuation(d.ID, reviewed.RequestID, "latest_attempt_not_succeeded_verifier")
 	}
 	latestProof, err := task.ValidateVerificationSource(ctx, s.taskSvc.Store(), &d.Task, latest.ID)
 	if err != nil || latestProof == nil {
-		return "", false
+		return declineVerifiedContinuation(d.ID, reviewed.RequestID, "verification_source_invalid")
 	}
 	source, proof := s.verifiedSupplementalSource(ctx, d)
 	if source == nil || proof == nil || latestProof.SourceAttemptID != proof.SourceAttemptID || latestProof.SourceCommit != proof.SourceCommit ||
 		proof.OwnerID != owner.OwnerID || proof.RoomID != owner.RoomID || proof.SourceCommit != d.CommitSHA || source.LatestAttempt == nil {
-		return "", false
+		return declineVerifiedContinuation(d.ID, reviewed.RequestID, "supplemental_source_proof_mismatch")
 	}
 	repo, ok := s.projectStudioRepo.(db.InboxRequestRepository)
 	if !ok {
-		return "", false
+		return declineVerifiedContinuation(d.ID, reviewed.RequestID, "request_repo_unavailable")
 	}
 	requests, err := repo.ListInboxRequests(ctx, d.SourceRoomID)
 	if err != nil {
-		return "", false
+		return declineVerifiedContinuation(d.ID, reviewed.RequestID, "list_requests_failed")
 	}
 	var origin *db.InboxRequest
 	approvalRecorded := false
@@ -289,14 +302,14 @@ func (s *Server) startApprovedVerifiedContinuation(ctx context.Context, owner, r
 		}
 	}
 	if !approvalRecorded || origin == nil || !s.taskContinuationAfterCancel(ctx, *origin, d) {
-		return "", false
+		return declineVerifiedContinuation(d.ID, reviewed.RequestID, "origin_or_approval_record_missing")
 	}
 	requestID := delegationMessageID("owner-approved-verifier-continuation:" + d.ID + ":" + owner.RequestID)
 	revision := s.verifiedCorrectionExecutionContext(ctx, d) + "\n\nOwner-approved continuation of the original task. Preserve existing work and diagnostics. Continue only the saved, unfinished acceptance criteria below, using the original task instructions, project settings, and owner-approved access. Do not expand access or repeat completed external effects. Report observed results and any remaining gap; do not claim completion without evidence.\n\n" + truncateProjectText(assessment.Revision, 6000)
 	s.startAuthorizedLaunch(ctx, owner, d, requestID, origin.RequestID, revision)
 	launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, requestID))
 	if err != nil || launch == nil || (launch.State != "queued" && launch.State != "claimed" && launch.State != "started") {
-		return "", false
+		return declineVerifiedContinuation(d.ID, reviewed.RequestID, "launch_not_started")
 	}
 	s.publishInbox(d.SourceRoomID)
 	return "Gue lanjutkan tugas yang sama lewat runner proyek, sesuai izin awal dan persetujuan ente. Hasil pemeriksaan sebelumnya tetap tercatat; gue kabari setelah langkah yang tersisa selesai diperiksa.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")", true
