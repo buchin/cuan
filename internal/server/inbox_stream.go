@@ -269,13 +269,17 @@ func (s *Server) projectTaskPublicationStatus(ctx context.Context, items []*task
 			}
 			continue
 		}
-		if item.Status != task.TaskStatusDone || strings.Contains(item.CompleteNote, "Verifikasi deployment production belum dikonfirmasi") {
-			depState, depCached := deployStateByProject[item.ProjectID]
+		if item.CommitSHA != "" && (item.Status == task.TaskStatusReview || strings.Contains(item.CompleteNote, "Verifikasi deployment production belum dikonfirmasi")) {
+			cacheKey := item.ProjectID + ":" + item.CommitSHA
+			depState, depCached := deployStateByProject[cacheKey]
 			if !depCached {
 				if s.projectDeploymentRepo != nil {
 					if deps, err := s.projectDeploymentRepo.ListByProjectID(ctx, item.ProjectID, 5); err == nil {
 						for _, dep := range deps {
 							if dep == nil {
+								continue
+							}
+							if dep.CommitSHA != "" && dep.CommitSHA != item.CommitSHA {
 								continue
 							}
 							if dep.Status == db.DeploymentStatusBuilding {
@@ -288,7 +292,7 @@ func (s *Server) projectTaskPublicationStatus(ctx context.Context, items []*task
 						}
 					}
 				}
-				deployStateByProject[item.ProjectID] = depState
+				deployStateByProject[cacheKey] = depState
 			}
 			if depState != "" {
 				item.PublicationStatus = depState

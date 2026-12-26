@@ -990,7 +990,17 @@ func TestProjectTaskPublicationStatus_AutoDeployHeldAndPending(t *testing.T) {
 	}
 	projSvc := project.NewService(projects, nil, "", t.TempDir())
 
-	s := &Server{projectSvc: projSvc}
+	depRepo := db.NewMemoryProjectDeploymentRepository()
+	if err := depRepo.Create(ctx, &db.ProjectDeployment{
+		ID:        "dep_unrelated_building",
+		ProjectID: createdProj.ID,
+		CommitSHA: "9ddc889362ed916118b14d8893a56cc63cd0ff29",
+		Branch:    "dev",
+		Status:    db.DeploymentStatusBuilding,
+	}); err != nil {
+		t.Fatalf("create deployment: %v", err)
+	}
+	s := &Server{projectSvc: projSvc, projectDeploymentRepo: depRepo}
 	items := []*task.TaskItemResponse{
 		{
 			Task:          task.Task{ID: "t-held", ProjectID: createdProj.ID, Status: task.TaskStatusReview},
@@ -1002,6 +1012,12 @@ func TestProjectTaskPublicationStatus_AutoDeployHeldAndPending(t *testing.T) {
 		{
 			Task: task.Task{ID: "t-live", ProjectID: createdProj.ID, Status: task.TaskStatusDone, CompleteNote: "🚀 Perubahan telah diverifikasi aktif pada rilis live (dd039961)."},
 		},
+		{
+			Task: task.Task{ID: "t-new", ProjectID: createdProj.ID, Status: task.TaskStatusQueued},
+		},
+		{
+			Task: task.Task{ID: "t-matching", ProjectID: createdProj.ID, Status: task.TaskStatusReview, CommitSHA: "9ddc889362ed916118b14d8893a56cc63cd0ff29"},
+		},
 	}
 	s.projectTaskPublicationStatus(ctx, items)
 	if items[0].PublicationStatus != "held" {
@@ -1012,6 +1028,12 @@ func TestProjectTaskPublicationStatus_AutoDeployHeldAndPending(t *testing.T) {
 	}
 	if items[2].PublicationStatus != "live" {
 		t.Fatalf("expected live, got %q", items[2].PublicationStatus)
+	}
+	if items[3].PublicationStatus != "" {
+		t.Fatalf("expected newly queued task not to inherit unrelated project deploy, got %q", items[3].PublicationStatus)
+	}
+	if items[4].PublicationStatus != "deploying" {
+		t.Fatalf("expected matching review commit to show deploying, got %q", items[4].PublicationStatus)
 	}
 }
 
