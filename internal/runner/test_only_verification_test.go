@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/buchin/cuan/internal/task"
 )
 
 func initGoTestRepo(t *testing.T) string {
@@ -51,8 +53,11 @@ func TestVerifyGoTestOnlyChangesRunsScopedPackageTests(t *testing.T) {
 	if !res.Passed {
 		t.Fatalf("expected pass, got error=%q summary=%q", res.Error, res.Summary)
 	}
-	if !strings.Contains(res.Summary, "Go test-only diff verified") {
+	if !strings.Contains(res.Summary, "Project verification: go test -count=1 (scoped") {
 		t.Fatalf("unexpected summary: %q", res.Summary)
+	}
+	if !task.PassingProjectCheckSummary(res.Summary) {
+		t.Fatalf("summary must satisfy task.PassingProjectCheckSummary: %q", res.Summary)
 	}
 }
 

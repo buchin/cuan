@@ -2385,7 +2385,15 @@ export function InboxView({
                         if (!task) return null
                         const isActive = taskExecutionActive(task)
                         const displayStatus = workDisplayStatus(task)
-                        const labelText = isActive && displayStatus !== 'Deploying' ? t('Assigned to task') : t(displayStatus)
+                        const labelText =
+                          displayStatus === 'Deploying' ||
+                          displayStatus === 'Checking result' ||
+                          displayStatus === 'Waiting for checks' ||
+                          displayStatus === 'Waiting to deploy'
+                            ? t(displayStatus)
+                            : isActive
+                              ? t('Assigned to task')
+                              : t(displayStatus)
                         return (
                           <button
                             type="button"

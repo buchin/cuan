@@ -175,7 +175,7 @@ func verifyGoTestOnlyChanges(ctx context.Context, root, branch string) *verifica
 	return &verificationResult{
 		Passed: true,
 		Summary: fmt.Sprintf(
-			"Go test-only diff verified (%d file(s), %d package(s)): %s",
+			"Project verification: go test -count=1 (scoped %d file(s), %d package(s)) (exit 0)\n%s",
 			len(paths), len(pkgs), strings.Join(summaries, "\n"),
 		),
 	}
