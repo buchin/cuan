@@ -62,6 +62,11 @@ func (r *Runner) publishTaskExecutionWithBundle(ctx context.Context, capability 
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		bodySnippet, _ := io.ReadAll(io.LimitReader(response.Body, 512))
+		detail := strings.TrimSpace(string(bodySnippet))
+		if detail != "" {
+			return fmt.Errorf("The project publication channel returned status %d: %s", response.StatusCode, detail)
+		}
 		return fmt.Errorf("The project publication channel returned status %d", response.StatusCode)
 	}
 	var receipt struct {

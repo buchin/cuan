@@ -125,7 +125,13 @@ func (c *Client) ImportBranchBundle(ctx context.Context, repoDir string, bundle 
 		return errors.New("server task workspace has pending changes or cannot be inspected")
 	}
 	if out, err := run("bundle", "verify", tmpPath); err != nil {
-		return fmt.Errorf("git bundle verification failed: %s (%w)", out, err)
+		// Incremental bundles reference a base commit from origin; fetch once if
+		// the server-side workspace object database hasn't pulled it yet.
+		_, _ = run("fetch", "--no-tags", "origin")
+		if out2, err2 := run("bundle", "verify", tmpPath); err2 != nil {
+			return fmt.Errorf("git bundle verification failed: %s (%w)", out2, err2)
+		}
+		_ = out
 	}
 	stagingRef := "refs/cuan-import/" + expectedCommit
 	defer func() { _, _ = run("update-ref", "-d", stagingRef) }()
