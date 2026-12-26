@@ -416,7 +416,7 @@ func TestGitHubListMCPUnconfiguredOutsideBoundSession(t *testing.T) {
 	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
 	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
 	old := globalCuanClient
-	globalCuanClient = nil
+	globalCuanClient = &CuanClient{}
 	t.Cleanup(func() { globalCuanClient = old })
 
 	ctx := context.Background()
