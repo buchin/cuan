@@ -1790,7 +1790,7 @@ try{
   }
   const reviewCard = page.locator('.composer-tasks-panel [data-timeline-item="task-review"]')
   await reviewCard.waitFor({state:'visible'})
-  assert.equal(await reviewCard.locator('svg.lucide-eye').count(), 1, 'Task in review must display Eye icon')
+  assert.equal(await reviewCard.locator('[data-status-dot="review"]').count(), 1, 'Task in review must display pulsing review StatusDot')
   const attentionCard = page.locator('.composer-tasks-panel [data-timeline-item="task-attention"]')
   await attentionCard.waitFor({state:'visible'})
   assert.equal(await attentionCard.locator('svg.lucide-circle-alert, svg.lucide-alert-circle').count(), 1, 'Stopped/failed task in drawer must display AlertCircle icon')

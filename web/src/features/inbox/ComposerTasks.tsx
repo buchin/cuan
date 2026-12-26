@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { CheckCircle2, Clock3, Eye, AlertCircle, ChevronDown, Terminal } from 'lucide-react'
+import { CheckCircle2, Clock3, AlertCircle, ChevronDown, Terminal } from 'lucide-react'
 import type { Task } from '../../api/types'
 import { useLanguage } from '../../context/LanguageContext'
 import { StatusDot } from '../../components/ui/StatusDot'
@@ -247,7 +247,7 @@ export function TaskStatusIcon({ task, size = 'md' }: { task: Task; size?: 'sm' 
     return <Clock3 className={cn(sizeClass, 'shrink-0 text-muted-foreground')} aria-label={t(status)} />
   }
   if (work === 'Ready for review') {
-    return <Eye className={cn(sizeClass, 'shrink-0', TASK_STATUS_THEMES.review.textColor)} aria-label={t(status)} />
+    return <StatusDot status="review" pulse size="xs" label={t(status)} />
   }
   if (work === 'Needs attention') {
     return <AlertCircle className={cn(sizeClass, 'shrink-0 text-destructive')} aria-label={t(status)} />

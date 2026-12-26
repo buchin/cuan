@@ -7,7 +7,6 @@ import {
   Terminal,
   CheckCircle2,
   Clock3,
-  Eye,
   X,
   AlertCircle,
   Play,
@@ -340,7 +339,7 @@ export const TaskItemCard = memo(function TaskItemCard({
             ) : isQueued ? (
               <Clock3 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             ) : status === 'Ready for review' ? (
-              <Eye className="h-3.5 w-3.5 shrink-0 text-purple-600 dark:text-purple-400" />
+              <StatusDot status="review" pulse size="sm" label={t(displayStatus)} />
             ) : status === 'Completed' || status === 'Answered' ? (
               <CheckCircle2 className="h-3 w-3 shrink-0 text-[color:var(--status-success)]" />
             ) : status === 'Cancelled' ? (

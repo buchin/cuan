@@ -20,7 +20,6 @@ import {
   Rocket,
   CheckCircle2,
   Clock3,
-  Eye,
   AlertCircle,
   FolderOpen,
   ChevronDown,
@@ -59,6 +58,7 @@ import {
   taskExecutionActive,
   taskAgentQueued,
   workStatus,
+  activePhaseDotStatus,
   workDisplayStatus,
   statusLabel,
   taskRef,
@@ -618,11 +618,11 @@ function TaskDetailView({
             {detail.status === 'done' ? (
               <CheckCircle2 className="h-3.5 w-3.5 text-[color:var(--status-success)]" aria-hidden />
             ) : taskExecutionActive(detail) ? (
-              <StatusDot status="working" size="xs" aria-hidden />
+              <StatusDot status={activePhaseDotStatus(workDisplayStatus(detail))} pulse size="xs" aria-hidden />
             ) : taskAgentQueued(detail) ? (
               <Clock3 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
             ) : detail.status === 'review' ? (
-              <Eye className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400" aria-hidden />
+              <StatusDot status="review" pulse size="xs" aria-hidden />
             ) : detail.status === 'blocked' ? (
               <AlertCircle className="h-3.5 w-3.5 text-destructive" aria-hidden />
             ) : null}
@@ -1431,7 +1431,7 @@ function TaskDetailView({
                     {busy ? (
                       <RefreshCw className="h-4 w-4 animate-spin" />
                     ) : detail.review_state ? (
-                      <StatusDot status={detail.review_state === 'running' ? 'working' : 'idle'} size="xs" aria-hidden />
+                      <StatusDot status={detail.review_state === 'running' ? 'review' : 'idle'} pulse={detail.review_state === 'running'} size="xs" aria-hidden />
                     ) : (
                       running ? (detail.latest_attempt?.status !== 'queued' && <Terminal aria-hidden="true" className="h-4 w-4" />) : <Play className="h-4 w-4" />
                     )}
