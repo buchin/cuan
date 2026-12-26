@@ -6,20 +6,14 @@ import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
 import {createHash} from 'node:crypto'
 import {createServer} from 'vite'
+import {createCaptureFilter, ensureOutputDir} from './fixtures/inbox-harness.mjs'
 const require=createRequire(import.meta.url)
 const {chromium}=require(process.env.CUAN_BROWSER_MODULE||path.join(os.homedir(),'.local/lib/node_modules/playwright'))
-const output=process.argv[2]
-if(!output)throw Error('Supply a new private evidence directory')
-await fs.mkdir(output,{recursive:true,mode:0o700})
+const output=await ensureOutputDir(process.argv[2])
 // A present-but-empty wanted list means "capture nothing" (e.g. a
 // diagrams-only verify-ui run); only an unset variable captures everything.
 // Screenshot writes are gated here, never the assertions above each capture.
-const wantedCaptures=process.env.CUAN_UI_WANTED_CAPTURES!==undefined?new Set(process.env.CUAN_UI_WANTED_CAPTURES.split(',').map(s=>s.trim()).filter(Boolean)):null
-function shouldCapture(filePath){
-  if(!wantedCaptures||!filePath)return true
-  const name=path.basename(filePath)
-  return name.startsWith('failed-')||wantedCaptures.has(name)
-}
+const shouldCapture=createCaptureFilter()
 function equivalentCssColor(left,right){
   const toOklab=value=>{
     const lab=value.match(/^oklab\(\s*([\d.e+-]+)%?\s+([\d.e+-]+)%?\s+([\d.e+-]+)%?/i)
