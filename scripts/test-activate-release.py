@@ -34,8 +34,8 @@ class Gates(unittest.TestCase):
 
     def test_agent_slice_limits_scale_with_host_ram(self):
         limits = a.agent_slice_limits(7623)
-        self.assertEqual(limits['MemoryHigh'], '3049M')
-        self.assertEqual(limits['MemoryMax'], '3430M')
+        self.assertEqual(limits['MemoryHigh'], '3963M')
+        self.assertEqual(limits['MemoryMax'], '4421M')
         self.assertEqual(limits['MemorySwapMax'], '256M')
         low = a.agent_slice_limits(2000)
         self.assertEqual(low['MemoryHigh'], '800M')
@@ -94,8 +94,8 @@ class Gates(unittest.TestCase):
             text = path.read_text()
             self.assertTrue(text.startswith(a.AGENT_SLICE_HEADER))
             self.assertIn('[Slice]\n', text)
-            self.assertIn('MemoryHigh=3049M', text)
-            self.assertIn('MemoryMax=3430M', text)
+            self.assertIn('MemoryHigh=3963M', text)
+            self.assertIn('MemoryMax=4421M', text)
             self.assertIn('MemorySwapMax=256M', text)
             # Activation re-runs on every release; the unit must stay stable.
             a.configure_agent_slice(path, 7623)
@@ -124,8 +124,8 @@ class Gates(unittest.TestCase):
         text=a.chat_worker_unit(Path('/opt/cuan'),'cuan','ubuntu',ram_mb=7623)
         self.assertIn('ExecStart=/opt/cuan/releases/%i/bin/cuan-server --chat-worker',text)
         # The Inbox worker runs agent CLI trees and used to be unbounded.
-        self.assertIn('MemoryMax=1143M',text)
-        self.assertIn('MemoryHigh=971M',text)
+        self.assertIn('MemoryMax=914M',text)
+        self.assertIn('MemoryHigh=776M',text)
         self.assertIn('KillMode=mixed',text)
         self.assertIn('TimeoutStopSec=430',text)
         self.assertIn('RuntimeDirectory=cuan-chat-%i',text)

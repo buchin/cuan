@@ -671,14 +671,16 @@ def agent_slice_limits(ram_mb):
     """Budget for agent/build worker cgroups.
 
     The API server keeps its own cgroup budget; workers live here so a runaway
-    compiler cannot stall the web process. Throttling starts at 40% of RAM and
-    stops hard at 45%; swap is capped so over-budget builds fail fast instead of
-    pushing the whole host into swap thrashing. The ceiling is 45%, not 50%,
-    because host_memory_budget() has to leave a real reserve for the database and
-    the kernel: three cgroups whose MemoryMax sum above RAM can each stay under
-    their own ceiling while the host as a whole sits in permanent reclaim.
+    compiler cannot stall the web process. On hosts with >= 4 GiB RAM the Go API
+    itself uses ~50 MiB RSS, so giving agents 52% MemoryHigh / 58% MemoryMax
+    (instead of capping them at 40%/45%) prevents permanent cgroup reclaim PSI
+    thrashing during heavy Go compiles while host_memory_budget() still keeps
+    every ceiling + reserve within total RAM.
     """
-    if ram_mb >= 1800:
+    if ram_mb >= 4096:
+        high_mb = int(ram_mb * 0.52)
+        max_mb = int(ram_mb * 0.58)
+    elif ram_mb >= 1800:
         high_mb = int(ram_mb * 0.40)
         max_mb = int(ram_mb * 0.45)
     else:
@@ -709,7 +711,9 @@ def host_memory_budget(ram_mb):
     # cache the kernel refuses to give up. Measured on the 8 GB production host
     # that is ~0.3 GiB of database plus kernel overhead.
     reserve_mb = max(256, int(ram_mb * 0.10))
-    if ram_mb >= 1800:
+    if ram_mb >= 4096:
+        chat_max = int(ram_mb * 0.12)
+    elif ram_mb >= 1800:
         chat_max = int(ram_mb * 0.15)
     else:
         chat_max = 320
