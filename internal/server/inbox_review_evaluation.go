@@ -735,13 +735,25 @@ func (s *Server) enforcePassEvidenceAndScope(ctx context.Context, d *task.TaskDe
 	}
 	if !inboxReviewExecutionSucceeded(d) || len(s.executionAcceptanceGaps(ctx, d)) > 0 || scopeErr != nil || !scopeVerified {
 		decision.Decision = "revise"
-		decision.Finding = "Bukti eksekusi atau kriteria penerimaan belum lengkap."
-		decision.RemainingWork = "implementation"
-		decision.Revision = "Gap: a successful execution with evidence for every original acceptance criterion is not established. Area: original approved task and existing workspace. Inspect saved work, finish missing requirements, perform targeted acceptance checks and report actual evidence. Finish only when the original criteria pass."
-		decision.Explanation = "Hasilnya belum bisa diterima karena eksekusi atau bukti kriterianya belum lengkap. Saya kembalikan ke agent untuk dilengkapi."
 		if scopeErr != nil || !scopeVerified {
+			decision.Finding = "Bukti eksekusi atau kriteria penerimaan belum lengkap."
+			decision.RemainingWork = "implementation"
 			decision.Revision = "Gap: unchanged repository scope is not proven for the exact attempt. Continue the approved read-only audit using the runner baseline verification. Preserve existing saved files. Report factual findings and original acceptance evidence; do not repair project tests, change files or commits, push, open PRs or deploy. If verification cannot run, report the precise limitation rather than claiming success."
 			decision.Explanation = "Bukti bahwa audit tetap sesuai batas pekerjaan belum lengkap. Saya lanjutkan pemeriksaannya tanpa mengubah repositori."
+		} else if d.LatestAttempt != nil && d.LatestAttempt.Kind == "native_release" && d.LatestAttempt.Status == task.AttemptStatusSucceeded {
+			// A succeeded native_release already merged and deployed the verified
+			// source. Any remaining acceptance gap (such as an unchecked publication
+			// checklist item left by the developer worker) belongs to live inspection,
+			// never a redundant re-implementation + re-verification + re-deploy cycle.
+			decision.Finding = "Rilis sudah diterapkan; bukti akhir kriteria penerimaan masih perlu diperiksa."
+			decision.RemainingWork = "verification"
+			decision.Revision = "Inspect the already-deployed live release, confirm every remaining acceptance criterion with factual evidence, and do not re-implement or re-deploy."
+			decision.Explanation = "Rilis sudah aktif; saya lanjutkan pemeriksaan akhir untuk memastikan seluruh kriteria terpenuhi."
+		} else {
+			decision.Finding = "Bukti eksekusi atau kriteria penerimaan belum lengkap."
+			decision.RemainingWork = "implementation"
+			decision.Revision = "Gap: a successful execution with evidence for every original acceptance criterion is not established. Area: original approved task and existing workspace. Inspect saved work, finish missing requirements, perform targeted acceptance checks and report actual evidence. Finish only when the original criteria pass."
+			decision.Explanation = "Hasilnya belum bisa diterima karena eksekusi atau bukti kriterianya belum lengkap. Saya kembalikan ke agent untuk dilengkapi."
 		}
 	}
 	return decision
