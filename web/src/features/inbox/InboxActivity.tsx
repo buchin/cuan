@@ -873,33 +873,47 @@ export function InboxActivity({
             </div>
           </SlideDrawer>
         </div>
-        {(q.state === 'queued' || q.state === 'running') && (
-          <button
-            type="button"
-            disabled={cancelling}
-            className={
-              bubble
-                ? '-mr-1.5 inline-flex min-h-10 shrink-0 items-center gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-muted/50 hover:text-foreground disabled:opacity-50'
-                : 'inline-flex min-h-11 shrink-0 items-center gap-1 self-end px-2 text-muted-foreground hover:text-foreground disabled:opacity-50 sm:self-auto'
-            }
-            onClick={async () => {
-              setCancelling(true)
-              setError('')
-              try {
-                await onCancel()
-              } catch {
-                setError(
-                  'Cancellation is not confirmed. Check the status before trying again.',
-                )
-              } finally {
-                setCancelling(false)
+        {(q.state === 'queued' || q.state === 'running') && (() => {
+          const stopLabel = t(
+            cancelling
+              ? 'Cancelling…'
+              : q.state === 'queued'
+                ? 'Cancel queued reply'
+                : 'Stop reply',
+          )
+          return (
+            <button
+              type="button"
+              disabled={cancelling}
+              aria-label={bubble ? stopLabel : undefined}
+              title={bubble ? stopLabel : undefined}
+              className={
+                bubble
+                  ? '-mr-1.5 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted/50 hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50'
+                  : 'inline-flex min-h-11 shrink-0 items-center gap-1 self-end px-2 text-muted-foreground hover:text-foreground disabled:opacity-50 sm:self-auto'
               }
-            }}
-          >
-            <Square className="h-3 w-3" />
-            {t(cancelling ? 'Cancelling…' : q.state === 'queued' ? 'Cancel queued reply' : 'Stop reply')}
-          </button>
-        )}
+              onClick={async () => {
+                setCancelling(true)
+                setError('')
+                try {
+                  await onCancel()
+                } catch {
+                  setError(
+                    'Cancellation is not confirmed. Check the status before trying again.',
+                  )
+                } finally {
+                  setCancelling(false)
+                }
+              }}
+            >
+              <Square
+                aria-hidden="true"
+                className={bubble ? 'h-3.5 w-3.5 fill-current' : 'h-3 w-3'}
+              />
+              {!bubble && stopLabel}
+            </button>
+          )
+        })()}
       </div>
       {failed && (
         <div className={bubble ? 'pt-1 pb-1' : 'px-2 pb-2'}>
