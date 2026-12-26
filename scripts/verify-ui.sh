@@ -28,13 +28,22 @@ if [ -z "${CUAN_UI_AREAS:-}" ] && [ -z "${CUAN_UI_CHANGED_FILES:-}" ] && git -C 
   if [ -z "$changed_files" ]; then
     head_sha=$(git -C "$repository_root" rev-parse --verify HEAD 2>/dev/null || true)
     base_commit=""
-    for ref in "origin/${CUAN_DEPLOY_BRANCH:-dev}" "origin/dev" "origin/main" "dev" "main"; do
-      candidate=$(git -C "$repository_root" merge-base HEAD "$ref" 2>/dev/null || true)
-      if [ -n "$candidate" ] && [ "$candidate" != "$head_sha" ]; then
-        base_commit="$candidate"
-        break
-      fi
-    done
+    if [ -n "${CUAN_TEST_BASE_COMMIT:-}" ]; then
+      base_commit=$(git -C "$repository_root" rev-parse --verify --end-of-options "${CUAN_TEST_BASE_COMMIT}^{commit}" 2>/dev/null || true)
+    fi
+    if [ -z "$base_commit" ]; then
+      best_dist=""
+      for ref in "origin/${CUAN_DEPLOY_BRANCH:-dev}" "origin/dev" "origin/main" "dev" "main"; do
+        candidate=$(git -C "$repository_root" merge-base HEAD "$ref" 2>/dev/null || true)
+        if [ -n "$candidate" ] && [ "$candidate" != "$head_sha" ]; then
+          dist=$(git -C "$repository_root" rev-list --count "${candidate}..HEAD" 2>/dev/null || true)
+          if [ -n "$dist" ] && { [ -z "$best_dist" ] || [ "$dist" -lt "$best_dist" ]; }; then
+            best_dist="$dist"
+            base_commit="$candidate"
+          fi
+        fi
+      done
+    fi
     if [ -z "$base_commit" ]; then
       cur_branch=$(git -C "$repository_root" symbolic-ref --short HEAD 2>/dev/null || true)
       if [ "$cur_branch" != "dev" ] && [ "$cur_branch" != "main" ]; then
