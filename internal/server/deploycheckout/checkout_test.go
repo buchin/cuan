@@ -3,6 +3,9 @@ package deploycheckout
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -65,5 +68,27 @@ func TestLockProjectContextAllowsDifferentProjectsAndCancels(t *testing.T) {
 	_, err = LockProjectContext(ctx, projA)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected DeadlineExceeded waiting on projA, got %v", err)
+	}
+}
+
+func TestPackageCacheEnvRespectsExistingAndCreatesDirs(t *testing.T) {
+	base := t.TempDir()
+	source := filepath.Join(base, "repo")
+	if err := os.MkdirAll(source, 0755); err != nil {
+		t.Fatalf("mkdir source: %v", err)
+	}
+
+	got := PackageCacheEnv(source, nil)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 cache env vars, got %v", got)
+	}
+	joined := strings.Join(got, "\n")
+	if !strings.Contains(joined, "npm_config_cache=") || !strings.Contains(joined, "COMPOSER_CACHE_DIR=") {
+		t.Fatalf("missing expected cache vars: %v", got)
+	}
+
+	gotPreserved := PackageCacheEnv(source, []string{"npm_config_cache=/custom/npm"})
+	if len(gotPreserved) != 1 || !strings.HasPrefix(gotPreserved[0], "COMPOSER_CACHE_DIR=") {
+		t.Fatalf("expected existing npm_config_cache to be preserved, got %v", gotPreserved)
 	}
 }

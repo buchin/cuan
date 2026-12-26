@@ -35,6 +35,40 @@ func LockProjectContext(ctx context.Context, projectID string) (func(), error) {
 	}
 }
 
+// PackageCacheEnv returns persistent npm and Composer download cache env vars
+// rooted next to the project's deploy checkouts directory so clean checkouts
+// avoid re-downloading unchanged packages while preserving strict lockfile
+// installs. Any key already present in existingEnv is left untouched.
+func PackageCacheEnv(source string, existingEnv []string) []string {
+	if strings.TrimSpace(source) == "" {
+		return nil
+	}
+	hasEnv := func(key string) bool {
+		prefix := key + "="
+		for _, entry := range existingEnv {
+			if strings.HasPrefix(entry, prefix) && strings.TrimPrefix(entry, prefix) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	cacheRoot := filepath.Join(filepath.Dir(source), ".cuan-deploy-cache")
+	var out []string
+	if !hasEnv("npm_config_cache") {
+		npmCache := filepath.Join(cacheRoot, "npm")
+		if os.MkdirAll(npmCache, 0700) == nil {
+			out = append(out, "npm_config_cache="+npmCache)
+		}
+	}
+	if !hasEnv("COMPOSER_CACHE_DIR") {
+		composerCache := filepath.Join(cacheRoot, "composer")
+		if os.MkdirAll(composerCache, 0700) == nil {
+			out = append(out, "COMPOSER_CACHE_DIR="+composerCache)
+		}
+	}
+	return out
+}
+
 // Prepare creates or updates an isolated deployment checkout for commit on branch.
 func Prepare(ctx context.Context, source, projectID, branch, commit string, log io.Writer, gitEnv []string, redact func(string) string) (string, string, error) {
 	source, err := filepath.EvalSymlinks(source)

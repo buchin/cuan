@@ -223,6 +223,7 @@ func (c *Coordinator) defaultExecute(ctx context.Context, job Job) error {
 			"DEBIAN_FRONTEND=noninteractive",
 			"GIT_OPTIONAL_LOCKS=0",
 		)
+		baseEnv = append(baseEnv, deploycheckout.PackageCacheEnv(job.LocalPath, baseEnv)...)
 		if job.Branch != "" {
 			baseEnv = append(baseEnv, "CUAN_BRANCH="+job.Branch, "CUAN_DEPLOY_BRANCH="+job.Branch)
 		}

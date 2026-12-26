@@ -1717,6 +1717,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 
 	deployEnv := os.Environ()
 	deployEnv = append(deployEnv, gitEnv...)
+	deployEnv = append(deployEnv, deploycheckout.PackageCacheEnv(sourceDir, deployEnv)...)
 	deployEnv = append(deployEnv,
 		fmt.Sprintf("CUAN_PROJECT_ID=%s", projectID),
 		fmt.Sprintf("CUAN_DEPLOYMENT_ID=%s", depID),
