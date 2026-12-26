@@ -462,9 +462,12 @@ func generatePostInvestigationApprovalPlan(d *task.TaskDetailResponse) inboxAppr
 	}
 
 	projectID := strings.TrimSpace(d.ProjectID)
-	projectName := strings.TrimSpace(d.ProjectName)
-	if projectID == "" && projectName == "" {
-		projectID = "default"
+	projectName := ""
+	if projectID == "" {
+		projectName = strings.TrimSpace(d.ProjectName)
+		if projectName == "" {
+			projectID = "default"
+		}
 	}
 
 	execCat := task.ExecutionCategoryCode

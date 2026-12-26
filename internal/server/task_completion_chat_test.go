@@ -1092,6 +1092,27 @@ func TestHasActionableFindingsOrGaps_PartialNegativeAndExpandedInvestigation(t *
 	if plan.ExecutionCategory != task.ExecutionCategoryOps {
 		t.Fatalf("expected ops execution category to be preserved, got %q", plan.ExecutionCategory)
 	}
+
+	both := &task.TaskDetailResponse{
+		ProjectName: "cuan",
+		Task: task.Task{
+			Title:             "Cek mekanisme trigger reply saat ini di Inbox",
+			ExecutionCategory: task.ExecutionCategoryReadOnly,
+			ProjectID:         "proj_4978b0b914eaaf0d588df037977fb652",
+			Summary:           "Ditemukan celah UX pada reply mobile.",
+		},
+	}
+	planBoth := generatePostInvestigationApprovalPlan(both)
+	if planBoth.ProjectID == "" || planBoth.ProjectName != "" {
+		t.Fatalf("expected exclusively project_id when both are set, got project_id=%q project_name=%q", planBoth.ProjectID, planBoth.ProjectName)
+	}
+	rawBoth, err := json.Marshal(planBoth)
+	if err != nil {
+		t.Fatalf("marshal plan: %v", err)
+	}
+	if parsed := parseInboxApprovalPlan("```cuan-approval\n" + string(rawBoth) + "\n```"); parsed == nil {
+		t.Fatalf("expected parseInboxApprovalPlan to accept post-investigation plan: %s", string(rawBoth))
+	}
 }
 
 // A stale approval card from an earlier revise cycle is work in progress, not a
