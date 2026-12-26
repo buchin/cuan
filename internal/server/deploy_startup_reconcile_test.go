@@ -79,16 +79,14 @@ func TestReconcileOrphanedDeploymentsOnStartup(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			oldPath := activeReleaseJSONPath
-			t.Cleanup(func() { activeReleaseJSONPath = oldPath })
-
-			relPath := filepath.Join(t.TempDir(), "release.json")
+			s := &Server{}
+			s.cuanCurrentPath = t.TempDir()
+			relPath := filepath.Join(s.cuanCurrentPath, "release.json")
 			if tc.releaseJSON != "" {
 				if err := os.WriteFile(relPath, []byte(tc.releaseJSON), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
-			activeReleaseJSONPath = relPath
 
 			projStore := project.NewMemoryStore()
 			if err := projStore.CreateProject(ctx, &project.Project{
@@ -114,11 +112,9 @@ func TestReconcileOrphanedDeploymentsOnStartup(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			s := &Server{
-				cfg:                   &config.Config{SourceRepository: tc.sourceRepo},
-				projectSvc:            project.NewService(projStore, nil, "", t.TempDir()),
-				projectDeploymentRepo: depRepo,
-			}
+			s.cfg = &config.Config{SourceRepository: tc.sourceRepo}
+			s.projectSvc = project.NewService(projStore, nil, "", t.TempDir())
+			s.projectDeploymentRepo = depRepo
 			s.reconcileOrphanedDeploymentsOnStartup(ctx)
 
 			got, err := depRepo.GetByID(ctx, "dep_test")
@@ -136,6 +132,39 @@ func TestReconcileOrphanedDeploymentsOnStartup(t *testing.T) {
 			}
 			if got.Steps[0].Status != tc.wantStepStatus {
 				t.Fatalf("step status = %q, want %q", got.Steps[0].Status, tc.wantStepStatus)
+			}
+		})
+	}
+}
+
+func TestReconcileDeploymentWithActiveSHAPrefixBoundary(t *testing.T) {
+	const activeSHA = "AbCdEf0123456789abcdef0123456789abcdef01"
+
+	cases := []struct {
+		name       string
+		commitSHA  string
+		wantUpdate bool
+	}{
+		{name: "seven_character_prefix_case_insensitive", commitSHA: "abcdef0", wantUpdate: true},
+		{name: "six_character_prefix_rejected", commitSHA: "abcdef", wantUpdate: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &cuanDB.ProjectDeployment{
+				Status:    cuanDB.DeploymentStatusBuilding,
+				CommitSHA: tc.commitSHA,
+			}
+			updated := reconcileDeploymentWithActiveSHA(d, activeSHA, time.Now().UTC())
+			if updated != tc.wantUpdate {
+				t.Fatalf("updated = %t, want %t", updated, tc.wantUpdate)
+			}
+			wantStatus := cuanDB.DeploymentStatusBuilding
+			if tc.wantUpdate {
+				wantStatus = cuanDB.DeploymentStatusSuccess
+			}
+			if d.Status != wantStatus {
+				t.Fatalf("status = %q, want %q", d.Status, wantStatus)
 			}
 		})
 	}

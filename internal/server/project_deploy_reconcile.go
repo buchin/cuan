@@ -50,7 +50,7 @@ func (s *Server) resolveCuanActiveReleaseSHA() string {
 }
 
 func reconcileDeploymentWithActiveSHA(d *cuanDB.ProjectDeployment, activeSHA string, now time.Time) bool {
-	if d == nil || activeSHA == "" || d.CommitSHA != activeSHA {
+	if d == nil || !deploySHAMatches(activeSHA, d.CommitSHA) {
 		return false
 	}
 

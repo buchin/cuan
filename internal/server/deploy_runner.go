@@ -3,11 +3,9 @@ package server
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -121,8 +119,6 @@ func runDeployBuildCommand(ctx context.Context, name string, args []string, dir 
 
 const deployBuildIdleTimeout = 20 * time.Minute
 
-var activeReleaseJSONPath = "/opt/cuan/current/release.json"
-
 func deploySHAMatches(liveSHA, depSHA string) bool {
 	live := strings.ToLower(strings.TrimSpace(liveSHA))
 	dep := strings.ToLower(strings.TrimSpace(depSHA))
@@ -143,17 +139,7 @@ func (s *Server) runningSourceReleaseSHA(repoURL string) (bool, string) {
 	if err != nil || !strings.EqualFold(owner+"/"+name, strings.TrimSpace(s.cfg.SourceRepository)) {
 		return false, ""
 	}
-	data, err := os.ReadFile(activeReleaseJSONPath)
-	if err != nil {
-		return true, ""
-	}
-	var info struct {
-		Sha string `json:"sha"`
-	}
-	if json.Unmarshal(data, &info) != nil {
-		return true, ""
-	}
-	return true, strings.TrimSpace(info.Sha)
+	return true, s.resolveCuanActiveReleaseSHA()
 }
 
 // reconcileOrphanedDeploymentsOnStartup reconciles any in-progress "building"
