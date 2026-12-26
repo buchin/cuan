@@ -583,8 +583,9 @@ func parseChangedPathsForStaging(porcelainZ []byte) []string {
 		if isRenameOrCopy && i+1 < len(tokens) {
 			i++
 		}
-		// Only stage entries that have unstaged or untracked worktree changes.
-		if status[1] == ' ' {
+		// Include staged-only entries as well as unstaged/untracked changes so
+		// pre-staged task files are not silently dropped from explicit commits.
+		if status[0] == ' ' && status[1] == ' ' {
 			continue
 		}
 		if status == "??" && IsUntrackedAgentToolState(path) {

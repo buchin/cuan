@@ -487,27 +487,54 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 				}
 			}
 		} else if status == task.AttemptStatusFailed || status == task.AttemptStatusCanceled {
-			t.Status = task.TaskStatusBlocked
-			if s.chatNotifier != nil && t.SourceRoomID == "" {
-				errMsg := att.ErrorMessage
-				if errMsg == "" {
-					errMsg = "Pekerjaan terhenti dan memerlukan peninjauan lebih lanjut."
+			if status == task.AttemptStatusFailed && strings.TrimSpace(req.RequeueFeedback) != "" && task.CanRequeue(att.AttemptNumber) && !att.CancelRequested && att.CanceledAt == nil {
+				feedback := strings.TrimSpace(req.RequeueFeedback)
+				newAttempt := &task.TaskAttempt{
+					ID:            generateRandomID("att"),
+					TaskID:        t.ID,
+					RunnerID:      req.RunnerID,
+					AgentName:     att.AgentName,
+					Status:        task.AttemptStatusQueued,
+					AttemptNumber: att.AttemptNumber + 1,
+					CreatedAt:     now,
 				}
-				pName := ""
-				if s.projectFinder != nil && t.ProjectID != "" {
-					if p, err := s.projectFinder.Get(ctx, t.ProjectID); err == nil && p != nil {
-						pName = p.Name
+				nextAttempt = newAttempt
+				t.Status = task.TaskStatusQueued
+				autoRequeued = true
+				completionActivities = append(completionActivities, &task.TaskActivity{
+					ID:           "requeue:" + newAttempt.ID,
+					TaskID:       t.ID,
+					AttemptID:    &newAttempt.ID,
+					ActivityType: task.ActivityTypeRetried,
+					Author:       "runner_reconcile",
+					OldStatus:    oldStatus,
+					NewStatus:    task.TaskStatusQueued,
+					Message:      fmt.Sprintf("Attempt %s auto-requeued (attempt #%d) for worktree conflict resolution. Reason: %s", newAttempt.ID, newAttempt.AttemptNumber, feedback),
+					CreatedAt:    now,
+				})
+			} else {
+				t.Status = task.TaskStatusBlocked
+				if s.chatNotifier != nil && t.SourceRoomID == "" {
+					errMsg := att.ErrorMessage
+					if errMsg == "" {
+						errMsg = "Pekerjaan terhenti dan memerlukan peninjauan lebih lanjut."
 					}
-				}
-				for _, rID := range uniqueRooms(t.SourceRoomID, req.RoomID) {
-					if pn, ok := s.chatNotifier.(ProjectAwareNotifier); ok && pName != "" {
-						effects = append(effects, func() {
-							_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.ProjectID, t.Title, t.Summary, pName, []string{errMsg}, att.AttemptNumber)
-						})
-					} else {
-						effects = append(effects, func() {
-							_ = s.chatNotifier.SendTaskReviewBusinessMessage(ctx, rID, t.ID, t.Title, t.Summary, []string{errMsg}, att.AttemptNumber)
-						})
+					pName := ""
+					if s.projectFinder != nil && t.ProjectID != "" {
+						if p, err := s.projectFinder.Get(ctx, t.ProjectID); err == nil && p != nil {
+							pName = p.Name
+						}
+					}
+					for _, rID := range uniqueRooms(t.SourceRoomID, req.RoomID) {
+						if pn, ok := s.chatNotifier.(ProjectAwareNotifier); ok && pName != "" {
+							effects = append(effects, func() {
+								_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.ProjectID, t.Title, t.Summary, pName, []string{errMsg}, att.AttemptNumber)
+							})
+						} else {
+							effects = append(effects, func() {
+								_ = s.chatNotifier.SendTaskReviewBusinessMessage(ctx, rID, t.ID, t.Title, t.Summary, []string{errMsg}, att.AttemptNumber)
+							})
+						}
 					}
 				}
 			}
