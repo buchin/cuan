@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -432,7 +434,17 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
+		publish := strings.HasSuffix(r.URL.Path, "/publish")
+		isBundle := publish && strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-git-bundle")
 		root, closeRoot, err := s.taskExecutionRoot(ctx, g, latest)
+		if err != nil && isBundle && s.cfg.WorkspacesDir != "" {
+			if seeded, seedErr := s.seedRemoteBundleWorkspace(ctx, g.TaskID, latest.ProjectID); seedErr == nil {
+				defer func() { _ = seeded.Close() }()
+				root, closeRoot, err = seeded, func() {}, nil
+			} else {
+				log.Printf("[task-agent] seedRemoteBundleWorkspace failed for %s: %v", g.TaskID, seedErr)
+			}
+		}
 		if err != nil {
 			respondJSONError(w, 409, err.Error())
 			return
@@ -443,7 +455,6 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 		var repoURL string
 		var pr *git.PullRequestResult
 		branch := latest.BranchName
-		publish := strings.HasSuffix(r.URL.Path, "/publish")
 		if root != nil && g.ArtifactRoot != nil && root != g.ArtifactRoot {
 			if branch == "" {
 				branch = "task/" + latest.ID
@@ -452,7 +463,7 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 				repoURL = p.RepoURL
 			}
 			remoteRef = "refs/heads/" + branch
-			if publish && strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-git-bundle") {
+			if isBundle {
 				bundleBranch := strings.TrimSpace(r.Header.Get("X-Cuan-Bundle-Branch"))
 				bundleCommit := strings.TrimSpace(r.Header.Get("X-Cuan-Bundle-Commit"))
 				if bundleBranch != "" && bundleBranch != branch {
@@ -1074,4 +1085,40 @@ func (s *Server) handleTaskAgentGitHubRepositoryCreate(w http.ResponseWriter, r 
 	}
 	_ = s.taskSvc.RecordGitHubPrerequisite(r.Context(), g.TaskID, g.AttemptID, true)
 	respondJSON(w, 201, map[string]any{"repository": repo, "project_id": updated.ID, "repo_url": updated.RepoURL, "default_branch": updated.DefaultBranch})
+}
+
+// seedRemoteBundleWorkspace creates a clean local task workspace cloned from the
+// project's repository so remote runners (e.g. instabox) can publish an
+// incremental git bundle even on a task's very first attempt.
+func (s *Server) seedRemoteBundleWorkspace(ctx context.Context, taskID, projectID string) (*os.Root, error) {
+	if s.projectSvc == nil || s.cfg.WorkspacesDir == "" {
+		return nil, errors.New("workspaces directory or project service unavailable")
+	}
+	if taskID == "" || strings.ContainsAny(taskID, "/\\") || taskID == "." || taskID == ".." {
+		return nil, errors.New("invalid task id")
+	}
+	p, err := s.projectSvc.Get(ctx, projectID)
+	if err != nil || p == nil || strings.TrimSpace(p.LocalPath) == "" {
+		return nil, errors.New("project local repository is unavailable")
+	}
+	base, err := filepath.EvalSymlinks(s.cfg.WorkspacesDir)
+	if err != nil {
+		if mkErr := os.MkdirAll(s.cfg.WorkspacesDir, 0o755); mkErr != nil {
+			return nil, fmt.Errorf("create workspaces dir: %w", mkErr)
+		}
+		base, err = filepath.EvalSymlinks(s.cfg.WorkspacesDir)
+		if err != nil {
+			return nil, err
+		}
+	}
+	dest := filepath.Join(base, taskID)
+	if info, statErr := os.Lstat(dest); statErr == nil && info.IsDir() {
+		return os.OpenRoot(dest)
+	}
+	cmd := exec.CommandContext(ctx, "git", "clone", "--shared", "--no-tags", p.LocalPath, dest)
+	if out, cloneErr := cmd.CombinedOutput(); cloneErr != nil {
+		_ = os.RemoveAll(dest)
+		return nil, fmt.Errorf("seed clone failed: %s (%w)", strings.TrimSpace(string(out)), cloneErr)
+	}
+	return os.OpenRoot(dest)
 }
