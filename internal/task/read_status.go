@@ -17,6 +17,11 @@ func EffectiveStatus(status, attempt, launch string) string {
 		return "queued"
 	case attempt == "canceled" || attempt == "cancelled" || launch == "cancelled" || status == "canceled" || status == "cancelled":
 		return "canceled"
+	case status == "review":
+		// The task's saved review state is authoritative once execution has
+		// stopped. A failed historical attempt must not turn a reviewed result
+		// into a blocked task in Inbox counters and conversation summaries.
+		return "review"
 	case attempt == "failed" || attempt == "interrupted" || status == "failed":
 		return "blocked"
 	case status == "queued" || status == "pending":
@@ -36,6 +41,7 @@ const EffectiveStatusSQL = `CASE
  WHEN a.status = 'running' THEN 'doing'
  WHEN a.status = 'queued' THEN 'queued'
  WHEN a.status IN ('canceled','cancelled') OR l.state = 'cancelled' OR lower(btrim(t.status)) IN ('canceled','cancelled') THEN 'canceled'
+ WHEN lower(btrim(t.status)) = 'review' THEN 'review'
  WHEN a.status IN ('failed','interrupted') OR lower(btrim(t.status)) = 'failed' THEN 'blocked'
  WHEN lower(btrim(t.status)) IN ('queued','pending') THEN 'queued'
  WHEN l.state = 'stopped' AND COALESCE(a.status, '') != 'succeeded' THEN 'blocked'

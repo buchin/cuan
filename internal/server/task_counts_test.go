@@ -57,6 +57,30 @@ func TestTaskProgressCountsThousandsAndMirrors(t *testing.T) {
 	}
 }
 
+func TestTaskProgressCountsReviewDespiteFailedAttempt(t *testing.T) {
+	ctx := context.Background()
+	store := task.NewMemoryStore()
+	s := &Server{taskSvc: task.NewService(store, nil)}
+	room := "review-with-failed-attempt"
+	if err := store.CreateTask(ctx, &task.Task{ID: "review-with-failed-attempt", ProjectID: "review-status", SourceRoomID: room, Status: "review"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAttempt(ctx, &task.TaskAttempt{ID: "failed-review-attempt", TaskID: "review-with-failed-attempt", Status: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := s.readTaskCounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := counts.Rooms[room]
+	if got.Total != 1 || got.Review != 1 || got.Failed != 0 {
+		t.Fatalf("review task counters = %+v, want total=1 review=1 failed=0", got)
+	}
+	if project := counts.Projects["review-status"]; project != got {
+		t.Fatalf("project counters = %+v, room counters = %+v", project, got)
+	}
+}
+
 func TestTaskProgressCountsPostgres(t *testing.T) {
 	dsn := os.Getenv("CUAN_PROGRESS_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -89,6 +113,10 @@ func TestTaskProgressCountsPostgres(t *testing.T) {
  VALUES('92000000-0000-4000-8000-000000000001','large','91000000-0000-4000-8000-000000000001','Canonical','Body','review','normal','agy');
  INSERT INTO project_tasks(id,project_id,room_id,title,status)
  VALUES('92000000-0000-4000-8000-000000000002','large','91000000-0000-4000-8000-000000000001','Legacy only','done');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = database.ExecContext(ctx, `INSERT INTO task_attempts(id,task_id,status,runner_id,agent_name,created_at) VALUES('failed-review-progress','progress-8','failed','fixture','agy',NOW())`)
 	if err != nil {
 		t.Fatal(err)
 	}
