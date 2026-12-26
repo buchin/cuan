@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
@@ -274,9 +275,24 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 	// never truncates Project Runner State & Concurrency Lock or Recent commits.
 	b.WriteString(s.formatProjectRunnerLiveState(ctx, selected.ID))
 	telem := s.getServerTelemetry(ctx, selected.LocalPath)
+	isRunningSourceProject := false
+	if s.cfg != nil && strings.TrimSpace(s.cfg.SourceRepository) != "" && strings.TrimSpace(selected.RepoURL) != "" {
+		if owner, name, parseErr := git.ParseGitHubURL(selected.RepoURL); parseErr == nil {
+			if strings.EqualFold(owner+"/"+name, strings.TrimSpace(s.cfg.SourceRepository)) {
+				isRunningSourceProject = true
+			}
+		}
+	}
 	rel := "development"
 	if s.cfg != nil {
-		for _, relPath := range []string{"/opt/cuan/current/release.json", filepath.Join(selected.LocalPath, "release.json")} {
+		var relCandidates []string
+		if isRunningSourceProject {
+			relCandidates = append(relCandidates, "/opt/cuan/current/release.json")
+		}
+		if selected.LocalPath != "" {
+			relCandidates = append(relCandidates, filepath.Join(selected.LocalPath, "release.json"))
+		}
+		for _, relPath := range relCandidates {
 			if data, err := os.ReadFile(relPath); err == nil {
 				var rInfo struct {
 					Sha string `json:"sha"`
@@ -291,7 +307,11 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 		if telem.DatabaseStatus == "connected" {
 			dbStatus = "connected"
 		}
-		fmt.Fprintf(&b, "Live Deployment Environment: env=%s, active_release=%s, database=%s\n", s.cfg.Environment, rel, dbStatus)
+		if isRunningSourceProject || rel != "development" {
+			fmt.Fprintf(&b, "Live Deployment Environment: env=%s, active_release=%s, database=%s\n", s.cfg.Environment, rel, dbStatus)
+		} else {
+			fmt.Fprintf(&b, "Live Deployment Environment: env=%s, database=%s\n", s.cfg.Environment, dbStatus)
+		}
 	}
 	b.WriteString(telem.Summary())
 
@@ -343,7 +363,11 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 			defer contextWG.Done()
 			integrityCtx, integrityCancel := context.WithTimeout(ctx, 4*time.Second)
 			defer integrityCancel()
-			integrity = inspectGitIntegrity(integrityCtx, validDir, rel)
+			integritySHA := rel
+			if !isRunningSourceProject && integritySHA == "development" {
+				integritySHA = ""
+			}
+			integrity = inspectGitIntegrity(integrityCtx, validDir, integritySHA)
 		}()
 		go func() {
 			defer contextWG.Done()
