@@ -145,3 +145,12 @@ func TestPresentContinuationPlanNilAndNormal(t *testing.T) {
 		t.Fatalf("normal plan fields changed: got %+v", got)
 	}
 }
+
+func TestCleanStaleContinuationTextWhitespace(t *testing.T) {
+	if got := cleanStaleContinuationText(""); got != "" {
+		t.Fatalf("cleanStaleContinuationText(%q) = %q, want %q", "", got, "")
+	}
+	if got := cleanStaleContinuationText("   "); got != "" {
+		t.Fatalf("cleanStaleContinuationText(%q) = %q, want %q", "   ", got, "")
+	}
+}
