@@ -42,6 +42,7 @@ func (s *Server) registerSystemRoutes(r chi.Router) {
 	r.Patch("/api/system/scheduler/tasks/{id}/toggle", s.handleToggleScheduledTask)
 	r.Post("/api/system/scheduler/tasks/{id}/trigger", s.handleTriggerScheduledTask)
 	r.Get("/api/system/worker-health", s.handleGetWorkerHealth)
+	r.Get("/api/system/host", s.handleGetSystemHost)
 	r.Get("/api/system/secrets-status", s.handleGetSecretsStatus)
 	r.Get("/api/system/logs", s.handleGetSystemLogs)
 	r.Get("/install.sh", s.handleInstallScript)
@@ -64,6 +65,7 @@ func (s *Server) registerSystemV1Routes(r chi.Router) {
 	r.Patch("/system/scheduler/tasks/{id}/toggle", s.handleToggleScheduledTask)
 	r.Post("/system/scheduler/tasks/{id}/trigger", s.handleTriggerScheduledTask)
 	r.Get("/system/worker-health", s.handleGetWorkerHealth)
+	r.Get("/system/host", s.handleGetSystemHost)
 	r.Get("/system/secrets-status", s.handleGetSecretsStatus)
 	r.Get("/system/logs", s.handleGetSystemLogs)
 }
@@ -748,4 +750,11 @@ func (s *Server) handleGetWorkerHealth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusOK, resp)
+}
+
+// handleGetSystemHost returns read-only host specs and resource telemetry
+// (CPU count, OS/arch, memory, disk, load average, uptime) for the running Cuan server.
+func (s *Server) handleGetSystemHost(w http.ResponseWriter, r *http.Request) {
+	snapshot := s.getServerTelemetry(r.Context(), "/")
+	respondJSON(w, http.StatusOK, snapshot)
 }

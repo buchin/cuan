@@ -82,6 +82,9 @@ type MemoryHealth struct {
 type SystemHealthResult struct {
 	Scope         string       `json:"scope"`
 	Healthy       bool         `json:"healthy"`
+	CPUCount      int          `json:"cpu_count"`
+	OS            string       `json:"os,omitempty"`
+	Arch          string       `json:"arch,omitempty"`
 	Disk          DiskHealth   `json:"disk"`
 	Memory        MemoryHealth `json:"memory"`
 	UptimeSeconds uint64       `json:"uptime_seconds"`

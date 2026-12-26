@@ -5,6 +5,7 @@ package telemetry
 import (
 	"bufio"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -15,6 +16,9 @@ import (
 func GetSystemResources(checkPath string) Snapshot {
 	var t Snapshot
 	t.ObservedAt = time.Now().UTC()
+	t.CPUCount = runtime.NumCPU()
+	t.OS = runtime.GOOS
+	t.Arch = runtime.GOARCH
 
 	diskTarget := checkPath
 	if diskTarget == "" {

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"regexp"
 	"strconv"
 	"strings"
@@ -438,6 +439,9 @@ func InspectSystemHealth(ctx context.Context, targetPath string) (*SystemHealthR
 	res := &SystemHealthResult{
 		Scope:     "mcp_server_host",
 		Healthy:   true,
+		CPUCount:  runtime.NumCPU(),
+		OS:        runtime.GOOS,
+		Arch:      runtime.GOARCH,
 		CheckedAt: time.Now().UTC(),
 	}
 

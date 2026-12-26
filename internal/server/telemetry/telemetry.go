@@ -27,6 +27,9 @@ type Snapshot struct {
 	DiskPath          string     `json:"disk_path"`
 	DiskWarning       bool       `json:"disk_warning"`
 	DiskCritical      bool       `json:"disk_critical"`
+	CPUCount          int        `json:"cpu_count"`
+	OS                string     `json:"os,omitempty"`
+	Arch              string     `json:"arch,omitempty"`
 	MemoryTotalBytes  uint64     `json:"memory_total_bytes"`
 	MemoryAvailBytes  uint64     `json:"memory_avail_bytes"`
 	MemoryUsedBytes   uint64     `json:"memory_used_bytes"`
