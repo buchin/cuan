@@ -219,6 +219,14 @@ test('InboxActivity routes to its lightweight fixture without launching the full
   assert.ok(captureNamesForAreas(areas).length <= 32)
 })
 
+test('TaskCompletionCard routes to its lightweight fixture without launching the full inbox workflow', () => {
+  const { areas, full } = selectVisualAreas({ changedFiles: ['web/src/features/inbox/TaskCompletionCard.tsx'] })
+  assert.deepEqual(areas, ['task-completion'])
+  assert.equal(full, false)
+  assert.deepEqual(workflowCaptureNamesForAreas(areas), [])
+  assert.deepEqual(captureNamesForAreas(areas), ['task-completion-calm-390.png', 'task-completion-calm-1440.png'])
+})
+
 test('explicit areas accept only known names', () => {
   assert.deepEqual(parseVisualAreas('inbox,navigation'), ['inbox', 'navigation'])
   assert.deepEqual(parseVisualAreas('all'), VISUAL_AREAS)

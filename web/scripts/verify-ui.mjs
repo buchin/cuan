@@ -32,6 +32,9 @@ const COMPONENTS_BY_AREA = {
   'inbox-activity': [
     'web/src/features/inbox/InboxActivity.tsx',
   ],
+  'task-completion': [
+    'web/src/features/inbox/TaskCompletionCard.tsx',
+  ],
   session: [
     'web/src/features/tasks/TaskSessionPage.tsx',
     'web/src/features/tasks/TaskTerminal.tsx',
@@ -70,6 +73,8 @@ const workflowCaptures = workflowCaptureNamesForAreas(areas).filter((name) =>
   !name.startsWith('project-deployments-secret-'))
 const inboxActivityCaptures = captureNamesForAreas(areas).filter((name) =>
   name.startsWith('inbox-activity-'))
+const taskCompletionCaptures = captureNamesForAreas(areas).filter((name) =>
+  name.startsWith('task-completion-calm-'))
 const agentPermissionCaptures = captureNamesForAreas(areas).filter((name) =>
   name.startsWith('agent-tool-permissions-'))
 const projectCaptures = captureNamesForAreas(areas).filter((name) =>
@@ -151,6 +156,21 @@ try {
     if (activityFixture.error || activityFixture.status !== 0)
       throw new Error('InboxActivity visual verification failed', { cause: activityFixture.error })
     for (const name of inboxActivityCaptures) {
+      const stat = await fs.stat(path.join(workflowDirectory, name))
+      if (!stat.isFile() || stat.size === 0) throw new Error(`Missing visual evidence: ${name}`)
+      captures.push('workflow/' + name)
+    }
+  }
+
+  if (taskCompletionCaptures.length > 0) {
+    const completionFixture = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./verify-calm-task-card.mjs', import.meta.url)),
+      workflowDirectory,
+    ], { cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: 'inherit',
+         env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=512' } })
+    if (completionFixture.error || completionFixture.status !== 0)
+      throw new Error('TaskCompletionCard visual verification failed', { cause: completionFixture.error })
+    for (const name of taskCompletionCaptures) {
       const stat = await fs.stat(path.join(workflowDirectory, name))
       if (!stat.isFile() || stat.size === 0) throw new Error(`Missing visual evidence: ${name}`)
       captures.push('workflow/' + name)

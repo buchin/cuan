@@ -5,6 +5,7 @@ export const VISUAL_AREAS = [
   'diagrams',
   'inbox',
   'inbox-activity',
+  'task-completion',
   'session',
   'studio',
   'settings',
@@ -111,6 +112,10 @@ const AREA_CAPTURES = {
     'inbox-activity-1440-light.png',
     'inbox-activity-step-390.png',
     'inbox-activity-step-1440.png',
+  ],
+  'task-completion': [
+    'task-completion-calm-390.png',
+    'task-completion-calm-1440.png',
   ],
   session: [
     'audit-task-peek-390.png',
@@ -336,6 +341,7 @@ function changedFileAreas(value) {
   }
   if (lower.startsWith('web/src/features/inbox/')) {
     if (base === 'inboxactivity.tsx') return ['inbox-activity']
+    if (base === 'taskcompletioncard.tsx') return ['task-completion']
     if (/studio/.test(base)) return ['studio']
     if (/markdown|mermaid/.test(base)) return ['inbox', 'diagrams']
     return ['inbox']
@@ -427,15 +433,17 @@ const AGENT_TOOL_PERMISSION_CAPTURES = new Set([
 ])
 
 const INBOX_ACTIVITY_CAPTURES = new Set(AREA_CAPTURES['inbox-activity'])
+const TASK_COMPLETION_CAPTURES = new Set(AREA_CAPTURES['task-completion'])
 
 // Workflow captures are produced by the real-component fixture; mermaid
-// captures come from the diagram browser check. Agent connector permissions
-// and InboxActivity have dedicated lightweight real-component fixtures.
+// captures come from the diagram browser check. Agent connector permissions,
+// InboxActivity, and TaskCompletionCard have dedicated lightweight fixtures.
 export function workflowCaptureNamesForAreas(areas) {
   return captureNamesForAreas(areas).filter((name) =>
     !name.startsWith('mermaid-') &&
     !AGENT_TOOL_PERMISSION_CAPTURES.has(name) &&
-    !INBOX_ACTIVITY_CAPTURES.has(name))
+    !INBOX_ACTIVITY_CAPTURES.has(name) &&
+    !TASK_COMPLETION_CAPTURES.has(name))
 }
 
 export function mermaidCaptureNamesForAreas(areas) {
