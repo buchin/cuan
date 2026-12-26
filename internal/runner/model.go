@@ -139,6 +139,9 @@ type ClaimTaskResponse struct {
 	LeaseExpires               time.Time                         `json:"lease_expires"`
 	TaskAgent                  *TaskAgentCapability              `json:"task_agent,omitempty"`
 	AgentPrompt                string                            `json:"agent_prompt,omitempty"`
+	// RetryReason carries the explicit note supplied to retry_task for this
+	// attempt without mutating task.Instructions or breaking scope digests.
+	RetryReason string `json:"retry_reason,omitempty"`
 	// AssignedAccountID is the brain the task was routed to. Without it the
 	// runner leases any healthy brain from the pool, so work assigned to a
 	// CommandCode agent silently ran on a different provider's brain.

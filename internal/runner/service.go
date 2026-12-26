@@ -468,6 +468,7 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 		Attempt:           att,
 		Task:              t,
 		LeaseExpires:      leaseExpires,
+		RetryReason:       s.retryReasonForAttempt(ctx, t.ID, att.ID),
 	}
 
 	if s.projectFinder != nil && t.ProjectID != "" {
@@ -576,4 +577,25 @@ func (s *RunnerService) ListRunners(ctx context.Context) ([]*RunnerInfo, error) 
 
 func (s *RunnerService) GetRunner(ctx context.Context, id string) (*RunnerInfo, error) {
 	return s.store.GetRunner(ctx, id)
+}
+
+func (s *RunnerService) retryReasonForAttempt(ctx context.Context, taskID, attemptID string) string {
+	if s.taskStore == nil || taskID == "" || attemptID == "" {
+		return ""
+	}
+	activities, err := s.taskStore.ListActivities(ctx, taskID)
+	if err != nil {
+		return ""
+	}
+	const marker = ". Reason: "
+	for i := len(activities) - 1; i >= 0; i-- {
+		a := activities[i]
+		if a == nil || a.ActivityType != task.ActivityTypeRetried || a.AttemptID == nil || *a.AttemptID != attemptID {
+			continue
+		}
+		if idx := strings.Index(a.Message, marker); idx >= 0 {
+			return strings.TrimSpace(a.Message[idx+len(marker):])
+		}
+	}
+	return ""
 }

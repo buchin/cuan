@@ -181,6 +181,14 @@ func (s *Server) planLiveResultInspection(ctx context.Context, d *task.TaskDetai
 		if files, fErr := s.projectSvc.ChangedFilesForCommit(ctx, d.ProjectID, d.CommitSHA); fErr == nil && isNonRuntimeChangedFiles(files) {
 			return nil, "running_release_does_not_contain_source"
 		}
+		// Similarly, do not waste an attempt inspecting an older running release
+		// when a writable code task already produced an unmerged commit waiting
+		// to be merged and deployed.
+		if d.ExecutionCategory == task.ExecutionCategoryCode && !limits.DenyPush && !limits.DenyDeploy {
+			if contained, proven := s.inspectionTargetContainsSource(ctx, d.ProjectID, d.CommitSHA, observed.Commit); proven && !contained {
+				return nil, "running_release_does_not_contain_source"
+			}
+		}
 	}
 	if currentOutcome && s.runningReleaseChecksAlreadyFailed(ctx, d, origin, observed.Commit, observed.Repository) {
 		return nil, "running_release_native_checks_failed"
