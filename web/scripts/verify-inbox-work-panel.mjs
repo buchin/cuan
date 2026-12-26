@@ -147,6 +147,8 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
    }},
  }),
  message('reply-out','Sudut bubble chat diperbarui dengan lengkungan yang halus.',{sender_type:'operator',author_type:'operator',author_id:'operator_user',author_name:'You',is_internal:false}),
+ message('reply-code-block','Contoh konfigurasi panjang:\n\n```bash\ncurl -H "Authorization: Bearer example-token-1234567890" "https://api.example.test/v1/projects/alpha/deployments?include=logs,artifacts,metrics&limit=100"\n```'),
+ message('reply-wide-table','Ringkasan kolom lebar:\n\n| Layanan | Wilayah | Status | Latensi P95 | Pembaruan Terakhir | Catatan Operasional |\n| --- | --- | --- | --- | --- | --- |\n| Gateway API | Jakarta-1 | Aktif | 42 ms | 2026-11-06 05:00 | Stabil tanpa error |'),
  message('old','The task launch is already being handled. Check the existing task run before trying again.',{work_update:{task_id:'work',kind:'progress'}}),
  message('room-ref','Berikut ruang chat agen terkait: [Penyederhanaan Timeline Task Chat](/inbox/c-agent) untuk konteks tambahan.'),
   message('reply-draft','Instalasi tahap 3 belum terverifikasi. [View work](/tasks/work)',{reply_draft:'Halo, boleh kirim versi paket yang dipakai dan pesan error yang muncul di tahap 3? Mohon hapus kata sandi atau token dari pesan error sebelum mengirimnya.',is_internal:true}),
@@ -691,7 +693,7 @@ try{
       {...connected,id:'acct_agy',label:'@dm',provider:'agy',email:'dm@example.test',quota_remaining_percent:16.902997},
       {...connected,id:'byok_opencode',label:'OpenCode API',provider:'opencode',model_id:'openrouter/free'},
     ]
-  await page.route('**/api/**',async route=>{
+  const handleApiRoute=async route=>{
    const pathname=new URL(route.request().url()).pathname
    if(!pathname.startsWith('/api/'))return route.continue()
    let data={}
@@ -1153,7 +1155,8 @@ try{
     return route.fulfill({status:200,contentType:'text/event-stream',body:`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`})
    }
    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)})
-  })
+  }
+  await page.route('**/api/**',handleApiRoute)
   async function verifyProjectTerminalFirstOpen(){
    await page.goto(new URL('/projects/project/deployments',origin).href,{waitUntil:'domcontentloaded'})
    const projectTerminalTrigger=page.getByRole('button',{name:/Open terminal for this project|Buka terminal untuk proyek ini/i}).last()
@@ -3747,6 +3750,194 @@ try{
     assert.ok(!nonOwnerLabels.includes('Hapus pesan'), `Non-owner message ${nonOwnerId} must NOT have Hapus pesan`)
     await page.keyboard.press('Escape')
     await menuPanel.waitFor({ state: 'hidden', timeout:setupTimeoutMs })
+  }
+
+  // Verify message reply triggers & accessibility on customer room and direct agent/bot room
+  if (width === 1440) {
+    for (const roomCase of [
+      { id: 'work-fixture', label: 'customer' },
+      { id: 'c-agent', label: 'agent' },
+    ]) {
+      await page.goto(new URL(`/inbox/${roomCase.id}`, origin).href, { waitUntil: 'domcontentloaded' })
+      const msgRow = page.locator('[data-message-id="reply-code-block"]')
+      await msgRow.waitFor({ state: 'visible', timeout: setupTimeoutMs })
+      await msgRow.scrollIntoViewIfNeeded()
+      const triggerBtn = msgRow.locator('[data-item-menu]').first()
+      // On desktop (hover: hover, pointer: fine), trigger stays hidden until hover/focus
+      const idleStyle = await triggerBtn.evaluate(el => {
+        const s = getComputedStyle(el)
+        return { opacity: s.opacity, pointerEvents: s.pointerEvents }
+      })
+      assert.equal(idleStyle.opacity, '0', `Desktop ${roomCase.label} message trigger must stay hidden when idle`)
+      assert.equal(idleStyle.pointerEvents, 'none', `Desktop ${roomCase.label} message trigger must be pointer-events-none when idle`)
+
+      await msgRow.locator('.message-actions').first().hover()
+      const hoverStyle = await triggerBtn.evaluate(el => {
+        const s = getComputedStyle(el)
+        return { opacity: s.opacity, pointerEvents: s.pointerEvents }
+      })
+      assert.equal(hoverStyle.opacity, '1', `Desktop ${roomCase.label} message trigger must reveal on hover`)
+      assert.equal(hoverStyle.pointerEvents, 'auto', `Desktop ${roomCase.label} message trigger must be interactive on hover`)
+      if (shouldCapture(path.join(output, `message-actions-desktop-${width}-${roomCase.label}.png`))) {
+        await page.screenshot({ path: path.join(output, `message-actions-desktop-${width}-${roomCase.label}.png`) })
+      }
+
+      // Active text selection must prevent right-click from opening the menu
+      const selectablePara = msgRow.locator('.wa-message-bubble p').first()
+      await selectablePara.evaluate(el => {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        const sel = window.getSelection()
+        sel?.removeAllRanges()
+        sel?.addRange(range)
+      })
+      await selectablePara.dispatchEvent('contextmenu', { button: 2, bubbles: true, cancelable: true })
+      assert.equal(await menuPanel.count(), 0, `Right-click with active text selection must NOT open menu in ${roomCase.label}`)
+      await page.evaluate(() => window.getSelection()?.removeAllRanges())
+
+      // Right-click without selection opens menu
+      await msgRow.locator('.wa-message-bubble').click({ button: 'right', timeout: setupTimeoutMs })
+      await menuPanel.waitFor({ state: 'visible', timeout: setupTimeoutMs })
+      await page.keyboard.press('Escape')
+      await menuPanel.waitFor({ state: 'hidden', timeout: setupTimeoutMs })
+
+      // Shift+F10 keyboard shortcut opens menu
+      await msgRow.locator('.message-actions').first().dispatchEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true })
+      await menuPanel.waitFor({ state: 'visible', timeout: setupTimeoutMs })
+      await page.keyboard.press('Escape')
+      await menuPanel.waitFor({ state: 'hidden', timeout: setupTimeoutMs })
+    }
+    await page.goto(new URL('/inbox/work-fixture', origin).href, { waitUntil: 'domcontentloaded' })
+  }
+
+  if (width === 390) {
+    const mobileTouchContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    })
+    await mobileTouchContext.addInitScript(() => {
+      localStorage.setItem('cuan-language', 'id')
+      localStorage.setItem('cuan_token', 'isolated-fixture')
+    })
+    const mobilePage = await mobileTouchContext.newPage()
+    mobilePage.setDefaultNavigationTimeout(setupTimeoutMs)
+    mobilePage.setDefaultTimeout(setupTimeoutMs)
+    try {
+      await mobilePage.route('**/api/**', handleApiRoute)
+      for (const roomCase of [
+        { id: 'work-fixture', label: 'customer' },
+        { id: 'c-agent', label: 'agent' },
+      ]) {
+        await mobilePage.goto(new URL(`/inbox/${roomCase.id}`, origin).href, { waitUntil: 'domcontentloaded' })
+        const codeRow = mobilePage.locator('[data-message-id="reply-code-block"]')
+        await codeRow.waitFor({ state: 'visible', timeout: setupTimeoutMs })
+        await codeRow.scrollIntoViewIfNeeded()
+
+        // Confirm touch/coarse pointer media query is active
+        const mediaInfo = await mobilePage.evaluate(() => ({
+          hoverNone: matchMedia('(hover: none)').matches,
+          pointerCoarse: matchMedia('(pointer: coarse)').matches,
+        }))
+        assert.ok(mediaInfo.hoverNone || mediaInfo.pointerCoarse, `Mobile touch context must emulate touch pointer (got ${JSON.stringify(mediaInfo)})`)
+
+        // 1. Subtle "..." trigger must be visible and tappable on mobile (not opacity-0 / pointer-events-none)
+        const triggerBtn = codeRow.locator('[data-item-menu]').first()
+        const triggerStyle = await triggerBtn.evaluate(el => {
+          const s = getComputedStyle(el)
+          const r = el.getBoundingClientRect()
+          return { opacity: parseFloat(s.opacity), pointerEvents: s.pointerEvents, width: r.width, height: r.height }
+        })
+        assert.ok(triggerStyle.opacity > 0.2 && triggerStyle.opacity <= 0.7, `Mobile ${roomCase.label} trigger should be subtly visible (0.2 < opacity <= 0.7), got ${triggerStyle.opacity}`)
+        assert.equal(triggerStyle.pointerEvents, 'auto', `Mobile ${roomCase.label} trigger must have pointer-events: auto`)
+        assert.ok(triggerStyle.width >= 40 && triggerStyle.height >= 40, `Mobile ${roomCase.label} trigger must have >=40px tap target, got ${triggerStyle.width}x${triggerStyle.height}`)
+
+        // Tapping "..." opens menu with Quote message option
+        await triggerBtn.tap()
+        const mobileMenu = mobilePage.locator('[data-item-menu-panel][role="menu"]')
+        await mobileMenu.waitFor({ state: 'visible', timeout: setupTimeoutMs })
+        const quoteOption = mobileMenu.getByRole('menuitem', { name: /Kutip pesan|Quote message/i })
+        await quoteOption.waitFor({ state: 'visible', timeout: setupTimeoutMs })
+        if (shouldCapture(path.join(output, `message-actions-mobile-390-${roomCase.label}.png`))) {
+          await mobilePage.screenshot({ path: path.join(output, `message-actions-mobile-390-${roomCase.label}.png`) })
+        }
+        await quoteOption.tap()
+        const composerInput = mobilePage.locator('textarea.wa-input, textarea.calm-input').first()
+        await composerInput.waitFor({ state: 'visible', timeout: setupTimeoutMs })
+        const quotedValue = await composerInput.inputValue()
+        assert.ok(quotedValue.includes('> '), `Tapping Quote message must insert Markdown quote in ${roomCase.label}, got: ${JSON.stringify(quotedValue)}`)
+        await composerInput.fill('')
+
+        // 2. Long-press 620ms & swipe checks using real Chromium touch input (CDP)
+        const mobileCdp = await mobileTouchContext.newCDPSession(mobilePage)
+        const dispatchTouchSwipe = async ({ startX, startY, dx, dy = 0, holdMs = 0 }) => {
+          await mobileCdp.send('Input.dispatchTouchEvent', {
+            type: 'touchStart',
+            touchPoints: [{ x: Math.round(startX), y: Math.round(startY), id: 1 }],
+          })
+          if (holdMs > 0) await mobilePage.waitForTimeout(holdMs)
+          if (dx !== 0 || dy !== 0) {
+            const steps = 8
+            for (let i = 1; i <= steps; i++) {
+              await mobileCdp.send('Input.dispatchTouchEvent', {
+                type: 'touchMove',
+                touchPoints: [{
+                  x: Math.round(startX + (dx * i) / steps),
+                  y: Math.round(startY + (dy * i) / steps),
+                  id: 1,
+                }],
+              })
+              await mobilePage.waitForTimeout(16)
+            }
+          }
+          await mobileCdp.send('Input.dispatchTouchEvent', {
+            type: 'touchEnd',
+            touchPoints: [],
+          })
+          await mobilePage.waitForTimeout(80)
+        }
+
+        const safeText = codeRow.locator('.wa-message-bubble p').first()
+        const safeBox = await safeText.boundingBox()
+        assert.ok(safeBox, 'Safe text element must have bounding box')
+        await dispatchTouchSwipe({ startX: safeBox.x + safeBox.width / 2, startY: safeBox.y + safeBox.height / 2, dx: 0, holdMs: 620 })
+        assert.equal(await mobileMenu.count(), 0, `620ms touch long-press on message bubble must NOT hijack native text selection in ${roomCase.label}`)
+
+        // 3. Swipe left inside <pre> code block must NOT trigger swipe-to-reply
+        const preEl = codeRow.locator('pre').first()
+        await preEl.scrollIntoViewIfNeeded()
+        const preBox = await preEl.boundingBox()
+        assert.ok(preBox, 'Code block <pre> must have bounding box')
+        await dispatchTouchSwipe({ startX: preBox.x + Math.min(180, preBox.width - 30), startY: preBox.y + preBox.height / 2, dx: -110 })
+        assert.equal(await composerInput.inputValue(), '', `Swipe left inside code block must NOT trigger reply in ${roomCase.label}`)
+
+        // 4. Swipe left inside .chat-table must NOT trigger swipe-to-reply
+        const tableRow = mobilePage.locator('[data-message-id="reply-wide-table"]')
+        await tableRow.scrollIntoViewIfNeeded()
+        const tableEl = tableRow.locator('.chat-table').first()
+        const tableBox = await tableEl.boundingBox()
+        assert.ok(tableBox, 'Wide table .chat-table must have bounding box')
+        await dispatchTouchSwipe({ startX: tableBox.x + Math.min(180, tableBox.width - 30), startY: tableBox.y + tableBox.height / 2, dx: -110 })
+        assert.equal(await composerInput.inputValue(), '', `Swipe left inside wide table must NOT trigger reply in ${roomCase.label}`)
+
+        // 5. Swipe left near screen edge (<=24px) must NOT trigger swipe-to-reply
+        const edgeRow = mobilePage.locator('[data-message-id="chat-0"]')
+        await edgeRow.scrollIntoViewIfNeeded()
+        const edgeBox = await edgeRow.locator('.wa-message-bubble').first().boundingBox()
+        assert.ok(edgeBox, 'Normal bubble must have bounding box')
+        await dispatchTouchSwipe({ startX: 390 - 10, startY: edgeBox.y + edgeBox.height / 2, dx: -110 })
+        assert.equal(await composerInput.inputValue(), '', `Swipe left from screen edge must NOT trigger reply in ${roomCase.label}`)
+
+        // 6. Swipe left in safe bubble area MUST trigger swipe-to-reply
+        await dispatchTouchSwipe({ startX: edgeBox.x + edgeBox.width * 0.6, startY: edgeBox.y + edgeBox.height / 2, dx: -110 })
+        const swipedQuote = await composerInput.inputValue()
+        assert.ok(swipedQuote.includes('> '), `Swipe left in safe area must insert Markdown quote in ${roomCase.label}, got: ${JSON.stringify(swipedQuote)}`)
+        await composerInput.fill('')
+        await mobileCdp.detach()
+      }
+    } finally {
+      await mobileTouchContext.close()
+    }
   }
 
   // Delete user message with confirmation and verify persistence across reload

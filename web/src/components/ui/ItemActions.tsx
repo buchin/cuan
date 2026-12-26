@@ -5,6 +5,27 @@ import { createPortal } from 'react-dom'
 import { MoreHorizontal } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 
+const SWIPE_EDGE_GUARD_PX = 24
+
+function hasActiveTextSelection() {
+  return Boolean(window.getSelection()?.toString())
+}
+
+function isInHorizontalScroller(target: EventTarget | null, boundary: HTMLElement | null) {
+  let node = target instanceof Element ? target : null
+  while (node && node !== boundary) {
+    if (node instanceof HTMLElement) {
+      if (node.matches('pre, .chat-code, .chat-table, [data-no-swipe]')) return true
+      const style = getComputedStyle(node)
+      if ((style.overflowX === 'auto' || style.overflowX === 'scroll') && node.scrollWidth > node.clientWidth + 1) {
+        return true
+      }
+    }
+    node = node.parentElement
+  }
+  return false
+}
+
 export type ItemAction = { label: string; run: () => void | Promise<void>; disabled?: boolean; previewLabel?: string; destructive?: boolean }
 export function ItemActions({ label, actions, swipeAction, children, subtle = false, persistent = false, quiet = false, className }: {
   label: string; actions: ItemAction[]; swipeAction?: ItemAction; children: ReactNode; subtle?: boolean; persistent?: boolean; quiet?: boolean; className?: string
@@ -50,7 +71,7 @@ export function ItemActions({ label, actions, swipeAction, children, subtle = fa
     }
   }, [menu])
   function open(x: number, y: number) {
-    if (!actions.length || busy || window.getSelection()?.toString()) return
+    if (!actions.length || busy || hasActiveTextSelection()) return
     clear()
     setMenu({ x: Math.max(8, Math.min(x, innerWidth - 224)), y: Math.max(8, Math.min(y, innerHeight - Math.min(actions.length * 38 + 16, innerHeight - 16))) })
   }
@@ -63,7 +84,7 @@ export function ItemActions({ label, actions, swipeAction, children, subtle = fa
   return (
     <div data-item-actions-quiet={quiet || undefined} className={`relative min-w-0 ${subtle ? "message-actions max-w-[92%]" : "overflow-hidden"} ${className || ''}`} style={swipeAction ? { touchAction: 'pan-y' } : undefined}
       onContextMenu={event => {
-        if (window.getSelection()?.toString() || (event.target as HTMLElement).closest('input,textarea,[contenteditable=true],dialog')) return
+        if (hasActiveTextSelection() || (event.target as HTMLElement).closest('input,textarea,[contenteditable=true],dialog')) return
         event.preventDefault(); open(event.clientX, event.clientY)
       }}
       onKeyDown={event => {
@@ -74,12 +95,28 @@ export function ItemActions({ label, actions, swipeAction, children, subtle = fa
       onPointerDown={event => {
         if (event.pointerType !== 'touch' || busy || (event.target as HTMLElement).closest('[data-item-menu],input,textarea,[contenteditable=true],dialog')) return
         suppress.current = false
-        pointer.current = { x: event.clientX, y: event.clientY, dx: 0, horizontal: false }
-        timer.current = setTimeout(() => { suppress.current = true; open(event.clientX, event.clientY) }, 550)
+        const isNearEdge = event.clientX <= SWIPE_EDGE_GUARD_PX || event.clientX >= window.innerWidth - SWIPE_EDGE_GUARD_PX
+        const inHorizontalScroller = isInHorizontalScroller(event.target, event.currentTarget)
+        const hasSelection = hasActiveTextSelection()
+        if (swipeAction && !swipeAction.disabled && !isNearEdge && !inHorizontalScroller && !hasSelection) {
+          pointer.current = { x: event.clientX, y: event.clientY, dx: 0, horizontal: false }
+        } else {
+          pointer.current = undefined
+        }
+        // On chat message bubbles (subtle), keep long-press free for native mobile text selection & copy.
+        if (!subtle && !hasSelection && !inHorizontalScroller) {
+          timer.current = setTimeout(() => { suppress.current = true; open(event.clientX, event.clientY) }, 550)
+        }
       }}
       onPointerMove={event => {
         const start = pointer.current
         if (!start) return
+        if (hasActiveTextSelection()) {
+          clear()
+          pointer.current = undefined
+          setOffset(0)
+          return
+        }
         const dx = event.clientX - start.x, dy = event.clientY - start.y
         if (Math.abs(dx) > 8 || Math.abs(dy) > 8) clear()
         if (!start.horizontal && Math.abs(dy) > 12 && Math.abs(dy) >= Math.abs(dx)) { pointer.current = undefined; return }
@@ -105,7 +142,7 @@ export function ItemActions({ label, actions, swipeAction, children, subtle = fa
       {!!offset && swipeAction && <div aria-hidden="true" className="absolute inset-0 flex items-center justify-end rounded-md bg-muted pr-3 text-xs font-medium">{t(swipeAction.previewLabel || swipeAction.label)}</div>}
       <div className={`item-action-row relative flex min-w-0 ${subtle ? "items-start" : "items-center bg-transparent"}`} style={{ transform: offset ? `translateX(${offset}px)` : undefined }}>
         <div className="min-w-0 flex-1">{children}</div>
-        <IconButton ref={trigger} data-item-menu style={persistent ? { opacity: 1 } : undefined} type="button" disabled={busy} className={`${quiet ? "item-menu-quiet absolute right-0 top-1/2 -translate-y-1/2 z-20" : subtle ? "message-menu-trigger absolute right-0 top-0 z-10 opacity-0 pointer-events-none focus-visible:opacity-100 focus-visible:pointer-events-auto" : ""} bg-transparent text-muted-foreground/60 hover:text-foreground focus-visible:text-foreground`} label={t('Actions for') + ' ' + label} aria-haspopup="menu" aria-expanded={!!menu}
+        <IconButton ref={trigger} data-item-menu style={persistent ? { opacity: 1 } : undefined} type="button" disabled={busy} className={`${quiet ? "item-menu-quiet absolute right-0 top-1/2 -translate-y-1/2 z-20" : subtle ? "message-menu-trigger z-10" : ""} bg-transparent text-muted-foreground/60 hover:text-foreground focus-visible:text-foreground`} label={t('Actions for') + ' ' + label} aria-haspopup="menu" aria-expanded={!!menu}
           onClick={event => { event.stopPropagation(); if (menu) close(); else { const r = event.currentTarget.getBoundingClientRect(); open(r.right - 232, r.bottom) } }}>
           <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
         </IconButton>
