@@ -18,6 +18,7 @@ import { projectsApi } from './api/projects'
 import { tasksApi } from './api/tasks'
 import { chatApi, ChatContact } from './api/chat'
 import { InboxSubPanel, ContactFilterTab } from './features/inbox/InboxSubPanel'
+import { buildInboxTabSearch, inboxTabOnlySearch, parseInboxWorkflowTab } from './features/inbox/conversation-workflow'
 import { getRoomActiveSubstage } from './features/inbox/task-substage'
 import { readInboxContactsCache, writeInboxContactsCache } from './features/inbox/contacts-cache'
 import { Project, Task, CreateTaskRequest, ProjectType } from './api/types'
@@ -294,17 +295,25 @@ export function App() {
     }
   }, [rootSegment])
 
+  // Inbox workflow tab is derived from the URL query param (?tab=) on /inbox routes
+  const contactTab: ContactFilterTab = useMemo(
+    () => (rootSegment === 'inbox' || rootSegment === 'chat' ? parseInboxWorkflowTab(location.search) : 'discussion'),
+    [rootSegment, location.search],
+  )
+  const contactTabRef = useRef<ContactFilterTab>(contactTab)
+  contactTabRef.current = contactTab
+
   // Data States
   const [projects, setProjects] = useState<Project[]>([])
   const [projectsLoading, setProjectsLoading] = useState(true)
   const [projectsError, setProjectsError] = useState('')
-  const [contacts, setContacts] = useState<ChatContact[]>(() => readInboxContactsCache(user?.id, 'discussion') ?? [])
+  const [contacts, setContacts] = useState<ChatContact[]>(() => readInboxContactsCache(user?.id, contactTab) ?? [])
   const contactsRef = useRef<ChatContact[]>(contacts)
   contactsRef.current = contacts
   const [directoryAgents, setDirectoryAgents] = useState<Agent[]>([])
   const [agentsLoaded, setAgentsLoaded] = useState(false)
   const [agentsError, setAgentsError] = useState(false)
-  const [contactsLoading, setContactsLoading] = useState<boolean>(() => readInboxContactsCache(user?.id, 'discussion') === undefined)
+  const [contactsLoading, setContactsLoading] = useState<boolean>(() => readInboxContactsCache(user?.id, contactTab) === undefined)
   const [contactsError, setContactsError] = useState('')
   const [hasMoreContacts, setHasMoreContacts] = useState(false)
   const [contactTabCounts, setContactTabCounts] = useState<Record<string, number>>({})
@@ -319,7 +328,7 @@ export function App() {
       setContactsError('')
       return
     }
-    const cached = readInboxContactsCache(user.id, 'discussion')
+    const cached = readInboxContactsCache(user.id, contactTabRef.current)
     if (cached !== undefined) {
       setContacts(cached)
       setContactsLoading(false)
@@ -451,7 +460,22 @@ export function App() {
   }
 
   // Filters & Mobile
-  const [contactTab, setContactTab] = useState<ContactFilterTab>('discussion')
+  const handleContactTabChange = useCallback(
+    (tab: ContactFilterTab) => {
+      const currentRaw = new URLSearchParams(location.search).get('tab')
+      if (tab === contactTab && (tab !== 'discussion' || !currentRaw)) return
+      const nextSearch = buildInboxTabSearch(location.search, tab)
+      navigate(
+        {
+          pathname: location.pathname,
+          search: nextSearch ? `?${nextSearch}` : '',
+          hash: location.hash,
+        },
+        { state: location.state },
+      )
+    },
+    [contactTab, location.hash, location.pathname, location.search, location.state, navigate],
+  )
   const [contactSearch, setContactSearch] = useState('')
   const [isMobileChatActive, setIsMobileChatActive] = useState(false)
 
@@ -495,8 +519,6 @@ export function App() {
     window.dispatchEvent(new Event('cuan:tasks-changed'))
   }, [])
 
-  const contactTabRef = useRef(contactTab)
-  contactTabRef.current = contactTab
   const refreshContacts = useCallback(async (tabOverride?: string) => {
     const tab = tabOverride || contactTabRef.current
     try {
@@ -970,7 +992,7 @@ export function App() {
 
   const handleSelectContact = (c: ChatContact) => {
     setActiveContact(c)
-    navigate(`/inbox/${c.conversation_id || c.id}`)
+    navigate(`/inbox/${c.conversation_id || c.id}${inboxTabOnlySearch(contactTab)}`)
   }
 
   const handleSelectTask = (t: Task) => {
@@ -1348,7 +1370,7 @@ export function App() {
             activeContactId={visibleContact?.id}
             onSelectContact={handleSelectContact}
             selectedTab={contactTab}
-            onTabChange={setContactTab}
+            onTabChange={handleContactTabChange}
             hasMore={hasMoreContacts}
             onLoadMore={loadMoreContacts}
             tabCounts={contactTabCounts}
@@ -1405,7 +1427,7 @@ export function App() {
               }}
               onContactUpdated={refreshContacts}
               contactTab={contactTab}
-              onContactTabChange={setContactTab}
+              onContactTabChange={handleContactTabChange}
               hasMore={hasMoreContacts}
               onLoadMore={loadMoreContacts}
               tabCounts={contactTabCounts}
@@ -1416,7 +1438,7 @@ export function App() {
               onContactSearchChange={setContactSearch}
               onBackToContacts={() => {
                 setActiveContact(undefined)
-                navigate('/inbox')
+                navigate('/inbox' + inboxTabOnlySearch(contactTab))
               }}
               onMobileChatActiveChange={setIsMobileChatActive}
               initialMode="studio"
@@ -1456,7 +1478,7 @@ export function App() {
               }}
               onContactUpdated={refreshContacts}
               contactTab={contactTab}
-              onContactTabChange={setContactTab}
+              onContactTabChange={handleContactTabChange}
               hasMore={hasMoreContacts}
               onLoadMore={loadMoreContacts}
               tabCounts={contactTabCounts}
@@ -1467,7 +1489,7 @@ export function App() {
               onContactSearchChange={setContactSearch}
               onBackToContacts={() => {
                 setActiveContact(undefined)
-                navigate('/inbox')
+                navigate('/inbox' + inboxTabOnlySearch(contactTab))
               }}
               onMobileChatActiveChange={setIsMobileChatActive}
               initialMode={visibleContact ? 'chat' : 'studio'}

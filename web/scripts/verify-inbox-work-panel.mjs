@@ -296,7 +296,7 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
  message('report-negative-freedom-title','### Laporan Penjualan\nAngka naik 12% dan stok aman.')]
 const entry=`import React from 'react';
 import {createRoot} from 'react-dom/client';
-import {BrowserRouter,useLocation} from 'react-router-dom';
+import {BrowserRouter,useLocation,useNavigate} from 'react-router-dom';
 import {LanguageProvider} from '/src/context/LanguageContext.tsx';
 import {AuthProvider} from '/src/context/AuthContext.tsx';
 import {useAuth} from '/src/context/AuthContext.tsx';
@@ -305,6 +305,7 @@ import {InboxView} from '/src/features/inbox/InboxView.tsx';
 import {TaskSessionPage} from '/src/features/tasks/TaskSessionPage.tsx';
 import {ProjectWorkView} from '/src/features/projects/ProjectWorkView.tsx';
 import {InboxSubPanel} from '/src/features/inbox/InboxSubPanel.tsx';
+import {buildInboxTabSearch,inboxTabOnlySearch,parseInboxWorkflowTab} from '/src/features/inbox/conversation-workflow.ts';
 import {StudioView} from '/src/features/inbox/StudioView.tsx';
 import {SettingsView} from '/src/features/settings/SettingsView.tsx';
 import {AppsSkillsView} from '/src/features/settings/AppsSkillsView.tsx';
@@ -331,7 +332,7 @@ function ContactsRefreshProbe(){
  useInboxContactsRefresh(true,refresh);
  return React.createElement('main',{className:'p-4', 'data-testid':'contacts-refresh-probe'},React.createElement('output',{'data-testid':'contacts-refresh-count'},String(calls)));
 }
-function Scene({projects,projectFilter,onProjectFilterChange,createBrainRequested=false,onCreateBrainHandled=noop}){
+function Scene({projects,projectFilter,onProjectFilterChange,createBrainRequested=false,onCreateBrainHandled=noop,contactTab,onContactTabChange,onSelectContact,onBackToContacts}){
   const location=useLocation();
   const parts=location.pathname.split('/').filter(Boolean);
   if(new URLSearchParams(location.search).get('contacts-refresh-fixture')==='1')return React.createElement(ContactsRefreshProbe)
@@ -388,27 +389,38 @@ function Scene({projects,projectFilter,onProjectFilterChange,createBrainRequeste
       created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'};
     return React.createElement(ProjectsWorkspace,{projects:[fixtureProject],project:fixtureProject,tasks:[],loading:false,error:'',onRetry:noop})
   }
-  const active=location.pathname.startsWith('/inbox/c-pub-held')?(contactsList.find(c=>c.id==='c-pub-held')||contact):location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):location.pathname.startsWith('/inbox/c-review')?(contactsList.find(c=>c.id==='c-review')||contact):contact
-  return React.createElement(InboxView,{contacts:contactsList,agents,activeContact:active,initialMode:'chat',projects,projectFilter,onProjectFilterChange})
+  const active=location.pathname==='/inbox'?undefined:location.pathname.startsWith('/inbox/c-pub-held')?(contactsList.find(c=>c.id==='c-pub-held')||contact):location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):location.pathname.startsWith('/inbox/c-review')?(contactsList.find(c=>c.id==='c-review')||contact):contact
+  return React.createElement(InboxView,{contacts:contactsList,agents,activeContact:active,initialMode:active?'chat':'studio',projects,projectFilter,onProjectFilterChange,contactTab,onContactTabChange,onSelectContact,onBackToContacts})
 }
 function AppFixture(){
   const location=useLocation();
+  const navigate=useNavigate();
   const {isOwner}=useAuth();
   const [createBrainRequested,setCreateBrainRequested]=React.useState(false);
   const parts=location.pathname.split('/').filter(Boolean);
+  const contactTab=parts[0]==='inbox'?parseInboxWorkflowTab(location.search):'discussion';
+  const handleContactTabChange=(tab)=>{
+    const currentRaw=new URLSearchParams(location.search).get('tab');
+    if(tab===contactTab&&(tab!=='discussion'||!currentRaw))return;
+    const nextSearch=buildInboxTabSearch(location.search,tab);
+    navigate({pathname:location.pathname,search:nextSearch?'?'+nextSearch:'',hash:location.hash},{state:location.state});
+  };
+  const handleSelectContact=(c)=>navigate('/inbox/'+(c.conversation_id||c.id)+inboxTabOnlySearch(contactTab));
+  const handleBackToContacts=()=>navigate('/inbox'+inboxTabOnlySearch(contactTab));
   const isSession=(parts[0]==='tasks' && Boolean(parts[1]) && parts[2]==='sessions')||(parts[0]==='projects' && parts[2]==='tasks' && Boolean(parts[3]) && parts[4]==='sessions');
   const isPopout=new URLSearchParams(location.search).get('popout')==='true';
   const [inboxProjectFilter,setInboxProjectFilter]=React.useState('');
   const inboxProjectsFixture=[{id:'project',name:'Website'}];
   if(isPopout && isSession){
-    return React.createElement('main',{className:'h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col'},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
+    return React.createElement('main',{className:'h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col'},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter,contactTab,onContactTabChange:handleContactTabChange,onSelectContact:handleSelectContact,onBackToContacts:handleBackToContacts}));
   }
   if(location.pathname==='/fixture-schedules')return React.createElement(Scene,{projects:inboxProjectsFixture});
   const currentTab=location.pathname.startsWith('/studio')?'studio':location.pathname.startsWith('/contacts')?'contacts':parts[0]==='settings'?'settings':isSession?'tasks':(parts[0]==='projects'&&(parts[2]==='tasks'||parts[2]==='deployments'))?'projects':'inbox';
   const settingsPageTitle=parts[0]==='settings'&&['agent','agents','ai-providers'].includes(parts[1])?'Asisten & Otak AI':undefined;
   const isAiBrainsPage=settingsPageTitle&&new URLSearchParams(location.search).get('tab')!=='assistant';
   const headerActions=isAiBrainsPage&&isOwner?React.createElement(IconButton,{label:'Tambah otak AI',onClick:()=>setCreateBrainRequested(true)},React.createElement(Plus,{className:'h-4 w-4'})):undefined;
-  return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,pageTitle:settingsPageTitle,pageTitleIsContent:Boolean(settingsPageTitle),headerActions,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop,projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter})},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter,createBrainRequested,onCreateBrainHandled:()=>setCreateBrainRequested(false)}));
+  const activeContactId=location.pathname==='/inbox'?undefined:contact.id;
+  return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,pageTitle:settingsPageTitle,pageTitleIsContent:Boolean(settingsPageTitle),headerActions,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId,selectedTab:contactTab,onTabChange:handleContactTabChange,onSelectContact:handleSelectContact,onNewStudio:noop,onNewMessage:noop,projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter})},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter,createBrainRequested,onCreateBrainHandled:()=>setCreateBrainRequested(false),contactTab,onContactTabChange:handleContactTabChange,onSelectContact:handleSelectContact,onBackToContacts:handleBackToContacts}));
 }
 createRoot(document.getElementById('root')).render(React.createElement(BrowserRouter,null,React.createElement(LanguageProvider,null,React.createElement(AuthProvider,null,React.createElement(AppFixture)))));`
 const webRoot=path.resolve('web')
@@ -426,7 +438,7 @@ await fs.mkdir(viteCacheDir,{recursive:true,mode:0o700})
 // directory so the terminal is laid out with the same fonts production uses.
 const fsAllowDirs=[webRoot,await fs.realpath(path.join(webRoot,'node_modules')).catch(()=>path.join(webRoot,'node_modules'))]
 const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:viteCacheDir,server:{host:'127.0.0.1',port:0,fs:{allow:fsAllowDirs},},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
- if(req.url.startsWith('/fixture-schedules')||req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||/^\/projects\/[^/]+\/deployments(\?|$)/.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/contacts')||req.url.startsWith('/audit-peek')||req.url.startsWith('/settings/')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
+ if(req.url==='/inbox'||req.url.startsWith('/inbox?')||req.url.startsWith('/fixture-schedules')||req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||/^\/projects\/[^/]+\/deployments(\?|$)/.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/contacts')||req.url.startsWith('/audit-peek')||req.url.startsWith('/settings/')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
  else next()
 })}}]})
 await server.listen()
@@ -1516,6 +1528,8 @@ try{
       await page.screenshot({path:path.join(output,'inbox-discussion-390.png')})
       // Working: queued, running, review and release.
       await tabs.nth(1).click()
+      await page.waitForURL(u => u.searchParams.get('tab') === 'working')
+      await page.waitForFunction(() => document.querySelector('.inbox-list [data-list-tabs] button[role="tab"]:nth-child(2)')?.getAttribute('aria-selected') === 'true')
       assert.equal(await tabs.nth(1).getAttribute('aria-selected'),'true','Dikerjakan must be selected after clicking it')
       await inboxList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first().waitFor({state:'visible'})
       assert.ok(await inboxList.locator('[data-avatar="true"]:has-text("WP")').count()>=1,'Working must contain the running conversation')
@@ -1535,8 +1549,19 @@ try{
       assert.ok(await mobileReviewItem.locator('svg.lucide-eye').count()>=1,'Review-only item must show eye icon')
       await page.waitForTimeout(300)
       await page.screenshot({path:path.join(output,'inbox-mobile-tabs-working-390.png')})
+      assert.equal(new URL(page.url()).searchParams.get('tab'),'working','Mobile tab switch to Dikerjakan must set ?tab=working')
+      // Open a conversation from Dikerjakan and return; ?tab=working must remain.
+      await mobileReviewItem.click()
+      await page.waitForURL(u => u.pathname.startsWith('/inbox/c-review') && u.searchParams.get('tab') === 'working')
+      const mobileBackBtn = page.locator('button[aria-label="Kembali ke percakapan"], button[aria-label="Back to conversations"]').first()
+      await mobileBackBtn.waitFor({state:'visible'})
+      await mobileBackBtn.click()
+      await page.waitForURL(u => u.pathname === '/inbox' && u.searchParams.get('tab') === 'working')
+      await page.locator('.inbox-list:visible button[role="tab"]:nth-child(2)[aria-selected="true"]').first().waitFor({state:'visible'})
+      assert.equal(await tabs.nth(1).getAttribute('aria-selected'),'true','Returning to contacts on mobile must keep Dikerjakan selected')
       // Done: finished work and resolved history.
       await tabs.nth(2).click()
+      await page.waitForURL(u => u.searchParams.get('tab') === 'done')
       assert.equal(await tabs.nth(2).getAttribute('aria-selected'),'true','Selesai must be selected after clicking it')
       const autoDoneRow=inboxList.locator('[data-testid="conversation-item"]:has-text("Hasil Pemeriksaan Terbaru")').first()
       await autoDoneRow.waitFor({state:'visible'})
@@ -1576,6 +1601,7 @@ try{
       await fahmiRow.locator('[data-testid="workflow-status-indicator"]').click()
       await resolvedRequest
       await tabs.nth(2).click()
+      await page.waitForURL(u => u.searchParams.get('tab') === 'done')
       assert.equal(await tabs.nth(2).getAttribute('aria-selected'),'true','Selesai must stay selected after a manual resolve')
       await inboxList.locator('[data-testid="conversation-item"]:has-text("fahmi putra")').first().waitFor({state:'visible'})
       await page.waitForTimeout(300)
@@ -1732,6 +1758,56 @@ try{
     await page.screenshot({path:path.join(output,`inbox-desktop-tabs-done-${width}.png`)})
     assert.equal(await desktopNav.locator('[data-testid="inbox-unread-badge-rail"]').count(), 0, 'Desktop navigation rail must have no unread badge for system notices')
     await page.screenshot({path:path.join(output,`inbox-desktop-monogram-${width}.png`)})
+    // URL sync verification on desktop: switching tabs updates ?tab=, preserves
+    // other query params, supports back/forward, persists across reload, keeps
+    // ?tab= when opening/closing a conversation, and falls back on invalid tab.
+    if (width === 1440) {
+      await page.goto(new URL('/inbox?message=msg-1', origin).href)
+      const list = page.locator('aside [data-testid="inbox-list"]:visible')
+      const urlTabs = list.getByRole('tab')
+      await urlTabs.first().waitFor({ state: 'visible' })
+      assert.equal(await urlTabs.nth(0).getAttribute('aria-selected'), 'true', 'Default /inbox must select Diskusi')
+      await urlTabs.nth(1).click()
+      await page.waitForURL(u => u.searchParams.get('tab') === 'working')
+      assert.equal(new URL(page.url()).searchParams.get('tab'), 'working', 'Clicking Dikerjakan must set ?tab=working')
+      assert.equal(new URL(page.url()).searchParams.get('message'), 'msg-1', 'Switching tab must preserve other query params')
+      await urlTabs.nth(2).click()
+      await page.waitForURL(u => u.searchParams.get('tab') === 'done')
+      assert.equal(new URL(page.url()).searchParams.get('tab'), 'done', 'Clicking Selesai must set ?tab=done')
+      assert.equal(new URL(page.url()).searchParams.get('message'), 'msg-1', 'Switching to Selesai must preserve other query params')
+      await page.goBack()
+      await page.waitForURL(u => u.searchParams.get('tab') === 'working')
+      await list.locator('button[role="tab"]:nth-child(2)[aria-selected="true"]').waitFor({ state: 'visible' })
+      assert.equal(new URL(page.url()).searchParams.get('tab'), 'working', 'Browser back must return to ?tab=working')
+      assert.equal(await urlTabs.nth(1).getAttribute('aria-selected'), 'true', 'Browser back must select Dikerjakan tab')
+      await page.goForward()
+      await page.waitForURL(u => u.searchParams.get('tab') === 'done')
+      await list.locator('button[role="tab"]:nth-child(3)[aria-selected="true"]').waitFor({ state: 'visible' })
+      assert.equal(new URL(page.url()).searchParams.get('tab'), 'done', 'Browser forward must return to ?tab=done')
+      assert.equal(await urlTabs.nth(2).getAttribute('aria-selected'), 'true', 'Browser forward must select Selesai tab')
+      await urlTabs.nth(0).click()
+      await page.waitForURL(u => !u.searchParams.has('tab'))
+      assert.equal(new URL(page.url()).searchParams.has('tab'), false, 'Clicking Diskusi must clear ?tab= back to default')
+      assert.equal(new URL(page.url()).searchParams.get('message'), 'msg-1', 'Clearing ?tab= must preserve other query params')
+      await page.goto(new URL('/inbox?tab=working', origin).href)
+      await urlTabs.nth(1).waitFor({ state: 'visible' })
+      assert.equal(await urlTabs.nth(1).getAttribute('aria-selected'), 'true', 'Reloading /inbox?tab=working must keep Dikerjakan selected')
+      await list.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first().waitFor({ state: 'visible' })
+      await page.reload()
+      assert.equal(new URL(page.url()).searchParams.get('tab'), 'working', 'Hard reload must retain ?tab=working')
+      assert.equal(await urlTabs.nth(1).getAttribute('aria-selected'), 'true', 'Hard reload must keep Dikerjakan selected')
+      await page.goto(new URL('/inbox?tab=done', origin).href)
+      await urlTabs.nth(2).waitFor({ state: 'visible' })
+      assert.equal(await urlTabs.nth(2).getAttribute('aria-selected'), 'true', 'Reloading /inbox?tab=done must keep Selesai selected')
+      await list.locator('[data-testid="conversation-item"]:has-text("Hasil Pemeriksaan Terbaru")').first().waitFor({ state: 'visible' })
+      await page.goto(new URL('/inbox/work-fixture?tab=working', origin).href)
+      await urlTabs.nth(1).waitFor({ state: 'visible' })
+      assert.equal(await urlTabs.nth(1).getAttribute('aria-selected'), 'true', 'Reloading /inbox/:roomId?tab=working must keep Dikerjakan selected')
+      await page.goto(new URL('/inbox?tab=unknown', origin).href)
+      await urlTabs.nth(0).waitFor({ state: 'visible' })
+      assert.equal(await urlTabs.nth(0).getAttribute('aria-selected'), 'true', 'Invalid ?tab= must safely fall back to Diskusi')
+      await page.goto(url, { waitUntil: 'networkidle' })
+    }
   }
   // Tasks live in the composer disclosure, not as duplicate chat cards.
   const tasks=page.locator('.composer-tasks > div > button[aria-expanded]')
