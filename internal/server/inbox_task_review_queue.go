@@ -665,6 +665,12 @@ func (s *Server) recoverPendingAutoApplyRelease(ctx context.Context, d *task.Tas
 	if !pendingPublication || s.projectSvc == nil || d.ProjectID == "" {
 		return false
 	}
+	// Do not auto-apply while independent verification is still owed for the
+	// source commit; overwriting task.CommitSHA with the merge commit breaks
+	// the verifier's exact-source claim.
+	if latest.RemainingWork == "verification" || s.visualAcceptancePending(ctx, d) {
+		return false
+	}
 	// Publication already satisfied (exact live commit, containment or a
 	// verified deployment receipt): re-applying cannot progress the task,
 	// and its failure path would only append a merge-failure marker over

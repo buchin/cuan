@@ -855,21 +855,17 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 		if s.projectSvc != nil && d.ProjectID != "" {
 			if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil {
 				if project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
-					if s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
-						// The native handoff above schedules its own
-						// independent verification before returning, but
-						// legacy auto-apply has no follow-through: returning
-						// here claimed "applying via the release lane"
-						// while the assessment's remaining verification
-						// (or uninspected delivered images) was never
-						// scheduled, and every watchdog lane then skipped
-						// the blocked+succeeded task forever. Fall through
-						// to the revise handling below, which owns
-						// verification scheduling, whenever verification
-						// is still owed. Pure publication-pending verdicts
-						// keep the early return: verified-publication
-						// reconciliation completes them once deployed.
-						if decision.RemainingWork != "verification" && !s.visualAcceptancePending(ctx, d) {
+					// Independent verification is still owed for d.CommitSHA:
+					// auto-applying first overwrites task.CommitSHA with the
+					// merge commit and causes the verifier launch created
+					// below to fail immediately on claim with
+					// "verification source commit changed" (production:
+					// msg_dc14cc32 merged 606df479 into 92178d04 seconds
+					// before Attempt 3 claimed 606df479). Fall through to
+					// the revise handling below, which owns verification
+					// scheduling; auto-apply runs after verification settles.
+					if decision.RemainingWork != "verification" && !s.visualAcceptancePending(ctx, d) {
+						if s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
 							return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 						}
 					}
