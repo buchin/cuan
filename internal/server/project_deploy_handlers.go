@@ -28,6 +28,7 @@ import (
 
 	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/server/deploycheckout"
 )
 
 // ProjectDeploymentItem is the JSON representation for a single deployment in the list.
@@ -1628,17 +1629,33 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 	// token. Without a token the fetch stays anonymous.
 	gitEnv := s.projectDeployGitEnv(ctx, projectID)
 
+	// Serialize checkout preparation and build execution per project across
+	// both DeployCoordinator and the webhook/manual deployment pipeline so two
+	// builds never race inside the same isolated .cuan-deploy-checkouts dir.
+	unlockCheckout := func() {}
+	defer func() { unlockCheckout() }()
+	releaseCheckoutLock := func() {
+		unlockCheckout()
+		unlockCheckout = func() {}
+	}
+
 	if sourceDir != "" && pathExists(filepath.Join(sourceDir, ".git")) {
-		var actualSHA string
-		repoDir, actualSHA, err = prepareIsolatedDeploymentCheckout(ctx, sourceDir, projectID, branch, commitSHA, &checkoutLog, gitEnv)
-		if err != nil {
+		if unlock, lockErr := deploycheckout.LockProjectContext(ctx, projectID); lockErr != nil {
 			checkoutSuccess = false
-			fmt.Fprintf(&checkoutLog, "Source checkout failed: %v\n", err)
+			fmt.Fprintf(&checkoutLog, "Source checkout wait canceled: %v\n", lockErr)
 		} else {
-			dep.CommitSHA = actualSHA
-			dep.ShortSHA = actualSHA[:7]
-			if msg, err := exec.CommandContext(ctx, "git", "-C", repoDir, "log", "-1", "--format=%s").Output(); err == nil {
-				dep.CommitMessage = strings.TrimSpace(string(msg))
+			unlockCheckout = unlock
+			var actualSHA string
+			repoDir, actualSHA, err = prepareIsolatedDeploymentCheckout(ctx, sourceDir, projectID, branch, commitSHA, &checkoutLog, gitEnv)
+			if err != nil {
+				checkoutSuccess = false
+				fmt.Fprintf(&checkoutLog, "Source checkout failed: %v\n", err)
+			} else {
+				dep.CommitSHA = actualSHA
+				dep.ShortSHA = actualSHA[:7]
+				if msg, err := exec.CommandContext(ctx, "git", "-C", repoDir, "log", "-1", "--format=%s").Output(); err == nil {
+					dep.CommitMessage = strings.TrimSpace(string(msg))
+				}
 			}
 		}
 	} else if repoDir != "" {
@@ -1816,6 +1833,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 	}
 
 	step2End := time.Now().UTC()
+	releaseCheckoutLock()
 	dep.Steps[1].CompletedAt = &step2End
 	dep.Steps[1].Duration = fmt.Sprintf("%ds", max(1, int(step2End.Sub(step2Start).Seconds())))
 

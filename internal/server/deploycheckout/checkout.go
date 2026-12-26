@@ -10,9 +10,30 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/buchin/cuan/internal/git"
 )
+
+var projectCheckoutLocks sync.Map // map[string]chan struct{}
+
+// LockProjectContext serializes isolated checkout preparation and deploy script
+// execution for a given project across all deployment callers (DeployCoordinator
+// and the webhook/manual deployment pipeline). It returns an unlock function or
+// ctx.Err() if ctx is canceled while waiting for an in-flight deployment.
+func LockProjectContext(ctx context.Context, projectID string) (func(), error) {
+	key := strings.TrimSpace(projectID)
+	ch := make(chan struct{}, 1)
+	actual, _ := projectCheckoutLocks.LoadOrStore(key, ch)
+	sem := actual.(chan struct{})
+	select {
+	case sem <- struct{}{}:
+		var once sync.Once
+		return func() { once.Do(func() { <-sem }) }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 // Prepare creates or updates an isolated deployment checkout for commit on branch.
 func Prepare(ctx context.Context, source, projectID, branch, commit string, log io.Writer, gitEnv []string, redact func(string) string) (string, string, error) {

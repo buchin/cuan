@@ -190,6 +190,13 @@ func (c *Coordinator) PendingCount(projectID string) int {
 }
 
 func (c *Coordinator) defaultExecute(ctx context.Context, job Job) error {
+	if job.ProjectID != "" {
+		unlockCheckout, err := deploycheckout.LockProjectContext(ctx, job.ProjectID)
+		if err != nil {
+			return fmt.Errorf("waiting for active project checkout canceled: %w", err)
+		}
+		defer unlockCheckout()
+	}
 	workDir := job.LocalPath
 	actualSHA := job.CommitSHA
 	if job.LocalPath != "" && job.Branch != "" {
