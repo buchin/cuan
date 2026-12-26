@@ -258,12 +258,43 @@ func (s *Server) existingRoomArtifactHashes(ctx context.Context, roomID, owner, 
 	return seen
 }
 
+// allowsCrossAttemptArtifactFolding reports whether a room delivery may drop
+// duplicate (filename, sha256) bytes or coalesce repeated plain-text logs into
+// an earlier attempt's message. Native visual captures, verification attempts,
+// and live-inspection attempts require an immutable, attempt-complete delivery
+// manifest at delegationMessageID(key), so folding is disabled for them.
+func (s *Server) allowsCrossAttemptArtifactFolding(ctx context.Context, d *task.TaskDetailResponse, key string) bool {
+	if d == nil || d.SourceRoomID == "" || s.projectStudioRepo == nil {
+		return false
+	}
+	if strings.HasPrefix(key, "task-visual-delivery:") {
+		return false
+	}
+	attemptID := ""
+	if strings.HasPrefix(key, "task-delivery:") {
+		attemptID = strings.TrimPrefix(key, "task-delivery:")
+	} else if d.LatestAttempt != nil {
+		attemptID = d.LatestAttempt.ID
+	}
+	if s.taskSvc != nil && attemptID != "" {
+		store := s.taskSvc.Store()
+		if proof, err := task.VerificationIntentForAttempt(ctx, store, &d.Task, attemptID); err != nil || proof != nil {
+			return false
+		}
+		if live, err := task.LiveInspectionForAttempt(ctx, store, &d.Task, attemptID); err != nil || live != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDetailResponse, owner string, files []preparedTaskArtifact, key string) error {
 	if len(files) == 0 {
 		return nil
 	}
 	id := delegationMessageID(key)
-	if d.SourceRoomID != "" && s.projectStudioRepo != nil {
+	foldRoomArtifacts := s.allowsCrossAttemptArtifactFolding(ctx, d, key)
+	if foldRoomArtifacts {
 		wantedNames := make(map[string]struct{}, len(files))
 		for _, f := range files {
 			wantedNames[f.attachment.Name] = struct{}{}
@@ -342,7 +373,7 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 	// Coalesce repeated plain-text log uploads with the same filename on the same
 	// task by updating the existing message to point at the newest file, keeping
 	// the Inbox feed calm without losing the latest log contents.
-	if len(files) == 1 && isPlainTextLogArtifact(files[0].attachment.Name) && d.SourceMessageID != "" {
+	if foldRoomArtifacts && len(files) == 1 && isPlainTextLogArtifact(files[0].attachment.Name) && d.SourceMessageID != "" {
 		if messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, d.SourceRoomID); err == nil {
 			for i := len(messages) - 1; i >= 0; i-- {
 				msg := messages[i]
