@@ -262,7 +262,10 @@ func (s *Server) projectTaskPublicationStatus(ctx context.Context, items []*task
 		}
 		if item.Launch != nil && item.Launch.Kind == "native_release" &&
 			(item.Launch.State == "queued" || item.Launch.State == "claimed" || item.Launch.State == "started") {
-			if item.Launch.State == "started" || (item.LatestAttempt != nil && item.LatestAttempt.Status == task.AttemptStatusRunning) {
+			attemptDeploying := item.LatestAttempt != nil &&
+				item.LatestAttempt.Status == task.AttemptStatusRunning &&
+				(item.LatestAttempt.Kind == "" || item.LatestAttempt.Kind == "native_release")
+			if item.Launch.State == "started" || attemptDeploying {
 				item.PublicationStatus = "deploying"
 			} else {
 				item.PublicationStatus = "pending"

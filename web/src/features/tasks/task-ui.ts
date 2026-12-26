@@ -200,7 +200,7 @@ export function workDisplayStatus(task: Task) {
     if (task.launch?.kind === 'verification' || task.launch?.kind === 'inspection') return 'Waiting for checks'
     if (task.review_state !== 'queued') return 'Queued'
   }
-  if (status === 'Working' && task.launch?.kind === 'native_release') return 'Deploying'
+  if (status === 'Working' && task.launch?.kind === 'native_release' && task.launch?.state === 'started' && (!task.latest_attempt?.kind || task.latest_attempt.kind === 'native_release')) return 'Deploying'
   if (task.review_state === 'running') return 'Checking result'
   if (task.review_state === 'queued') return 'Waiting for checks'
   if (status === 'Needs attention') {

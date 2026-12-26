@@ -82,6 +82,9 @@ func cleanStaleContinuationText(content string) string {
 		if strings.HasPrefix(trimmed, "Silakan konfirmasi") && strings.Contains(trimmed, "tombol di bawah") {
 			continue
 		}
+		if trimmed == "Berdasarkan temuan di atas, terdapat celah/langkah perbaikan yang perlu ditindaklanjuti untuk mencapai gol yang diharapkan. Berikut usulan rencana eksekusi perbaikannya:" {
+			continue
+		}
 		kept = append(kept, line)
 	}
 	result := strings.Join(kept, "\n")

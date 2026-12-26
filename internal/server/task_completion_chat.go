@@ -564,13 +564,15 @@ func formatPostInvestigationProposalForInbox(d *task.TaskDetailResponse) string 
 		sb.WriteString("\n\n")
 	}
 
-	sb.WriteString("Berdasarkan temuan di atas, terdapat celah/langkah perbaikan yang perlu ditindaklanjuti untuk mencapai gol yang diharapkan. Berikut usulan rencana eksekusi perbaikannya:\n\n")
-
 	plan := generatePostInvestigationApprovalPlan(d)
-	rawPlan, _ := json.Marshal(plan)
-	sb.WriteString("```cuan-approval\n")
-	sb.Write(rawPlan)
-	sb.WriteString("\n```")
+	rawPlan, err := json.Marshal(plan)
+	if err == nil {
+		fenced := "```cuan-approval\n" + string(rawPlan) + "\n```"
+		if parseInboxApprovalPlan(fenced) != nil {
+			sb.WriteString("Berdasarkan temuan di atas, terdapat celah/langkah perbaikan yang perlu ditindaklanjuti untuk mencapai gol yang diharapkan. Berikut usulan rencana eksekusi perbaikannya:\n\n")
+			sb.WriteString(fenced)
+		}
+	}
 
 	if d.ID != "" {
 		sb.WriteString(fmt.Sprintf("\n\n[Lihat rincian pekerjaan](%s)", taskWebPath(d.ProjectID, d.ID)))

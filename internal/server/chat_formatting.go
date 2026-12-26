@@ -342,6 +342,10 @@ func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, pr
 		approvalRequestID := ""
 		if m.AuthorType == "agent" {
 			approvalPlan = parseInboxApprovalPlan(messageContent)
+			if approvalPlan == nil && approvalTitle != "" {
+				approvalTitle = ""
+				content = cleanStaleContinuationText(content)
+			}
 			if approvalPlan != nil {
 				approvalRequestID = delegationMessageID("approve-plan:" + roomID + ":" + m.ID)
 				content = presentContinuationText(content, approvalPlan)
