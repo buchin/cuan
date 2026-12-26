@@ -119,3 +119,29 @@ func TestCleanStaleContinuationTextEdgeCases(t *testing.T) {
 		})
 	}
 }
+
+func TestPresentContinuationPlanNilAndNormal(t *testing.T) {
+	if got := presentContinuationPlan(nil); got != nil {
+		t.Fatalf("presentContinuationPlan(nil) = %+v, want nil", got)
+	}
+
+	normal := &inboxApprovalPlan{
+		Title:             "Rencana biasa",
+		Description:       "Deskripsi rencana tanpa continuation",
+		ProjectID:         "project-1",
+		ProjectName:       "Proyek Satu",
+		ExecutionCategory: "implementation",
+	}
+	got := presentContinuationPlan(normal)
+	if got != normal {
+		t.Fatalf("expected same pointer for normal plan, got %p want %p", got, normal)
+	}
+	if got.Title != "Rencana biasa" ||
+		got.Description != "Deskripsi rencana tanpa continuation" ||
+		got.ProjectID != "project-1" ||
+		got.ProjectName != "Proyek Satu" ||
+		got.ExecutionCategory != "implementation" ||
+		got.Continuation != nil {
+		t.Fatalf("normal plan fields changed: got %+v", got)
+	}
+}
