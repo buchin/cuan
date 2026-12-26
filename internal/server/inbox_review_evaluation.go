@@ -1115,6 +1115,9 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			if outcome, scheduled := s.startVerificationFollowup(ctx, q, d, decision); scheduled {
 				return outcome
 			}
+			if s.tryDeterministicNativeReleaseCompletion(ctx, d) {
+				return "Pekerjaan selesai dan terverifikasi pada rilis live.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
+			}
 			if reqRepo, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
 				if requests, rErr := reqRepo.ListInboxRequests(ctx, d.SourceRoomID); rErr == nil && s.recoverNativeReleaseVerification(ctx, d, requests) {
 					return "Cuan menjadwalkan pemeriksaan ulang pada rilis berjalan.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"

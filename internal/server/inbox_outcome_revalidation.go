@@ -25,7 +25,11 @@ func (s *Server) recoverChangedOutcomeInspection(ctx context.Context, d *task.Ta
 	if reportingReplan && (previous.Purpose != task.NativeReleaseInspection || previous.ReportingRecoveryAttemptID == "") {
 		return false
 	}
-	if previous.Purpose == task.NativeReleaseInspection && d.LatestAttempt.Status == task.AttemptStatusSucceeded && !reportingReplan && len(d.DoDChecklist) > 0 && len(s.executionAcceptanceGaps(ctx, d)) == 0 {
+	assessment, found := reviewAssessment(d, "")
+	if !found || assessment.Decision != "revise" {
+		return false
+	}
+	if previous.Purpose == task.NativeReleaseInspection && d.LatestAttempt.Status == task.AttemptStatusSucceeded && !reportingReplan && assessment.RemainingWork != "verification" && len(d.DoDChecklist) > 0 && len(s.executionAcceptanceGaps(ctx, d)) == 0 {
 		allCompleted := true
 		for _, item := range d.DoDChecklist {
 			if !item.Completed {
@@ -34,13 +38,9 @@ func (s *Server) recoverChangedOutcomeInspection(ctx context.Context, d *task.Ta
 			}
 		}
 		if allCompleted {
-			log.Printf("[OutcomeRevalidation] task=%s skipped redundant second NativeReleaseInspection: all DoD completed with no acceptance gaps", d.ID)
+			log.Printf("[OutcomeRevalidation] task=%s skipped redundant second NativeReleaseInspection: all DoD completed with no verification request or acceptance gaps", d.ID)
 			return false
 		}
-	}
-	assessment, found := reviewAssessment(d, "")
-	if !found || assessment.Decision != "revise" {
-		return false
 	}
 	evidenceRequest, _ := task.OutcomeEvidenceReview(&d.Task, d.LatestAttempt, d.Activities, "")
 	evidence := evidenceRequest != "" && (assessment.RemainingWork == "verification" || (reportingReplan && assessment.RemainingWork == "publication"))
