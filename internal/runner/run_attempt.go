@@ -681,94 +681,104 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 				}
 			}
 			if compReq.Status == task.AttemptStatusSucceeded {
-				verificationStarted := time.Now()
-				r.streamLogLine(ctx, att.ID, "system", "Project verification started; the runner is checking the reported result.")
-				verificationCtx := withProjectVerifierBuildEnvironment(ctx, env)
-				if phpRuntimeBin != "" {
-					verificationCtx = context.WithValue(verificationCtx, projectVerifierPHPBinKey{}, phpRuntimeBin)
-				}
-				verification, evidence := verifyTaskRepository(verificationCtx, workingDir, workspaceComparisonBase(ws, claim.DefaultBranch), policy, readOnlyBaseline, claim.PHPUnitTargets)
-				compReq.RepositoryVerification = evidence
-				compReq.TestSummary = verification.Summary
-				if verification.Passed && claim.LiveInspection != nil {
-					verification, compReq.RepositoryVerification = verifyLiveInspectionChecks(verificationCtx, workingDir, claim.PHPUnitTargets, policy, readOnlyBaseline)
-					compReq.TestSummary = verification.Summary
-				}
-				checkElapsed := time.Since(verificationStarted).Milliseconds()
-				executionTiming.ProjectChecksElapsedMS = &checkElapsed
-				if !verification.Passed {
-					if remaining, ok := nativeVerificationRepairRemaining(ctx, agentCtx, claim, policy, workingDir); ok {
-						r.streamLogLine(ctx, att.ID, "system", "Project verification failed; starting one in-attempt repair round with the exact failure output.")
-						beforeRepairReport := r.agentReportSnapshot(ctx, claim)
-						beforeRepairFP, beforeRepairFPErr := repositoryFingerprint(ctx, workingDir)
-						env["CUAN_TASK_TIMEOUT"] = remaining.String()
-						repairStarted := time.Now()
-						r.logAgentStage(agentCtx, att.ID, repairStarted, false, nil, nil)
-						repairResult, repairErr := r.executeAgentSession(ctx, agentCtx, claim, t, att, nativeVerificationRepairPrompt(prompt, verification), workingDir, env, remaining, &liveStreamedCount)
-						record := r.logAgentStage(agentCtx, att.ID, repairStarted, true, repairResult, repairErr)
-						if executionTiming.AgentElapsedMS != nil {
-							*executionTiming.AgentElapsedMS += record.ElapsedMS
-						}
-						repairAccepted := repairErr == nil && repairResult != nil && ctx.Err() == nil && agentCtx.Err() == nil
-						if repairAccepted {
-							switch repairResult.Status {
-							case "QUOTA_LIMITED", "TIMEOUT", "CANCELED", "INTERRUPTED", "STALLED", "BLOCKED":
-								repairAccepted = false
-							}
-						}
-						if repairAccepted && (repairResult.ExitCode != 0 || repairResult.Status == "FAILED") && !r.confirmAgentReport(ctx, claim) {
-							repairAccepted = false
-						}
-						var afterRepairReport agentReportSnapshot
-						if repairAccepted {
-							afterRepairReport = r.agentReportSnapshot(ctx, claim)
-							compReq.AgentReportConfirmed = afterRepairReport.finalState == task.TaskStatusReview || afterRepairReport.finalState == task.TaskStatusDone
-							if repairResult.Status == "BLOCKED" || afterRepairReport.finalState == task.TaskStatusBlocked || !compReq.AgentReportConfirmed {
-								repairAccepted = false
-							}
-						}
-						if repairAccepted && beforeRepairReport.finalMarker != "" && afterRepairReport.finalMarker == beforeRepairReport.finalMarker {
-							afterRepairFP, afterRepairFPErr := repositoryFingerprint(ctx, workingDir)
-							if beforeRepairFPErr == nil && afterRepairFPErr == nil && afterRepairFP == beforeRepairFP {
-								repairAccepted = false
-							}
-						}
-						if repairAccepted {
-							if repairResult.PeakRSSBytes > compReq.PeakRSSBytes {
-								compReq.PeakRSSBytes = repairResult.PeakRSSBytes
-							}
-							recheckStarted := time.Now()
-							verification, evidence = verifyTaskRepository(verificationCtx, workingDir, workspaceComparisonBase(ws, claim.DefaultBranch), policy, readOnlyBaseline, claim.PHPUnitTargets)
-							compReq.RepositoryVerification = evidence
-							compReq.TestSummary = verification.Summary
-							if verification.Passed && claim.LiveInspection != nil {
-								verification, compReq.RepositoryVerification = verifyLiveInspectionChecks(verificationCtx, workingDir, claim.PHPUnitTargets, policy, readOnlyBaseline)
-								compReq.TestSummary = verification.Summary
-							}
-							checkElapsed += time.Since(recheckStarted).Milliseconds()
-							*executionTiming.ProjectChecksElapsedMS = checkElapsed
-						} else {
-							r.streamLogLine(ctx, att.ID, "system", "In-attempt repair did not produce a confirmed report; retaining the original verification failure.")
-						}
+				skipOpsTests := false
+				if lane == task.ExecutionCategoryOps && !policy.ReadOnlyRepository && ws != nil && r.gitClient != nil {
+					if hasChanges, _, compErr := r.detectRepoCodeChanges(ctx, ws, claim.DefaultBranch); compErr == nil && !hasChanges {
+						skipOpsTests = true
+						compReq.TestSummary = "Ops task made no repository changes; skipped project test suite."
+						r.streamLogLine(ctx, att.ID, "system", "Ops task made no repository changes; skipping project test suite.")
 					}
 				}
-				verificationState := "passed"
-				if !verification.Passed {
-					verificationState = "failed"
-				}
-				observation, stopObservation := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-				r.streamLogLine(observation, att.ID, "system", fmt.Sprintf("Project verification %s after %s.", verificationState, (time.Duration(checkElapsed)*time.Millisecond)))
-				stopObservation()
-				if !verification.Passed {
-					compReq.Status = task.AttemptStatusFailed
-					compReq.ErrorMessage = verification.Error
-					if lane == task.ExecutionCategoryCode && !policy.ReadOnlyRepository && claim.Verification == nil && claim.LiveInspection == nil {
-						// Failed checks must not leave review comparing a previous
-						// attempt's commit. Observe only an existing clean checkpoint;
-						// retain failure and never commit, publish or waive checks.
-						observation, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-						_ = r.observeLocalImplementationSource(observation, ws, claim.DefaultBranch, &compReq)
-						stop()
+				if !skipOpsTests {
+					verificationStarted := time.Now()
+					r.streamLogLine(ctx, att.ID, "system", "Project verification started; the runner is checking the reported result.")
+					verificationCtx := withProjectVerifierBuildEnvironment(ctx, env)
+					if phpRuntimeBin != "" {
+						verificationCtx = context.WithValue(verificationCtx, projectVerifierPHPBinKey{}, phpRuntimeBin)
+					}
+					verification, evidence := verifyTaskRepository(verificationCtx, workingDir, workspaceComparisonBase(ws, claim.DefaultBranch), policy, readOnlyBaseline, claim.PHPUnitTargets)
+					compReq.RepositoryVerification = evidence
+					compReq.TestSummary = verification.Summary
+					if verification.Passed && claim.LiveInspection != nil {
+						verification, compReq.RepositoryVerification = verifyLiveInspectionChecks(verificationCtx, workingDir, claim.PHPUnitTargets, policy, readOnlyBaseline)
+						compReq.TestSummary = verification.Summary
+					}
+					checkElapsed := time.Since(verificationStarted).Milliseconds()
+					executionTiming.ProjectChecksElapsedMS = &checkElapsed
+					if !verification.Passed {
+						if remaining, ok := nativeVerificationRepairRemaining(ctx, agentCtx, claim, policy, workingDir); ok {
+							r.streamLogLine(ctx, att.ID, "system", "Project verification failed; starting one in-attempt repair round with the exact failure output.")
+							beforeRepairReport := r.agentReportSnapshot(ctx, claim)
+							beforeRepairFP, beforeRepairFPErr := repositoryFingerprint(ctx, workingDir)
+							env["CUAN_TASK_TIMEOUT"] = remaining.String()
+							repairStarted := time.Now()
+							r.logAgentStage(agentCtx, att.ID, repairStarted, false, nil, nil)
+							repairResult, repairErr := r.executeAgentSession(ctx, agentCtx, claim, t, att, nativeVerificationRepairPrompt(prompt, verification), workingDir, env, remaining, &liveStreamedCount)
+							record := r.logAgentStage(agentCtx, att.ID, repairStarted, true, repairResult, repairErr)
+							if executionTiming.AgentElapsedMS != nil {
+								*executionTiming.AgentElapsedMS += record.ElapsedMS
+							}
+							repairAccepted := repairErr == nil && repairResult != nil && ctx.Err() == nil && agentCtx.Err() == nil
+							if repairAccepted {
+								switch repairResult.Status {
+								case "QUOTA_LIMITED", "TIMEOUT", "CANCELED", "INTERRUPTED", "STALLED", "BLOCKED":
+									repairAccepted = false
+								}
+							}
+							if repairAccepted && (repairResult.ExitCode != 0 || repairResult.Status == "FAILED") && !r.confirmAgentReport(ctx, claim) {
+								repairAccepted = false
+							}
+							var afterRepairReport agentReportSnapshot
+							if repairAccepted {
+								afterRepairReport = r.agentReportSnapshot(ctx, claim)
+								compReq.AgentReportConfirmed = afterRepairReport.finalState == task.TaskStatusReview || afterRepairReport.finalState == task.TaskStatusDone
+								if repairResult.Status == "BLOCKED" || afterRepairReport.finalState == task.TaskStatusBlocked || !compReq.AgentReportConfirmed {
+									repairAccepted = false
+								}
+							}
+							if repairAccepted && beforeRepairReport.finalMarker != "" && afterRepairReport.finalMarker == beforeRepairReport.finalMarker {
+								afterRepairFP, afterRepairFPErr := repositoryFingerprint(ctx, workingDir)
+								if beforeRepairFPErr == nil && afterRepairFPErr == nil && afterRepairFP == beforeRepairFP {
+									repairAccepted = false
+								}
+							}
+							if repairAccepted {
+								if repairResult.PeakRSSBytes > compReq.PeakRSSBytes {
+									compReq.PeakRSSBytes = repairResult.PeakRSSBytes
+								}
+								recheckStarted := time.Now()
+								verification, evidence = verifyTaskRepository(verificationCtx, workingDir, workspaceComparisonBase(ws, claim.DefaultBranch), policy, readOnlyBaseline, claim.PHPUnitTargets)
+								compReq.RepositoryVerification = evidence
+								compReq.TestSummary = verification.Summary
+								if verification.Passed && claim.LiveInspection != nil {
+									verification, compReq.RepositoryVerification = verifyLiveInspectionChecks(verificationCtx, workingDir, claim.PHPUnitTargets, policy, readOnlyBaseline)
+									compReq.TestSummary = verification.Summary
+								}
+								checkElapsed += time.Since(recheckStarted).Milliseconds()
+								*executionTiming.ProjectChecksElapsedMS = checkElapsed
+							} else {
+								r.streamLogLine(ctx, att.ID, "system", "In-attempt repair did not produce a confirmed report; retaining the original verification failure.")
+							}
+						}
+					}
+					verificationState := "passed"
+					if !verification.Passed {
+						verificationState = "failed"
+					}
+					observation, stopObservation := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+					r.streamLogLine(observation, att.ID, "system", fmt.Sprintf("Project verification %s after %s.", verificationState, (time.Duration(checkElapsed)*time.Millisecond)))
+					stopObservation()
+					if !verification.Passed {
+						compReq.Status = task.AttemptStatusFailed
+						compReq.ErrorMessage = verification.Error
+						if lane == task.ExecutionCategoryCode && !policy.ReadOnlyRepository && claim.Verification == nil && claim.LiveInspection == nil {
+							// Failed checks must not leave review comparing a previous
+							// attempt's commit. Observe only an existing clean checkpoint;
+							// retain failure and never commit, publish or waive checks.
+							observation, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+							_ = r.observeLocalImplementationSource(observation, ws, claim.DefaultBranch, &compReq)
+							stop()
+						}
 					}
 				}
 			}
