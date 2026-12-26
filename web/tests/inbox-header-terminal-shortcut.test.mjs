@@ -35,6 +35,16 @@ const { formatTerminalDisplayTitle, formatTerminalSecondaryMeta } = await import
   'data:text/javascript;base64,' + Buffer.from(switcherJs).toString('base64')
 )
 
+const shortcutJs = ts.transpileModule(
+  shortcutSource
+    .replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*$/gm, '')
+    .replace(/\bIconButton\b|\bStatusDot\b|\bTerminal\b|\bCheck\b|\bformatTerminalDisplayTitle\b|\bformatTerminalSecondaryMeta\b|\bcn\b/g, 'null'),
+  { compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React } },
+).outputText
+const { formatActiveTerminalsMenuLabel } = await import(
+  'data:text/javascript;base64,' + Buffer.from(shortcutJs).toString('base64')
+)
+
 test('formatTerminalSecondaryMeta combines distinct room and project context without duplicating task title', () => {
   const t = (key) => (key === 'Project terminal' ? 'Terminal project' : key)
 
@@ -121,9 +131,23 @@ test('InboxTerminalShortcut hides at 0 terminals, omits chevrons, shows compact 
     'Multi-terminal popover must expose accessible menu semantics',
   )
   assert.ok(
+    shortcutSource.includes('aria-label={formatActiveTerminalsMenuLabel(sessions.length, t)}'),
+    'Multi-terminal menu must derive aria-label from formatActiveTerminalsMenuLabel',
+  )
+  assert.ok(
     shortcutSource.includes('min-h-11') && shortcutSource.includes("event.key === 'Escape'"),
     'Menu items must preserve 44px touch targets and Escape dismissal',
   )
+})
+
+test('formatActiveTerminalsMenuLabel includes session count only when sessions.length > 1', () => {
+  const tEn = (key) => enJson[key] ?? key
+  const tId = (key) => idJson[key] ?? key
+
+  assert.equal(formatActiveTerminalsMenuLabel(1, tEn), 'Active terminals')
+  assert.equal(formatActiveTerminalsMenuLabel(1, tId), 'Terminal aktif')
+  assert.equal(formatActiveTerminalsMenuLabel(2, tEn), 'Active terminals (2)')
+  assert.equal(formatActiveTerminalsMenuLabel(3, tId), 'Terminal aktif (3)')
 })
 
 test('InboxSubPanel places InboxTerminalShortcut beside Search toggle and navigates to Inbox terminal panel', () => {
