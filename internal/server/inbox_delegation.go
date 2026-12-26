@@ -188,40 +188,16 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		return fail("the delegation request could not be validated; please restate the approved scope so a task can be created")
 	}
 	if d == nil {
-		// No application action was applied for this turn. An owner instruction
-		// to execute approved work must never be answered with a claim that the
-		// application did not back with a stored task. The invariant must not
-		// depend on a fixed phrase list of approval wording: a natural execution
-		// order outside that list must be caught just the same. So trigger on
-		// either (a) an owner execution-approval turn, or (b) a reply that
-		// itself claims delegation, and only when no other application action
-		// was applied.
-		isApprovalTurn := s.inboxExecutionApprovalTurn(ctx, q)
+		// No application action was applied for this turn. Only reject the reply
+		// when the assistant itself claims it delegated/started work without a
+		// stored task. Never guess from a free-text approval wordlist whether a
+		// human message was meant to start execution — the coordinator model
+		// already sees the user message and chooses between discussion, an
+		// approval card (cuan-approval), or delegation (cuan-delegate); button
+		// clicks carry their own structured decision envelope.
 		isDelegationClaim := claimsTaskDelegatedWithoutAction(content)
-		// d == nil means no cuan-delegate block was parsed or applied for this
-		// turn (an invalid block already failed above), so a delegation claim
-		// can never be backed by a stored task — whichever other action fence
-		// the reply also carries. An approval turn without a claim may still
-		// legitimately answer with another action (e.g. a prompt choice), so
-		// only the claim triggers regardless of other fences.
-		if isDelegationClaim || (isApprovalTurn && !inboxContentCarriesAction(content)) {
-			log.Printf("inbox delegation approval without action room=%s message=%s approval_turn=%v", q.RoomID, q.MessageID, isApprovalTurn)
-			if isApprovalTurn {
-				if s.taskSvc != nil && q.RoomID != "" {
-					if roomTasks, listErr := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: q.RoomID}); listErr == nil && len(roomTasks) > 0 {
-						latest := roomTasks[0]
-						for _, item := range roomTasks[1:] {
-							if item != nil && (latest == nil || item.UpdatedAt.After(latest.UpdatedAt)) {
-								latest = item
-							}
-						}
-						if latest != nil && (latest.Status == task.TaskStatusCancelled || latest.Status == "canceled") {
-							return fail(fmt.Sprintf("the previous task (%q) was cancelled. Send a new instruction or retry that task explicitly to run it again", latest.Title))
-						}
-					}
-				}
-				return fail("there is no verified task for this request yet. Check the intended outcome before starting work")
-			}
+		if isDelegationClaim {
+			log.Printf("inbox delegation claim without action room=%s message=%s", q.RoomID, q.MessageID)
 			return fail("no task was created because execution was not approved yet; reply to proceed if you want me to start this work")
 		}
 		return deduplicateWorkLinks(content)
