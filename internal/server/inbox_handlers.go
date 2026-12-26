@@ -31,7 +31,7 @@ type InboxThreadItem struct {
 	QueuedTasks    int                   `json:"queued_tasks"`
 	DoneTasks      int                   `json:"done_tasks"`
 	FailedTasks    int                   `json:"failed_tasks"`
-	ActiveSubstage string                `json:"active_substage,omitempty"`
+	ActiveSubstage string                `json:"active_substage"`
 	CreatedAt      time.Time             `json:"created_at"`
 	UpdatedAt      time.Time             `json:"updated_at"`
 }
