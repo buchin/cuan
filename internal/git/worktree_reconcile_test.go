@@ -289,3 +289,180 @@ func TestReconcileTaskWorktree_ConflictAndBlockedEscalation(t *testing.T) {
 		t.Fatalf("expected clean worktree after AbortOnBlocked, got:\n%s", status)
 	}
 }
+
+func TestReconcileTaskWorktree_MergeConflictAndBlockedEscalation(t *testing.T) {
+	tempDir := t.TempDir()
+	baseRepoDir := filepath.Join(tempDir, "base_repo")
+	workspacesDir := filepath.Join(tempDir, "workspaces")
+	createTestBaseRepo(t, baseRepoDir)
+
+	if err := os.WriteFile(filepath.Join(baseRepoDir, "shared.txt"), []byte("line 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runReconcileGit(t, baseRepoDir, "add", "shared.txt")
+	runReconcileGit(t, baseRepoDir, "commit", "-m", "add shared.txt")
+
+	client := NewClient()
+	ctx := context.Background()
+	ws, err := client.PrepareTaskWorkspace(ctx, WorkspaceConfig{
+		TaskID:            "task_merge_conflict",
+		BaseRepoDir:       baseRepoDir,
+		WorkspacesBaseDir: workspacesDir,
+		BranchName:        "task/task_merge_conflict",
+		DefaultBranch:     "main",
+		AuthorName:        "Buchin",
+		AuthorEmail:       "buchin@dropsugar.com",
+	})
+	if err != nil {
+		t.Fatalf("prepare workspace: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(ws.Path, "shared.txt"), []byte("task merge version\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CommitExplicitChanges(ctx, ws.Path, []string{"shared.txt"}, "feat: task merge edit", "Buchin", "buchin@dropsugar.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(baseRepoDir, "shared.txt"), []byte("upstream merge version\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runReconcileGit(t, baseRepoDir, "add", "shared.txt")
+	runReconcileGit(t, baseRepoDir, "commit", "-m", "upstream merge edit")
+	baseHead := runReconcileGit(t, baseRepoDir, "rev-parse", "HEAD")
+
+	// 1. Initial merge conflict: leaves conflict in worktree for agent resolution.
+	res, err := client.ReconcileTaskWorktree(ctx, ReconcileRequest{
+		WorktreePath:        ws.Path,
+		BaseRepoDir:         baseRepoDir,
+		TargetBranch:        "main",
+		Strategy:            ReconcileStrategyMerge,
+		ConflictAttempt:     0,
+		MaxConflictAttempts: 1,
+	})
+	if !errors.Is(err, ErrMergeConflict) {
+		t.Fatalf("expected ErrMergeConflict, got %v", err)
+	}
+	if res == nil || res.Status != ReconcileConflict || res.NeedsBlockedEscalation {
+		t.Fatalf("expected ReconcileConflict without escalation, got %+v", res)
+	}
+	if len(res.ConflictFiles) != 1 || res.ConflictFiles[0] != "shared.txt" {
+		t.Fatalf("expected conflict on shared.txt, got %v", res.ConflictFiles)
+	}
+	if runReconcileGit(t, baseRepoDir, "rev-parse", "HEAD") != baseHead {
+		t.Fatalf("target branch HEAD must remain untouched on merge conflict")
+	}
+
+	client.abortReconcile(ctx, ws.Path, ReconcileStrategyMerge)
+
+	// 2. Repeated merge conflict: escalates to ReconcileBlocked and aborts cleanly.
+	blockedRes, err := client.ReconcileTaskWorktree(ctx, ReconcileRequest{
+		WorktreePath:        ws.Path,
+		BaseRepoDir:         baseRepoDir,
+		TargetBranch:        "main",
+		Strategy:            ReconcileStrategyMerge,
+		ConflictAttempt:     1,
+		MaxConflictAttempts: 1,
+		AbortOnBlocked:      true,
+	})
+	if !errors.Is(err, ErrMergeConflict) {
+		t.Fatalf("expected ErrMergeConflict on blocked escalation, got %v", err)
+	}
+	if blockedRes == nil || blockedRes.Status != ReconcileBlocked || !blockedRes.NeedsBlockedEscalation {
+		t.Fatalf("expected ReconcileBlocked with NeedsBlockedEscalation=true, got %+v", blockedRes)
+	}
+	if runReconcileGit(t, baseRepoDir, "rev-parse", "HEAD") != baseHead {
+		t.Fatalf("target branch HEAD must remain untouched on blocked escalation")
+	}
+	if status := runReconcileGit(t, ws.Path, "status", "--porcelain"); status != "" {
+		t.Fatalf("expected clean worktree after AbortOnBlocked, got:\n%s", status)
+	}
+}
+
+func TestReconcileTaskWorktree_AbortsOnNonConflictFailure(t *testing.T) {
+	tempDir := t.TempDir()
+	baseRepoDir := filepath.Join(tempDir, "base_repo")
+	workspacesDir := filepath.Join(tempDir, "workspaces")
+	createTestBaseRepo(t, baseRepoDir)
+
+	client := NewClient()
+	ctx := context.Background()
+	ws, err := client.PrepareTaskWorkspace(ctx, WorkspaceConfig{
+		TaskID:            "task_nonconflict_abort",
+		BaseRepoDir:       baseRepoDir,
+		WorkspacesBaseDir: workspacesDir,
+		BranchName:        "task/task_nonconflict_abort",
+		DefaultBranch:     "main",
+		AuthorName:        "Buchin",
+		AuthorEmail:       "buchin@dropsugar.com",
+	})
+	if err != nil {
+		t.Fatalf("prepare workspace: %v", err)
+	}
+
+	// Dirty tracked file in worktree causes rebase to fail with zero unmerged files.
+	if err := os.WriteFile(filepath.Join(ws.Path, "README.md"), []byte("dirty local change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseRepoDir, "upstream.txt"), []byte("upstream\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runReconcileGit(t, baseRepoDir, "add", "upstream.txt")
+	runReconcileGit(t, baseRepoDir, "commit", "-m", "upstream commit")
+
+	res, err := client.ReconcileTaskWorktree(ctx, ReconcileRequest{
+		WorktreePath: ws.Path,
+		BaseRepoDir:  baseRepoDir,
+		TargetBranch: "main",
+		Strategy:     ReconcileStrategyRebase,
+	})
+	if err == nil || errors.Is(err, ErrMergeConflict) {
+		t.Fatalf("expected non-conflict error, got res=%+v err=%v", res, err)
+	}
+	// Verify no rebase-merge or rebase-apply state was left behind.
+	for _, stateDir := range []string{".git/rebase-merge", ".git/rebase-apply"} {
+		if _, statErr := os.Stat(filepath.Join(ws.Path, stateDir)); statErr == nil {
+			t.Fatalf("expected %s to be absent after non-conflict failure", stateDir)
+		}
+	}
+}
+
+func TestPruneMergedCuanBranches_IncludesMergedTaskBranches(t *testing.T) {
+	tempDir := t.TempDir()
+	repoDir := filepath.Join(tempDir, "repo")
+	createTestBaseRepo(t, repoDir)
+
+	// Create a merged task/<id> branch.
+	runReconcileGit(t, repoDir, "checkout", "-b", "task/merged_task")
+	if err := os.WriteFile(filepath.Join(repoDir, "merged.txt"), []byte("done\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runReconcileGit(t, repoDir, "add", "merged.txt")
+	runReconcileGit(t, repoDir, "commit", "-m", "merged task commit")
+	runReconcileGit(t, repoDir, "checkout", "main")
+	runReconcileGit(t, repoDir, "merge", "--no-ff", "task/merged_task", "-m", "merge task/merged_task")
+
+	// Create an unmerged task/<id> branch (must be preserved).
+	runReconcileGit(t, repoDir, "checkout", "-b", "task/unmerged_task")
+	if err := os.WriteFile(filepath.Join(repoDir, "wip.txt"), []byte("wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runReconcileGit(t, repoDir, "add", "wip.txt")
+	runReconcileGit(t, repoDir, "commit", "-m", "wip commit")
+	runReconcileGit(t, repoDir, "checkout", "main")
+
+	pruned, err := NewClient().PruneMergedCuanBranches(context.Background(), repoDir, "main")
+	if err != nil {
+		t.Fatalf("PruneMergedCuanBranches failed: %v", err)
+	}
+	if pruned != 1 {
+		t.Fatalf("expected 1 pruned branch, got %d", pruned)
+	}
+	branches := runReconcileGit(t, repoDir, "branch", "--list")
+	if strings.Contains(branches, "task/merged_task") {
+		t.Fatalf("expected task/merged_task to be pruned, got:\n%s", branches)
+	}
+	if !strings.Contains(branches, "task/unmerged_task") {
+		t.Fatalf("expected task/unmerged_task to be preserved, got:\n%s", branches)
+	}
+}

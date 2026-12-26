@@ -27,6 +27,7 @@ var (
 type TaskWorkspace struct {
 	BaseRef       string `json:"base_ref,omitempty"`
 	BaseCommit    string `json:"base_commit,omitempty"`
+	BaseRepoDir   string `json:"base_repo_dir,omitempty"`
 	TaskID        string `json:"task_id"`
 	ProjectID     string `json:"project_id"`
 	Path          string `json:"path"`
@@ -102,6 +103,7 @@ func (c *Client) PrepareTaskWorkspace(ctx context.Context, cfg WorkspaceConfig) 
 	workspacePath := filepath.Join(workspacesBase, cfg.TaskID)
 
 	ws := &TaskWorkspace{
+		BaseRepoDir:   cfg.BaseRepoDir,
 		TaskID:        cfg.TaskID,
 		ProjectID:     cfg.ProjectID,
 		Path:          workspacePath,
@@ -497,6 +499,21 @@ func (c *Client) CommitChanges(ctx context.Context, workspacePath, message, auth
 	}
 
 	return c.commitStagedChanges(ctx, workspacePath, message, authorName, authorEmail)
+}
+
+// ListChangedPaths returns repository-relative changed paths in workspacePath,
+// excluding untracked agent-tool state files.
+func (c *Client) ListChangedPaths(ctx context.Context, workspacePath string) ([]string, error) {
+	if err := c.excludeHarnessWorkspaceFiles(ctx, workspacePath); err != nil {
+		return nil, err
+	}
+	statusCmd := exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	statusCmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	statusOut, err := statusCmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git status: %w", err)
+	}
+	return parseChangedPathsForStaging(statusOut), nil
 }
 
 // CommitExplicitChanges stages and commits ONLY the specified repository-relative
@@ -920,7 +937,7 @@ func (c *Client) PruneMergedCuanBranches(ctx context.Context, repoDir, targetBra
 			continue
 		}
 		branch := strings.TrimSpace(rawLine)
-		if !strings.HasPrefix(branch, "cuan/task-") && !strings.HasPrefix(branch, "cuan/recovered-") {
+		if !strings.HasPrefix(branch, "cuan/task-") && !strings.HasPrefix(branch, "cuan/recovered-") && !strings.HasPrefix(branch, "task/") {
 			continue
 		}
 		if err := exec.CommandContext(ctx, c.gitBinary, "-C", repoDir, "branch", "-d", branch).Run(); err == nil {

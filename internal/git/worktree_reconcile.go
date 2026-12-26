@@ -127,6 +127,9 @@ func (c *Client) ReconcileTaskWorktree(ctx context.Context, req ReconcileRequest
 	// Inspect unmerged/conflicted files.
 	conflictFiles := c.listConflictedFiles(ctx, wsPath)
 	if len(conflictFiles) == 0 {
+		// Abort any in-progress rebase/merge state so non-conflict failures
+		// never leave the task worktree wedged.
+		c.abortReconcile(ctx, wsPath, strategy)
 		return nil, fmt.Errorf("reconcile %s failed: %s: %w", strategy, strings.TrimSpace(string(out)), runErr)
 	}
 	result.ConflictFiles = conflictFiles

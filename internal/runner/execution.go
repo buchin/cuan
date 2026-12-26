@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/buchin/cuan/internal/executionpolicy"
 	"io"
@@ -356,15 +357,75 @@ func (r *Runner) postExecutionGitFlow(ctx context.Context, ws *git.TaskWorkspace
 		defaultBranch = "main"
 	}
 
-	// 1. Commit changes with configured human author identity
-	commitSHA, commitErr := r.gitClient.CommitChanges(ctx, ws.Path, fmt.Sprintf("feat(%s): %s", t.ID, t.Title), r.cfg.GitAuthorName, r.cfg.GitAuthorEmail)
-	if commitErr == nil && commitSHA != "" {
+	// 1. Commit only explicit task-changed paths with configured human author identity
+	changedPaths, listErr := r.gitClient.ListChangedPaths(ctx, ws.Path)
+	if listErr != nil {
+		compReq.Status = task.AttemptStatusFailed
+		compReq.ErrorMessage = fmt.Sprintf("Failed to list changed task paths: %v", listErr)
+		r.streamLogLine(ctx, att.ID, "system", compReq.ErrorMessage)
+		return
+	}
+	var commitSHA string
+	var commitErr error
+	if len(changedPaths) > 0 {
+		commitSHA, commitErr = r.gitClient.CommitExplicitChanges(ctx, ws.Path, changedPaths, fmt.Sprintf("feat(%s): %s", t.ID, t.Title), r.cfg.GitAuthorName, r.cfg.GitAuthorEmail)
+	} else {
+		commitSHA, commitErr = r.gitClient.GetLatestCommitSHA(ctx, ws.Path)
+	}
+	if commitErr != nil {
+		compReq.Status = task.AttemptStatusFailed
+		compReq.ErrorMessage = fmt.Sprintf("Failed to commit explicit task changes: %v", commitErr)
+		r.streamLogLine(ctx, att.ID, "system", compReq.ErrorMessage)
+		return
+	}
+	if commitSHA != "" {
 		compReq.CommitSHA = commitSHA
 		compReq.BranchName = ws.BranchName
-		r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Commit created: %s by %s <%s>", commitSHA, r.cfg.GitAuthorName, r.cfg.GitAuthorEmail))
+		r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Commit ready (explicit paths: %d): %s by %s <%s>", len(changedPaths), commitSHA, r.cfg.GitAuthorName, r.cfg.GitAuthorEmail))
 	}
 
-	// 2. Diff summary
+	// 2. Reconcile task worktree against latest target branch before publish/auto-apply.
+	if ws.BaseRepoDir != "" {
+		conflictAttempt := att.AttemptNumber - 1
+		if conflictAttempt < 0 {
+			conflictAttempt = 0
+		}
+		reconcileRes, reconcileErr := r.gitClient.ReconcileTaskWorktree(ctx, git.ReconcileRequest{
+			WorktreePath:        ws.Path,
+			BaseRepoDir:         ws.BaseRepoDir,
+			TargetBranch:        defaultBranch,
+			Strategy:            git.ReconcileStrategyRebase,
+			ConflictAttempt:     conflictAttempt,
+			MaxConflictAttempts: 1,
+			AbortOnBlocked:      true,
+		})
+		if reconcileErr != nil {
+			if errors.Is(reconcileErr, git.ErrMergeConflict) && reconcileRes != nil {
+				files := strings.Join(reconcileRes.ConflictFiles, ", ")
+				if reconcileRes.NeedsBlockedEscalation {
+					compReq.Status = task.AttemptStatusFailed
+					compReq.ErrorMessage = fmt.Sprintf("Merge conflict unresolved after retry on %s; escalate task to blocked for Owner decision (%s). Target branch %s was not modified.", defaultBranch, files, defaultBranch)
+					r.streamLogLine(ctx, att.ID, "system", compReq.ErrorMessage)
+					return
+				}
+				compReq.Status = task.AttemptStatusFailed
+				compReq.ErrorMessage = fmt.Sprintf("Reconcile conflict on %s in task worktree (%s); resolve in worktree and rerun tests before publish.", defaultBranch, files)
+				compReq.RequeueFeedback = fmt.Sprintf("Resolve merge conflict against %s in your isolated task worktree for files: %s. Re-run relevant tests before completing.", defaultBranch, files)
+				r.streamLogLine(ctx, att.ID, "system", compReq.ErrorMessage)
+				return
+			}
+			compReq.Status = task.AttemptStatusFailed
+			compReq.ErrorMessage = fmt.Sprintf("Pre-publish reconciliation failed on %s: %v", defaultBranch, reconcileErr)
+			r.streamLogLine(ctx, att.ID, "system", compReq.ErrorMessage)
+			return
+		}
+		if reconcileRes != nil && reconcileRes.HeadCommit != "" {
+			compReq.CommitSHA = reconcileRes.HeadCommit
+			r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Pre-publish reconciliation clean against %s (base %s, head %s).", defaultBranch, reconcileRes.BaseCommit, reconcileRes.HeadCommit))
+		}
+	}
+
+	// 3. Diff summary
 	diffSummary, _ := r.gitClient.GetDiffSummary(ctx, ws.Path, workspaceComparisonBase(ws, defaultBranch))
 	compReq.DiffSummary = diffSummary
 	if compReq.TestSummary == "" {
