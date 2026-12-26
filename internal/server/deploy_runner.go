@@ -3,16 +3,20 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	cuanDB "github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/git"
 )
 
 type deployBuildOutputWriter struct {
@@ -117,9 +121,46 @@ func runDeployBuildCommand(ctx context.Context, name string, args []string, dir 
 
 const deployBuildIdleTimeout = 20 * time.Minute
 
-// reconcileOrphanedDeploymentsOnStartup marks any in-progress "building"
-// deployments left behind by a previous process restart as failed so they do
-// not permanently wedge the project's deployment lane or UI status.
+var activeReleaseJSONPath = "/opt/cuan/current/release.json"
+
+func deploySHAMatches(liveSHA, depSHA string) bool {
+	live := strings.ToLower(strings.TrimSpace(liveSHA))
+	dep := strings.ToLower(strings.TrimSpace(depSHA))
+	if live == "" || dep == "" {
+		return false
+	}
+	if live == dep {
+		return true
+	}
+	return (len(dep) >= 7 && strings.HasPrefix(live, dep)) || (len(live) >= 7 && strings.HasPrefix(dep, live))
+}
+
+func (s *Server) runningSourceReleaseSHA(repoURL string) (bool, string) {
+	if s.cfg == nil || strings.TrimSpace(s.cfg.SourceRepository) == "" || strings.TrimSpace(repoURL) == "" {
+		return false, ""
+	}
+	owner, name, err := git.ParseGitHubURL(repoURL)
+	if err != nil || !strings.EqualFold(owner+"/"+name, strings.TrimSpace(s.cfg.SourceRepository)) {
+		return false, ""
+	}
+	data, err := os.ReadFile(activeReleaseJSONPath)
+	if err != nil {
+		return true, ""
+	}
+	var info struct {
+		Sha string `json:"sha"`
+	}
+	if json.Unmarshal(data, &info) != nil {
+		return true, ""
+	}
+	return true, strings.TrimSpace(info.Sha)
+}
+
+// reconcileOrphanedDeploymentsOnStartup reconciles any in-progress "building"
+// deployments left behind by a previous process restart so they do not wedge
+// the project's deployment lane or UI status. Self-deployments whose commit is
+// already the active release on startup succeeded right as the service swapped
+// and are marked success instead of failed.
 func (s *Server) reconcileOrphanedDeploymentsOnStartup(ctx context.Context) {
 	if s.projectDeploymentRepo == nil || s.projectSvc == nil {
 		return
@@ -138,6 +179,25 @@ func (s *Server) reconcileOrphanedDeploymentsOnStartup(ctx context.Context) {
 			continue
 		}
 		if _, active := s.deployCancels.Load(dep.ID); active {
+			continue
+		}
+		if isSelf, liveSHA := s.runningSourceReleaseSHA(proj.RepoURL); isSelf && deploySHAMatches(liveSHA, dep.CommitSHA) {
+			dep.Status = cuanDB.DeploymentStatusSuccess
+			dep.CompletedAt = &now
+			if !dep.StartedAt.IsZero() {
+				dep.DurationSeconds = max(0, int(now.Sub(dep.StartedAt).Seconds()))
+			}
+			dep.ErrorMessage = ""
+			for i := range dep.Steps {
+				if dep.Steps[i].Status == cuanDB.StepStatusBuilding {
+					dep.Steps[i].Status = cuanDB.StepStatusSuccess
+					dep.Steps[i].Summary = "Verified active on server startup"
+					dep.Steps[i].CompletedAt = &now
+				}
+			}
+			if err := s.projectDeploymentRepo.Update(ctx, dep); err == nil {
+				log.Printf("[DeployStartup] Reconciled self-deployment %s (%s) as success; matches active release %s", dep.ID, dep.ShortSHA, liveSHA)
+			}
 			continue
 		}
 		dep.Status = cuanDB.DeploymentStatusFailed
