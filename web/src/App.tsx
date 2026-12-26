@@ -19,7 +19,7 @@ import { tasksApi } from './api/tasks'
 import { chatApi, ChatContact } from './api/chat'
 import { InboxSubPanel, ContactFilterTab } from './features/inbox/InboxSubPanel'
 import { buildInboxTabSearch, inboxTabOnlySearch, parseInboxWorkflowTab } from './features/inbox/conversation-workflow'
-import { getRoomActiveSubstage } from './features/inbox/task-substage'
+import { getRoomActiveSubstage, resolveMergedSubstage, setRoomActiveSubstage } from './features/inbox/task-substage'
 import { readInboxContactsCache, writeInboxContactsCache } from './features/inbox/contacts-cache'
 import { Project, Task, CreateTaskRequest, ProjectType } from './api/types'
 import { taskTargetUrl, taskTerminalUrl, taskProjectId } from './features/tasks/task-ui'
@@ -536,7 +536,10 @@ export function App() {
           const id = c.conversation_id || c.id
           const prev = (c.id ? prevMap.get(c.id) : undefined) || (c.conversation_id ? prevMap.get(c.conversation_id) : undefined)
           const cachedSubstage = id ? getRoomActiveSubstage(id) : undefined
-          const substage = c.active_substage || prev?.active_substage || cachedSubstage
+          const substage = resolveMergedSubstage(c, prev, cachedSubstage)
+          if (id && c.active_substage !== undefined) {
+            setRoomActiveSubstage(id, substage)
+          }
           const cQueued = typeof c.queued_tasks === 'number' ? c.queued_tasks : Number(c.queued_tasks) || 0
           const prevQueued = typeof prev?.queued_tasks === 'number' ? prev.queued_tasks : Number(prev?.queued_tasks) || 0
           const queued = cQueued > 0
@@ -574,7 +577,10 @@ export function App() {
           const id = c.conversation_id || c.id
           const prev = (c.id ? prevMap.get(c.id) : undefined) || (c.conversation_id ? prevMap.get(c.conversation_id) : undefined)
           const cachedSubstage = id ? getRoomActiveSubstage(id) : undefined
-          const substage = c.active_substage || prev?.active_substage || cachedSubstage
+          const substage = resolveMergedSubstage(c, prev, cachedSubstage)
+          if (id && c.active_substage !== undefined) {
+            setRoomActiveSubstage(id, substage)
+          }
           const cQueued = typeof c.queued_tasks === 'number' ? c.queued_tasks : Number(c.queued_tasks) || 0
           const prevQueued = typeof prev?.queued_tasks === 'number' ? prev.queued_tasks : Number(prev?.queued_tasks) || 0
           const queued = cQueued > 0

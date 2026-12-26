@@ -94,7 +94,7 @@ type ChatContact struct {
 	DoneTasks            int                  `json:"done_tasks"`
 	FailedTasks          int                  `json:"failed_tasks"`
 	CanceledTasks        int                  `json:"canceled_tasks"`
-	ActiveSubstage       string               `json:"active_substage,omitempty"`
+	ActiveSubstage       string               `json:"active_substage"`
 }
 
 // ContactRelatedTask is a compact task reference attached to search results.

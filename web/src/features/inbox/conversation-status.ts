@@ -128,7 +128,9 @@ export function resolveConversationStatus(
 
   const roomId = contact?.conversation_id || contact?.id
   const cachedSubstage = roomId ? getRoomActiveSubstage(roomId) : undefined
-  const substage = contact?.active_substage || cachedSubstage
+  const substage = contact?.active_substage !== undefined
+    ? (contact.active_substage || undefined)
+    : cachedSubstage
   const rawMessage = message ?? contact?.last_message ?? ''
   const isResolved = Boolean(contact?.resolved)
   const isQueuedNotice = rawMessage ? QUEUED_NOTICE_RE.test(rawMessage) : false

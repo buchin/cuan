@@ -22,7 +22,7 @@ const substageTranspiled = ts.transpileModule(substageSource, {
 }).outputText
 const substageUrl = 'data:text/javascript;base64,' + Buffer.from(substageTranspiled).toString('base64')
 
-const { getRoomActiveSubstage, setRoomActiveSubstage } = await import(substageUrl)
+const { getRoomActiveSubstage, setRoomActiveSubstage, resolveMergedSubstage } = await import(substageUrl)
 
 const taskProgressModelSource = fs.readFileSync(path.resolve(__dirname, '../src/components/ui/TaskProgress.tsx'), 'utf8')
 const taskProgressModelTranspiled = ts.transpileModule(taskProgressModelSource, {
@@ -451,4 +451,41 @@ test('17. conversationPreview strips Indonesian task details link from completio
     conversationPreview(msg, doneContact, tId),
     'Semua 5 URL post berhasil diterbitkan.',
   )
+})
+
+test('18. resolveMergedSubstage and conversationPreview treat explicit empty active_substage as authoritative clear', () => {
+  // Explicit empty string from backend clears stale previous/cached substage even while active_tasks > 0
+  assert.equal(
+    resolveMergedSubstage({ active_tasks: 1, active_substage: '' }, { active_substage: 'Checking result' }, 'Deploying'),
+    undefined,
+  )
+  // Explicit non-empty backend substage wins over stale client/cache
+  assert.equal(
+    resolveMergedSubstage({ active_tasks: 1, active_substage: 'Deploying' }, { active_substage: 'Checking result' }, 'Checking result'),
+    'Deploying',
+  )
+  // Omitted substage clears when there is no live unfinished work
+  assert.equal(
+    resolveMergedSubstage({ active_tasks: 0, queued_tasks: 0, review_tasks: 0 }, { active_substage: 'Checking result' }, 'Deploying'),
+    undefined,
+  )
+  // Omitted substage preserves optimistic client value only while work is live
+  assert.equal(
+    resolveMergedSubstage({ active_tasks: 1 }, { active_substage: 'Checking result' }, 'Deploying'),
+    'Checking result',
+  )
+
+  setRoomActiveSubstage('room-clear-1', 'Checking result')
+  assert.equal(
+    conversationPreview('Pekerjaan sedang berlangsung', {
+      id: 'room-clear-1',
+      conversation_id: 'room-clear-1',
+      name: 'Clear Substage',
+      task_count: 1,
+      active_tasks: 1,
+      active_substage: '',
+    }, tId),
+    'Sedang dikerjakan',
+  )
+  setRoomActiveSubstage('room-clear-1', undefined)
 })
