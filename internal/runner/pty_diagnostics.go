@@ -244,25 +244,49 @@ func (c *ptyDiagnosticCollector) noteProgress(line string) {
 			continue
 		}
 		// The harness echoing our own prompt back is not the agent working.
-		if c.promptEcho != "" {
-			if norm := normalizeEchoText(cleaned); len(norm) >= 16 && strings.Contains(c.promptEcho, norm) {
-				continue
-			}
+		if c.isPromptEchoLine(cleaned) {
+			continue
 		}
 		c.progress = true
 		return
 	}
 }
 
-func (c *ptyDiagnosticCollector) Feed(chunk []byte) ([]string, string) {
-	c.progress = false
-	c.pending += string(chunk)
-	c.quotaWindow += string(chunk)
-	probe := task.CleanTerminalDiagnostic(c.quotaWindow)
-	if len(c.quotaWindow) > maxPTYQuotaOverlap {
-		c.quotaWindow = c.quotaWindow[len(c.quotaWindow)-maxPTYQuotaOverlap:]
+func (c *ptyDiagnosticCollector) isPromptEchoLine(line string) bool {
+	if c.promptEcho == "" {
+		return false
 	}
-	quota := ""
+	norm := normalizeEchoText(line)
+	return len(norm) >= 16 && strings.Contains(c.promptEcho, norm)
+}
+
+func extractQuotaLine(probe string, matchStart, matchEnd int) string {
+	start := matchStart
+	for start > 0 && probe[start-1] != '\n' && matchStart-start < 256 {
+		start--
+	}
+	end := matchEnd
+	for end < len(probe) && probe[end] != '\n' && end-matchEnd < 256 {
+		end++
+	}
+	return strings.TrimSpace(probe[start:end])
+}
+
+// isPromptEchoQuota reports whether a matched quota refusal phrase appeared
+// inside an echoed copy of the submitted prompt rather than a real provider
+// refusal. Requiring surrounding non-match prompt words (>8 chars) ensures a
+// standalone provider modal line like "Quota limit reached" is still caught
+// even when the prompt itself quoted that phrase.
+func (c *ptyDiagnosticCollector) isPromptEchoQuota(probe string, matchStart, matchEnd int) bool {
+	if c.promptEcho == "" {
+		return false
+	}
+	lineNorm := normalizeEchoText(extractQuotaLine(probe, matchStart, matchEnd))
+	phraseNorm := normalizeEchoText(probe[matchStart:matchEnd])
+	return len(lineNorm) > len(phraseNorm)+8 && strings.Contains(c.promptEcho, lineNorm)
+}
+
+func (c *ptyDiagnosticCollector) detectQuota(probe string) string {
 	for _, signal := range []string{
 		"Individual quota reached",
 		"Resource has been exhausted",
@@ -274,28 +298,52 @@ func (c *ptyDiagnosticCollector) Feed(chunk []byte) ([]string, string) {
 		"high traffic right now",
 		"UNAVAILABLE (code 503)",
 	} {
-		if strings.Contains(probe, signal) {
-			quota = probe
+		offset := 0
+		for offset < len(probe) {
+			rel := strings.Index(probe[offset:], signal)
+			if rel < 0 {
+				break
+			}
+			ms := offset + rel
+			me := ms + len(signal)
+			if !c.isPromptEchoQuota(probe, ms, me) {
+				return probe
+			}
+			offset = me
+		}
+	}
+	// The window keeps a fragment of the previous frame, so the matched
+	// substring can include leading ANSI/spinner noise. Keep the whole line
+	// around the match (including "Resets in ..." after a period) so reset
+	// durations are preserved for cooldown scheduling.
+	offset := 0
+	for offset < len(probe) {
+		qs, qe, found := agent.LocateQuotaRefusal(probe[offset:])
+		if !found {
 			break
 		}
-	}
-	if quota == "" {
-		// The window keeps a fragment of the previous frame, so the matched
-		// substring can include leading ANSI/spinner noise. Keep the whole line
-		// around the match (including "Resets in ..." after a period) so reset
-		// durations are preserved for cooldown scheduling.
-		if qs, qe, found := agent.LocateQuotaRefusal(probe); found {
-			start := qs
-			for start > 0 && probe[start-1] != '\n' && qs-start < 256 {
-				start--
-			}
-			end := qe
-			for end < len(probe) && probe[end] != '\n' && end-qe < 256 {
-				end++
-			}
-			quota = strings.TrimSpace(probe[start:end])
+		ms := offset + qs
+		me := offset + qe
+		if !c.isPromptEchoQuota(probe, ms, me) {
+			return extractQuotaLine(probe, ms, me)
 		}
+		if me <= offset {
+			break
+		}
+		offset = me
 	}
+	return ""
+}
+
+func (c *ptyDiagnosticCollector) Feed(chunk []byte) ([]string, string) {
+	c.progress = false
+	c.pending += string(chunk)
+	c.quotaWindow += string(chunk)
+	probe := task.CleanTerminalDiagnostic(c.quotaWindow)
+	if len(c.quotaWindow) > maxPTYQuotaOverlap {
+		c.quotaWindow = c.quotaWindow[len(c.quotaWindow)-maxPTYQuotaOverlap:]
+	}
+	quota := c.detectQuota(probe)
 	var out []string
 	for {
 		at := strings.IndexAny(c.pending, "\r\n")
