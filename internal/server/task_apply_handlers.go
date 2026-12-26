@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
@@ -285,6 +286,33 @@ func (s *Server) mergeWouldDeploy(ctx context.Context, proj *project.ProjectResp
 
 // triggerAutoDeploy initiates automated live deployment when project auto_deploy is enabled.
 func (s *Server) triggerAutoDeploy(ctx context.Context, projectID, taskID string) {
+	s.triggerAutoDeployWithCommit(ctx, projectID, taskID, "")
+}
+
+func (s *Server) hasActivePipelineDeployment(ctx context.Context, projectID, branch string) bool {
+	if s.projectDeploymentRepo == nil || projectID == "" {
+		return false
+	}
+	deployments, err := s.projectDeploymentRepo.ListByProjectID(ctx, projectID, 10)
+	if err != nil {
+		return false
+	}
+	for _, dep := range deployments {
+		if dep == nil {
+			continue
+		}
+		if branch != "" && dep.Branch != "" && dep.Branch != branch {
+			continue
+		}
+		if (dep.TriggerSource == "webhook" || dep.TriggerSource == "git_push") &&
+			(dep.Status == db.DeploymentStatusBuilding || dep.Status == db.DeploymentStatusQueued) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) triggerAutoDeployWithCommit(ctx context.Context, projectID, taskID, overrideCommitSHA string) {
 	// A project default never overrides the approved task's publication limits.
 	detail, err := s.taskSvc.GetTaskDetail(ctx, taskID)
 	if err != nil || detail.ProjectID != projectID {
@@ -321,6 +349,16 @@ func (s *Server) triggerAutoDeploy(ctx context.Context, projectID, taskID string
 			if branch == "" {
 				branch = "main"
 			}
+			// Skip duplicate DeployCoordinator work when a webhook/git_push
+			// deployment is already active or queued on the same release branch.
+			if s.hasActivePipelineDeployment(ctx, projectID, branch) {
+				log.Printf("[AutoDeploy] Skipping duplicate DeployCoordinator enqueue for project %s (task %s): active webhook/git_push deployment on %s", projectID, taskID, branch)
+				return
+			}
+			deploySHA := strings.TrimSpace(overrideCommitSHA)
+			if deploySHA == "" {
+				deploySHA = detail.CommitSHA
+			}
 			job := DeployJob{
 				ProjectID:    projectID,
 				TaskID:       taskID,
@@ -328,7 +366,7 @@ func (s *Server) triggerAutoDeploy(ctx context.Context, projectID, taskID string
 				DeployScript: project.EffectiveDeployScript(proj.Metadata, proj.LocalPath),
 				Environment:  settings.Environment,
 				Branch:       branch,
-				CommitSHA:    detail.CommitSHA,
+				CommitSHA:    deploySHA,
 			}
 			if s.deployCoordinator == nil {
 				s.deployCoordinator = NewDeployCoordinator()
@@ -440,7 +478,7 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 		autoUpdateReq.CommitSHA = &appliedSHA
 	}
 	_, _ = s.taskSvc.UpdateTask(ctx, taskID, "system", autoUpdateReq)
-	s.triggerAutoDeploy(ctx, projectID, taskID)
+	s.triggerAutoDeployWithCommit(ctx, projectID, taskID, appliedSHA)
 	return true
 }
 
