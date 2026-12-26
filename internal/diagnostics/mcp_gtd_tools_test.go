@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/taskcli"
 )
 
 func TestGTDToolsListedAndScoped(t *testing.T) {
@@ -266,5 +267,163 @@ func TestOwnerOnlyGTDToolsRejectBoundTaskSession(t *testing.T) {
 		if err == nil {
 			t.Fatalf("owner-only tool %s succeeded inside bound task session", tc.name)
 		}
+	}
+}
+
+func TestGitHubListMCPBoundTaskSessionUsesCapability(t *testing.T) {
+	ownerReads := 0
+	ownerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ownerReads++
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, `{"error":"must not fall back to Owner API"}`)
+	}))
+	defer ownerServer.Close()
+
+	state := "connected"
+	var requestedPaths []string
+	taskServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer scoped-fixture" {
+			t.Errorf("unexpected authorization header: %q", r.Header.Get("Authorization"))
+		}
+		requestedPaths = append(requestedPaths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/task/bound":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "bound",
+				"github_connection": map[string]any{
+					"state": state,
+					"account": map[string]string{
+						"login": "task-owner",
+					},
+				},
+			})
+		case "/task/bound/github/pulls":
+			if state != "connected" {
+				w.WriteHeader(http.StatusConflict)
+				fmt.Fprint(w, `{"error":"Connect GitHub in Settings first."}`)
+				return
+			}
+			fmt.Fprint(w, `{"repository":"acme/app","pull_requests":[{"number":34,"title":"Bound PR","labels":[],"head_ref":"fix/mcp","base_ref":"dev","draft":false,"author":"buchin","updated_at":"2026-12-01T00:00:00Z"}],"count":1}`)
+		case "/task/bound/github/issues":
+			if state != "connected" {
+				w.WriteHeader(http.StatusConflict)
+				fmt.Fprint(w, `{"error":"Connect GitHub in Settings first."}`)
+				return
+			}
+			fmt.Fprint(w, `{"repository":"acme/app","issues":[{"number":12,"title":"Bound issue","labels":[],"author":"buchin","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z","comments":0}],"count":1}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprintf(w, `{"error":"unexpected path %s"}`, r.URL.Path)
+		}
+	}))
+	defer taskServer.Close()
+
+	rawCap, err := json.Marshal(taskcli.Capability{
+		API:       taskServer.URL + "/task/bound",
+		Token:     "scoped-fixture",
+		TaskID:    "bound",
+		AttemptID: "attempt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", string(rawCap))
+
+	callMCP := func(name string) (map[string]any, bool) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		req := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":{}}}`+"\n", name)
+		if code := RunMCP(strings.NewReader(req), &out, &errOut); code != 0 {
+			t.Fatalf("RunMCP(%s) exited %d: %s", name, code, errOut.String())
+		}
+		var resp struct {
+			Result struct {
+				IsError bool `json:"isError"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatalf("decode RunMCP(%s): %v (%s)", name, err, out.String())
+		}
+		if len(resp.Result.Content) == 0 {
+			t.Fatalf("RunMCP(%s) returned empty content: %s", name, out.String())
+		}
+		if resp.Result.IsError {
+			return map[string]any{"error": resp.Result.Content[0].Text}, true
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(resp.Result.Content[0].Text), &payload); err != nil {
+			t.Fatalf("decode tool payload for %s: %v (%s)", name, err, resp.Result.Content[0].Text)
+		}
+		return payload, false
+	}
+
+	old := globalCuanClient
+	t.Cleanup(func() { globalCuanClient = old })
+
+	// 1. Bound task session with nil Owner client (the exact failure mode reported).
+	globalCuanClient = nil
+	conn, isErr := callMCP("get_github_connection")
+	if isErr || conn["connected"] != true {
+		t.Fatalf("expected connected get_github_connection, got isErr=%v payload=%v", isErr, conn)
+	}
+	prs, isErr := callMCP("list_github_pull_requests")
+	if isErr || prs["repository"] != "acme/app" || prs["count"] != float64(1) {
+		t.Fatalf("expected bound PR list with nil Owner client, got isErr=%v payload=%v", isErr, prs)
+	}
+	issues, isErr := callMCP("list_github_issues")
+	if isErr || issues["repository"] != "acme/app" || issues["count"] != float64(1) {
+		t.Fatalf("expected bound issue list with nil Owner client, got isErr=%v payload=%v", isErr, issues)
+	}
+
+	// 2. Bound task session with an ambient Owner client configured must still use capability only.
+	globalCuanClient = &CuanClient{BaseURL: ownerServer.URL, AuthToken: "ambient-owner", HTTPClient: ownerServer.Client()}
+	if _, isErr := callMCP("list_github_pull_requests"); isErr {
+		t.Fatalf("list_github_pull_requests failed with ambient Owner client set")
+	}
+	if _, isErr := callMCP("list_github_issues"); isErr {
+		t.Fatalf("list_github_issues failed with ambient Owner client set")
+	}
+
+	// 3. Bound task session when GitHub is disconnected surfaces server error cleanly.
+	state = "disconnected"
+	conn, isErr = callMCP("get_github_connection")
+	if isErr || conn["connected"] != false {
+		t.Fatalf("expected disconnected get_github_connection, got isErr=%v payload=%v", isErr, conn)
+	}
+	prErr, isErr := callMCP("list_github_pull_requests")
+	if !isErr || !strings.Contains(fmt.Sprint(prErr["error"]), "Connect GitHub in Settings first.") {
+		t.Fatalf("expected disconnected PR error, got isErr=%v payload=%v", isErr, prErr)
+	}
+	issueErr, isErr := callMCP("list_github_issues")
+	if !isErr || !strings.Contains(fmt.Sprint(issueErr["error"]), "Connect GitHub in Settings first.") {
+		t.Fatalf("expected disconnected issue error, got isErr=%v payload=%v", isErr, issueErr)
+	}
+
+	if ownerReads != 0 {
+		t.Fatalf("expected 0 Owner API reads in bound task session, got %d", ownerReads)
+	}
+	if len(requestedPaths) != 8 {
+		t.Fatalf("expected 8 capability requests, got %d (%v)", len(requestedPaths), requestedPaths)
+	}
+}
+
+func TestGitHubListMCPUnconfiguredOutsideBoundSession(t *testing.T) {
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
+	old := globalCuanClient
+	globalCuanClient = nil
+	t.Cleanup(func() { globalCuanClient = old })
+
+	ctx := context.Background()
+	if _, err := ListGitHubPullRequestsMCP(ctx, "acme/app", ""); err == nil || !strings.Contains(err.Error(), "Connect Cuan to list GitHub pull requests") {
+		t.Fatalf("expected Connect Cuan error for PRs outside bound session, got: %v", err)
+	}
+	if _, err := ListGitHubIssuesMCP(ctx, "acme/app", ""); err == nil || !strings.Contains(err.Error(), "Connect Cuan to list GitHub issues") {
+		t.Fatalf("expected Connect Cuan error for issues outside bound session, got: %v", err)
 	}
 }

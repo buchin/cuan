@@ -108,7 +108,7 @@ func (c *CuanClient) githubListRequest(ctx context.Context, kind, ownerName, rep
 		}
 		return nil
 	}
-	if !c.IsConfigured() {
+	if c == nil || !c.IsConfigured() {
 		return fmt.Errorf("configure Cuan API URL and auth token first")
 	}
 	endpoint := "/api/v1/integrations/github/pulls?owner=" + url.QueryEscape(ownerName) + "&repo=" + url.QueryEscape(repoName)
