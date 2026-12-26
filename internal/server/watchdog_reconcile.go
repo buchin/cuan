@@ -574,14 +574,11 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			}
 		}
 		reportPresent := strings.TrimSpace(detail.Summary) != "" && strings.TrimSpace(detail.CompleteNote) != ""
-		wordingSaysDone := strings.Contains(detail.CompleteNote, "berhasil") ||
-			strings.Contains(detail.CompleteNote, "lulus") ||
-			strings.Contains(detail.CompleteNote, "100%")
 		// A content-result task (no source delta, nothing to publish) is finished
 		// by its report. Its title need not contain "audit"/"pemeliharaan": a
 		// Daily Ship Log draft is exactly this shape and used to stay blocked.
 		contentOnly := taskHasNoSourceDelta(detail)
-		if (isNonPublishing || contentOnly) && reportPresent && (allDoDComplete || wordingSaysDone) {
+		if (isNonPublishing || contentOnly) && reportPresent && allDoDComplete {
 			completedDoD := make([]task.DoDItem, len(detail.DoDChecklist))
 			for i, itm := range detail.DoDChecklist {
 				completedDoD[i] = task.DoDItem{

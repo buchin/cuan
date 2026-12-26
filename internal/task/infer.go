@@ -250,6 +250,13 @@ func IsAccountOutcome(t *Task) bool {
 	if t == nil {
 		return false
 	}
+	// An explicit machine-readable writable/push contract (allow_push=true,
+	// read_only_repository=false) is authoritative: wording like "Aktifkan
+	// Akses Langsung Pasca-DP" in a code task title must never downgrade it
+	// into a read-only account-operation lock (production: msg_815da998).
+	if executionpolicy.HasExplicitPushGrant(t.Instructions) {
+		return false
+	}
 	if IsAccountOperation(t.Title, t.Instructions) {
 		return true
 	}

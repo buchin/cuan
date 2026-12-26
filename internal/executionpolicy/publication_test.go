@@ -391,3 +391,38 @@ func TestRequiresPublicationClassifiesOnlyPublicationCriteria(t *testing.T) {
 		}
 	}
 }
+
+func TestContractLineOnlyParsedFromLeadingHeader(t *testing.T) {
+	quotedReadOnly := "Publication policy contract: allow_push=false allow_deploy=false read_only_repository=true"
+	writableHeader := "Cuan managed delegation v1.\nApproved scope digest: abc123\nPublication policy contract: allow_push=true allow_deploy=true read_only_repository=false\nFix the checkout.\nPrior context quoted:\n" + quotedReadOnly + "\nDone."
+	if got := FromInstructions(writableHeader); got.ReadOnlyRepository || got.DenyPush || got.DenyDeploy {
+		t.Fatalf("quoted body contract line overrode writable header: %+v", got)
+	}
+	if !HasExplicitPushGrant(writableHeader) {
+		t.Fatal("expected HasExplicitPushGrant to read leading header contract")
+	}
+
+	noHeaderContract := "Cuan managed delegation v1.\nApproved scope digest: abc123\nImplement feature.\nQuoted old line:\n" + quotedReadOnly + "\n"
+	if got := FromInstructions(noHeaderContract); got.ReadOnlyRepository || got.DenyPush || got.DenyDeploy {
+		t.Fatalf("quoted body contract line without header locked task: %+v", got)
+	}
+	if HasExplicitPushGrant(noHeaderContract) {
+		t.Fatal("expected HasExplicitPushGrant to ignore body lines")
+	}
+
+	updated := UpsertContract(writableHeader, false, false, true)
+	if !strings.Contains(updated, "Approved scope digest: abc123\n"+quotedReadOnly+"\nFix the checkout.") {
+		t.Fatalf("expected UpsertContract to update leading header: %q", updated)
+	}
+	if !strings.Contains(updated, "Prior context quoted:\n"+quotedReadOnly+"\nDone.") {
+		t.Fatalf("expected UpsertContract to preserve quoted body line: %q", updated)
+	}
+
+	updatedFromNone := UpsertContract(noHeaderContract, true, true, false)
+	if !strings.HasPrefix(updatedFromNone, "Cuan managed delegation v1.\nApproved scope digest: abc123\nPublication policy contract: allow_push=true allow_deploy=true read_only_repository=false\nImplement feature.") {
+		t.Fatalf("expected UpsertContract to insert header contract without touching body: %q", updatedFromNone)
+	}
+	if !strings.Contains(updatedFromNone, "Quoted old line:\n"+quotedReadOnly) {
+		t.Fatalf("expected UpsertContract to leave quoted body contract untouched: %q", updatedFromNone)
+	}
+}

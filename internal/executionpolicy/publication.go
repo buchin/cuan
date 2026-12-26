@@ -76,13 +76,55 @@ var falsePositiveAssertion = regexp.MustCompile(`(?i)\b(?:tidak\s+ada|tanpa|no)\
 // "do not match") is not a prohibition on deployment.
 var mismatchCondition = regexp.MustCompile(`(?i)\b(?:tidak\s+(?:cocok|sesuai|identik|sama)|(?:do|does|did)\s+not\s+match)\b`)
 
-var publicationContractLine = regexp.MustCompile(`(?m)^Publication policy contract:\s*allow_push=(true|false)\s+allow_deploy=(true|false)\s+read_only_repository=(true|false)\s*$`)
+var publicationContractLine = regexp.MustCompile(`^Publication policy contract:\s*allow_push=(true|false)\s+allow_deploy=(true|false)\s+read_only_repository=(true|false)\s*$`)
+
+// findHeaderContract locates the machine-readable publication policy contract
+// ONLY in the leading header envelope (never inside quoted task descriptions,
+// prior-task transcripts, or body prose).
+func findHeaderContract(instructions string) (start, end int, match []string) {
+	const managedPrefix = "Cuan managed delegation v1.\n"
+	offset := 0
+	if strings.HasPrefix(instructions, managedPrefix) {
+		offset = len(managedPrefix)
+		for offset <= len(instructions) {
+			nl := strings.IndexByte(instructions[offset:], '\n')
+			lineEnd := len(instructions)
+			if nl >= 0 {
+				lineEnd = offset + nl
+			}
+			line := strings.TrimSuffix(instructions[offset:lineEnd], "\r")
+			if m := publicationContractLine.FindStringSubmatch(line); len(m) == 4 {
+				return offset, lineEnd, m
+			}
+			if strings.HasPrefix(line, "Approved scope digest: ") {
+				if nl < 0 {
+					break
+				}
+				offset = lineEnd + 1
+				continue
+			}
+			break
+		}
+		return 0, 0, nil
+	}
+	nl := strings.IndexByte(instructions, '\n')
+	lineEnd := len(instructions)
+	if nl >= 0 {
+		lineEnd = nl
+	}
+	line := strings.TrimSuffix(instructions[:lineEnd], "\r")
+	if m := publicationContractLine.FindStringSubmatch(line); len(m) == 4 {
+		return 0, lineEnd, m
+	}
+	return 0, 0, nil
+}
 
 // HasExplicitPushGrant reports whether instructions include an explicit
-// machine-readable policy contract granting push on a writable repository.
+// machine-readable policy contract in the leading header granting push on a
+// writable repository.
 func HasExplicitPushGrant(instructions string) bool {
 	instructions = publicationScope(instructions)
-	match := publicationContractLine.FindStringSubmatch(instructions)
+	_, _, match := findHeaderContract(instructions)
 	return len(match) == 4 && match[1] == "true" && match[3] == "false"
 }
 
@@ -96,12 +138,13 @@ func FormatContract(allowPush, allowDeploy, readOnly bool) string {
 }
 
 // UpsertContract replaces an existing structured publication policy contract
-// line in instructions, or inserts it into the managed delegation header when
-// absent, so authorized owner revisions can update publication limits cleanly.
+// line in the leading header of instructions, or inserts it into the managed
+// delegation header when absent, so authorized owner revisions can update
+// publication limits cleanly without rewriting quoted body lines.
 func UpsertContract(instructions string, allowPush, allowDeploy, readOnly bool) string {
 	line := FormatContract(allowPush, allowDeploy, readOnly)
-	if publicationContractLine.MatchString(instructions) {
-		return publicationContractLine.ReplaceAllString(instructions, line)
+	if start, end, match := findHeaderContract(instructions); len(match) == 4 {
+		return instructions[:start] + line + instructions[end:]
 	}
 	const managedPrefix = "Cuan managed delegation v1.\n"
 	if strings.HasPrefix(instructions, managedPrefix) {
@@ -122,7 +165,7 @@ func UpsertContract(instructions string, allowPush, allowDeploy, readOnly bool) 
 
 func FromInstructions(instructions string) PublicationPolicy {
 	instructions = publicationScope(instructions)
-	if match := publicationContractLine.FindStringSubmatch(instructions); len(match) == 4 {
+	if _, _, match := findHeaderContract(instructions); len(match) == 4 {
 		allowPush := match[1] == "true"
 		allowDeploy := match[2] == "true"
 		readOnly := match[3] == "true"
