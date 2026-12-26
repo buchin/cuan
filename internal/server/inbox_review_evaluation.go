@@ -925,7 +925,14 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 					if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil && project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
 						observation := s.inboxReviewPublication(ctx, d)
 						hasDeployScript := project.EffectiveDeployScript(proj.Metadata, proj.LocalPath) != ""
-						unmergedDeployScript := hasDeployScript && !strings.Contains(d.CompleteNote, "Perubahan telah berhasil diterapkan") && extractNativeReleaseHandoffCommit(d.Activities) == ""
+						// A completed current_outcome live-result inspection replaces
+						// CompleteNote with its read-only verification report, dropping
+						// the earlier apply marker. When the coordinator passes that
+						// live inspection, do not re-trigger auto-apply as if the
+						// deploy script had never run (production: msg_dc14cc32 looped
+						// through Attempt 9 and stayed stuck in review after passing).
+						currentOutcomeVerified := inspection != nil && inspection.Purpose == task.CurrentOutcomeInspection
+						unmergedDeployScript := !currentOutcomeVerified && hasDeployScript && !strings.Contains(d.CompleteNote, "Perubahan telah berhasil diterapkan") && extractNativeReleaseHandoffCommit(d.Activities) == ""
 						needsMerge := unmergedDeployScript || (observation != nil && observation.Required && !observation.Verified)
 						if needsMerge {
 							if s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
