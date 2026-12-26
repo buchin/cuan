@@ -567,8 +567,18 @@ func (s *Service) ListTasks(ctx context.Context, filter TaskFilter) ([]*TaskItem
 			latestAttempt, _ = s.store.GetLatestAttempt(ctx, t.ID)
 		}
 		executionReview := ""
+		var launchInfo *LaunchInfo
 		if latestAttempt != nil {
-			executionReview = executionReviewState(t, latestAttempt, boundLaunches[latestAttempt.ID])
+			boundLaunch := boundLaunches[latestAttempt.ID]
+			executionReview = executionReviewState(t, latestAttempt, boundLaunch)
+			if boundLaunch != nil {
+				if kind := launchPresentationKind(boundLaunch.Revision); kind != "" {
+					latestAttempt.Kind = kind
+				} else if latestAttempt.Kind == "" {
+					latestAttempt.Kind = "execution"
+				}
+				launchInfo = &LaunchInfo{State: boundLaunch.State, Kind: latestAttempt.Kind}
+			}
 		}
 		items = append(items, &TaskItemResponse{
 			CompletedAt:          validCompletionTime(t, completed[t.ID]),
@@ -579,6 +589,7 @@ func (s *Service) ListTasks(ctx context.Context, filter TaskFilter) ([]*TaskItem
 			ProjectName:          pName,
 			ProjectNames:         pNames,
 			LatestAttempt:        latestAttempt,
+			Launch:               launchInfo,
 			LatestProgress:       progresses[t.ID],
 		})
 	}
