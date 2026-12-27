@@ -23,6 +23,7 @@ const allFixtureSources = [
   ...fs.readdirSync(fixturesDir).filter((f) => f.endsWith('.mjs')).map((f) => fs.readFileSync(path.join(fixturesDir, f), 'utf8')),
 ].join('\n')
 const projectsFixtureSource = fs.readFileSync(path.join(scripts, 'verify-projects-ui.mjs'), 'utf8')
+const teamFixtureSource = fs.readFileSync(path.join(scripts, 'verify-team-members-ui.mjs'), 'utf8')
 const mermaidSource = fs.readFileSync(path.join(scripts, 'mermaid-browser-checks.mjs'), 'utf8')
 
 // A backend diff never reaches the visual script, and when classification hands
@@ -37,6 +38,7 @@ test('frontend feature paths map to their own visual area', () => {
     ['web/src/api/projects.ts', ['projects']],
     ['web/src/features/settings/SettingsView.tsx', ['settings', 'account']],
     ['web/src/features/contacts/ContactsView.tsx', ['contacts']],
+    ['web/src/features/team/TeamMembersView.tsx', ['team']],
   ])
   for (const [file, expected] of cases) {
     const { areas, full } = selectVisualAreas({ changedFiles: [file] })
@@ -44,6 +46,12 @@ test('frontend feature paths map to their own visual area', () => {
     assert.equal(full, false, `${file} must not select the full package`)
   }
   assert.deepEqual(workflowCaptureNamesForAreas(['contacts']), ['contacts-list-390.png', 'contacts-list-1440.png'])
+  assert.deepEqual(captureNamesForAreas(['team']), [
+    'team-members-default-390.png', 'team-members-filtered-390.png', 'team-members-empty-390.png',
+    'team-members-default-1440.png', 'team-members-filtered-1440.png', 'team-members-empty-1440.png',
+  ])
+  assert.ok(teamFixtureSource.includes('TeamMembersView'))
+  assert.ok(teamFixtureSource.includes('meta name="viewport"'))
 })
 
 test('Apps & Skills keeps its localized OAuth screen captures in the settings area', () => {

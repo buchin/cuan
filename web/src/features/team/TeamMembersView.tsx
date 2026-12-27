@@ -40,6 +40,7 @@ export function TeamMembersView({ showHeading = true }: { showHeading?: boolean 
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false)
   const [busyId, setBusyId] = useState('')
   const [search, setSearch] = useState('')
+  const [teamFilter, setTeamFilter] = useState<'all' | 'owner' | 'member' | 'pending'>('all')
 
   const loadTeamMembers = useCallback(async () => {
     setLoading(true)
@@ -108,23 +109,32 @@ export function TeamMembersView({ showHeading = true }: { showHeading?: boolean 
   }
 
   const filteredMembers = members.filter((m) => {
-    if (!search.trim()) return true
     const q = search.toLowerCase()
-    return (
+    const matchesFilter = teamFilter === 'all' ||
+      (teamFilter === 'owner' && m.role === 'owner') ||
+      (teamFilter === 'member' && m.role === 'member')
+    return matchesFilter && (!search.trim() || (
       (m.name || '').toLowerCase().includes(q) ||
       (m.email || '').toLowerCase().includes(q) ||
       (m.role || '').toLowerCase().includes(q)
-    )
+    ))
   })
 
   const filteredInvites = invitations.filter((inv) => {
-    if (!search.trim()) return true
     const q = search.toLowerCase()
-    return (
+    return (teamFilter === 'all' || teamFilter === 'pending') && (!search.trim() || (
       (inv.email || '').toLowerCase().includes(q) ||
       (inv.role || '').toLowerCase().includes(q)
-    )
+    ))
   })
+  const visibleCount = filteredMembers.length + filteredInvites.length
+  const hasVisibleItems = visibleCount > 0
+  const filters: Array<{ id: typeof teamFilter; label: string }> = [
+    { id: 'all', label: t('All') },
+    { id: 'owner', label: t('Owner') },
+    { id: 'member', label: t('Member') },
+    { id: 'pending', label: t('Pending invitations') },
+  ]
 
   return (
     <div className="w-full space-y-6 pb-8">
@@ -176,7 +186,7 @@ export function TeamMembersView({ showHeading = true }: { showHeading?: boolean 
       )}
 
       {/* Search Bar */}
-      {(members.length > 1 || invitations.length > 0) && (
+      {(members.length > 0 || invitations.length > 0) && (
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input
@@ -185,7 +195,7 @@ export function TeamMembersView({ showHeading = true }: { showHeading?: boolean 
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
-          {search && (
+          {search && hasVisibleItems && (
             <button
               type="button"
               onClick={() => setSearch('')}
@@ -194,6 +204,27 @@ export function TeamMembersView({ showHeading = true }: { showHeading?: boolean 
               {t('Clear')}
             </button>
           )}
+        </div>
+      )}
+
+      {(members.length > 0 || invitations.length > 0) && (
+        <div className="space-y-2">
+          <div role="group" aria-label={t('Filter team members')} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {filters.map((filter) => (
+              <button
+                key={filter.id}
+                type="button"
+                aria-pressed={teamFilter === filter.id}
+                onClick={() => setTeamFilter(filter.id)}
+                className={`min-h-11 border-b-2 px-2 text-xs font-medium transition-colors ${teamFilter === filter.id ? 'border-primary/70 text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+              >
+                {filter.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-muted-foreground" aria-live="polite">
+            {t('Showing {count} items').replace('{count}', String(visibleCount))}
+          </p>
         </div>
       )}
 
@@ -227,9 +258,24 @@ export function TeamMembersView({ showHeading = true }: { showHeading?: boolean 
           )}
         </div>
       ) : (
+        !hasVisibleItems ? (
+          <div className="space-y-3 py-8 text-center">
+            <p className="text-sm text-muted-foreground">{t('No team members match this search or filter.')}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('')
+                setTeamFilter('all')
+              }}
+              className="min-h-11 px-3 text-sm font-medium text-primary hover:text-primary/80"
+            >
+              {t('Show all team members')}
+            </button>
+          </div>
+        ) : (
         <div className="space-y-6">
           {/* Active Members Section */}
-          <div className="space-y-3">
+          {filteredMembers.length > 0 && <div className="space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                 <User className="h-3.5 w-3.5" />
@@ -313,7 +359,7 @@ export function TeamMembersView({ showHeading = true }: { showHeading?: boolean 
                 })}
               </HairlineList>
             </div>
-          </div>
+          </div>}
 
           {/* Pending Invitations Section */}
           {filteredInvites.length > 0 && (
@@ -373,6 +419,7 @@ export function TeamMembersView({ showHeading = true }: { showHeading?: boolean 
             </div>
           )}
         </div>
+        )
       )}
 
       {/* Invite Modal */}
