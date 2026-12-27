@@ -18,6 +18,9 @@ import (
 )
 
 func TestS264TimeoutAfterAcceptanceSafeRetry(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow subprocess delayed-HTTP timeout test in short mode")
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	s, token := setupTestChatServer(t)

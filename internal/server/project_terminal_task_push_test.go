@@ -17,6 +17,9 @@ import (
 )
 
 func TestOwnerTaskTerminalPushUsesExactTaskWorkspace(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping git bare remote push subprocess test in short mode")
+	}
 	ctx := context.Background()
 	root := t.TempDir()
 	remote := filepath.Join(root, "remote.git")

@@ -116,8 +116,14 @@ func TestProjectLevelTaskQueueAndLock(t *testing.T) {
 	// 4. Wait for Task 1 to finish
 	waitWorkspaceTask(t, s, task1.ID, "succeeded")
 
-	// Let session and launches settle
-	time.Sleep(100 * time.Millisecond)
+	// Wait until runner state releases task 1's lock or task 2 starts
+	waitUntil(t, 2*time.Second, "task 1 session/launch settle", func() bool {
+		res := call("GET", "/api/v1/projects/"+projectID+"/runner-state", "")
+		var rs ProjectRunnerStateResponse
+		_ = json.Unmarshal(res.Body.Bytes(), &rs)
+		d2, _ := s.taskSvc.GetTaskDetail(ctx, task2.ID)
+		return !rs.IsLocked || (d2 != nil && d2.LatestAttempt != nil)
+	})
 
 	// 5. Now Task 2 runs serially (auto-claimed or manual trigger)
 	detail2Current, _ := s.taskSvc.GetTaskDetail(ctx, task2.ID)
@@ -141,19 +147,14 @@ func TestProjectLevelTaskQueueAndLock(t *testing.T) {
 		t.Errorf("expected serial execution: task 2 started at %v before task 1 finished at %v", h2[0].StartedAt, h1[0].FinishedAt)
 	}
 
-	// Let session and launches settle
-	time.Sleep(150 * time.Millisecond)
-
-	// Verify runner state after all tasks finish
-	resStateAfter := call("GET", "/api/v1/projects/"+projectID+"/runner-state", "")
+	// Verify runner state releases lock deterministically after all tasks finish
 	var runnerStateAfter ProjectRunnerStateResponse
-	_ = json.Unmarshal(resStateAfter.Body.Bytes(), &runnerStateAfter)
-	if runnerStateAfter.IsLocked {
-		t.Fatalf("expected is_locked to be false after tasks finish")
-	}
-	if len(runnerStateAfter.QueuedTasks) != 0 {
-		t.Fatalf("expected 0 queued tasks after tasks finish, got %d", len(runnerStateAfter.QueuedTasks))
-	}
+	waitUntil(t, 2*time.Second, "runner lock released and queue empty", func() bool {
+		resStateAfter := call("GET", "/api/v1/projects/"+projectID+"/runner-state", "")
+		runnerStateAfter = ProjectRunnerStateResponse{}
+		_ = json.Unmarshal(resStateAfter.Body.Bytes(), &runnerStateAfter)
+		return !runnerStateAfter.IsLocked && len(runnerStateAfter.QueuedTasks) == 0
+	})
 }
 
 func TestProjectReconcileSelfHealing(t *testing.T) {

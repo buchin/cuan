@@ -15,6 +15,9 @@ import (
 )
 
 func TestNativeSSHRuntimePinsSavedTrustAndIsolatesClientConfiguration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping SSH/SCP subprocess isolation test in short mode")
+	}
 	for _, scenario := range []string{"valid", "changed trust", "symlink trust", "cancelled", "concurrent"} {
 		t.Run(scenario, func(t *testing.T) {
 			workspace := t.TempDir()

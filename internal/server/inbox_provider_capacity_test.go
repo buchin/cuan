@@ -122,6 +122,9 @@ func TestToolFreeStageTimeoutBecomesCapacitySentinel(t *testing.T) {
 // inside executeInboxCLIWithSafety; the contrast case pins why pre-wrapping
 // a caller deadline on the parent pins the failure instead.
 func TestDirectRecoveryStageTimeoutBecomesCapacitySentinel(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping 8s sleep subprocess timeout test in short mode")
+	}
 	home, workspace, bin := t.TempDir(), t.TempDir(), t.TempDir()
 	script := "#!/bin/sh\nsleep 60\n"
 	if err := os.WriteFile(filepath.Join(bin, "commandcode"), []byte(script), 0700); err != nil {

@@ -369,6 +369,9 @@ func TestFailedLocalInspectionResumesSeparateDeveloperFromSavedDecision(t *testi
 }
 
 func TestSuccessfulSourceBoundInspectionReturnsToSeparateDeveloper(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow source-bound inspection handoff test in short mode")
+	}
 	s, d, origin, _, binding := failedInspectionSourceFixture(t, false, true)
 	ctx := context.Background()
 	store := s.taskSvc.Store()

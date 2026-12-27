@@ -16,6 +16,9 @@ import (
 )
 
 func TestNativeCodexProjectTerminalReattachesAndContinues(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real Codex CLI PTY test in short mode")
+	}
 	if _, err := exec.LookPath("codex"); err != nil {
 		t.Skip("native Codex CLI is not installed")
 	}

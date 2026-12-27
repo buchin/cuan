@@ -13,6 +13,9 @@ import (
 )
 
 func TestInboxTimedOutOperatorTurnRecoversOnceWithoutManualRetry(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping sleep-10 subprocess timeout recovery test in short mode")
+	}
 	s, _, call, _ := inboxFixture(t)
 	t.Setenv("INBOX_LIFECYCLE_TIMEOUT", "3s")
 	bin := strings.Split(os.Getenv("PATH"), ":")[0]
@@ -47,7 +50,7 @@ printf '%s' '{"event":"result","result":{"status":"SUCCESS","response":"{\"reply
 		}
 		// Equivalent to the periodic dispatcher; no manual retry or new user message.
 		s.kickInboxRoom(accepted.Request.RoomID)
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond)
 	}
 	if len(rows) != 2 || rows[0].State != "interrupted" || rows[1].State != "completed" || !db.InboxRetryNeedsReconciliation(rows[1]) || rows[1].MessageID != rows[0].MessageID {
 		t.Fatalf("automatic reconciliation failed: %+v", rows)

@@ -31,6 +31,9 @@ var realPATH = os.Getenv("PATH")
 //
 // Skipped unless CUAN_LIVE_COMMANDCODE=1 and the machine is signed in.
 func TestLiveCommandCodeBrainCompletesTaskThroughReport(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping live CommandCode E2E test in short mode")
+	}
 	if os.Getenv("CUAN_LIVE_COMMANDCODE") != "1" {
 		t.Skip("set CUAN_LIVE_COMMANDCODE=1 to run the live CommandCode completion test")
 	}

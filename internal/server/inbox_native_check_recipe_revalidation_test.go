@@ -16,6 +16,9 @@ import (
 )
 
 func TestNativeCheckRecipeCorrectionContinuesOriginalWork(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow native check recipe subprocess test in short mode")
+	}
 	nativeReleaseQueueContract(t, nil, "initial verify check recipe")
 }
 

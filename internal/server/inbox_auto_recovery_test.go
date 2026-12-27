@@ -13,6 +13,9 @@ import (
 )
 
 func TestInboxAutomaticRecoveryAcrossServerRestart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow subprocess automatic recovery backoff test in short mode")
+	}
 	for _, outcome := range []string{"success", "fails-again"} {
 		t.Run(outcome, func(t *testing.T) {
 			s, _, call, home := inboxFixture(t)

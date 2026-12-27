@@ -15,6 +15,9 @@ import (
 )
 
 func TestInspectedUnpublishedSourceReturnsPublicationToDeveloper(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping 13-scenario subprocess inspection matrix in short mode")
+	}
 	for _, scenario := range []string{"valid", "changed release", "missing optional manager fields", "implementation without manager fields", "already contained", "unknown ancestry", "missing receipt", "missing report", "changed source", "owner prohibition", "wait", "needs owner", "needs input"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, d, origin, _, binding := failedInspectionSourceFixture(t, false, true)

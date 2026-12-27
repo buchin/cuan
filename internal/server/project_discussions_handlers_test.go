@@ -406,11 +406,9 @@ func TestProjectDiscussions_RealTimeSSE_StreamingAndHeartbeat(t *testing.T) {
 
 	// 5. Cancel context and verify graceful disconnect cleanup
 	cancel()
-	time.Sleep(100 * time.Millisecond)
-
-	if count := s.RoomEventBroker().SubscriberCount(room.ID); count != 0 {
-		t.Fatalf("expected subscriber count to be 0 after disconnect, got %d", count)
-	}
+	waitUntil(t, 2*time.Second, "SSE subscriber count drops to 0 after disconnect", func() bool {
+		return s.RoomEventBroker().SubscriberCount(room.ID) == 0
+	})
 }
 
 func TestProjectDiscussions_Distiller(t *testing.T) {
