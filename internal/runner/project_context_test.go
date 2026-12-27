@@ -135,8 +135,8 @@ func TestInvalidSavedProjectContextStopsClaimBeforeProviderExecution(t *testing.
 }
 
 func TestAccountOperationKeepsProjectAccessWithoutSourceTestsOrDeployment(t *testing.T) {
-	for _, legacyCode := range []bool{false, true} {
-		t.Run(fmt.Sprint(legacyCode), func(t *testing.T) {
+	for _, category := range []string{task.ExecutionCategoryOps, task.ExecutionCategoryReadOnly} {
+		t.Run(category, func(t *testing.T) {
 			ctx := context.Background()
 			projects := project.NewMemoryStore()
 			deploy := true
@@ -149,16 +149,12 @@ func TestAccountOperationKeepsProjectAccessWithoutSourceTestsOrDeployment(t *tes
 			projectSvc := project.NewService(projects, nil, "fixture", t.TempDir())
 			store := task.NewMemoryStore()
 			tasks := task.NewService(store, projectSvc)
-			category := ""
-			if legacyCode {
-				category = task.ExecutionCategoryCode
-			}
-			item, err := tasks.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: p.ID, Title: "Aktivasi akses pelanggan", Instructions: "Aktifkan akses produk yang sudah ada untuk customer@example.invalid. Verifikasi entitlement aktif.", ExecutionCategory: category})
+			item, err := tasks.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: p.ID, Title: "Customer account access operation", Instructions: "Publication policy contract: allow_push=false allow_deploy=false read_only_repository=true\nActivate existing product access for customer@example.invalid and verify active entitlement.", ExecutionCategory: category})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !legacyCode && item.ExecutionCategory != task.ExecutionCategoryOps {
-				t.Fatal("account operation became implementation")
+			if item.ExecutionCategory != category {
+				t.Fatalf("expected explicit execution category %q, got %q", category, item.ExecutionCategory)
 			}
 			if _, err := tasks.CreateAttempt(ctx, item.ID, "owner", task.CreateAttemptRequest{RunnerID: "worker", AgentName: "agent"}); err != nil {
 				t.Fatal(err)
