@@ -76,7 +76,7 @@ test('DoD 3: Shared Avatar component, InboxSubPanel, and ContactsView unify avat
   const subPanelSource = fs.readFileSync(subPanelPath, 'utf8')
   const contactsViewSource = fs.readFileSync(contactsViewPath, 'utf8')
 
-  // Shared Avatar component implements monogram initials, emoji/photo, Bot, and User fallback
+  // Shared Avatar component implements monogram initials, customer emoji/photo, Bot, and User fallback
   assert.ok(
     avatarSource.includes('getContactInitials'),
     'Avatar must use getContactInitials helper'
@@ -98,6 +98,10 @@ test('DoD 3: Shared Avatar component, InboxSubPanel, and ContactsView unify avat
     avatarSource.includes('Bot className={cn(iconSize, \'text-primary\')}') ||
       avatarSource.includes('<Bot className='),
     'Avatar must render Bot icon for agent contacts'
+  )
+  assert.ok(
+    avatarSource.indexOf("type === 'agent'") < avatarSource.indexOf('hasCustomAvatar ?'),
+    'Agent Avatar must resolve to the shared Bot icon before any custom emoji or image'
   )
   assert.ok(
     avatarSource.includes('bg-secondary/80') &&
@@ -129,17 +133,15 @@ test('DoD 3: Shared Avatar component, InboxSubPanel, and ContactsView unify avat
   )
 })
 
-test('DoD 4: InboxView header and empty state render monogram initials for named contacts', () => {
+test('DoD 4: InboxView chat header uses the shared Avatar for the active contact', () => {
   const inboxViewSource = fs.readFileSync(inboxViewPath, 'utf8')
 
   assert.ok(
-    inboxViewSource.includes("getContactInitials(activeContact.name)"),
-    'InboxView header and empty state must render monogram initials for active contact'
-  )
-
-  assert.ok(
-    inboxViewSource.includes("activeContact.avatar"),
-    'InboxView must retain activeContact.avatar reference'
+    inboxViewSource.includes('<Avatar') &&
+      inboxViewSource.includes('avatar={activeContact.avatar}') &&
+      inboxViewSource.includes('type={activeContact.type}') &&
+      inboxViewSource.includes('size="sm"'),
+    'InboxView chat header must pass active contact identity to the shared Avatar'
   )
 })
 

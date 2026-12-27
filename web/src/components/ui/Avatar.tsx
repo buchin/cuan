@@ -46,13 +46,16 @@ export function Avatar({
     <span
       aria-hidden="true"
       data-avatar="true"
+      data-avatar-type={type}
       className={cn(
         'flex shrink-0 items-center justify-center rounded-full bg-secondary/80 font-semibold border border-border/50 text-foreground overflow-hidden avatar select-none',
         SIZE_CLASSES[size],
         className,
       )}
     >
-      {hasCustomAvatar ? (
+      {type === 'agent' ? (
+        <Bot className={cn(iconSize, 'text-primary')} />
+      ) : hasCustomAvatar ? (
         isImageUrl ? (
           <img
             src={trimmedAvatar}
@@ -62,8 +65,6 @@ export function Avatar({
         ) : (
           <span>{trimmedAvatar}</span>
         )
-      ) : type === 'agent' ? (
-        <Bot className={cn(iconSize, 'text-primary')} />
       ) : initials ? (
         <span className="tracking-wide select-none">{initials}</span>
       ) : (
