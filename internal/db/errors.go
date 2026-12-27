@@ -7,9 +7,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// isUniqueConstraintError reports whether err indicates a duplicate/unique
+// IsUniqueConstraintError reports whether err indicates a duplicate/unique
 // constraint violation across PostgreSQL (SQLSTATE 23505) and SQLite drivers.
-func isUniqueConstraintError(err error) bool {
+func IsUniqueConstraintError(err error) bool {
 	if err == nil {
 		return false
 	}

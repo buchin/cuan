@@ -445,7 +445,7 @@ func (r *SQLProjectStudioRepository) CreateRoom(ctx context.Context, room *Proje
 		room.UpdatedAt,
 	)
 	if err != nil {
-		if isUniqueConstraintError(err) {
+		if IsUniqueConstraintError(err) {
 			return ErrDuplicateRoom
 		}
 		return fmt.Errorf("create project room: %w", err)
@@ -685,7 +685,7 @@ func (r *SQLProjectStudioRepository) CreateMessage(ctx context.Context, msg *Pro
 		msg.UpdatedAt,
 	)
 	if err != nil {
-		if isUniqueConstraintError(err) {
+		if IsUniqueConstraintError(err) {
 			return ErrDuplicateMessage
 		}
 		return fmt.Errorf("create project message: %w", err)
@@ -1142,7 +1142,7 @@ func (r *SQLProjectStudioRepository) CreateTask(ctx context.Context, task *Proje
 		task.UpdatedAt,
 	)
 	if err != nil {
-		if isUniqueConstraintError(err) {
+		if IsUniqueConstraintError(err) {
 			return ErrDuplicateTask
 		}
 		return fmt.Errorf("create project task: %w", err)

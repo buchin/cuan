@@ -134,7 +134,7 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
       await projectsApi.cancelDeploy(project.id, depId)
       await loadDeployments(true)
     } catch (e: any) {
-      console.error('Cancel deploy error:', e)
+      setError(e?.message || t('Gagal membatalkan deployment.'))
     } finally {
       setCancelingId(null)
     }

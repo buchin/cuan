@@ -3,12 +3,11 @@ package auth
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/buchin/cuan/internal/db"
 )
 
 func isMissingColumnError(err error) bool {
@@ -28,20 +27,6 @@ func isMissingTableError(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "no such table") ||
 		strings.Contains(msg, "does not exist")
-}
-
-func isUniqueConstraintError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "unique") ||
-		strings.Contains(msg, "duplicate") ||
-		strings.Contains(msg, "23505")
 }
 
 type DBStore struct {
@@ -172,7 +157,7 @@ func (s *DBStore) CreateUser(ctx context.Context, user *Owner) error {
 		user.UpdatedAt,
 	)
 	if err != nil {
-		if isUniqueConstraintError(err) {
+		if db.IsUniqueConstraintError(err) {
 			return ErrUserAlreadyExists
 		}
 		return fmt.Errorf("create user: %w", err)

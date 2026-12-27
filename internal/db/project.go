@@ -242,7 +242,7 @@ func (r *SQLProjectRepository) CreateProject(ctx context.Context, p *Project) er
 		p.UpdatedAt,
 	)
 	if err != nil {
-		if isUniqueConstraintError(err) {
+		if IsUniqueConstraintError(err) {
 			return ErrProjectAlreadyExists
 		}
 		return fmt.Errorf("create project: %w", err)

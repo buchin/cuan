@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/buchin/cuan/internal/db"
 )
 
 type DBStore struct {
@@ -76,7 +78,7 @@ func (s *DBStore) CreateProject(ctx context.Context, p *Project) error {
 		p.UpdatedAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique constraint") {
+		if db.IsUniqueConstraintError(err) {
 			return ErrProjectAlreadyExists
 		}
 		return fmt.Errorf("create project: %w", err)

@@ -25,8 +25,8 @@ func TestIsUniqueConstraintError(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isUniqueConstraintError(tc.err); got != tc.want {
-				t.Fatalf("isUniqueConstraintError(%v) = %v, want %v", tc.err, got, tc.want)
+			if got := IsUniqueConstraintError(tc.err); got != tc.want {
+				t.Fatalf("IsUniqueConstraintError(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
 	}

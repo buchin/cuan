@@ -21,10 +21,10 @@ func TestCodexSubscriptionCatalogUsesTheSelectedAccount(t *testing.T) {
 	}
 	script := `#!/bin/sh
 [ -z "$OPENAI_API_KEY" ] && [ "$*" = '-c cli_auth_credentials_store="file" app-server --listen stdio://' ] || exit 1
-if /usr/bin/grep -q 'account-alpha' "$CODEX_HOME/auth.json"; then
+if grep -q 'account-alpha' "$CODEX_HOME/auth.json"; then
   model=fixture/alpha-coding
   used=25
-elif /usr/bin/grep -q 'account-beta' "$CODEX_HOME/auth.json"; then
+elif grep -q 'account-beta' "$CODEX_HOME/auth.json"; then
   model=fixture/beta-coding
   used=100
 else

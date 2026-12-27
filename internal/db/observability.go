@@ -344,7 +344,7 @@ func (r *SQLObservabilityRepository) CreateHealthCheck(ctx context.Context, hc *
 		hc.UpdatedAt,
 	)
 	if err != nil {
-		if isUniqueConstraintError(err) {
+		if IsUniqueConstraintError(err) {
 			return ErrDuplicateHealthCheck
 		}
 		return fmt.Errorf("create health check: %w", err)

@@ -5,8 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
+
+	"github.com/buchin/cuan/internal/db"
 )
 
 // DBStore implements Store using PostgreSQL.
@@ -61,7 +62,7 @@ func (s *DBStore) CreateDeployment(ctx context.Context, dep *Deployment) error {
 		dep.UpdatedAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique constraint") {
+		if db.IsUniqueConstraintError(err) {
 			return ErrSlugConflict
 		}
 		return fmt.Errorf("create deployment: %w", err)
@@ -126,7 +127,7 @@ func (s *DBStore) UpdateDeployment(ctx context.Context, dep *Deployment) error {
 		dep.UpdatedAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique constraint") {
+		if db.IsUniqueConstraintError(err) {
 			return ErrSlugConflict
 		}
 		return fmt.Errorf("update deployment: %w", err)

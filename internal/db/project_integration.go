@@ -140,7 +140,7 @@ func (r *SQLProjectIntegrationRepository) CreateIntegration(ctx context.Context,
 		in.UpdatedAt,
 	)
 	if err != nil {
-		if isUniqueConstraintError(err) {
+		if IsUniqueConstraintError(err) {
 			return ErrIntegrationAlreadyExists
 		}
 		return fmt.Errorf("create project integration: %w", err)
