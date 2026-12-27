@@ -10,6 +10,11 @@ export type PaletteTheme =
   | 'gruvbox-dark'
   | 'dracula'
   | 'solarized-light'
+  | 'monokai'
+  | 'one-dark-pro'
+  | 'nord'
+  | 'rose-pine'
+  | 'github-light'
 
 export type Theme = 'dark' | 'light' | 'system' | PaletteTheme
 
@@ -84,6 +89,41 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     polarity: 'light',
     swatch: '#1c6fa8',
     canvas: '#fdf6e3',
+  },
+  {
+    id: 'monokai',
+    label: 'Monokai',
+    polarity: 'dark',
+    swatch: '#a6e22e',
+    canvas: '#272822',
+  },
+  {
+    id: 'one-dark-pro',
+    label: 'One Dark Pro',
+    polarity: 'dark',
+    swatch: '#61afef',
+    canvas: '#282c34',
+  },
+  {
+    id: 'nord',
+    label: 'Nord',
+    polarity: 'dark',
+    swatch: '#88c0d0',
+    canvas: '#2e3440',
+  },
+  {
+    id: 'rose-pine',
+    label: 'Rose Pine',
+    polarity: 'dark',
+    swatch: '#ebbcba',
+    canvas: '#191724',
+  },
+  {
+    id: 'github-light',
+    label: 'GitHub Light',
+    polarity: 'light',
+    swatch: '#0969da',
+    canvas: '#ffffff',
   },
 ] as const
 
