@@ -86,3 +86,56 @@ func TestGitIntegrityInspection(t *testing.T) {
 		t.Fatalf("expected unmerged work alert in summary: %s", unmergedSummary)
 	}
 }
+
+func TestInspectStaleLocalCheckoutBehindUpstream(t *testing.T) {
+	ctx := context.Background()
+	origin := t.TempDir()
+	dir := t.TempDir()
+
+	run := func(cwd string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", cwd}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	run(origin, "init", "--bare", "-b", "main")
+	run(dir, "init", "-b", "main")
+	run(dir, "config", "user.email", "test@example.com")
+	run(dir, "config", "user.name", "Test User")
+	os.WriteFile(filepath.Join(dir, "README.md"), []byte("v1\n"), 0600)
+	run(dir, "add", "README.md")
+	run(dir, "commit", "-m", "v1")
+	run(dir, "remote", "add", "origin", origin)
+	run(dir, "push", "-u", "origin", "main")
+
+	pusher := t.TempDir()
+	run(pusher, "clone", origin, ".")
+	run(pusher, "config", "user.email", "test@example.com")
+	run(pusher, "config", "user.name", "Test User")
+	os.WriteFile(filepath.Join(pusher, "README.md"), []byte("v2\n"), 0600)
+	run(pusher, "add", "README.md")
+	run(pusher, "commit", "-m", "v2")
+	run(pusher, "push", "origin", "main")
+	liveSHA := run(pusher, "rev-parse", "HEAD")
+
+	run(dir, "fetch", "origin", "main")
+
+	report := Inspect(ctx, dir, liveSHA)
+	if report.BehindCount != 1 {
+		t.Fatalf("expected BehindCount=1, got %d", report.BehindCount)
+	}
+	if report.ReleaseMatch {
+		t.Fatalf("expected ReleaseMatch=false")
+	}
+	summary := report.Summary()
+	if !strings.Contains(summary, "stale local workspace HEAD") {
+		t.Fatalf("expected stale-local wording, got: %s", summary)
+	}
+	if strings.Contains(summary, "A build and deployment is needed") {
+		t.Fatalf("must not tell operator to rebuild/deploy when local checkout is behind upstream: %s", summary)
+	}
+}

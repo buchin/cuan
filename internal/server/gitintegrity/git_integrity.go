@@ -169,7 +169,11 @@ func Inspect(ctx context.Context, dir string, liveReleaseSHA string) Report {
 	if liveReleaseSHA != "" && liveReleaseSHA != "development" && headSHA != "" {
 		if !strings.HasPrefix(headSHA, liveReleaseSHA) && !strings.HasPrefix(liveReleaseSHA, headSHA) && !strings.HasPrefix(liveReleaseSHA, shortHeadSHA) {
 			report.ReleaseMatch = false
-			report.Warnings = append(report.Warnings, fmt.Sprintf("DEPLOYMENT INTEGRITY MISMATCH: Live release (%s) does not match workspace HEAD (%s). A build and deployment is needed to bring current code live.", liveReleaseSHA, shortHeadSHA))
+			if report.BehindCount > 0 {
+				report.Warnings = append(report.Warnings, fmt.Sprintf("DEPLOYMENT INTEGRITY MISMATCH: Live release (%s) does not match stale local workspace HEAD (%s, behind %s by %d commit(s)). Sync the local checkout before comparing against live.", liveReleaseSHA, shortHeadSHA, report.Upstream, report.BehindCount))
+			} else {
+				report.Warnings = append(report.Warnings, fmt.Sprintf("DEPLOYMENT INTEGRITY MISMATCH: Live release (%s) does not match workspace HEAD (%s). A build and deployment is needed to bring current code live.", liveReleaseSHA, shortHeadSHA))
+			}
 		}
 	}
 

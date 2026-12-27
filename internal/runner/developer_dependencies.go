@@ -69,6 +69,24 @@ func developerFrontendDependenciesRequired(claim *ClaimTaskResponse, isolated bo
 		claim.LiveInspection == nil && claim.NativeRelease == nil
 }
 
+// readOnlyFrontendDependenciesRequired reports whether a standalone read-only
+// operational/audit snapshot (without Verification, LiveInspection, or
+// NativeRelease intents) needs locked frontend dependencies prepared from the
+// runner's warm cache before the read-only baseline is recorded.
+func readOnlyFrontendDependenciesRequired(claim *ClaimTaskResponse, lane string) bool {
+	if claim == nil || claim.Task == nil || lane == task.ExecutionCategoryCode {
+		return false
+	}
+	if claim.Verification != nil || claim.LiveInspection != nil || claim.NativeRelease != nil {
+		return false
+	}
+	policy := executionpolicy.FromInstructions(claim.Task.Instructions).Restrict(claim.PublicationLimits)
+	if !policy.ReadOnlyRepository {
+		return false
+	}
+	return claim.RequiresVision || hasFrontendVerificationScopeForClaim(claim)
+}
+
 // verificationFrontendDependenciesRequired determines whether an isolated source
 // verifier needs frontend dependencies. Pure backend tasks skip node_modules seeding,
 // while tasks with vision requirements, registered visual recipes, or frontend scope

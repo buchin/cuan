@@ -61,6 +61,8 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 
 	// Prepare isolated workspace per task
 	var ws *git.TaskWorkspace
+	var readOnlySnapshotSourceDir string
+	var readOnlySnapshotCommit string
 	var err error
 	workingDir := ""
 	if claim.LiveInspection != nil {
@@ -209,6 +211,8 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			if head, headErr := r.gitClient.SnapshotRefOrHead(ctx, workingDir, claim.DefaultBranch); headErr == nil && head != "" {
 				snapshotDir := git.VerificationWorkspacePath(r.cfg.WorkspacesDir, t.ID, head)
 				if prepared, prepErr := r.gitClient.PrepareVerificationSnapshot(ctx, workingDir, snapshotDir, head, head); prepErr == nil && prepared != "" {
+					readOnlySnapshotSourceDir = workingDir
+					readOnlySnapshotCommit = head
 					workingDir = prepared
 					r.streamLogLine(ctx, att.ID, "system", "Read-only audit runs in a private snapshot of "+head[:12]+" so unrelated writes cannot fail its scope check.")
 				} else if prepErr != nil {
@@ -475,6 +479,23 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		err = prepareInspectionDependencies(ctx, workingDir, managedNPMCache)
 		if err == nil {
 			err = r.gitClient.VerifySnapshotCommit(ctx, workingDir, claim.LiveInspection.SnapshotSourceCommit(), claim.LiveInspection.TargetCommit)
+		}
+	}
+	if err == nil && readOnlySnapshotCommit != "" && readOnlyFrontendDependenciesRequired(&claim, lane) {
+		if readOnlySnapshotSourceDir != "" && readOnlySnapshotSourceDir != workingDir {
+			seedWarmDependencies(readOnlySnapshotSourceDir, workingDir)
+		}
+		r.streamLogLine(ctx, att.ID, "system", "Preparing locked frontend dependencies in the private read-only snapshot.")
+		if setupErr := prepareInspectionDependencies(ctx, workingDir, managedNPMCache); setupErr != nil {
+			r.streamLogLine(ctx, att.ID, "system", "Automatic read-only frontend dependency preparation is incomplete: "+setupErr.Error())
+			prompt += "\nAutomatic frontend preparation did not complete. Inspect this workspace's dependency manifests and the saved setup diagnostic before choosing a project-specific preparation step. Do not borrow node_modules from another workspace or infer that dependencies are installed.\n"
+		} else {
+			if r.gitClient != nil {
+				err = r.gitClient.VerifySnapshotCommit(ctx, workingDir, readOnlySnapshotCommit, readOnlySnapshotCommit)
+			}
+			if err == nil {
+				prompt += "\nFrontend preparation: the runner prepared locked public dependencies for known npm roots in this private read-only snapshot without lifecycle scripts. Prefer these pre-installed dependencies directly instead of copying the repo or running npm ci.\n"
+			}
 		}
 	}
 	var readOnlyBaseline string
