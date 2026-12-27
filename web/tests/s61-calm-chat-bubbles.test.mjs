@@ -49,18 +49,18 @@ test('2. S61-T2: Low-Contrast Chat Bubbles & Elimination of Harsh White Borders'
     'Dark mode message bubbles must strictly enforce border-color: transparent'
   )
 
-  // Subtle monochromatic micro-tints for dark mode
+  // Calibrated Calm Charcoal monochromatic tints for dark mode
   assert.ok(
-    chatCalmCss.includes('--wa-incoming: #1b1c1f;'),
-    'Incoming bubble must use soft monochromatic tint #1b1c1f in dark mode'
+    chatCalmCss.includes('--wa-incoming: #1f2127;'),
+    'Incoming bubble must use calm charcoal tint #1f2127 in dark mode'
   )
   assert.ok(
-    chatCalmCss.includes('--wa-outgoing: #25272c;'),
-    'Outgoing bubble must use calm monochromatic neutral #25272c in dark mode'
+    chatCalmCss.includes('--wa-outgoing: #30343e;'),
+    'Outgoing bubble must use elevated charcoal neutral #30343e in dark mode'
   )
   assert.ok(
-    chatCalmCss.includes('--wa-bg: #141416;'),
-    'Canvas background must be tranquil #141416 in dark mode'
+    chatCalmCss.includes('--wa-bg: #121215;'),
+    'Canvas background must be deep charcoal #121215 in dark mode'
   )
 
   // Strict elimination of WhatsApp speech bubble tails

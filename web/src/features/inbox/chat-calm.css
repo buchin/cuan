@@ -18,45 +18,32 @@
   font-family: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
 }
 
-.dark .wa-chat {
-  --wa-bg: #141416;
-  --wa-header: #18181a;
-  --wa-incoming: #1b1c1f;
-  --wa-outgoing: #25272c;
-  --wa-text: #ededed;
-  --wa-meta: #8e8e93;
-  --wa-outgoing-meta: #8e8e93;
-  --wa-send: #ededed;
-  --wa-send-text: #141416;
+.dark .wa-chat,
+.dark .calm-chat {
+  --wa-bg: #121215;
+  --wa-header: #17181c;
+  --wa-incoming: #1f2127;
+  --wa-outgoing: #30343e;
+  --wa-text: #f2f3f5;
+  --wa-meta: #a0a4ad;
+  --wa-outgoing-meta: #a8adb8;
+  --wa-send: #f2f3f5;
+  --wa-send-text: #121215;
   --wa-pattern: transparent;
 }
 
-/* The terminal canvas is permanently dark, so its composer is an explicit dark
-   island: it resolves the dark palette in both app themes instead of painting a
-   light band under an always-dark terminal. */
+/* The terminal canvas is permanently dark (#141414), so its composer is an
+   explicit dark island that resolves the calibrated dark palette in both themes. */
 .wa-chat[data-terminal-composer] {
   --wa-bg: #141414;
-  --wa-header: #18181a;
-  --wa-incoming: #1b1c1f;
-  --wa-outgoing: #25272c;
-  --wa-text: #ededed;
-  --wa-meta: #8e8e93;
-  --wa-outgoing-meta: #8e8e93;
-  --wa-send: #ededed;
+  --wa-header: #17181c;
+  --wa-incoming: #1f2127;
+  --wa-outgoing: #30343e;
+  --wa-text: #f2f3f5;
+  --wa-meta: #a0a4ad;
+  --wa-outgoing-meta: #a8adb8;
+  --wa-send: #f2f3f5;
   --wa-send-text: #141414;
-  --wa-pattern: transparent;
-}
-
-.dark .calm-chat {
-  --wa-bg: #141416;
-  --wa-header: #18181a;
-  --wa-incoming: #1b1c1f;
-  --wa-outgoing: #25272c;
-  --wa-text: #ededed;
-  --wa-meta: #8e8e93;
-  --wa-outgoing-meta: #8e8e93;
-  --wa-send: #ededed;
-  --wa-send-text: #141416;
   --wa-pattern: transparent;
 }
 

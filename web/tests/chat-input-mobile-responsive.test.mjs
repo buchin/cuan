@@ -53,13 +53,13 @@ test('1. Safe Area Alignment & Android Navigation Bar Cushion', () => {
 })
 
 test('2. Visual Border/Radius and Dark/Light Mode Contrast', () => {
-  // Check contrast fix: In dark mode with light send button (#ededed), --wa-send-text must be dark (#141416) for clear contrast
-  const darkChatBlockMatch = cssSource.match(/\.dark \.wa-chat\s*\{([^}]+)\}/)
+  // Check contrast fix: In dark mode with light send button (#f2f3f5), --wa-send-text must be dark (#121215) for clear contrast
+  const darkChatBlockMatch = cssSource.match(/\.dark \.wa-chat(?:,\s*\.dark \.calm-chat)?\s*\{([^}]+)\}/)
   assert.ok(darkChatBlockMatch, '.dark .wa-chat block must exist')
   const darkChatProps = darkChatBlockMatch[1]
   assert.ok(
-    darkChatProps.includes('--wa-send-text: #141416;'),
-    'Dark mode send button text/icon must be #141416 for clear contrast on light #ededed button'
+    darkChatProps.includes('--wa-send-text: #121215;'),
+    'Dark mode send button text/icon must be #121215 for clear contrast on light #f2f3f5 button'
   )
 
   // In dark mode, .wa-input-capsule must have refined background #1e2023 and border
