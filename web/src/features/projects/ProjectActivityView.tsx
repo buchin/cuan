@@ -270,6 +270,7 @@ export function ProjectActivityView({ project }: ProjectActivityViewProps) {
                           <Badge
                             variant="success"
                             size="sm"
+                            data-testid="project-activity-live-badge"
                             className="shrink-0 px-2 py-0.5"
                             title={t('Commit ini sedang aktif berjalan di deployment live')}
                           >

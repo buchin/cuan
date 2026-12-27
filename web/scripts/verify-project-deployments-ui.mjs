@@ -506,7 +506,7 @@ try {
   await pageDesktop.waitForTimeout(600)
 
   // Check if "Live" badge is rendered
-  const liveBadge = pageDesktop.locator('span:has-text("Live")')
+  const liveBadge = pageDesktop.locator('[data-testid="project-activity-live-badge"]')
   assert.ok(await liveBadge.first().isVisible(), 'Live badge should be visible on deployed commit in activity log')
 
   const liveBadgeShotPath = path.join(output, 'project-activity-live-badge.png')
