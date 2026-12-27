@@ -25,6 +25,7 @@ var (
 	rxImage            = regexp.MustCompile(`!\[([^\]]*)\]\(([^)]+)\)`)
 	rxLink             = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
 	rxHTMLTag          = regexp.MustCompile(`<[^>]+>`)
+	rxFilenameUnsafe   = regexp.MustCompile(`[^a-z0-9_-]+`)
 )
 
 // CleanMarkdown strips outer code fences (e.g. ```markdown ... ```) if an LLM wrapped its output,
@@ -470,8 +471,7 @@ func FormatContent(taskID, title, rawContent, format string) (*ExportResult, err
 // sanitizeFilename produces a safe file name slug from a string.
 func sanitizeFilename(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
-	reg := regexp.MustCompile(`[^a-z0-9_-]+`)
-	slug := reg.ReplaceAllString(s, "-")
+	slug := rxFilenameUnsafe.ReplaceAllString(s, "-")
 	slug = strings.Trim(slug, "-")
 	if len(slug) > 60 {
 		slug = slug[:60]

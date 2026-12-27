@@ -15,6 +15,7 @@ var (
 	ErrWPConfigNotFound     = errors.New("wp-config.php not found in deployment directory")
 	ErrEmptyConfigTweaks    = errors.New("no config tweaks provided")
 	ErrInvalidPHPSyntax     = errors.New("php syntax pre-save validation failed")
+	wpConfigDefineRegex     = regexp.MustCompile(`^[ \t]*define\s*\(\s*['"]([A-Z0-9_]+)['"]\s*,\s*(.+)\s*\)\s*;`)
 )
 
 // ConfigTweakResult represents the outcome of modifying wp-config.php.
@@ -365,11 +366,10 @@ func ParseCurrentConfigTweaks(targetDir string) (map[string]interface{}, error) 
 
 	results := make(map[string]interface{})
 	lines := strings.Split(string(contentBytes), "\n")
-	re := regexp.MustCompile(`^[ \t]*define\s*\(\s*['"]([A-Z0-9_]+)['"]\s*,\s*(.+)\s*\)\s*;`)
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		matches := re.FindStringSubmatch(trimmed)
+		matches := wpConfigDefineRegex.FindStringSubmatch(trimmed)
 		if len(matches) == 3 {
 			key := matches[1]
 			valStr := strings.TrimSpace(matches[2])

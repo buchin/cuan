@@ -26,6 +26,7 @@ var (
 	ReleaseAPI   = "https://api.github.com/repos/cli/cli/releases/latest"
 	ReleaseBase  = "https://github.com/cli/cli/releases/download/"
 	downloadHTTP = &http.Client{Timeout: 45 * time.Second}
+	releaseTagRx = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 )
 
 func httpGet(ctx context.Context, url string, limit int64) ([]byte, error) {
@@ -105,7 +106,7 @@ func Prepare(ctx context.Context) (string, error) {
 	var release struct {
 		Tag string `json:"tag_name"`
 	}
-	if json.Unmarshal(raw, &release) != nil || !regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(release.Tag) {
+	if json.Unmarshal(raw, &release) != nil || !releaseTagRx.MatchString(release.Tag) {
 		return "", errors.New("invalid GitHub CLI release")
 	}
 	version := strings.TrimPrefix(release.Tag, "v")

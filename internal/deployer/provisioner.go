@@ -25,6 +25,7 @@ var (
 	ErrSchemaExecutionFailed = errors.New("schema execution failed")
 	ErrNoSQLStatementsFound  = errors.New("no valid SQL statements found in schema file")
 	validIdentifierRegex     = regexp.MustCompile(`^[a-zA-Z0-9_]{1,63}$`)
+	createTableNameRegex     = regexp.MustCompile(`(?i)CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+[` + "`" + `"'\[]?([a-zA-Z0-9_]+)`)
 )
 
 // ProvisionerConfig defines configuration for DatabaseProvisioner.
@@ -613,9 +614,8 @@ func queryTables(ctx context.Context, dbConn *sql.DB, dialect string) ([]string,
 // extractCreatedTables parses table names from CREATE TABLE statements for validation.
 func extractCreatedTables(stmts []string) []string {
 	tableMap := make(map[string]bool)
-	re := regexp.MustCompile(`(?i)CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+[` + "`" + `"'\[]?([a-zA-Z0-9_]+)`)
 	for _, stmt := range stmts {
-		matches := re.FindStringSubmatch(stmt)
+		matches := createTableNameRegex.FindStringSubmatch(stmt)
 		if len(matches) > 1 {
 			tableMap[matches[1]] = true
 		}
