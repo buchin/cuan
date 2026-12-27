@@ -483,7 +483,7 @@ func (p *UniversalBYOKProvider) verifyOpenAICompatibleConnection(ctx context.Con
 			ErrorMessage: fmt.Sprintf("connection error: %v", err),
 			LatencyMs:    latency,
 			TestedAt:     time.Now().UTC(),
-		}, fmt.Errorf("%w: %v", ErrConnectionVerification, err)
+		}, fmt.Errorf("%w: %w", ErrConnectionVerification, err)
 	}
 	defer resp.Body.Close()
 
@@ -565,7 +565,7 @@ func (p *UniversalBYOKProvider) verifyAnthropicConnection(ctx context.Context, a
 			ErrorMessage: fmt.Sprintf("anthropic connection error: %v", err),
 			LatencyMs:    latency,
 			TestedAt:     time.Now().UTC(),
-		}, fmt.Errorf("%w: %v", ErrConnectionVerification, err)
+		}, fmt.Errorf("%w: %w", ErrConnectionVerification, err)
 	}
 	defer resp.Body.Close()
 

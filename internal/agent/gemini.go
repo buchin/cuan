@@ -412,7 +412,7 @@ func (p *GeminiProvider) VerifyConnection(ctx context.Context, apiKey string) (*
 			ErrorMessage: fmt.Sprintf("network error contacting Google API: %v", err),
 			LatencyMs:    latency,
 			TestedAt:     time.Now().UTC(),
-		}, fmt.Errorf("%w: %v", ErrConnectionVerification, err)
+		}, fmt.Errorf("%w: %w", ErrConnectionVerification, err)
 	}
 	defer resp.Body.Close()
 
@@ -424,7 +424,7 @@ func (p *GeminiProvider) VerifyConnection(ctx context.Context, apiKey string) (*
 			ErrorMessage: fmt.Sprintf("failed to read Google API response: %v", err),
 			LatencyMs:    latency,
 			TestedAt:     time.Now().UTC(),
-		}, fmt.Errorf("%w: %v", ErrConnectionVerification, err)
+		}, fmt.Errorf("%w: %w", ErrConnectionVerification, err)
 	}
 
 	var parsed googleModelListResponse
@@ -435,7 +435,7 @@ func (p *GeminiProvider) VerifyConnection(ctx context.Context, apiKey string) (*
 			ErrorMessage: fmt.Sprintf("failed to parse Google API response: %v", err),
 			LatencyMs:    latency,
 			TestedAt:     time.Now().UTC(),
-		}, fmt.Errorf("%w: %v", ErrConnectionVerification, err)
+		}, fmt.Errorf("%w: %w", ErrConnectionVerification, err)
 	}
 
 	if resp.StatusCode != http.StatusOK {

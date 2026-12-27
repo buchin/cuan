@@ -80,7 +80,7 @@ func ValidateChannelConfig(channelType string, cfg *ChannelConfig) error {
 			return fmt.Errorf("%w: discord webhook_url is required", ErrInvalidChannelConfig)
 		}
 		if err := db.ValidateHealthCheckURL(trimmedURL); err != nil {
-			return fmt.Errorf("%w: invalid discord webhook url: %v", ErrInvalidChannelConfig, err)
+			return fmt.Errorf("%w: invalid discord webhook url: %w", ErrInvalidChannelConfig, err)
 		}
 		return nil
 
@@ -90,7 +90,7 @@ func ValidateChannelConfig(channelType string, cfg *ChannelConfig) error {
 			return fmt.Errorf("%w: webhook url is required", ErrInvalidChannelConfig)
 		}
 		if err := db.ValidateHealthCheckURL(trimmedURL); err != nil {
-			return fmt.Errorf("%w: invalid webhook url: %v", ErrInvalidChannelConfig, err)
+			return fmt.Errorf("%w: invalid webhook url: %w", ErrInvalidChannelConfig, err)
 		}
 		return nil
 
@@ -417,11 +417,11 @@ func executeHTTPWithRetry(ctx context.Context, client *http.Client, method, targ
 
 		// Do not retry 4xx client errors (e.g. 400 Bad Request, 401 Unauthorized, 404 Not Found)
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-			return fmt.Errorf("%w: %v", ErrDeliveryFailed, lastErr)
+			return fmt.Errorf("%w: %w", ErrDeliveryFailed, lastErr)
 		}
 	}
 
-	return fmt.Errorf("%w after %d retries: %v", ErrDeliveryFailed, DefaultMaxRetries, lastErr)
+	return fmt.Errorf("%w after %d retries: %w", ErrDeliveryFailed, DefaultMaxRetries, lastErr)
 }
 
 // ----------------- Incident Alert Dispatcher & Anti-Spam Engine -----------------

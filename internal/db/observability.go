@@ -44,7 +44,7 @@ func ValidateHealthCheckURL(targetURL string) error {
 	}
 	u, err := url.ParseRequestURI(trimmed)
 	if err != nil {
-		return fmt.Errorf("%w: parse error: %v", ErrInvalidHealthCheckURL, err)
+		return fmt.Errorf("%w: parse error: %w", ErrInvalidHealthCheckURL, err)
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {

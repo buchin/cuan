@@ -292,7 +292,7 @@ func (r *ScriptRunner) RunPipeline(ctx context.Context, req ScriptBuildRequest) 
 				result.Success = false
 				result.TotalDuration = time.Since(startTime)
 				result.Error = fmt.Sprintf("step '%s' failed: %v", step.Name, execErr)
-				return result, fmt.Errorf("%w: %s: %v", ErrBuildStepFailed, step.Name, execErr)
+				return result, fmt.Errorf("%w: %s: %w", ErrBuildStepFailed, step.Name, execErr)
 			}
 		} else {
 			stepResult.ExitCode = 0

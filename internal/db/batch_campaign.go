@@ -52,7 +52,7 @@ func ValidateJSON(raw json.RawMessage) error {
 	}
 	var dummy interface{}
 	if err := json.Unmarshal(raw, &dummy); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidJSONPayload, err)
+		return fmt.Errorf("%w: %w", ErrInvalidJSONPayload, err)
 	}
 	return nil
 }

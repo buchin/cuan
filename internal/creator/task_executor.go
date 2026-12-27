@@ -299,7 +299,7 @@ func (e *TaskExecutionEngine) ExecuteTask(ctx context.Context, req ExecuteTaskRe
 		if e.eventBroadcaster != nil && task.RoomID != nil && strings.TrimSpace(*task.RoomID) != "" {
 			e.eventBroadcaster.Broadcast(*task.RoomID, "task.updated", task.ToDTO())
 		}
-		return nil, fmt.Errorf("%w: %v", ErrAgentExecutionFailed, genErr)
+		return nil, fmt.Errorf("%w: %w", ErrAgentExecutionFailed, genErr)
 	}
 
 	// 8. Persist Output & Auto-Update Definition of Done (DoD) Checklist

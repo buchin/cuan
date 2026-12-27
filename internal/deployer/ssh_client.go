@@ -111,7 +111,7 @@ func DialSSH(ctx context.Context, cfg SSHConfig) (*SSHClient, error) {
 
 	signer, err := ssh.ParsePrivateKey(cfg.PrivateKey)
 	if err != nil {
-		return nil, fmt.Errorf("%w: invalid private key format: %v", ErrSSHAuthFailed, err)
+		return nil, fmt.Errorf("%w: invalid private key format: %w", ErrSSHAuthFailed, err)
 	}
 
 	sshConfig := &ssh.ClientConfig{
@@ -130,9 +130,9 @@ func DialSSH(ctx context.Context, cfg SSHConfig) (*SSHClient, error) {
 	if err != nil {
 		var netErr net.Error
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) || strings.Contains(err.Error(), "timeout") {
-			return nil, fmt.Errorf("%w: %v", ErrSSHConnectionTimeout, err)
+			return nil, fmt.Errorf("%w: %w", ErrSSHConnectionTimeout, err)
 		}
-		return nil, fmt.Errorf("%w: %v", ErrSSHHostUnreachable, err)
+		return nil, fmt.Errorf("%w: %w", ErrSSHHostUnreachable, err)
 	}
 
 	// Set deadline on raw TCP connection to enforce handshake timeout bounds
@@ -142,12 +142,12 @@ func DialSSH(ctx context.Context, cfg SSHConfig) (*SSHClient, error) {
 		_ = netConn.Close()
 		errMsg := strings.ToLower(err.Error())
 		if strings.Contains(errMsg, "unable to authenticate") || strings.Contains(errMsg, "authentication") {
-			return nil, fmt.Errorf("%w: %v", ErrSSHAuthFailed, err)
+			return nil, fmt.Errorf("%w: %w", ErrSSHAuthFailed, err)
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) || strings.Contains(errMsg, "timeout") {
-			return nil, fmt.Errorf("%w: %v", ErrSSHConnectionTimeout, err)
+			return nil, fmt.Errorf("%w: %w", ErrSSHConnectionTimeout, err)
 		}
-		return nil, fmt.Errorf("%w: %v", ErrSSHHostUnreachable, err)
+		return nil, fmt.Errorf("%w: %w", ErrSSHHostUnreachable, err)
 	}
 	// Reset deadline for normal persistent operations
 	_ = netConn.SetDeadline(time.Time{})
