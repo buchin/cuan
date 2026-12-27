@@ -16,6 +16,7 @@ import (
 
 func TestInboxCodexUsesRoutedModelAndReadOnlyExec(t *testing.T) {
 	bin, home, workspace := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin:/bin")
 	t.Setenv("CODEX_HOME", "/other-account")
 	t.Setenv("OPENAI_API_KEY", "ambient-key")

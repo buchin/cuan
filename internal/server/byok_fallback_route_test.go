@@ -42,6 +42,7 @@ func TestBYOKFallbackModelProducesAFallbackRoute(t *testing.T) {
 	if brain.FallbackModelID != "apimurah/backup" || !brain.AllowModelFallback {
 		t.Fatalf("fallback not saved: model=%q allow=%v", brain.FallbackModelID, brain.AllowModelFallback)
 	}
+	allowMeteredBrainForTest(t, owner, brain.ID)
 
 	oldFetch := fetchInboxModelUsage
 	defer func() { fetchInboxModelUsage = oldFetch }()
