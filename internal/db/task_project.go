@@ -96,6 +96,9 @@ func (r *SQLTaskProjectRepository) GetProjectsByTask(ctx context.Context, taskID
 		}
 		projectIDs = append(projectIDs, pid)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate task projects: %w", err)
+	}
 	return projectIDs, nil
 }
 
@@ -119,6 +122,9 @@ func (r *SQLTaskProjectRepository) GetTasksByProject(ctx context.Context, projec
 			return nil, fmt.Errorf("scan task_id: %w", err)
 		}
 		taskIDs = append(taskIDs, tid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate project tasks: %w", err)
 	}
 	return taskIDs, nil
 }

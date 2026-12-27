@@ -323,6 +323,9 @@ func (s *DBStore) ListOwners(ctx context.Context) ([]*Owner, error) {
 		}
 		list = append(list, &o)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate owners: %w", err)
+	}
 	return list, nil
 }
 
@@ -621,6 +624,9 @@ func (s *DBStore) ListInvitations(ctx context.Context) ([]*UserInvitation, error
 			return nil, fmt.Errorf("scan invitation: %w", err)
 		}
 		list = append(list, &inv)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate invitations: %w", err)
 	}
 	return list, nil
 }

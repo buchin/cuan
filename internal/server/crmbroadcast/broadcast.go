@@ -305,7 +305,11 @@ func (svc *Service) markEmailUnsubscribed(ctx context.Context, email string) err
 	if svc.DB != nil {
 		rows, err := svc.DB.QueryContext(ctx, `SELECT id, tags FROM crm_contacts WHERE LOWER(email) = LOWER($1)`, email)
 		if err == nil {
-			defer rows.Close()
+			type pendingUpdate struct {
+				id   string
+				tags string
+			}
+			var updates []pendingUpdate
 			for rows.Next() {
 				var id string
 				var tagsBytes []byte
@@ -322,9 +326,17 @@ func (svc *Service) markEmailUnsubscribed(ctx context.Context, email string) err
 					if !hasUnsub {
 						tags = append(tags, "unsubscribed")
 						updatedBytes, _ := json.Marshal(tags)
-						_, _ = svc.DB.ExecContext(ctx, `UPDATE crm_contacts SET tags=$1, updated_at=NOW() WHERE id=$2`, string(updatedBytes), id)
+						updates = append(updates, pendingUpdate{id: id, tags: string(updatedBytes)})
 					}
 				}
+			}
+			iterErr := rows.Err()
+			rows.Close()
+			if iterErr != nil {
+				return fmt.Errorf("iterate crm contacts for unsubscribe: %w", iterErr)
+			}
+			for _, u := range updates {
+				_, _ = svc.DB.ExecContext(ctx, `UPDATE crm_contacts SET tags=$1, updated_at=NOW() WHERE id=$2`, u.tags, u.id)
 			}
 		}
 	} else if svc.UnsubscribeMemoryContact != nil {
@@ -995,6 +1007,9 @@ func (svc *Service) listBroadcastSessions(ctx context.Context) ([]CRMBroadcastSe
 					sessions = append(sessions, sess)
 				}
 			}
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("iterate broadcast sessions: %w", err)
+			}
 			return sessions, nil
 		}
 	}
@@ -1043,6 +1058,9 @@ func (svc *Service) getBroadcastSessionDetail(ctx context.Context, id string) (*
 					); err == nil {
 						logs = append(logs, l)
 					}
+				}
+				if err := rows.Err(); err != nil {
+					return nil, nil, fmt.Errorf("iterate broadcast logs: %w", err)
 				}
 			}
 			sess.Logs = logs

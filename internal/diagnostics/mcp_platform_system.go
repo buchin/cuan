@@ -287,6 +287,9 @@ func InspectDatabaseQuery(ctx context.Context, query string, limit int) (any, er
 		}
 		resultRows = append(resultRows, rowMap)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate query rows: %w", err)
+	}
 
 	duration := time.Since(start)
 
@@ -334,6 +337,9 @@ func InspectDatabaseSchema(ctx context.Context, tableName string) (any, error) {
 				tables = append(tables, t)
 			}
 		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("iterate tables: %w", err)
+		}
 		return map[string]any{
 			"schema":       "public",
 			"tables_count": len(tables),
@@ -364,6 +370,9 @@ func InspectDatabaseSchema(ctx context.Context, tableName string) (any, error) {
 		if err := rows.Scan(&c.Name, &c.DataType, &c.IsNullable, &c.Default); err == nil {
 			columns = append(columns, c)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate table columns: %w", err)
 	}
 
 	if len(columns) == 0 {
@@ -447,6 +456,9 @@ func InspectAppLogs(ctx context.Context, lines int, filter string, service ...st
 				if err := rows.Scan(&e.ID, &e.Stream, &e.Line, &e.LoggedAt); err == nil {
 					entries = append(entries, e)
 				}
+			}
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("iterate app logs: %w", err)
 			}
 			return map[string]any{
 				"source":      "agent_logs",
@@ -573,6 +585,9 @@ func ListTeamMembers(ctx context.Context) (any, error) {
 						"status": status,
 					})
 				}
+			}
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("iterate team members: %w", err)
 			}
 			return map[string]any{"members": agents, "total": len(agents)}, nil
 		}

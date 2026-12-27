@@ -170,7 +170,7 @@ func (s *Server) handleGetSystemLogs(w http.ResponseWriter, r *http.Request) {
 					safeLines = append(safeLines, redactSystemLogLine(ts+" ["+stream+"] "+line))
 				}
 			}
-			if len(safeLines) > 0 {
+			if err := rows.Err(); err == nil && len(safeLines) > 0 {
 				respondJSON(w, http.StatusOK, map[string]any{
 					"source":     "agent_logs",
 					"service":    service,

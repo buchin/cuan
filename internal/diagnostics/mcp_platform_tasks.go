@@ -165,6 +165,9 @@ func ListTasksWithOptions(ctx context.Context, opts ListTasksOptions) (any, erro
 		t.UpdatedAt = updatedAt.Format(time.RFC3339)
 		fullTasks = append(fullTasks, t)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate tasks: %w", err)
+	}
 	if fullTasks == nil {
 		fullTasks = []TaskSummary{}
 	}
@@ -298,6 +301,9 @@ func GetTaskWithOptions(ctx context.Context, taskID string, opts GetTaskOptions)
 				}
 				attempts = append(attempts, attMap)
 			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("iterate task attempts: %w", err)
 		}
 	}
 

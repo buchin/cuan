@@ -305,7 +305,9 @@ func (s *DBStore) GetTask(ctx context.Context, id string) (*Task, error) {
 				pids = append(pids, pid)
 			}
 		}
-		t.ProjectIDs = pids
+		if rows.Err() == nil {
+			t.ProjectIDs = pids
+		}
 	}
 	if len(t.ProjectIDs) == 0 && t.ProjectID != "" {
 		t.ProjectIDs = []string{t.ProjectID}
@@ -387,6 +389,9 @@ func (s *DBStore) ListTasks(ctx context.Context, filter TaskFilter) ([]*Task, er
 		result = append(result, &t)
 		taskMap[t.ID] = &t
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate tasks: %w", err)
+	}
 
 	if len(result) > 0 {
 		ids := make([]string, 0, len(result))
@@ -403,9 +408,11 @@ func (s *DBStore) ListTasks(ctx context.Context, filter TaskFilter) ([]*Task, er
 					pidsMap[tid] = append(pidsMap[tid], pid)
 				}
 			}
-			for tid, pids := range pidsMap {
-				if t, ok := taskMap[tid]; ok {
-					t.ProjectIDs = pids
+			if tpRows.Err() == nil {
+				for tid, pids := range pidsMap {
+					if t, ok := taskMap[tid]; ok {
+						t.ProjectIDs = pids
+					}
 				}
 			}
 		}
@@ -924,6 +931,9 @@ func (s *DBStore) ListAttempts(ctx context.Context, taskID string) ([]*TaskAttem
 		}
 		result = append(result, &a)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate attempts: %w", err)
+	}
 
 	return result, nil
 }
@@ -1045,6 +1055,9 @@ func (s *DBStore) ListActivities(ctx context.Context, taskID string) ([]*TaskAct
 		}
 		result = append(result, &act)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate activities: %w", err)
+	}
 
 	return result, nil
 }
@@ -1157,6 +1170,9 @@ func (s *DBStore) GetLogs(ctx context.Context, attemptID string, afterID int64, 
 		}
 		result = append(result, &rec)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate logs: %w", err)
+	}
 
 	return result, nil
 }
@@ -1192,6 +1208,9 @@ func (s *DBStore) LatestProgresses(ctx context.Context, ids []string) (map[strin
 					result[id] = cleaned
 				}
 			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("iterate latest progresses: %w", err)
 		}
 	}
 

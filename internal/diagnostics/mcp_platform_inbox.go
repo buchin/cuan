@@ -179,6 +179,9 @@ func ListInboxConversationsWithSearch(ctx context.Context, projectID, query, sta
 
 		convs = append(convs, c)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate inbox rooms: %w", err)
+	}
 	if convs == nil {
 		convs = []InboxConversation{}
 	}
@@ -250,6 +253,9 @@ func GetInboxMessages(ctx context.Context, roomID string, limit int) (any, error
 		}
 		m.CreatedAt = createdAt.Format(time.RFC3339)
 		messages = append(messages, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate messages: %w", err)
 	}
 	if messages == nil {
 		messages = []InboxMessage{}

@@ -130,6 +130,9 @@ func ListProjects(ctx context.Context, limit int) (any, error) {
 		p.UpdatedAt = updatedAt.Format(time.RFC3339)
 		projects = append(projects, p)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate projects: %w", err)
+	}
 	if projects == nil {
 		projects = []ProjectSummary{}
 	}

@@ -446,6 +446,9 @@ func (r *SQLObservabilityRepository) ListHealthChecks(ctx context.Context) ([]He
 		}
 		list = append(list, hc)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate health checks: %w", err)
+	}
 	return list, nil
 }
 
@@ -605,6 +608,9 @@ func (r *SQLObservabilityRepository) ListServerMetrics(ctx context.Context, serv
 		}
 		list = append(list, sm)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate server metrics: %w", err)
+	}
 	return list, nil
 }
 
@@ -643,6 +649,9 @@ func (r *SQLObservabilityRepository) ListDeploymentMetrics(ctx context.Context, 
 			return nil, fmt.Errorf("scan deployment metric: %w", err)
 		}
 		list = append(list, sm)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate deployment metrics: %w", err)
 	}
 	return list, nil
 }
@@ -761,6 +770,9 @@ func (r *SQLObservabilityRepository) ListAlertChannelsByProjectID(ctx context.Co
 			return nil, fmt.Errorf("scan alert channel: %w", err)
 		}
 		list = append(list, ac)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate alert channels: %w", err)
 	}
 	return list, nil
 }
@@ -923,6 +935,9 @@ func (r *SQLObservabilityRepository) ListAlertIncidents(ctx context.Context, lim
 		}
 		list = append(list, ai)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate alert incidents: %w", err)
+	}
 	return list, nil
 }
 
@@ -961,6 +976,9 @@ func (r *SQLObservabilityRepository) ListAlertIncidentsByProjectID(ctx context.C
 		}
 		list = append(list, ai)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate alert incidents: %w", err)
+	}
 	return list, nil
 }
 
@@ -994,6 +1012,9 @@ func (r *SQLObservabilityRepository) ListActiveAlertIncidents(ctx context.Contex
 			return nil, fmt.Errorf("scan active alert incident: %w", err)
 		}
 		list = append(list, ai)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active alert incidents: %w", err)
 	}
 	return list, nil
 }

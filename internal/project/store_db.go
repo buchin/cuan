@@ -308,6 +308,9 @@ func (s *DBStore) ListProjects(ctx context.Context) ([]*Project, error) {
 		}
 		list = append(list, &p)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate projects: %w", err)
+	}
 
 	return list, nil
 }

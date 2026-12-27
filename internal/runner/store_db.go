@@ -183,6 +183,9 @@ func (s *DBStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 		}
 		list = append(list, &r)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate runners: %w", err)
+	}
 	return list, nil
 }
 
@@ -745,6 +748,9 @@ func (s *DBStore) MarkInterruptedLeases(ctx context.Context) ([]*task.TaskAttemp
 			return nil, fmt.Errorf("scan expired attempt: %w", err)
 		}
 		expired = append(expired, &a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate expired attempts: %w", err)
 	}
 
 	rows.Close()

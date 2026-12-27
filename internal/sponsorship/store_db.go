@@ -86,6 +86,9 @@ func (s *DBStore) ListBatches(ctx context.Context) ([]*Batch, error) {
 		}
 		list = append(list, &b)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate batches: %w", err)
+	}
 	return list, nil
 }
 
@@ -187,6 +190,9 @@ func (s *DBStore) ListSponsorsByBatch(ctx context.Context, batchID string, statu
 		}
 		list = append(list, &sp)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate sponsors: %w", err)
+	}
 	return list, nil
 }
 
@@ -224,6 +230,9 @@ func (s *DBStore) ListApprovedSponsors(ctx context.Context, batchSlug string) ([
 			return nil, fmt.Errorf("scan approved sponsor: %w", err)
 		}
 		list = append(list, &sp)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate approved sponsors: %w", err)
 	}
 	return list, nil
 }
@@ -434,6 +443,9 @@ func (s *DBStore) ListOrdersBySponsor(ctx context.Context, sponsorID string) ([]
 		}
 		list = append(list, &o)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate orders: %w", err)
+	}
 	return list, nil
 }
 
@@ -472,6 +484,9 @@ func (s *DBStore) ListLeads(ctx context.Context) ([]*WaitingListLead, error) {
 			return nil, fmt.Errorf("scan lead: %w", err)
 		}
 		list = append(list, &l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate leads: %w", err)
 	}
 	return list, nil
 }
@@ -515,6 +530,9 @@ func (s *DBStore) ListActivities(ctx context.Context, sponsorID string) ([]*Acti
 			return nil, fmt.Errorf("scan activity: %w", err)
 		}
 		list = append(list, &a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate activities: %w", err)
 	}
 	return list, nil
 }
