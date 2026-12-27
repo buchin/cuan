@@ -17,6 +17,7 @@ export const VISUAL_AREAS = [
   'media',
   'contacts',
   'projects',
+  'notifications',
 ]
 
 // Native receipt budget: at most this many screenshots may be attached as
@@ -61,6 +62,12 @@ const AREA_CAPTURES = {
   contacts: [
     'contacts-list-390.png',
     'contacts-list-1440.png',
+  ],
+  notifications: [
+    'notifications-filtered-390.png',
+    'notifications-filtered-1440.png',
+    'notifications-empty-390.png',
+    'notifications-empty-1440.png',
   ],
   // Chat diagrams plus the file-preview diagrams that share the same
   // renderer: a preview-surface change must keep its own screenshot
@@ -385,6 +392,7 @@ function changedFileAreas(value) {
     return ['inbox']
   }
   if (lower.startsWith('web/src/features/media/')) return ['media']
+  if (lower.startsWith('web/src/features/notifications/')) return ['notifications']
   if (lower.startsWith('web/src/features/contacts/')) return ['contacts']
   if (lower.startsWith('web/src/features/tasks/')) return ['session']
   if (lower === 'web/src/features/agents/agentsettingsview.tsx' || lower === 'web/src/api/accounts.ts') return ['settings']

@@ -673,6 +673,7 @@ try{
    {id:'csv-beta',name:'Beta Admin',email:'beta@example.test',type:'customer',product:'Added manually',is_manual:true,conversation_id:'csv-beta',tags:['prospect'],updated_at:now},
    {id:'csv-archived',name:'Archived Admin',email:'archived@example.test',type:'customer',product:'Website',conversation_id:'csv-archived',tags:['priority'],updated_at:now},
   ]
+  let notificationsEmpty=false
   const handleApiRoute=async route=>{
    const pathname=new URL(route.request().url()).pathname
    if(!pathname.startsWith('/api/'))return route.continue()
@@ -682,7 +683,15 @@ try{
     const taskId=decodeURIComponent(taskDetailMatch[1])
     taskDetailRequests.set(taskId,(taskDetailRequests.get(taskId)||0)+1)
    }
-   if(pathname==='/api/v1/tasks/audit-readonly-peek'&&route.request().method()==='GET'){
+   if(pathname==='/api/v1/notifications'&&route.request().method()==='GET'){
+    data=notificationsEmpty?{items:[],unread_count:0}:{items:[
+      {id:'notif-approval',kind:'approval',title:'Review website proposal',context:'Website',summary:'Approval requested for the new navigation.',status:'Needs approval',href:'/tasks/task-review',created_at:now,read:false},
+      {id:'notif-blocker',kind:'blocker',title:'Reply needs attention',context:'Customer support',summary:'A reply could not finish.',status:'Needs attention',href:'/inbox/work-fixture',created_at:now,read:true},
+      {id:'notif-completed',kind:'completed',title:'Deploy completed',context:'Website',summary:'Release verification finished.',status:'Completed',href:'/tasks/task-1',created_at:now,read:true},
+      {id:'notif-customer',kind:'customer',title:'New customer message',context:'Live chat',summary:'Question about invoice-73.',status:'Customer message',href:'/inbox/work-fixture',created_at:now,read:false},
+    ],unread_count:2}
+   }
+   else if(pathname==='/api/v1/tasks/audit-readonly-peek'&&route.request().method()==='GET'){
     data={...baseTask,id:'audit-readonly-peek',dod_checklist:[...baseTask.dod_checklist,
       {id:'scope-note',text:'Publikasikan perubahan kode hasil audit',completed:false,not_applicable:true,evidence:'Audit ini read-only dan tidak menghasilkan perubahan kode untuk dipublikasikan.'}]}
    }
@@ -1164,6 +1173,53 @@ try{
    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)})
   }
   await page.route('**/api/**',handleApiRoute)
+  if(wantsArea('notifications')){
+   await page.goto(new URL('/notifications',origin).href,{waitUntil:'domcontentloaded'})
+   const search=page.getByRole('searchbox',{name:/Search notifications|Cari notifikasi/})
+   const kind=page.getByRole('combobox',{name:/Notification type|Jenis notifikasi/})
+   await search.waitFor({state:'visible',timeout:setupTimeoutMs})
+   await kind.waitFor({state:'visible',timeout:setupTimeoutMs})
+   const rows=page.locator('ul.divide-y > li')
+   await page.waitForFunction(()=>document.querySelectorAll('ul.divide-y > li').length===4,undefined,{timeout:setupTimeoutMs})
+   await kind.selectOption('customer')
+   await search.fill('invoice-73')
+   await page.getByRole('navigation',{name:/Notification filters|Filter notifikasi/}).getByRole('link',{name:/Unread|Belum dibaca/}).click()
+   await page.waitForFunction(()=>new URL(location.href).searchParams.get('filter')==='unread'&&new URL(location.href).searchParams.get('kind')==='customer'&&new URL(location.href).searchParams.get('q')==='invoice-73',undefined,{timeout:setupTimeoutMs})
+   assert.equal(await rows.count(),1,'unread + customer kind + search should match only the customer notification')
+   assert.match(await rows.first().innerText(),/invoice-73/,'the combined result contains the searched customer message')
+   assert.ok(await search.isVisible()&&await kind.isVisible(),'search and kind controls are visible before the filtered capture')
+   await page.screenshot({path:path.join(output,`notifications-filtered-${width}.png`)})
+   await search.fill('no-such-notification')
+   await page.getByText(/No notifications match|Tidak ada notifikasi yang cocok/).waitFor({state:'visible',timeout:setupTimeoutMs})
+   const reset=page.getByRole('button',{name:/Show all notifications|Tampilkan semua notifikasi/})
+   await reset.waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.equal(await page.getByRole('button', {name:/Show all notifications|Tampilkan semua notifikasi/}).count(),1,'empty filtered state offers one reset button')
+   await page.screenshot({path:path.join(output,`notifications-empty-${width}.png`)})
+   await reset.click()
+   await page.waitForFunction(()=>location.pathname==='/notifications'&&!location.search,undefined,{timeout:setupTimeoutMs})
+   await page.waitForFunction(()=>document.querySelector('input[type="search"]')?.value===''&&document.querySelector('#notification-kind-filter')?.value==='all',undefined,{timeout:setupTimeoutMs})
+   assert.equal(await search.inputValue(),'','reset clears the search field')
+   assert.equal(await kind.inputValue(),'all','reset clears the kind filter')
+   assert.equal(await rows.count(),4,'reset restores all notifications and the All status')
+   notificationsEmpty=true
+   try{
+    await page.goto(new URL('/notifications?filter=unread&kind=customer&q=invoice-73',origin).href,{waitUntil:'domcontentloaded'})
+    await search.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await page.getByText(/No notifications match|Tidak ada notifikasi yang cocok/).waitFor({state:'visible',timeout:setupTimeoutMs})
+    assert.equal(await page.getByText(/You’re all caught up|Semua sudah diperiksa/).count(),0,'empty API list with active filters shows no-match copy instead of caught-up state')
+    const emptyReset=page.getByRole('button',{name:/Show all notifications|Tampilkan semua notifikasi/})
+    await emptyReset.waitFor({state:'visible',timeout:setupTimeoutMs})
+    assert.equal(await emptyReset.count(),1,'empty API list with active filters offers exactly one reset button')
+    await emptyReset.click()
+    await page.waitForFunction(()=>location.pathname==='/notifications'&&!location.search,undefined,{timeout:setupTimeoutMs})
+    await page.waitForFunction(()=>document.querySelector('input[type="search"]')?.value===''&&document.querySelector('#notification-kind-filter')?.value==='all',undefined,{timeout:setupTimeoutMs})
+    assert.equal(await search.inputValue(),'','empty-source reset clears the search field')
+    assert.equal(await kind.inputValue(),'all','empty-source reset clears the kind filter')
+    await page.getByText(/You’re all caught up|Semua sudah diperiksa/).waitFor({state:'visible',timeout:setupTimeoutMs})
+   }finally{
+    notificationsEmpty=false
+   }
+  }
   if(wantsArea('contacts')){
    page.setDefaultTimeout(10000)
    let csvDownloadCount=0,contactPageErrors=[]
