@@ -155,10 +155,22 @@ try {
       check(`${label} filter count at ${width}px`, await page.locator('[aria-live="polite"]').innerText(), `Menampilkan ${expected} item`)
     }
     await page.getByRole('button', { name: 'Pemilik', exact: true }).click()
+    await page.waitForFunction(() => {
+      const buttons = Array.from(document.querySelectorAll('[role="group"] button'))
+      const selected = buttons.find((button) => button.textContent?.trim() === 'Pemilik')
+      const all = buttons.find((button) => button.textContent?.trim() === 'Semua')
+      return selected?.getAttribute('aria-pressed') === 'true' && all?.getAttribute('aria-pressed') === 'false'
+    })
+    check(`Owner filter is active before screenshot at ${width}px`, await page.getByRole('button', { name: 'Pemilik', exact: true }).getAttribute('aria-pressed'), 'true')
+    check(`All filter is inactive before owner screenshot at ${width}px`, await page.getByRole('button', { name: 'Semua', exact: true }).getAttribute('aria-pressed'), 'false')
     check(`Owner filter shows only owner at ${width}px`, await page.getByRole('listitem').count(), 1)
     await page.screenshot({ path: path.join(output, `team-members-filtered-${width}.png`), fullPage: true })
 
     await page.getByRole('button', { name: 'Anggota', exact: true }).click()
+    await page.getByPlaceholder('Cari nama atau email staf…').fill('bima')
+    const matchingMember = page.getByRole('listitem').filter({ hasText: 'Bima Santoso' })
+    check(`Combined member filter and matching search keeps Bima at ${width}px`, await matchingMember.count(), 1)
+    check(`Combined member filter and matching search count is one at ${width}px`, await page.locator('[aria-live="polite"]').innerText(), 'Menampilkan 1 item')
     await page.getByPlaceholder('Cari nama atau email staf…').fill('tidak-ada')
     await page.getByText('Tidak ada anggota atau undangan yang cocok dengan pencarian atau saringan ini.', { exact: true }).waitFor({ state: 'visible' })
     check(`Combined member filter and search reaches zero at ${width}px`, await page.locator('[aria-live="polite"]').innerText(), 'Menampilkan 0 item')
@@ -170,6 +182,8 @@ try {
       check(`${label} filter stays within viewport at ${width}px`, bounds !== null && bounds.x >= 0 && bounds.x + bounds.width <= width, true)
     }
     check(`Empty state has one reset action at ${width}px`, await page.getByRole('button', { name: 'Tampilkan semua anggota', exact: true }).count(), 1)
+    await page.getByRole('button', { name: 'Anggota', exact: true }).click()
+    check(`Member filter remains active in empty screenshot at ${width}px`, await page.getByRole('button', { name: 'Anggota', exact: true }).getAttribute('aria-pressed'), 'true')
     await page.getByText('Menampilkan 0 item', { exact: true }).click()
     await page.screenshot({ path: path.join(output, `team-members-empty-${width}.png`), fullPage: true })
     await page.getByRole('button', { name: 'Tampilkan semua anggota', exact: true }).click()
