@@ -45,6 +45,7 @@ func (s *Server) watchdogTaskStatusReferences(ctx context.Context, status string
 var (
 	watchdogAlertMu      sync.Mutex
 	lastStorageAlertTime time.Time
+	lastPlatformBugCheck time.Time
 	lastIdleGitSync      time.Time
 	watchdogTaskCooldown = make(map[string]time.Time)
 )
@@ -191,6 +192,7 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 		s.orchestrateBlockedInboxTasks(ctx)
 		s.orchestrateOwnerLaunchedInterruptions(ctx)
 		s.autoResolveCompletedConversations(ctx)
+		s.checkPlatformBugWatchdog(ctx)
 	}
 
 	// 3. Ensure queue launches are drained and orphan launches reconciled
