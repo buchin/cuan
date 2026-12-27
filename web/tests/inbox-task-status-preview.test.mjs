@@ -180,6 +180,30 @@ test('3. conversationPreview falls back to last_message when tasks are completed
   )
 })
 
+test('conversationPreview ignores the empty-message placeholder for failed tasks but keeps real failure reasons', () => {
+  const failedContact = {
+    id: 'room-failed-empty',
+    conversation_id: 'room-failed-empty',
+    name: 'Failed task without chat messages',
+    task_count: 1,
+    failed_tasks: 1,
+  }
+
+  for (const placeholder of ['No messages yet.', 'No messages yet', 'NO MESSAGES YET.']) {
+    assert.equal(
+      conversationPreview(placeholder, failedContact, tId),
+      'Pekerjaan tertahan',
+      `Failed-task placeholder ${JSON.stringify(placeholder)} must use the blocked fallback`,
+    )
+  }
+
+  assert.equal(
+    conversationPreview('Build failed: dependency could not be resolved.', failedContact, tId),
+    'Build failed: dependency could not be resolved.',
+    'A real failure reason must remain visible',
+  )
+})
+
 test('4. workConversationPreview recognizes queued launch notices with task link', () => {
   const queuedLinkMsg = 'The work is queued waiting for the active project task to complete. I’ll start it automatically and report progress here. [View work](/tasks/msg_123)'
   

@@ -56,7 +56,11 @@ export function conversationPreview(message?: string, counts?: ChatContact, t: (
   }
   if (resolved.status === 'failed') {
     const reason = message?.trim()
-    if (reason && !/^(?:the work has stopped\.?|pekerjaan tertahan\.?|work stopped\.?)/i.test(reason)) {
+    const isPlaceholder = Boolean(reason && (
+      /^(?:the work has stopped\.?|pekerjaan tertahan\.?|work stopped\.?)/i.test(reason) ||
+      /^no messages yet\.?$/i.test(reason)
+    ))
+    if (reason && !isPlaceholder) {
       const firstLine = reason.split(/\r?\n/).find(line => line.trim() && !/^\s*\[(?:view work|lihat pekerjaan)\]/i.test(line))?.trim()
       if (firstLine) return firstLine.length > 112 ? `${firstLine.slice(0, 109).trimEnd()}…` : firstLine
     }
