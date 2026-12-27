@@ -625,6 +625,12 @@ func CreateTaskDraft(ctx context.Context, projectID, title, instructions, priori
 
 // CreateTaskDraftWithRoom proposes or creates a new task draft with an optional source room binding.
 func CreateTaskDraftWithRoom(ctx context.Context, projectID, title, instructions, priority, roomID string, dodChecklist []string) (any, error) {
+	return CreateTaskDraftWithRoomAndCategory(ctx, projectID, title, instructions, priority, roomID, "", dodChecklist)
+}
+
+// CreateTaskDraftWithRoomAndCategory proposes or creates a new task draft with an
+// optional source room binding and explicit execution_category (code, ops, or readonly).
+func CreateTaskDraftWithRoomAndCategory(ctx context.Context, projectID, title, instructions, priority, roomID, executionCategory string, dodChecklist []string) (any, error) {
 	if err := taskSessionOwnerWriteError(); err != nil {
 		return nil, err
 	}
@@ -640,10 +646,18 @@ func CreateTaskDraftWithRoom(ctx context.Context, projectID, title, instructions
 	if priority == "" {
 		priority = "normal"
 	}
+	execCat := strings.TrimSpace(executionCategory)
+	if execCat != "" {
+		normalized := task.NormalizeExecutionCategory(execCat)
+		if normalized == "" {
+			return nil, fmt.Errorf("invalid execution_category %q: must be code, ops, or readonly", execCat)
+		}
+		execCat = normalized
+	}
 	projectID = strings.TrimSpace(projectID)
 	roomID = strings.TrimSpace(roomID)
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
-		created, err := client.CreateTaskWithRoom(ctx, projectID, title, instructions, priority, roomID, dodChecklist)
+		created, err := client.CreateTaskWithRoomAndCategory(ctx, projectID, title, instructions, priority, roomID, execCat, dodChecklist)
 		if err != nil {
 			return nil, err
 		}
@@ -673,22 +687,25 @@ func CreateTaskDraftWithRoom(ctx context.Context, projectID, title, instructions
 		realProjectID = projectID
 	}
 
+	if execCat == "" {
+		execCat = task.InferExecutionCategory(title, instructions)
+	}
 	taskID := fmt.Sprintf("task_%d", time.Now().UnixNano())
 	dodJSON, _ := json.Marshal(dodChecklist)
 
 	if db != nil && realProjectID != "" {
 		if roomID != "" {
 			_, err := db.ExecContext(ctx,
-				"INSERT INTO tasks (id, project_id, title, instructions, status, priority, dod_checklist, source_room_id, created_at, updated_at) VALUES ($1, $2, $3, $4, 'backlog', $5, $6, $7, NOW(), NOW())",
-				taskID, realProjectID, title, instructions, priority, dodJSON, roomID,
+				"INSERT INTO tasks (id, project_id, title, instructions, status, priority, execution_category, dod_checklist, source_room_id, created_at, updated_at) VALUES ($1, $2, $3, $4, 'backlog', $5, $6, $7, $8, NOW(), NOW())",
+				taskID, realProjectID, title, instructions, priority, execCat, dodJSON, roomID,
 			)
 			if err != nil {
 				return nil, fmt.Errorf("insert task: %w", err)
 			}
 		} else {
 			_, err := db.ExecContext(ctx,
-				"INSERT INTO tasks (id, project_id, title, instructions, status, priority, dod_checklist, created_at, updated_at) VALUES ($1, $2, $3, $4, 'backlog', $5, $6, NOW(), NOW())",
-				taskID, realProjectID, title, instructions, priority, dodJSON,
+				"INSERT INTO tasks (id, project_id, title, instructions, status, priority, execution_category, dod_checklist, created_at, updated_at) VALUES ($1, $2, $3, $4, 'backlog', $5, $6, $7, NOW(), NOW())",
+				taskID, realProjectID, title, instructions, priority, execCat, dodJSON,
 			)
 			if err != nil {
 				return nil, fmt.Errorf("insert task: %w", err)
@@ -697,14 +714,15 @@ func CreateTaskDraftWithRoom(ctx context.Context, projectID, title, instructions
 	}
 
 	return map[string]any{
-		"id":            taskID,
-		"project_id":    realProjectID,
-		"title":         title,
-		"instructions":  instructions,
-		"priority":      priority,
-		"dod_checklist": dodChecklist,
-		"status":        "backlog",
-		"action":        "task_draft_created",
+		"id":                 taskID,
+		"project_id":         realProjectID,
+		"title":              title,
+		"instructions":       instructions,
+		"priority":           priority,
+		"execution_category": execCat,
+		"dod_checklist":      dodChecklist,
+		"status":             "backlog",
+		"action":             "task_draft_created",
 	}, nil
 }
 

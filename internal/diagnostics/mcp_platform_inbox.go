@@ -391,6 +391,12 @@ func LinkTaskToRoom(ctx context.Context, taskID, roomID string) (any, error) {
 
 // CreateInboxConversationWithTask atomically creates an inbox room and a linked task.
 func CreateInboxConversationWithTask(ctx context.Context, projectID, title, instructions, priority, agentID, initialMessage string, dodList []string) (any, error) {
+	return CreateInboxConversationWithTaskCategory(ctx, projectID, title, instructions, priority, agentID, initialMessage, "", dodList)
+}
+
+// CreateInboxConversationWithTaskCategory atomically creates an inbox room and a linked task
+// using an optional explicit execution_category (code, ops, or readonly).
+func CreateInboxConversationWithTaskCategory(ctx context.Context, projectID, title, instructions, priority, agentID, initialMessage, executionCategory string, dodList []string) (any, error) {
 	if err := taskSessionOwnerWriteError(); err != nil {
 		return nil, err
 	}
@@ -406,7 +412,7 @@ func CreateInboxConversationWithTask(ctx context.Context, projectID, title, inst
 	if roomID == "" {
 		return nil, fmt.Errorf("created conversation did not return a room_id")
 	}
-	taskRes, err := CreateTaskDraftWithRoom(ctx, projectID, title, instructions, priority, roomID, dodList)
+	taskRes, err := CreateTaskDraftWithRoomAndCategory(ctx, projectID, title, instructions, priority, roomID, executionCategory, dodList)
 	if err != nil {
 		return nil, fmt.Errorf("create linked task: %w", err)
 	}

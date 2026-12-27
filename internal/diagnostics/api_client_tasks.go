@@ -162,6 +162,11 @@ func (c *CuanClient) CreateTask(ctx context.Context, projectID, title, instructi
 
 // CreateTaskWithRoom delegates guidance snapshots, task identity and room binding to the Owner API.
 func (c *CuanClient) CreateTaskWithRoom(ctx context.Context, projectID, title, instructions, priority, roomID string, checklist []string) (map[string]any, error) {
+	return c.CreateTaskWithRoomAndCategory(ctx, projectID, title, instructions, priority, roomID, "", checklist)
+}
+
+// CreateTaskWithRoomAndCategory delegates task creation with an optional explicit execution_category.
+func (c *CuanClient) CreateTaskWithRoomAndCategory(ctx context.Context, projectID, title, instructions, priority, roomID, executionCategory string, checklist []string) (map[string]any, error) {
 	items := make([]map[string]any, 0, len(checklist))
 	for _, text := range checklist {
 		items = append(items, map[string]any{"text": text, "completed": false})
@@ -169,6 +174,9 @@ func (c *CuanClient) CreateTaskWithRoom(ctx context.Context, projectID, title, i
 	payload := map[string]any{"project_id": projectID, "title": title, "instructions": instructions, "priority": priority, "dod_checklist": items}
 	if strings.TrimSpace(roomID) != "" {
 		payload["source_room_id"] = strings.TrimSpace(roomID)
+	}
+	if cat := task.NormalizeExecutionCategory(executionCategory); cat != "" {
+		payload["execution_category"] = cat
 	}
 	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/tasks", payload)
 	if err != nil {

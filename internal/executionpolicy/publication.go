@@ -119,6 +119,14 @@ func findHeaderContract(instructions string) (start, end int, match []string) {
 	return 0, 0, nil
 }
 
+// ExplicitReadOnlyContract reports whether the leading machine-readable
+// Publication policy contract header explicitly sets read_only_repository=true.
+// Unlike prose heuristics, this works identically in every language.
+func ExplicitReadOnlyContract(instructions string) bool {
+	_, _, m := findHeaderContract(instructions)
+	return len(m) == 4 && m[3] == "true"
+}
+
 // HasExplicitPushGrant reports whether instructions include an explicit
 // machine-readable policy contract in the leading header granting push on a
 // writable repository.

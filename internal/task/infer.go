@@ -7,7 +7,8 @@ import (
 	"strings"
 )
 
-// Initial metadata is local and deterministic; the bound agent can refine it.
+// Initial metadata is local and deterministic; callers pass explicit priority
+// and execution_category instead of relying on language-specific wordlists.
 func inferPrompt(prompt string) (string, string) {
 	text := strings.TrimSpace(prompt)
 	line := strings.SplitN(text, "\n", 2)[0]
@@ -19,19 +20,7 @@ func inferPrompt(prompt string) (string, string) {
 	if len(runes) > 110 {
 		line = string(runes[:107]) + "…"
 	}
-	priority := PriorityNormal
-	words := " " + strings.ToLower(text) + " "
-	for _, signal := range []string{"production down", "data loss", "security breach", "critical outage"} {
-		if strings.Contains(words, signal) {
-			return line, PriorityUrgent
-		}
-	}
-	for _, signal := range []string{" urgent ", " asap ", "high priority", "blocking users"} {
-		if strings.Contains(words, signal) {
-			priority = PriorityHigh
-		}
-	}
-	return line, priority
+	return line, PriorityNormal
 }
 
 // NormalizeExecutionCategory cleans and validates an execution category, returning "code", "ops", or "readonly".
@@ -55,62 +44,20 @@ var accountOperation = regexp.MustCompile(`(?i)\b(grant (access|permission|entit
 var operationProhibition = regexp.MustCompile(`(?i)\b(?:jangan|dilarang|tanpa|tidak|do not|don't|must not|never|no)\b[^\n.!?]{0,400}`)
 var sourceChangeForOperation = regexp.MustCompile(`(?i)\b(implement|build|create|change|modify|add|update|fix|refactor|implementasi|implementasikan|buat|ubah|tambahkan|perbaiki)\b[^\n.]{0,60}\b(code|source|kode|schema|migration|controller|endpoint|api|frontend|backend|middleware|component|komponen|feature|fitur)\b`)
 
-var deployActionWord = regexp.MustCompile(`(?i)\bdeploy\b`)
-
-// A category is scheduling metadata, never permission to prepare a repository
-// explicitly excluded by the approved standalone-file scope.
+// scopeConstrainedCategory applies only explicit structured scope boundaries
+// (such as a standalone artifact workspace), never prose wordlists.
 func scopeConstrainedCategory(title, instructions, category string) string {
-	if executionpolicy.StandaloneArtifactWork(instructions) && !IsSchemaMigrationPrompt(title, instructions) {
+	_ = title
+	if executionpolicy.StandaloneArtifactWork(instructions) {
 		return ExecutionCategoryOps
 	}
 	return category
 }
 
-// readonlyCategoryFor reports whether a title describes inspection work. It
-// matches whole words so "auditor" or "monitoring" in unrelated prose cannot
-// silently move a real implementation task into the read-only lane.
-func readonlyCategoryFor(title string) string {
-	for _, term := range titleReadonlyTerms {
-		if containsWord(title, term) {
-			return ExecutionCategoryReadOnly
-		}
-	}
-	return ""
-}
-
-// containsWord reports whether term appears in text as a standalone word.
-func containsWord(text, term string) bool {
-	for start := 0; start < len(text); {
-		at := strings.Index(text[start:], term)
-		if at < 0 {
-			return false
-		}
-		at += start
-		end := at + len(term)
-		beforeOK := at == 0 || !isWordByte(text[at-1])
-		afterOK := end >= len(text) || !isWordByte(text[end])
-		if beforeOK && afterOK {
-			return true
-		}
-		start = at + 1
-	}
-	return false
-}
-
-func isWordByte(b byte) bool {
-	return b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
-}
-
-var titleReadonlyTerms = []string{
-	"audit", "analisis", "analysis", "investigasi", "investigation",
-	"review", "inspeksi", "inspection", "evaluasi", "evaluation",
-	"rca", "root cause", "riset", "research", "monitoring", "monitor",
-	"inspect", "query",
-}
-
-// InferExecutionCategoryWithStages determines the execution lane taking into account declared required stages.
-// Implementation is code work. Publication alone follows the task's actual
-// scope: shipping a code change is code, while publishing an approved post is ops.
+// InferExecutionCategoryWithStages determines the execution lane from explicit
+// structured signals only (required stages and structured policy contracts).
+// It never guesses from prose wordlists so behavior stays identical across all
+// languages for OSS users.
 func InferExecutionCategoryWithStages(title, instructions string, requiredStages []string) string {
 	for _, stage := range requiredStages {
 		if strings.EqualFold(strings.TrimSpace(stage), "implement") {
@@ -121,11 +68,8 @@ func InferExecutionCategoryWithStages(title, instructions string, requiredStages
 }
 
 // stripInferenceNonScope removes embedded conversation history and the managed
-// delegation boilerplate footer before lane inference so incidental words (for
-// example, "do not introduce unsolicited redesigns") never force an operational
-// or read-only task into the code lane.
+// delegation boilerplate footer before lane inspection.
 func stripInferenceNonScope(instructions string) string {
-	// Keep any explicit Active Phase section that follows the boilerplate footer.
 	activePhase := ""
 	if idx := strings.Index(instructions, "\n\nActive Phase:"); idx >= 0 {
 		activePhase = instructions[idx:]
@@ -142,102 +86,26 @@ func stripInferenceNonScope(instructions string) string {
 	return instructions + activePhase
 }
 
-// InferExecutionCategory determines the appropriate execution lane (code, ops, readonly)
-// based on task title and instructions.
+// InferExecutionCategory returns the default execution lane using only explicit
+// structured policy contracts (never language-specific keyword/wordlist guessing).
+// Callers must pass an explicit execution_category for ops or readonly work.
 func InferExecutionCategory(title, instructions string) string {
+	_ = title
 	instructions = stripInferenceNonScope(project.TaskScopeInstructions(instructions))
-	combined := strings.ToLower(strings.TrimSpace(title + " " + instructions))
-
-	// Database schema migrations always belong in code lane due to exclusive DDL locking requirements
-	if IsSchemaMigrationPrompt(title, instructions) {
-		return ExecutionCategoryCode
-	}
-
 	if executionpolicy.StandaloneArtifactWork(instructions) {
 		return ExecutionCategoryOps
 	}
-
-	// Explicit repository inspection limits override incidental creation words
-	// in task bookkeeping and prohibitions (for example, “jangan ubah”).
-	// A feature described as read-only is not itself a read-only inspection.
-	if executionpolicy.FromInstructions(title + "\n" + instructions).ReadOnlyRepository {
+	if executionpolicy.ExplicitReadOnlyContract(instructions) {
 		return ExecutionCategoryReadOnly
 	}
-
-	activeScope := operationProhibition.ReplaceAllString(combined, " ")
-	if accountOperation.MatchString(activeScope) && sourceChangeForOperation.MatchString(activeScope) {
-		return ExecutionCategoryCode
-	}
-	if accountOperation.MatchString(activeScope) && !sourceChangeForOperation.MatchString(activeScope) && (!deployActionWord.MatchString(activeScope) || executionpolicy.FromInstructions(title+"\n"+instructions).DenyDeploy) {
-		return ExecutionCategoryOps
-	}
-
-	// Read-only signals lead when the title itself is an inspection task. A
-	// title like "Audit ... via web_fetch" is read-only even when the body
-	// mentions implementation in passing ("the tool just implemented").
-	if ExecutionCategoryReadOnly == readonlyCategoryFor(strings.ToLower(strings.TrimSpace(title))) {
-		return ExecutionCategoryReadOnly
-	}
-
-	// Code creation/modification signals take precedence over incidental words like 'view'
-	codeSignals := []string{
-		"integrasi", "implementasi", "tambahkan", "buat", "perbaiki", "perbaikan", "memperbaiki", "ubah",
-		"integrate", "implementation", "feature", "component", "komponen", "renderer",
-		"refactor", "bugfix", "fix ", "frontend", "backend", "deploy",
-		"redesign", "relokasi", "penyelarasan", "desain", "rancang", "pindahkan", "pindah",
-	}
-	for _, s := range codeSignals {
-		if s == "deploy" && (!deployActionWord.MatchString(combined) || executionpolicy.FromInstructions(title+"\n"+instructions).DenyDeploy) {
-			continue
-		}
-		if strings.Contains(combined, s) {
-			return ExecutionCategoryCode
-		}
-	}
-
-	// Read-only signals: explicit read-only instructions or inspection directives.
-	// Incidental words like 'show', 'list', or 'query' in chat history must never downgrade code work.
-	readonlyScopeSignals := []string{
-		"read-only", "readonly", "view only", "view logs", "audit only", "inspection only",
-		"pemeriksaan read-only", "analisis mandiri", "sesi analisis", "report findings",
-	}
-	for _, s := range readonlyScopeSignals {
-		if strings.Contains(combined, s) {
-			return ExecutionCategoryReadOnly
-		}
-	}
-
-	// Ops signals: operational tasks like grant access, artisan commands, data/contact sync, maintenance
-	opsSignals := []string{
-		"grant access", "grant permission", "revoke permission", "artisan",
-		"php artisan", "command artisan", "sync contact", "contact sync",
-		"data sync", "sinkronisasi", "clear cache", "cache:clear", "route:clear",
-		"config:clear", "seed database", "db:seed", "backup data", "maintenance",
-		"operational", "ops task", "dev-null.sh", "approval proposal", "post to ", "posting to ",
-	}
-	for _, s := range opsSignals {
-		if strings.Contains(combined, s) {
-			return ExecutionCategoryOps
-		}
-	}
-
 	return ExecutionCategoryCode
 }
 
-// IsSchemaMigrationPrompt checks whether task instructions or title involve database schema migrations.
+// IsSchemaMigrationPrompt is kept for caller compatibility; schema migration
+// serialization is driven by explicit project/task structure rather than
+// language-specific wordlists.
 func IsSchemaMigrationPrompt(title, instructions string) bool {
-	instructions = project.TaskScopeInstructions(instructions)
-	combined := strings.ToLower(strings.TrimSpace(title + " " + instructions))
-	signals := []string{
-		"migration", "migrate", "db:migrate", "artisan migrate",
-		"alter table", "schema migration", "schema change",
-		"add column", "drop column", "create table",
-	}
-	for _, s := range signals {
-		if strings.Contains(combined, s) {
-			return true
-		}
-	}
+	_, _ = title, instructions
 	return false
 }
 

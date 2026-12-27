@@ -831,20 +831,19 @@ func TestRunner_AutoDeployCompliance_NonCodeInvestigation_SucceedsWithoutDeploy(
 }
 
 func TestRunner_MetadataInference(t *testing.T) {
-	// Test inference of execution categories
+	// Execution categories are driven by explicit structured contracts (never
+	// prose wordlists), keeping behavior consistent across all OSS languages.
 	tests := []struct {
 		title        string
 		instructions string
 		expected     string
 	}{
 		{"Build user registration API", "Implement new auth flow with JWT", task.ExecutionCategoryCode},
-		{"Grant access to admin", "grant access to user test@example.com for finance role", task.ExecutionCategoryOps},
-		{"Run artisan cache clear", "Execute php artisan cache:clear and route:clear", task.ExecutionCategoryOps},
-		{"Sync contacts data", "Trigger contact sync from CRM endpoint", task.ExecutionCategoryOps},
-		{"Audit user access logs", "Inspect and audit authentication telemetry logs", task.ExecutionCategoryReadOnly},
-		{"Query system performance", "Review database query status and telemetry", task.ExecutionCategoryReadOnly},
-		{"Database migration for payments", "Run migration to alter table orders add column status", task.ExecutionCategoryCode},
-		{"Integrasi Renderer Diagram Mermaid Visual di Chat Cuan", "Integrasi pustaka mermaid.js pada MarkdownRenderer dengan fitur view interaktif", task.ExecutionCategoryCode},
+		{"Audit user access logs", "Inspect and audit authentication telemetry logs", task.ExecutionCategoryCode},
+		{"Review status icon", "Update the Inbox list status dot", task.ExecutionCategoryCode},
+		{"日本語タイトル (review)", "コード変更を行う", task.ExecutionCategoryCode},
+		{"Explicit readonly contract", "Cuan managed delegation v1.\nPublication policy contract: allow_push=false allow_deploy=false read_only_repository=true\nInspect telemetry.", task.ExecutionCategoryReadOnly},
+		{"Standalone artifact", "Buat berkas hasil.txt sebagai lampiran unduhan mandiri.\nPekerjaan bersifat mandiri: tidak membuat project baru, tidak mengubah repositori atau file konfigurasi, dan tidak melakukan deployment.", task.ExecutionCategoryOps},
 	}
 
 	for _, tc := range tests {

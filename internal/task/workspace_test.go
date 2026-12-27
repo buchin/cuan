@@ -320,8 +320,8 @@ func TestTaskPromptMetadataAndIdempotency(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if created.Title != "Production down: restore checkout" || created.Priority != PriorityUrgent || created.Instructions != req.Instructions {
-		t.Fatal("prompt inference", created)
+	if created.Title != "Production down: restore checkout" || created.Priority != PriorityNormal || created.Instructions != req.Instructions {
+		t.Fatal("prompt metadata", created)
 	}
 	refined := "Restore checkout safely"
 	svc.UpdateTask(ctx, created.ID, "owner", UpdateTaskRequest{Title: &refined})

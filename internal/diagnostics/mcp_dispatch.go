@@ -388,6 +388,7 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			instructions, _ := callParams.Arguments["instructions"].(string)
 			priority, _ := callParams.Arguments["priority"].(string)
 			roomID, _ := callParams.Arguments["room_id"].(string)
+			execCategory, _ := callParams.Arguments["execution_category"].(string)
 			var dodList []string
 			if rawDoD, ok := callParams.Arguments["dod_checklist"].([]any); ok {
 				for _, item := range rawDoD {
@@ -396,7 +397,7 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 					}
 				}
 			}
-			toolResult, toolErr = CreateTaskDraftWithRoom(ctx, projectID, title, instructions, priority, roomID, dodList)
+			toolResult, toolErr = CreateTaskDraftWithRoomAndCategory(ctx, projectID, title, instructions, priority, roomID, execCategory, dodList)
 		case "list_inbox_conversations":
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			query, _ := callParams.Arguments["query"].(string)
@@ -487,6 +488,7 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			priority, _ := callParams.Arguments["priority"].(string)
 			agentID, _ := callParams.Arguments["agent_id"].(string)
 			initialMessage, _ := callParams.Arguments["initial_message"].(string)
+			execCategory, _ := callParams.Arguments["execution_category"].(string)
 			var dodList []string
 			if rawDoD, ok := callParams.Arguments["dod_checklist"].([]any); ok {
 				for _, item := range rawDoD {
@@ -495,7 +497,7 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 					}
 				}
 			}
-			toolResult, toolErr = CreateInboxConversationWithTask(ctx, projectID, title, instructions, priority, agentID, initialMessage, dodList)
+			toolResult, toolErr = CreateInboxConversationWithTaskCategory(ctx, projectID, title, instructions, priority, agentID, initialMessage, execCategory, dodList)
 		case "send_inbox_message":
 			roomID, _ := callParams.Arguments["room_id"].(string)
 			message, _ := callParams.Arguments["message"].(string)

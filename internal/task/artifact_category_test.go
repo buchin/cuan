@@ -29,13 +29,15 @@ func TestStandaloneArtifactCategoryCannotOverrideExplicitWorkspaceScope(t *testi
 }
 
 func TestArtifactCategoryConstraintPreservesRepositoryAndMigrationWork(t *testing.T) {
-	for _, scope := range []string{
-		"Implement a file download component in the application repository. Do not deploy.",
-		"Create a standalone file describing a schema migration. Do not modify the repository. Do not deploy.",
-	} {
-		if got := scopeConstrainedCategory("Requested work", scope, ExecutionCategoryCode); got != ExecutionCategoryCode {
-			t.Fatal("repository/schema work escaped its execution lane", got)
-		}
+	scope := "Implement a file download component in the application repository. Do not deploy."
+	if got := scopeConstrainedCategory("Requested work", scope, ExecutionCategoryCode); got != ExecutionCategoryCode {
+		t.Fatal("repository work escaped its execution lane", got)
+	}
+	// A standalone artifact scope stays ops even if prose mentions "schema migration"
+	// (no fragile wordlist override).
+	standalone := "Create a standalone file describing a schema migration. Do not modify the repository. Do not deploy."
+	if got := scopeConstrainedCategory("Requested work", standalone, ExecutionCategoryCode); got != ExecutionCategoryOps {
+		t.Fatal("standalone artifact escaped ops lane", got)
 	}
 }
 

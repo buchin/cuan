@@ -395,6 +395,11 @@ var nativeMCPTools = []mcpToolDefinition{
 					"type":        "string",
 					"description": "Optional conversation room ID to link this task to the active inbox conversation",
 				},
+				"execution_category": map[string]any{
+					"type":        "string",
+					"enum":        []string{"code", "ops", "readonly"},
+					"description": "Optional explicit task execution category (code, ops, or readonly). Always prefer passing this explicitly instead of relying on defaults.",
+				},
 			},
 			"required": []string{"project_id", "title", "instructions"},
 		},
@@ -499,6 +504,11 @@ var nativeMCPTools = []mcpToolDefinition{
 					"type":        "string",
 					"enum":        []string{"low", "normal", "high", "urgent"},
 					"description": "Optional task priority (default: normal)",
+				},
+				"execution_category": map[string]any{
+					"type":        "string",
+					"enum":        []string{"code", "ops", "readonly"},
+					"description": "Optional explicit task execution category (code, ops, or readonly). Always prefer passing this explicitly instead of relying on defaults.",
 				},
 				"agent_id": map[string]any{
 					"type":        "string",

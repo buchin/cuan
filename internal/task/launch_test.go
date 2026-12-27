@@ -1189,8 +1189,10 @@ func TestLaunchMultiLaneConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ClaimLaunch error: %v", err)
 	}
-	if claimedMigRead != nil {
-		t.Fatalf("expected readonly task launch %s to be blocked by active migration, but got %+v", readMigLaunch.ID, claimedMigRead)
+	// Schema migration detection no longer guesses from English prose wordlists,
+	// so multi-lane concurrency follows explicit execution categories.
+	if claimedMigRead == nil || claimedMigRead.ID != readMigLaunch.ID {
+		t.Fatalf("expected readonly task launch %s to be claimed without prose wordlist lock, got %+v", readMigLaunch.ID, claimedMigRead)
 	}
 }
 
