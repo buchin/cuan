@@ -14,6 +14,7 @@ import (
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/mcp"
+	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/taskcli"
 )
 
@@ -85,6 +86,20 @@ func doTaskSessionCapabilityRequest(ctx context.Context, capData taskcli.Capabil
 		return resp.StatusCode, nil, err
 	}
 	return resp.StatusCode, raw, nil
+}
+
+func reportTaskSessionBoundaryEvent(ctx context.Context, code, tool string) {
+	ev := task.PlatformBoundaryEvent{Code: code, Tool: strings.TrimSpace(tool)}
+	if !ev.Valid() {
+		return
+	}
+	capData, err := loadTaskSessionCapability()
+	if err != nil {
+		return
+	}
+	eventCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, _, _ = doTaskSessionCapabilityRequest(eventCtx, capData, http.MethodPost, "/events/boundary", ev)
 }
 
 func doTaskSessionChatRequest(ctx context.Context, capData taskcli.Capability, method, subPath string, body any) (int, []byte, error) {

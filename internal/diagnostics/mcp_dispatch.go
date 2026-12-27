@@ -768,6 +768,9 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 		}
 
 		if toolErr != nil {
+			if boundTaskSession() && IsOwnerBoundaryError(toolErr) {
+				reportTaskSessionBoundaryEvent(ctx, task.BoundaryCodeOwnerDenied, callParams.Name)
+			}
 			resp.Result = map[string]any{
 				"content": []map[string]any{
 					{

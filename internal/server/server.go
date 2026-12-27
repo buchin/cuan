@@ -925,6 +925,7 @@ func (s *Server) routes() {
 	s.router.Patch("/api/v1/task-agent/{id}/chat/conversations/{roomID}/resolution", s.handleTaskAgentChatResolve)
 	s.router.Get("/api/v1/task-agent/{id}/mcp/remote-tools", s.handleTaskAgentRemoteMCPTools)
 	s.router.Post("/api/v1/task-agent/{id}/mcp/remote-tools/call", s.handleTaskAgentRemoteMCPToolCall)
+	s.router.Post("/api/v1/task-agent/{id}/events/boundary", s.handleTaskAgentBoundaryEvent)
 	s.router.Get("/api/v1/task-agent/{id}/mcp/remote-context", s.handleTaskAgentRemoteMCPContext)
 	s.router.Post("/api/v1/task-agent/{id}/mcp/remote-context/resources/read", s.handleTaskAgentRemoteMCPResourceRead)
 	s.router.Post("/api/v1/task-agent/{id}/mcp/remote-context/prompts/get", s.handleTaskAgentRemoteMCPPromptGet)

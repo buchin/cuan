@@ -726,6 +726,43 @@ func (s *Server) taskAgentGrantEffectiveID(g taskAgentGrant) string {
 	return "agent_cuan"
 }
 
+// handleTaskAgentBoundaryEvent records a structured capability boundary hit
+// emitted by a bound task session's tool dispatcher.
+// Route: POST /api/v1/task-agent/{id}/events/boundary
+func (s *Server) handleTaskAgentBoundaryEvent(w http.ResponseWriter, r *http.Request) {
+	g, _, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
+		return
+	}
+	if s.taskSvc == nil || s.taskSvc.Store() == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var ev task.PlatformBoundaryEvent
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&ev); err != nil || !ev.Valid() {
+		respondJSONError(w, http.StatusBadRequest, "invalid boundary event")
+		return
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		respondJSONError(w, http.StatusInternalServerError, "could not encode boundary event")
+		return
+	}
+	attemptRef := g.AttemptID
+	_ = s.taskSvc.Store().CreateActivity(r.Context(), &task.TaskActivity{
+		ID:           taskActivityID("platform-boundary", g.TaskID, g.AttemptID, ev.Code+":"+ev.Tool),
+		TaskID:       g.TaskID,
+		AttemptID:    &attemptRef,
+		ActivityType: task.ActivityPlatformBoundaryDenied,
+		Author:       "mcp-boundary",
+		Message:      string(raw),
+		CreatedAt:    time.Now().UTC(),
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleTaskAgentRemoteMCPTools lists external remote MCP tools permitted for the task grant's agent.
 // Route: GET /api/v1/task-agent/{id}/mcp/remote-tools
 func (s *Server) handleTaskAgentRemoteMCPTools(w http.ResponseWriter, r *http.Request) {

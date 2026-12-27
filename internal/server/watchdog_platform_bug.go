@@ -20,9 +20,8 @@ const (
 	platformBugClusterLockKey  = "cuan:platform-bug-watchdog"
 	platformBugCheckInterval   = 2 * time.Minute
 	platformBugCooldown        = 24 * time.Hour
-	platformBugMarkerPrefix    = "Kode deteksi: `"
-	platformBugMarkerSuffix    = "`"
-	boundSessionOwnerSignature = "bound task sessions cannot act as Owner"
+	platformBugMarkerPrefix   = "Kode deteksi: `"
+	platformBugMarkerSuffix   = "`"
 )
 
 type platformBugSignal struct {
@@ -122,28 +121,42 @@ func (s *Server) detectPlatformBugSignals(ctx context.Context, selfRoomIDs map[s
 		}
 	}
 
-	if s.taskSvc != nil {
+	if s.taskSvc != nil && s.taskSvc.Store() != nil {
 		if blocked, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusBlocked}); err == nil {
 			for _, t := range blocked {
 				if t == nil || selfRoomIDs[t.SourceRoomID] {
 					continue
 				}
-				evidence := t.CompleteNote + "\n" + t.ReviewFinding + "\n" + t.Summary
-				if !strings.Contains(evidence, boundSessionOwnerSignature) {
+				activities, actErr := s.taskSvc.Store().ListActivities(ctx, t.ID)
+				if actErr != nil {
 					continue
 				}
-				add(platformBugSignal{
-					Signature: "bound-session-owner-boundary:" + t.ID,
-					Title:     "RCA: Task terhambat batas akses Owner",
-					Summary: fmt.Sprintf(
-						"Task `%s` (%s) statusnya `blocked` karena bound task session mencoba memanggil tool Owner (`%s`).",
-						t.ID, t.Title, boundSessionOwnerSignature,
-					),
-					RCAGuidance: fmt.Sprintf(
-						"Audit baca-saja di repo Cuan untuk task `%s` (room `%s`, project `%s`). Lacak mengapa sesi task mencoba memanggil tool yang ditolak dengan `%s` — apakah instruksi/konteks project kurang jelas atau task terikat ke project yang salah. Jangan melonggarkan boundary keamanan `boundTaskSession`, jangan ubah file, dan jangan push/deploy. Laporkan RCA dan rencana patch minimal + tes regresi.",
-						t.ID, t.SourceRoomID, t.ProjectID, boundSessionOwnerSignature,
-					),
-				})
+				for _, a := range activities {
+					if a == nil || a.ActivityType != task.ActivityPlatformBoundaryDenied {
+						continue
+					}
+					ev, ok := task.ParsePlatformBoundaryEvent(a.Message)
+					if !ok || ev.Code != task.BoundaryCodeOwnerDenied {
+						continue
+					}
+					toolLabel := ev.Tool
+					if toolLabel == "" {
+						toolLabel = "owner_tool"
+					}
+					add(platformBugSignal{
+						Signature: "owner-boundary-denied:" + t.ID + ":" + toolLabel,
+						Title:     "RCA: Task terhambat batas akses Owner",
+						Summary: fmt.Sprintf(
+							"Task `%s` (%s) statusnya `blocked` setelah tool `%s` ditolak dengan kode terstruktur `%s`.",
+							t.ID, t.Title, toolLabel, ev.Code,
+						),
+						RCAGuidance: fmt.Sprintf(
+							"Audit baca-saja di repo Cuan untuk task `%s` (room `%s`, project `%s`). Sesi task mencatat event terstruktur `%s` saat memanggil `%s`. Lacak mengapa instruksi/konteks project mengarahkan sesi ke tool Owner itu atau apakah task terikat ke project yang salah. Jangan melonggarkan boundary keamanan `boundTaskSession`, jangan ubah file, dan jangan push/deploy. Laporkan RCA dan rencana patch minimal + tes regresi.",
+							t.ID, t.SourceRoomID, t.ProjectID, ev.Code, toolLabel,
+						),
+					})
+					break
+				}
 			}
 		}
 	}
