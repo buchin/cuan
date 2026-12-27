@@ -1,18 +1,13 @@
 package server
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/buchin/cuan/internal/server/inboxreview"
+)
 
 func continuationPresentation(remaining string) (title, description string) {
-	switch remaining {
-	case "verification":
-		return "Lanjutkan pemeriksaan", "Lengkapi pemeriksaan agar hasil pekerjaan bisa dipastikan."
-	case "implementation":
-		return "Lanjutkan perbaikan", "Perbaiki bagian yang masih bermasalah, lalu periksa hasilnya."
-	case "publication":
-		return "Lanjutkan publikasi", "Terapkan dan publikasikan hasil pekerjaan ke sistem live."
-	default:
-		return "Lanjutkan pekerjaan", "Lanjutkan pekerjaan ini dari hasil terakhir."
-	}
+	return inboxreview.ContinuationPresentation(remaining)
 }
 
 func continuationDescriptionMatches(plan *inboxApprovalPlan, assessment inboxReviewEvaluation) bool {
@@ -53,43 +48,9 @@ func presentContinuationText(content string, plan *inboxApprovalPlan) string {
 	if plan == nil || plan.Continuation == nil {
 		return content
 	}
-	// Presentation-only compatibility for the old system-generated review footer.
-	// Stored chat history and its immutable approval scope are never rewritten.
-	content = strings.ReplaceAll(content, "Hasil kerja belum terverifikasi, termasuk status rilisnya.", "Bukti pemeriksaan hasil dan rilisnya belum lengkap.")
-	lines := strings.Split(content, "\n")
-	kept := lines[:0]
-	for _, line := range lines {
-		if strings.TrimSpace(line) == "Batas perbaikan otomatis sudah tercapai; hasil sementara dan bukti tetap tersimpan." {
-			continue
-		}
-		kept = append(kept, line)
-	}
-	result := strings.Join(kept, "\n")
-	for strings.Contains(result, "\n\n\n") {
-		result = strings.ReplaceAll(result, "\n\n\n", "\n\n")
-	}
-	return strings.TrimSpace(result)
+	return inboxreview.PresentContinuationText(content)
 }
 
 func cleanStaleContinuationText(content string) string {
-	lines := strings.Split(content, "\n")
-	kept := make([]string, 0, len(lines))
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "Untuk melanjutkan") && strings.Contains(trimmed, "tombol di bawah") {
-			continue
-		}
-		if strings.HasPrefix(trimmed, "Silakan konfirmasi") && strings.Contains(trimmed, "tombol di bawah") {
-			continue
-		}
-		if trimmed == "Berdasarkan temuan di atas, terdapat celah/langkah perbaikan yang perlu ditindaklanjuti untuk mencapai gol yang diharapkan. Berikut usulan rencana eksekusi perbaikannya:" {
-			continue
-		}
-		kept = append(kept, line)
-	}
-	result := strings.Join(kept, "\n")
-	for strings.Contains(result, "\n\n\n") {
-		result = strings.ReplaceAll(result, "\n\n\n", "\n\n")
-	}
-	return strings.TrimSpace(result)
+	return inboxreview.CleanStaleContinuationText(content)
 }
