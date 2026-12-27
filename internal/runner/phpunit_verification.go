@@ -76,13 +76,13 @@ func validateRegisteredVerificationTargets(root, configuredTargets string) strin
 	return ""
 }
 
-func runRegisteredProjectVerification(ctx context.Context, root, configuredTargets string) verificationResult {
+func runRegisteredProjectVerification(ctx context.Context, root, configuredTargets string, defaultBranch ...string) verificationResult {
 	targets, err := executionpolicy.PHPUnitTargets(configuredTargets)
 	if err != nil {
 		return verificationResult{Error: "Registered PHPUnit targets are invalid"}
 	}
 	if len(targets) == 0 {
-		return runProjectVerification(ctx, root)
+		return runProjectVerification(ctx, root, defaultBranch...)
 	}
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {

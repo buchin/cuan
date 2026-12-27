@@ -709,7 +709,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 					compReq.RepositoryVerification = evidence
 					compReq.TestSummary = verification.Summary
 					if verification.Passed && claim.LiveInspection != nil {
-						verification, compReq.RepositoryVerification = verifyLiveInspectionChecks(verificationCtx, workingDir, claim.PHPUnitTargets, policy, readOnlyBaseline)
+						verification, compReq.RepositoryVerification = verifyLiveInspectionChecks(verificationCtx, workingDir, claim.PHPUnitTargets, policy, readOnlyBaseline, workspaceComparisonBase(ws, claim.DefaultBranch))
 						compReq.TestSummary = verification.Summary
 					}
 					checkElapsed := time.Since(verificationStarted).Milliseconds()
@@ -761,7 +761,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 								compReq.RepositoryVerification = evidence
 								compReq.TestSummary = verification.Summary
 								if verification.Passed && claim.LiveInspection != nil {
-									verification, compReq.RepositoryVerification = verifyLiveInspectionChecks(verificationCtx, workingDir, claim.PHPUnitTargets, policy, readOnlyBaseline)
+									verification, compReq.RepositoryVerification = verifyLiveInspectionChecks(verificationCtx, workingDir, claim.PHPUnitTargets, policy, readOnlyBaseline, workspaceComparisonBase(ws, claim.DefaultBranch))
 									compReq.TestSummary = verification.Summary
 								}
 								checkElapsed += time.Since(recheckStarted).Milliseconds()
