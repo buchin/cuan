@@ -51,7 +51,11 @@ export async function runMediaChecks({
   await reset.click()
   await page.waitForFunction(() => !new URL(location.href).searchParams.has('q') && document.querySelectorAll('[data-testid="media-row"]').length === 50, null, { timeout: setupTimeoutMs })
   assert.equal(await reset.count(), 0, 'reset disappears after restoring all files')
-  await page.getByRole('button', { name: /Download CV Mohammad Masbuchin|Unduh CV Mohammad Masbuchin/ }).click()
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: setupTimeoutMs }),
+    page.getByRole('button', { name: /Download CV Mohammad Masbuchin|Unduh CV Mohammad Masbuchin/ }).click(),
+  ])
+  assert.equal(download.suggestedFilename(), 'CV Mohammad Masbuchin.pdf', 'successful row download starts a browser download with the file name')
   assert.equal(await drawerIsOpen(page), false, 'row download action does not open detail drawer')
   // Search narrows the list via the real backend-shaped query.
   await mediaSearch.fill('cv')
@@ -65,6 +69,16 @@ export async function runMediaChecks({
   await page.getByRole('tab', { name: /Images|Gambar/ }).click()
   await page.waitForFunction(() => document.querySelectorAll('[data-testid="media-row"]').length === 2, null, { timeout: setupTimeoutMs })
   assert((await mediaView.innerText()).includes('2 file'), 'visible total follows the active type filter')
+  await page.getByRole('tab', { name: /Text|Teks/ }).click()
+  const typeOnlyReset = page.getByRole('button', { name: /Show all files|Tampilkan semua file/ })
+  await typeOnlyReset.waitFor({ state: 'visible', timeout: setupTimeoutMs })
+  assert.equal(await rows.count(), 0, 'active type filter can show zero files without a search query')
+  assert.equal(await mediaSearch.inputValue(), '', 'type-only empty state has no search query')
+  assert((await mediaView.innerText()).includes('0 file'), 'type-only empty state reports zero matches')
+  await typeOnlyReset.click()
+  await page.waitForFunction(() => !new URL(location.href).searchParams.has('q') && document.querySelectorAll('[data-testid="media-row"]').length === 50, null, { timeout: setupTimeoutMs })
+  assert.equal(await typeOnlyReset.count(), 0, 'type-only reset returns the filter to All and hides the reset action')
+  assert((await mediaView.innerText()).includes('65 file'), 'type-only reset reloads all files')
   await page.getByRole('tab', { name: /All|Semua/ }).click()
   await page.waitForFunction(() => document.querySelectorAll('[data-testid="media-row"]').length === 50, null, { timeout: setupTimeoutMs })
   await page.getByLabel(/Sort files|Urutkan file/).selectOption('name')
