@@ -189,6 +189,8 @@ func (s *Server) taskArtifactOwner(ctx context.Context, d *task.TaskDetailRespon
 	return "", errors.New("The task's original conversation owner is unavailable")
 }
 
+var errArtifactDeliveryConflict = errors.New("A different file delivery already exists for this attempt; check it before retrying")
+
 func (s *Server) publishTaskArtifacts(ctx context.Context, d *task.TaskDetailResponse, owner string, files []preparedTaskArtifact) error {
 	return s.publishTaskArtifactsWithKey(ctx, d, owner, files, "task-delivery:"+d.LatestAttempt.ID)
 }
@@ -352,7 +354,7 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 				if existing.ActivityType == "work_files" && existing.Author == "Cuan" && existing.Message == content && existing.AttemptID != nil && *existing.AttemptID == attemptID {
 					return nil
 				}
-				return errors.New("A different file delivery already exists for this attempt; check it before retrying")
+				return errArtifactDeliveryConflict
 			}
 		} else {
 			return err
@@ -367,7 +369,7 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 		if existing.RoomID == d.SourceRoomID && existing.Content == content {
 			return nil
 		}
-		return errors.New("A different file delivery already exists for this attempt; check it before retrying")
+		return errArtifactDeliveryConflict
 	}
 	now := time.Now().UTC()
 	// Coalesce repeated plain-text log uploads with the same filename on the same

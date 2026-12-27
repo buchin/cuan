@@ -637,7 +637,12 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e = s.publishTaskArtifacts(reportCtx, latest, artifactOwner, artifacts); e != nil {
-		respondJSONError(w, 503, "The result checkpoint is saved, but file delivery was not confirmed. Retry the same report before exiting.")
+		log.Printf("[task-agent] publishTaskArtifacts failed task=%s attempt=%s err=%v", g.TaskID, g.AttemptID, e)
+		if errors.Is(e, errArtifactDeliveryConflict) {
+			respondJSONError(w, http.StatusConflict, "A different file delivery already exists for this attempt; omit already-delivered artifacts or inspect the current task before retrying.")
+			return
+		}
+		respondJSONError(w, http.StatusServiceUnavailable, "The result checkpoint is saved, but file delivery was not confirmed. Retry the same report before exiting.")
 		return
 	}
 	if len(artifacts) > 0 {
