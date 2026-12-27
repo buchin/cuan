@@ -22,7 +22,8 @@ func (r *Runner) requestNativeReleasePreparation(ctx context.Context, claim Clai
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		var failure struct {
-			Code string `json:"code"`
+			Code   string `json:"code"`
+			Detail string `json:"detail"`
 		}
 		decoder := json.NewDecoder(io.LimitReader(response.Body, 2048))
 		if (response.StatusCode == http.StatusConflict || response.StatusCode == http.StatusServiceUnavailable) && decoder.Decode(&failure) == nil && decoder.Decode(new(any)) == io.EOF {
@@ -36,6 +37,10 @@ func (r *Runner) requestNativeReleasePreparation(ctx context.Context, claim Clai
 			switch stage {
 			case "publication_config", "source_preparation", "canonical_preparation", "runtime_paths", "runtime_permissions", "npm_config", "ssh_runtime", "context_changed", "remote_target", "authorization", "saved_preparation", "source_workspace", "project_context", "source_lease", "source_identity", "release_manifest", "runtime", "source_push", "merge", "release_workspace":
 				if failure.Code == "native_preparation_"+stage {
+					switch failure.Detail {
+					case "invalid_object_id", "rev_parse_head_failed", "head_mismatch", "ancestry_failed", "status_failed", "build_output_invalid", "foreign_worktree_changes", "cold_snapshot", "git_metadata_invalid", "sparse_checkout":
+						return nil, "Native release preparation failed at " + stage + " (" + failure.Detail + "); no release process started"
+					}
 					return nil, "Native release preparation failed at " + stage + "; no release process started"
 				}
 			}

@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/project"
@@ -24,6 +25,33 @@ type nativePreparationError struct {
 
 func (e *nativePreparationError) Error() string { return "native preparation failed at " + e.stage }
 func (e *nativePreparationError) Unwrap() error { return e.cause }
+
+func nativePreparationDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	for _, item := range []struct {
+		substr string
+		detail string
+	}{
+		{"invalid object id", "invalid_object_id"},
+		{"rev-parse HEAD failed", "rev_parse_head_failed"},
+		{"head mismatch", "head_mismatch"},
+		{"ancestry check failed", "ancestry_failed"},
+		{"status check failed", "status_failed"},
+		{"build output check failed", "build_output_invalid"},
+		{"foreign worktree changes", "foreign_worktree_changes"},
+		{"verification snapshot is cold", "cold_snapshot"},
+		{"git metadata is invalid", "git_metadata_invalid"},
+		{"sparse source tree", "sparse_checkout"},
+	} {
+		if strings.Contains(msg, item.substr) {
+			return item.detail
+		}
+	}
+	return ""
+}
 
 func (s *Server) ensureNativeReleasePreparation(ctx context.Context, taskID, attemptID, runnerID string) (result *project.PreparedNativeReleaseWorkspace, failure error) {
 	stage := "authorization"

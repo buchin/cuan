@@ -63,3 +63,27 @@ func TestNativePreparationServiceUnavailableStage(t *testing.T) {
 		})
 	}
 }
+
+func TestNativePreparationTransportRetainsOnlyAllowlistedDetail(t *testing.T) {
+	for _, tc := range []struct {
+		detail string
+		want   string
+	}{
+		{detail: "head_mismatch", want: "Native release preparation failed at source_identity (head_mismatch); no release process started"},
+		{detail: "foreign_worktree_changes", want: "Native release preparation failed at source_identity (foreign_worktree_changes); no release process started"},
+		{detail: "private-secret-path", want: "Native release preparation failed at source_identity; no release process started"},
+	} {
+		t.Run(tc.detail, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				w.WriteHeader(http.StatusConflict)
+				json.NewEncoder(w).Encode(map[string]string{"code": "native_preparation_source_identity", "detail": tc.detail, "error": "secret"})
+			}))
+			defer api.Close()
+			r := NewRunner(&config.Config{RunnerID: "fixture", RunnerToken: "fixture", RunnerServerURL: api.URL}, nil, api.Client())
+			prepared, failure := r.requestNativeReleasePreparation(context.Background(), ClaimTaskResponse{Task: &task.Task{ID: "task"}, Attempt: &task.TaskAttempt{ID: "attempt"}, NativeRelease: &task.NativeReleaseIntent{}})
+			if prepared != nil || failure != tc.want {
+				t.Fatalf("got %q, want %q", failure, tc.want)
+			}
+		})
+	}
+}
