@@ -5,6 +5,11 @@ export type PaletteTheme =
   | 'evergreen-mist'
   | 'nordic-slate'
   | 'midnight-espresso'
+  | 'catppuccin-mocha'
+  | 'tokyo-night'
+  | 'gruvbox-dark'
+  | 'dracula'
+  | 'solarized-light'
 
 export type Theme = 'dark' | 'light' | 'system' | PaletteTheme
 
@@ -44,6 +49,41 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     polarity: 'dark',
     swatch: '#372e28',
     canvas: '#151210',
+  },
+  {
+    id: 'catppuccin-mocha',
+    label: 'Catppuccin Mocha',
+    polarity: 'dark',
+    swatch: '#89b4fa',
+    canvas: '#1e1e2e',
+  },
+  {
+    id: 'tokyo-night',
+    label: 'Tokyo Night',
+    polarity: 'dark',
+    swatch: '#7aa2f7',
+    canvas: '#1a1b26',
+  },
+  {
+    id: 'gruvbox-dark',
+    label: 'Gruvbox Dark',
+    polarity: 'dark',
+    swatch: '#d79921',
+    canvas: '#282828',
+  },
+  {
+    id: 'dracula',
+    label: 'Dracula',
+    polarity: 'dark',
+    swatch: '#bd93f9',
+    canvas: '#282a36',
+  },
+  {
+    id: 'solarized-light',
+    label: 'Solarized Light',
+    polarity: 'light',
+    swatch: '#1c6fa8',
+    canvas: '#fdf6e3',
   },
 ] as const
 

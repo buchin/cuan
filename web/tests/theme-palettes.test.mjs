@@ -18,9 +18,14 @@ const expectedPalettes = [
   { id: 'evergreen-mist', label: 'Evergreen Mist', polarity: 'light' },
   { id: 'nordic-slate', label: 'Nordic Slate', polarity: 'light' },
   { id: 'midnight-espresso', label: 'Midnight Espresso', polarity: 'dark' },
+  { id: 'catppuccin-mocha', label: 'Catppuccin Mocha', polarity: 'dark' },
+  { id: 'tokyo-night', label: 'Tokyo Night', polarity: 'dark' },
+  { id: 'gruvbox-dark', label: 'Gruvbox Dark', polarity: 'dark' },
+  { id: 'dracula', label: 'Dracula', polarity: 'dark' },
+  { id: 'solarized-light', label: 'Solarized Light', polarity: 'light' },
 ]
 
-test('1. ThemeContext declares all 4 calm palettes with explicit polarity and data-theme sync', () => {
+test('1. ThemeContext declares all 9 palettes with explicit polarity and data-theme sync', () => {
   for (const palette of expectedPalettes) {
     assert.ok(themeContextSrc.includes(`id: '${palette.id}'`), `ThemeContext missing ${palette.id}`)
     assert.ok(themeContextSrc.includes(`label: '${palette.label}'`), `ThemeContext missing label ${palette.label}`)

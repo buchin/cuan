@@ -243,6 +243,147 @@
     --sidebar-border: 0.2878 0.0160 58.95;
     --sidebar-ring: 0.7485 0.0794 66.75;
   }
+
+  /* Popular VS Code palettes adapted for calm readability (WCAG AA verified). */
+  .dark[data-theme="catppuccin-mocha"] {
+    --background: 0.2429 0.0304 283.91;
+    --foreground: 0.8787 0.0426 272.28;
+    --card: 0.2155 0.0254 284.06;
+    --card-foreground: 0.8787 0.0426 272.28;
+    --popover: 0.2155 0.0254 284.06;
+    --popover-foreground: 0.8787 0.0426 272.28;
+    --primary: 0.7664 0.1113 259.88;
+    --primary-foreground: 0.1828 0.0204 284.20;
+    --secondary: 0.3484 0.0384 280.17;
+    --secondary-foreground: 0.8787 0.0426 272.28;
+    --muted: 0.2761 0.0332 281.52;
+    --muted-foreground: 0.7510 0.0396 273.93;
+    --accent: 0.3484 0.0384 280.17;
+    --accent-foreground: 0.8787 0.0426 272.28;
+    --border: 0.3240 0.0319 281.98;
+    --input: 0.4037 0.0320 280.15;
+    --ring: 0.7664 0.1113 259.88;
+    --sidebar-background: 0.2155 0.0254 284.06;
+    --sidebar-foreground: 0.8787 0.0426 272.28;
+    --sidebar-primary: 0.7664 0.1113 259.88;
+    --sidebar-primary-foreground: 0.1828 0.0204 284.20;
+    --sidebar-accent: 0.2963 0.0326 281.74;
+    --sidebar-accent-foreground: 0.8787 0.0426 272.28;
+    --sidebar-border: 0.3240 0.0319 281.98;
+    --sidebar-ring: 0.7664 0.1113 259.88;
+  }
+
+  .dark[data-theme="tokyo-night"] {
+    --background: 0.2263 0.0214 280.49;
+    --foreground: 0.8456 0.0611 274.76;
+    --card: 0.2040 0.0158 284.91;
+    --card-foreground: 0.8456 0.0611 274.76;
+    --popover: 0.2040 0.0158 284.91;
+    --popover-foreground: 0.8456 0.0611 274.76;
+    --primary: 0.7190 0.1322 264.20;
+    --primary-foreground: 0.2029 0.0160 279.29;
+    --secondary: 0.3344 0.0433 273.07;
+    --secondary-foreground: 0.8456 0.0611 274.76;
+    --muted: 0.2643 0.0284 275.53;
+    --muted-foreground: 0.7276 0.0609 273.09;
+    --accent: 0.3344 0.0433 273.07;
+    --accent-foreground: 0.8456 0.0611 274.76;
+    --border: 0.3056 0.0369 273.23;
+    --input: 0.3867 0.0537 273.88;
+    --ring: 0.7190 0.1322 264.20;
+    --sidebar-background: 0.2040 0.0158 284.91;
+    --sidebar-foreground: 0.8456 0.0611 274.76;
+    --sidebar-primary: 0.7190 0.1322 264.20;
+    --sidebar-primary-foreground: 0.2029 0.0160 279.29;
+    --sidebar-accent: 0.2819 0.0355 274.75;
+    --sidebar-accent-foreground: 0.8456 0.0611 274.76;
+    --sidebar-border: 0.3056 0.0369 273.23;
+    --sidebar-ring: 0.7190 0.1322 264.20;
+  }
+
+  .dark[data-theme="gruvbox-dark"] {
+    --background: 0.2768 0.0000 89.88;
+    --foreground: 0.8941 0.0566 89.24;
+    --card: 0.2408 0.0049 219.67;
+    --card-foreground: 0.8941 0.0566 89.24;
+    --popover: 0.2408 0.0049 219.67;
+    --popover-foreground: 0.8941 0.0566 89.24;
+    --primary: 0.7251 0.1429 77.71;
+    --primary-foreground: 0.2408 0.0049 219.67;
+    --secondary: 0.3755 0.0085 53.24;
+    --secondary-foreground: 0.8941 0.0566 89.24;
+    --muted: 0.3109 0.0034 48.62;
+    --muted-foreground: 0.7564 0.0410 82.28;
+    --accent: 0.3755 0.0085 53.24;
+    --accent-foreground: 0.8941 0.0566 89.24;
+    --border: 0.3441 0.0066 48.52;
+    --input: 0.4110 0.0115 51.87;
+    --ring: 0.7251 0.1429 77.71;
+    --sidebar-background: 0.2408 0.0049 219.67;
+    --sidebar-foreground: 0.8941 0.0566 89.24;
+    --sidebar-primary: 0.7251 0.1429 77.71;
+    --sidebar-primary-foreground: 0.2408 0.0049 219.67;
+    --sidebar-accent: 0.3441 0.0066 48.52;
+    --sidebar-accent-foreground: 0.8941 0.0566 89.24;
+    --sidebar-border: 0.3441 0.0066 48.52;
+    --sidebar-ring: 0.7251 0.1429 77.71;
+  }
+
+  .dark[data-theme="dracula"] {
+    --background: 0.2882 0.0221 277.51;
+    --foreground: 0.9775 0.0079 106.55;
+    --card: 0.2554 0.0188 280.49;
+    --card-foreground: 0.9775 0.0079 106.55;
+    --popover: 0.2554 0.0188 280.49;
+    --popover-foreground: 0.9775 0.0079 106.55;
+    --primary: 0.7420 0.1485 301.88;
+    --primary-foreground: 0.2375 0.0154 279.55;
+    --secondary: 0.3921 0.0341 278.04;
+    --secondary-foreground: 0.9775 0.0079 106.55;
+    --muted: 0.3216 0.0268 278.84;
+    --muted-foreground: 0.8065 0.0333 272.19;
+    --accent: 0.3921 0.0341 278.04;
+    --accent-foreground: 0.9775 0.0079 106.55;
+    --border: 0.3532 0.0279 279.29;
+    --input: 0.4332 0.0383 276.98;
+    --ring: 0.7420 0.1485 301.88;
+    --sidebar-background: 0.2554 0.0188 280.49;
+    --sidebar-foreground: 0.9775 0.0079 106.55;
+    --sidebar-primary: 0.7420 0.1485 301.88;
+    --sidebar-primary-foreground: 0.2375 0.0154 279.55;
+    --sidebar-accent: 0.3532 0.0279 279.29;
+    --sidebar-accent-foreground: 0.9775 0.0079 106.55;
+    --sidebar-border: 0.3532 0.0279 279.29;
+    --sidebar-ring: 0.7420 0.1485 301.88;
+  }
+
+  [data-theme="solarized-light"] {
+    --background: 0.9735 0.0261 90.10;
+    --foreground: 0.3092 0.0518 219.65;
+    --card: 0.9435 0.0262 90.10;
+    --card-foreground: 0.3092 0.0518 219.65;
+    --popover: 0.9435 0.0262 90.10;
+    --popover-foreground: 0.3092 0.0518 219.65;
+    --primary: 0.5224 0.1175 244.41;
+    --primary-foreground: 0.9735 0.0261 90.10;
+    --secondary: 0.8919 0.0307 90.34;
+    --secondary-foreground: 0.3092 0.0518 219.65;
+    --muted: 0.9397 0.0260 92.40;
+    --muted-foreground: 0.4648 0.0251 218.98;
+    --accent: 0.8919 0.0307 90.34;
+    --accent-foreground: 0.3092 0.0518 219.65;
+    --border: 0.8676 0.0296 89.59;
+    --input: 0.8152 0.0329 89.16;
+    --ring: 0.5224 0.1175 244.41;
+    --sidebar-background: 0.9306 0.0260 92.40;
+    --sidebar-foreground: 0.3092 0.0518 219.65;
+    --sidebar-primary: 0.5224 0.1175 244.41;
+    --sidebar-primary-foreground: 0.9735 0.0261 90.10;
+    --sidebar-accent: 0.8947 0.0278 90.92;
+    --sidebar-accent-foreground: 0.3092 0.0518 219.65;
+    --sidebar-border: 0.8676 0.0296 89.59;
+    --sidebar-ring: 0.5224 0.1175 244.41;
+  }
 }
 
 * {

@@ -89,6 +89,76 @@
   --wa-pattern: transparent;
 }
 
+.dark[data-theme="catppuccin-mocha"] .wa-chat,
+.dark[data-theme="catppuccin-mocha"] .calm-chat {
+  --wa-bg: #1e1e2e;
+  --wa-header: #181825;
+  --wa-incoming: #252638;
+  --wa-outgoing: #36384e;
+  --wa-text: #cdd6f4;
+  --wa-meta: #a6adc8;
+  --wa-outgoing-meta: #a6adc8;
+  --wa-send: #89b4fa;
+  --wa-send-text: #11111b;
+  --wa-pattern: transparent;
+}
+
+.dark[data-theme="tokyo-night"] .wa-chat,
+.dark[data-theme="tokyo-night"] .calm-chat {
+  --wa-bg: #1a1b26;
+  --wa-header: #16161e;
+  --wa-incoming: #212433;
+  --wa-outgoing: #2f354d;
+  --wa-text: #c0caf5;
+  --wa-meta: #9aa5ce;
+  --wa-outgoing-meta: #9aa5ce;
+  --wa-send: #7aa2f7;
+  --wa-send-text: #15161e;
+  --wa-pattern: transparent;
+}
+
+.dark[data-theme="gruvbox-dark"] .wa-chat,
+.dark[data-theme="gruvbox-dark"] .calm-chat {
+  --wa-bg: #282828;
+  --wa-header: #1d2021;
+  --wa-incoming: #32302f;
+  --wa-outgoing: #45403d;
+  --wa-text: #ebdbb2;
+  --wa-meta: #bdae93;
+  --wa-outgoing-meta: #bdae93;
+  --wa-send: #d79921;
+  --wa-send-text: #1d2021;
+  --wa-pattern: transparent;
+}
+
+.dark[data-theme="dracula"] .wa-chat,
+.dark[data-theme="dracula"] .calm-chat {
+  --wa-bg: #282a36;
+  --wa-header: #21222c;
+  --wa-incoming: #303241;
+  --wa-outgoing: #414458;
+  --wa-text: #f8f8f2;
+  --wa-meta: #b8bfd6;
+  --wa-outgoing-meta: #b8bfd6;
+  --wa-send: #bd93f9;
+  --wa-send-text: #1d1e26;
+  --wa-pattern: transparent;
+}
+
+[data-theme="solarized-light"] .wa-chat,
+[data-theme="solarized-light"] .calm-chat {
+  --wa-bg: #fdf6e3;
+  --wa-header: #f3ecd9;
+  --wa-incoming: #f1ebd8;
+  --wa-outgoing: #e3dbc5;
+  --wa-text: #073642;
+  --wa-meta: #4a5d63;
+  --wa-outgoing-meta: #4a5d63;
+  --wa-send: #1c6fa8;
+  --wa-send-text: #fdf6e3;
+  --wa-pattern: transparent;
+}
+
 /* The terminal canvas is permanently dark (#141414), so its composer is an
    explicit dark island that resolves the calibrated dark palette in both themes. */
 .wa-chat[data-terminal-composer] {
