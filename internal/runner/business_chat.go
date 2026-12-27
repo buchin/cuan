@@ -56,16 +56,21 @@ var (
 	leaseRegex     = regexp.MustCompile(`(?i)\b(?:and\s+)?lease\s+expired\b`)
 )
 
-func resolveContextName(projectName ...string) (string, bool) {
-	if len(projectName) > 0 {
-		name := strings.TrimSpace(projectName[0])
-		if name != "" && !strings.EqualFold(name, "default") {
-			lower := strings.ToLower(name)
-			if strings.Contains(lower, "toko") || strings.Contains(lower, "shop") || strings.Contains(lower, "store") {
-				return "toko Anda", true
-			}
-			return name, false
+func firstProjectName(projectName ...string) string {
+	if len(projectName) == 0 {
+		return ""
+	}
+	return projectName[0]
+}
+
+func resolveContextName(projectName string) (string, bool) {
+	name := strings.TrimSpace(projectName)
+	if name != "" && !strings.EqualFold(name, "default") {
+		lower := strings.ToLower(name)
+		if strings.Contains(lower, "toko") || strings.Contains(lower, "shop") || strings.Contains(lower, "store") {
+			return "toko Anda", true
 		}
+		return name, false
 	}
 	return "toko Anda", true
 }
@@ -74,7 +79,7 @@ func resolveContextName(projectName ...string) (string, bool) {
 func FormatBusinessFriendlyMessage(title, summary string, projectName ...string) (string, []string) {
 	cleanTitle := sanitizeJargon(title)
 	cleanSummary := sanitizeJargon(summary)
-	contextName, isShop := resolveContextName(projectName...)
+	contextName, isShop := resolveContextName(firstProjectName(projectName...))
 
 	if cleanTitle == "" {
 		if isShop {
@@ -104,7 +109,7 @@ func FormatBusinessFriendlyMessage(title, summary string, projectName ...string)
 func FormatBusinessFriendlyReviewMessage(title, summary string, gaps []string, attemptNumber int, projectName ...string) (string, []string) {
 	cleanTitle := sanitizeJargon(title)
 	cleanSummary := sanitizeJargon(summary)
-	contextName, isShop := resolveContextName(projectName...)
+	contextName, isShop := resolveContextName(firstProjectName(projectName...))
 
 	if cleanTitle == "" {
 		if isShop {
@@ -151,11 +156,23 @@ func FormatBusinessFriendlyReviewMessage(title, summary string, gaps []string, a
 	return sb.String(), followUpOptions
 }
 
-// BuildTaskReviewEnvelope creates a structured dual-channel output envelope for task review.
-func BuildTaskReviewEnvelope(title, summary string, gaps []string, attemptNumber int, requiresDeploy bool, evidence string, projectName ...string) TaskReviewEnvelope {
-	cleanTitle := sanitizeJargon(title)
-	cleanSummary := sanitizeJargon(summary)
-	contextName, isShop := resolveContextName(projectName...)
+// TaskReviewEnvelopeInput captures the inputs for BuildTaskReviewEnvelopeWithInput
+// without positional variadic plumbing.
+type TaskReviewEnvelopeInput struct {
+	Title          string
+	Summary        string
+	Gaps           []string
+	AttemptNumber  int
+	RequiresDeploy bool
+	Evidence       string
+	ProjectName    string
+}
+
+// BuildTaskReviewEnvelopeWithInput creates a structured dual-channel output envelope for task review.
+func BuildTaskReviewEnvelopeWithInput(in TaskReviewEnvelopeInput) TaskReviewEnvelope {
+	cleanTitle := sanitizeJargon(in.Title)
+	cleanSummary := sanitizeJargon(in.Summary)
+	contextName, isShop := resolveContextName(in.ProjectName)
 
 	operatorSummary := cleanSummary
 	if operatorSummary == "" {
@@ -175,8 +192,8 @@ func BuildTaskReviewEnvelope(title, summary string, gaps []string, attemptNumber
 		draftVisitorReply = fmt.Sprintf("Halo! Terkait kebutuhan %s, kami telah memeriksa perkembangannya dan menyiapkan langkah terbaik untuk Anda. Silakan beri tahu kami jika ada detail yang ingin disesuaikan.", contextName)
 	}
 
-	if len(gaps) > 0 {
-		cleanGap := sanitizeJargon(gaps[0])
+	if len(in.Gaps) > 0 {
+		cleanGap := sanitizeJargon(in.Gaps[0])
 		if cleanGap != "" {
 			if isShop {
 				draftVisitorReply = fmt.Sprintf("Halo! Terkait layanan toko Anda, kami sedang memvalidasi bagian: %s. Tim kami siap membantu memastikan semuanya berjalan optimal.", cleanGap)
@@ -186,18 +203,16 @@ func BuildTaskReviewEnvelope(title, summary string, gaps []string, attemptNumber
 		}
 	}
 
-	cleanEvidence := sanitizeJargon(evidence)
+	cleanEvidence := sanitizeJargon(in.Evidence)
 	if cleanEvidence == "" {
-		if len(gaps) > 0 {
+		if len(in.Gaps) > 0 {
 			var cleanedGaps []string
-			for _, g := range gaps {
+			for _, g := range in.Gaps {
 				if cg := sanitizeJargon(g); cg != "" {
 					cleanedGaps = append(cleanedGaps, cg)
 				}
 			}
 			cleanEvidence = strings.Join(cleanedGaps, "; ")
-		} else if !requiresDeploy {
-			cleanEvidence = "Bukti verifikasi belum disertakan."
 		} else {
 			cleanEvidence = "Bukti verifikasi belum disertakan."
 		}
@@ -207,8 +222,21 @@ func BuildTaskReviewEnvelope(title, summary string, gaps []string, attemptNumber
 		Summary:        operatorSummary,
 		Draft:          draftVisitorReply,
 		Evidence:       cleanEvidence,
-		RequiresDeploy: requiresDeploy,
+		RequiresDeploy: in.RequiresDeploy,
 	}
+}
+
+// BuildTaskReviewEnvelope creates a structured dual-channel output envelope for task review.
+func BuildTaskReviewEnvelope(title, summary string, gaps []string, attemptNumber int, requiresDeploy bool, evidence string, projectName ...string) TaskReviewEnvelope {
+	return BuildTaskReviewEnvelopeWithInput(TaskReviewEnvelopeInput{
+		Title:          title,
+		Summary:        summary,
+		Gaps:           gaps,
+		AttemptNumber:  attemptNumber,
+		RequiresDeploy: requiresDeploy,
+		Evidence:       evidence,
+		ProjectName:    firstProjectName(projectName...),
+	})
 }
 
 // FormatTaskReviewEnvelopeJSON produces a formatted JSON string for the dual-channel envelope.
@@ -240,9 +268,9 @@ func sanitizeJargon(text string) string {
 	return cleaned
 }
 
-func determineStrategicNextSteps(title, summary string, projectName ...string) []string {
+func determineStrategicNextSteps(title, summary, projectName string) []string {
 	combined := strings.ToLower(title + " " + summary)
-	contextName, isShop := resolveContextName(projectName...)
+	contextName, isShop := resolveContextName(projectName)
 
 	switch {
 	case strings.Contains(combined, "katalog") || strings.Contains(combined, "produk") || strings.Contains(combined, "catalog"):
