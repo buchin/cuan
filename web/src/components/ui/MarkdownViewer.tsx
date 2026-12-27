@@ -127,7 +127,7 @@ export function MarkdownViewer({
         .map((c) => c.trim())
 
       // Divider row like |---|---|
-      const isDivider = cells.every((c) => /^[-:\s]+$/.test(c))
+      const isDivider = cells.every((c) => /^[:\s-]+$/.test(c))
       if (isDivider) {
         inTable = true
         continue
