@@ -170,6 +170,11 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				rootRequest = &requests[0]
 			}
 		}
+		if rootRequest == nil && detail.SourceMessageID == "" && !inboxDelegationLineage(detail) {
+			if synthetic, ok := s.ownerLaunchedOrigin(ctx, detail); ok {
+				rootRequest = &synthetic
+			}
+		}
 		if rootRequest == nil {
 			attemptID := ""
 			if detail.LatestAttempt != nil {
@@ -201,8 +206,19 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 
 		// 1. Autonomous publication reconciliation:
 		// When code is verified but uncontained in running release on an auto_deploy project,
-		// trigger auto-deploy autonomously. Never hijack an already-published native release
-		// or live-inspection stage using an older attempt's publication assessment.
+		// trigger native release (if managed) or auto-deploy autonomously. Never hijack an
+		// already-published native release or live-inspection stage using an older attempt's
+		// publication assessment.
+		if latestAssessment != nil &&
+			detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusSucceeded &&
+			(pendingPublicationFromAssessment(*latestAssessment) || (latestAssessment.SourceReview == "pass" && (latestAssessment.RemainingWork == "publication" || latestAssessment.RemainingWork == "none"))) &&
+			!s.visualAcceptancePending(ctx, detail) {
+			if s.recoverNativeReleaseHandoff(ctx, detail, requests) {
+				s.kickTaskLaunches()
+				log.Printf("[Watchdog AI Orchestrator] Autonomously recovered native release handoff for task %s", detail.ID)
+				continue
+			}
+		}
 		if currentAssessment, hasCurrent := reviewAssessment(detail, ""); hasCurrent &&
 			detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusSucceeded &&
 			(currentAssessment.RemainingWork == "publication" || currentAssessment.RemainingWork == "none" || strings.HasPrefix(currentAssessment.Revision, "Native publication reconciliation:")) &&
@@ -450,16 +466,6 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				s.recordWatchdogDiagnostic(ctx, detail.ID, attemptID, "continuation_start_failed")
 			}
 			if launched {
-				continue
-			}
-		}
-
-		// Autonomous native release handoff recovery:
-		if latestAssessment != nil && latestAssessment.SourceReview == "pass" &&
-			(latestAssessment.RemainingWork == "publication" || latestAssessment.RemainingWork == "none") {
-			if s.recoverNativeReleaseHandoff(ctx, detail, requests) {
-				s.kickTaskLaunches()
-				log.Printf("[Watchdog AI Orchestrator] Autonomously recovered native release handoff for task %s", detail.ID)
 				continue
 			}
 		}
