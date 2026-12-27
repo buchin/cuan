@@ -153,6 +153,40 @@ func TestProjectVerifierExitedShellCannotLeaveChildPipeOpen(t *testing.T) {
 	}
 }
 
+func TestVerifierOutputTailPreservesFailureLinesBuriedBeforeLargeTail(t *testing.T) {
+	var out verifierOutputTail
+	for i := 1; i <= 84; i++ {
+		_, _ = fmt.Fprintf(&out, "# Subtest: passing test %d\nok %d - passing test %d\n  ---\n  duration_ms: 1.0\n  ...\n", i, i, i)
+	}
+	_, _ = fmt.Fprint(&out,
+		"# Subtest: 12. Chat Loading Performance\n"+
+			"not ok 85 - 12. Chat Loading Performance\n"+
+			"  ---\n"+
+			"  location: '/repo/web/tests/calm-form-primitives.test.mjs:216:1'\n"+
+			"  error: 'InboxView must maintain an in-memory SWR conversationCache'\n"+
+			"  code: 'ERR_ASSERTION'\n"+
+			"  ...\n",
+	)
+	for i := 86; i <= 400; i++ {
+		_, _ = fmt.Fprintf(&out, "# Subtest: passing test %d\nok %d - passing test %d\n  ---\n  duration_ms: 1.0\n  ...\n", i, i, i)
+	}
+	_, _ = fmt.Fprint(&out, "1..400\n# tests 400\n# pass 399\n# fail 1\n")
+
+	got := out.String()
+	if !strings.Contains(got, "not ok 85 - 12. Chat Loading Performance") {
+		t.Fatalf("lost failing TAP line:\n%s", got)
+	}
+	if !strings.Contains(got, "calm-form-primitives.test.mjs:216:1") {
+		t.Fatalf("lost failing location context:\n%s", got)
+	}
+	if !strings.Contains(got, "# fail 1") {
+		t.Fatalf("lost summary tail:\n%s", got)
+	}
+	if len(got) > projectVerifierOutputLimit+projectVerifierFailureLimit+128 {
+		t.Fatalf("output exceeded bounded budget: len=%d", len(got))
+	}
+}
+
 func TestProjectVerifierDeadlineStopsDetachedBrowserStyleChild(t *testing.T) {
 	if _, err := exec.LookPath("setsid"); err != nil {
 		t.Skip("skipping on platforms without setsid")

@@ -78,11 +78,77 @@ func projectVerifierBuildEnvironment(ctx context.Context) []string {
 
 // Keep the diagnostic tail bounded while a verifier is running, including
 // simultaneous stdout/stderr. A noisy child cannot grow the runner's heap.
+// Also retain a bounded excerpt of lines around failure markers (such as TAP
+// "not ok" or Go "--- FAIL:") so large passing tails never hide the failing test.
+const projectVerifierFailureLimit = 6000
+const projectVerifierFailureContextLines = 14
+
 type verifierOutputTail struct {
-	mu           sync.Mutex
-	data         []byte
-	lastActivity atomic.Int64
-	onActivity   func()
+	mu              sync.Mutex
+	data            []byte
+	pendingLine     []byte
+	failures        []byte
+	failureTailLeft int
+	lastActivity    atomic.Int64
+	onActivity      func()
+}
+
+func isVerifierFailureMarker(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return strings.HasPrefix(trimmed, "not ok ") ||
+		strings.HasPrefix(trimmed, "--- FAIL:") ||
+		strings.HasPrefix(trimmed, "FAIL\t") ||
+		strings.HasPrefix(trimmed, "FAIL ") ||
+		strings.Contains(trimmed, "AssertionError") ||
+		strings.Contains(trimmed, "ERR_ASSERTION") ||
+		strings.HasPrefix(trimmed, "panic:") ||
+		strings.HasPrefix(trimmed, "fatal error:")
+}
+
+func (b *verifierOutputTail) recordFailureLineLocked(line string) {
+	if len(b.failures) >= projectVerifierFailureLimit {
+		return
+	}
+	if isVerifierFailureMarker(line) {
+		if len(b.failures) > 0 && b.failureTailLeft == 0 {
+			b.failures = append(b.failures, "---\n"...)
+		}
+		b.failureTailLeft = projectVerifierFailureContextLines
+	} else if b.failureTailLeft > 0 {
+		b.failureTailLeft--
+	} else {
+		return
+	}
+	remaining := projectVerifierFailureLimit - len(b.failures)
+	if remaining <= 0 {
+		return
+	}
+	entry := line + "\n"
+	if len(entry) > remaining {
+		entry = entry[:remaining]
+	}
+	b.failures = append(b.failures, entry...)
+}
+
+func (b *verifierOutputTail) scanFailuresLocked(p []byte) {
+	if len(b.failures) >= projectVerifierFailureLimit {
+		b.pendingLine = nil
+		return
+	}
+	for _, ch := range p {
+		if ch == '\n' {
+			b.recordFailureLineLocked(strings.TrimSuffix(string(b.pendingLine), "\r"))
+			b.pendingLine = b.pendingLine[:0]
+			if len(b.failures) >= projectVerifierFailureLimit {
+				b.pendingLine = nil
+				return
+			}
+			continue
+		}
+		if len(b.pendingLine) < 2048 {
+			b.pendingLine = append(b.pendingLine, ch)
+		}
+	}
 }
 
 func (b *verifierOutputTail) Write(p []byte) (int, error) {
@@ -93,6 +159,7 @@ func (b *verifierOutputTail) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := len(p)
+	b.scanFailuresLocked(p)
 	if b.data == nil {
 		b.data = make([]byte, 0, projectVerifierOutputLimit)
 	}
@@ -107,7 +174,24 @@ func (b *verifierOutputTail) Write(p []byte) (int, error) {
 	}
 	return n, nil
 }
-func (b *verifierOutputTail) String() string { b.mu.Lock(); defer b.mu.Unlock(); return string(b.data) }
+func (b *verifierOutputTail) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.pendingLine) > 0 && len(b.failures) < projectVerifierFailureLimit {
+		b.recordFailureLineLocked(strings.TrimSuffix(string(b.pendingLine), "\r"))
+		b.pendingLine = nil
+	}
+	tail := string(b.data)
+	if len(b.failures) == 0 {
+		return tail
+	}
+	failures := strings.TrimSpace(string(b.failures))
+	firstLine, _, _ := strings.Cut(failures, "\n")
+	if firstLine != "" && strings.Contains(tail, firstLine) {
+		return tail
+	}
+	return "=== Captured failure lines (preserved before tail) ===\n" + failures + "\n=== Output tail ===\n" + tail
+}
 
 func runProjectVerifierCommand(parent context.Context, root, command string, args ...string) verificationResult {
 	return runProjectVerifierCommandEnvironment(parent, root, projectVerifierBuildEnvironment(parent), command, args...)
