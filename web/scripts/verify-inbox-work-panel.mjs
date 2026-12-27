@@ -439,6 +439,7 @@ try{
     return nativeSetTimeout(handler,delay,...args)
    }
    window.__cuanFlushToastTimers=()=>{const pending=window.__cuanToastTimers.splice(0);for(const handler of pending)handler()}
+   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{}}})
   })
   const page=await context.newPage(),errors=[],domNestingWarnings=[]
   page.on('console',message=>{
@@ -841,6 +842,12 @@ try{
    }
     else if(pathname==='/api/v1/media'){
      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(mediaFixtureList(route.request().url()))})
+    }
+    else if(pathname==='/api/v1/chat/attachments/media-orphan-1'){
+     return route.fulfill({status:503,contentType:'text/plain',body:'download unavailable'})
+    }
+    else if(pathname.startsWith('/api/v1/chat/attachments/media-')){
+     return route.fulfill({status:200,contentType:'application/octet-stream',body:'fixture download'})
     }
     else if(pathname.endsWith('/auth/me'))data={user:{id:settingsRole,email:settingsRole+'@example.test',name:settingsRole==='owner'?'Owner':'Member',role:settingsRole}}
    else if(pathname==='/api/v1/provider-accounts'){
