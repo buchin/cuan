@@ -247,6 +247,22 @@ test('conversation-workflow and conversation-status route to inbox-tabs fast pat
   assert.ok(verifyUiSrc.includes('CUAN_INBOX_TABS_ONLY'), 'verify-ui.mjs must pass CUAN_INBOX_TABS_ONLY for inbox-tabs-only runs')
 })
 
+test('SchedulesView routes to its scoped schedules fast path with duplicate and empty-search captures', () => {
+  const { areas, full } = selectVisualAreas({ changedFiles: ['web/src/features/schedules/SchedulesView.tsx'] })
+  assert.deepEqual(areas, ['schedules'])
+  assert.equal(full, false)
+  assert.deepEqual(captureNamesForAreas(areas), [
+    'schedules-390.png',
+    'schedules-1440.png',
+    'schedules-duplicated-390.png',
+    'schedules-duplicated-1440.png',
+    'schedules-search-empty-390.png',
+    'schedules-search-empty-1440.png',
+  ])
+  const verifyUiSrc = fs.readFileSync(new URL('../scripts/verify-ui.mjs', import.meta.url), 'utf8')
+  assert.ok(verifyUiSrc.includes('CUAN_SCHEDULES_ONLY'), 'verify-ui.mjs must pass CUAN_SCHEDULES_ONLY for schedules-only runs')
+})
+
 test('explicit areas accept only known names', () => {
   assert.deepEqual(parseVisualAreas('inbox,navigation'), ['inbox', 'navigation'])
   assert.deepEqual(parseVisualAreas('all'), VISUAL_AREAS)

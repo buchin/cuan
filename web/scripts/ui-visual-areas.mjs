@@ -11,6 +11,7 @@ export const VISUAL_AREAS = [
   'session',
   'studio',
   'settings',
+  'schedules',
   'account',
   'navigation',
   'media',
@@ -158,6 +159,14 @@ const AREA_CAPTURES = {
     'studio-project-dropdown-1440.png',
     'studio-expanded-390.png',
     'studio-expanded-1440.png',
+  ],
+  schedules: [
+    'schedules-390.png',
+    'schedules-1440.png',
+    'schedules-duplicated-390.png',
+    'schedules-duplicated-1440.png',
+    'schedules-search-empty-390.png',
+    'schedules-search-empty-1440.png',
   ],
   // settings-bottom is only captured below 1200px; the desktop capture covers
   // the same page at full height.
@@ -369,7 +378,7 @@ function changedFileAreas(value) {
   if (lower.startsWith('web/src/features/media/')) return ['media']
   if (lower.startsWith('web/src/features/tasks/')) return ['session']
   if (lower === 'web/src/features/agents/agentsettingsview.tsx' || lower === 'web/src/api/accounts.ts') return ['settings']
-  if (lower.startsWith('web/src/features/schedules/')) return ['settings']
+  if (lower.startsWith('web/src/features/schedules/')) return ['schedules']
   if (lower.startsWith('web/src/features/settings/')) return ['settings', 'account']
   if (lower.startsWith('web/src/features/')) return ['navigation']
   if (lower.startsWith('web/src/')) return ['navigation']

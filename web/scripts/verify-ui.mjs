@@ -55,6 +55,7 @@ const COMPONENTS_BY_AREA = {
     'web/src/features/agents/AgentSettingsView.tsx',
     'web/src/features/team/EditAgentModal.tsx',
   ],
+  schedules: ['web/src/features/schedules/SchedulesView.tsx'],
   account: ['web/src/features/settings/SettingsView.tsx'],
   navigation: ['web/src/components/layout/AppShell.tsx'],
   media: ['web/src/features/media/MediaView.tsx'],
@@ -80,6 +81,7 @@ const workflowCaptures = workflowCaptureNamesForAreas(areas).filter((name) =>
   !name.startsWith('project-deployments-secret-'))
 const inboxTabsOnlyRun = areas.length === 1 && areas[0] === 'inbox-tabs'
 const inboxTerminalOnlyRun = areas.length === 1 && areas[0] === 'inbox-terminal'
+const schedulesOnlyRun = areas.length === 1 && areas[0] === 'schedules'
 const inboxActivityCaptures = captureNamesForAreas(areas).filter((name) =>
   name.startsWith('inbox-activity-'))
 const taskCompletionCaptures = captureNamesForAreas(areas).filter((name) =>
@@ -148,6 +150,7 @@ try {
            CUAN_UI_SELECTED_AREAS: selection.full ? '' : areas.join(','),
            ...(inboxTabsOnlyRun ? { CUAN_INBOX_TABS_ONLY: '1' } : {}),
            ...(inboxTerminalOnlyRun ? { CUAN_INBOX_TERMINAL_ONLY: '1' } : {}),
+           ...(schedulesOnlyRun ? { CUAN_SCHEDULES_ONLY: '1' } : {}),
          } })
     if (workflow.error || workflow.status !== 0)
       throw new Error('Application workflow verification failed; diagrams alone do not establish UI coverage', {cause: workflow.error})
