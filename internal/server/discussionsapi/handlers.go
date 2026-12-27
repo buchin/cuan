@@ -198,7 +198,7 @@ func (h *Handler) CreateProjectRoom(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload CreateRoomPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}
@@ -318,7 +318,7 @@ func (h *Handler) UpdateProjectRoom(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload UpdateRoomPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}
@@ -440,7 +440,7 @@ func (h *Handler) CreateProjectMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload CreateMessagePayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}
@@ -705,7 +705,7 @@ func (h *Handler) DistillTaskFromRoom(w http.ResponseWriter, r *http.Request) {
 
 	var payload DistillTaskPayload
 	if r.ContentLength > 0 {
-		_ = json.NewDecoder(r.Body).Decode(&payload)
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload)
 	}
 
 	messages, err := h.ProjectStudioRepo.ListMessagesByRoomID(r.Context(), roomID)

@@ -200,7 +200,7 @@ func (h *Handler) HandleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var input db.CreateAgentInput
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}
@@ -371,7 +371,7 @@ func (h *Handler) HandleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var input db.UpdateAgentInput
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}
@@ -426,7 +426,7 @@ func (h *Handler) HandlePatchAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var input db.PatchAgentInput
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}
@@ -560,7 +560,7 @@ func (h *Handler) HandleUpdateAgentModelConfig(w http.ResponseWriter, r *http.Re
 		Role            *string  `json:"role,omitempty"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}
@@ -736,7 +736,7 @@ func (h *Handler) HandleCreateAgentConnection(w http.ResponseWriter, r *http.Req
 	}
 
 	var req CreateAgentConnectionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}
@@ -1044,7 +1044,7 @@ func (h *Handler) HandleConnectCLIAgent(w http.ResponseWriter, r *http.Request) 
 		ContextLimit int    `json:"context_limit"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}
@@ -1726,7 +1726,7 @@ func (h *Handler) HandleInitHarnessAuth(w http.ResponseWriter, r *http.Request) 
 		Harness string `json:"harness"`
 	}
 	if r.Body != nil && r.ContentLength > 0 {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
 	}
 
 	harness := strings.ToLower(strings.TrimSpace(req.Harness))
@@ -1915,7 +1915,7 @@ func (h *Handler) HandleSubmitHarnessAuthCode(w http.ResponseWriter, r *http.Req
 		Mode string `json:"mode"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}

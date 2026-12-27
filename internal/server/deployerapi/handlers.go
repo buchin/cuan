@@ -174,7 +174,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload CreateDeploymentPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}

@@ -44,7 +44,7 @@ func (h *Handler) CreateBatchCampaign(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var input db.CreateBatchCampaignInput
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}

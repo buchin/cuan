@@ -217,12 +217,13 @@ export const TaskItemCard = memo(function TaskItemCard({
     e.stopPropagation()
     if (applying || applied) return
     setApplying(true)
+    setRetryError('')
     try {
       await tasksApi.apply(currentTask.id)
       setApplied(true)
       onNavigate?.()
-    } catch {
-      // ignore
+    } catch (err: unknown) {
+      setRetryError(err instanceof Error ? err.message : 'Gagal menerapkan perubahan.')
     } finally {
       setApplying(false)
     }

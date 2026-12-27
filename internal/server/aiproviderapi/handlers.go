@@ -68,7 +68,7 @@ func (h *Handler) SaveAIProvider(w http.ResponseWriter, r *http.Request) {
 		Enabled      *bool   `json:"enabled"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
@@ -166,7 +166,7 @@ func (h *Handler) TestAIProvider(w http.ResponseWriter, r *http.Request) {
 		Model    string `json:"model"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
@@ -250,7 +250,7 @@ func (h *Handler) FetchAIProviderModels(w http.ResponseWriter, r *http.Request) 
 		Refresh  bool   `json:"refresh"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil && err != io.EOF {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil && err != io.EOF {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
@@ -437,7 +437,7 @@ func (h *Handler) InstallHarnessBinary(w http.ResponseWriter, r *http.Request) {
 		Harness string `json:"harness"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
@@ -563,7 +563,7 @@ func (h *Handler) UpdateAgentProvider(w http.ResponseWriter, r *http.Request) {
 		FallbackModelID string `json:"fallback_model_id"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
