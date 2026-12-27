@@ -2,7 +2,7 @@ import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
 import { InstallNudge } from '../settings/InstallNudge'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { Bell, CheckCheck, MoreHorizontal, Settings, ArrowUpRight, CircleAlert, CircleCheck, ClipboardCheck, MessageCircle } from 'lucide-react'
+import { Bell, CheckCheck, MoreHorizontal, Settings, ArrowUpRight, CircleAlert, CircleCheck, ClipboardCheck, MessageCircle, Search } from 'lucide-react'
 import type { AppNotification } from '../../context/NotificationsContext'
 import { useNotifications } from '../../context/NotificationsContext'
 import { useLanguage } from '../../context/LanguageContext'
@@ -10,7 +10,19 @@ export function NotificationsView() {
   const { items, loading, error, refresh } = useNotifications(),
     { t, language } = useLanguage()
   const location = useLocation()
+  const navigate = useNavigate()
+  const params = new URLSearchParams(location.search)
   const filter = new URLSearchParams(location.search).get('filter') === 'unread' ? 'unread' : 'all'
+  const kind = params.get('kind') || 'all'
+  const search = params.get('q') || ''
+  const kinds: AppNotification['kind'][] = ['approval', 'blocker', 'completed', 'customer']
+  const supportedKinds = kinds.filter((value) => items.some((item) => item.kind === value))
+  const updateParam = (name: string, value: string) => {
+    const next = new URLSearchParams(location.search)
+    if (value) next.set(name, value)
+    else next.delete(name)
+    navigate({ pathname: location.pathname, search: next.size ? `?${next.toString()}` : '' }, { replace: true, state: location.state })
+  }
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     const update = () => setNow(Date.now())
@@ -20,7 +32,12 @@ export function NotificationsView() {
   }, [])
   const relative = useMemo(() => new Intl.RelativeTimeFormat(language, {numeric:'auto', style:'short'}), [language])
   const absolute = useMemo(() => new Intl.DateTimeFormat(language, {dateStyle:'medium',timeStyle:'short'}), [language])
-  const visible = items.filter((x) => filter === 'all' || (!x.read && !x.resolved))
+  const query = search.trim().toLocaleLowerCase(language)
+  const visible = items.filter((item) =>
+    (filter === 'all' || (!item.read && !item.resolved)) &&
+    (kind === 'all' || item.kind === kind) &&
+    (!query || [item.title, item.context, item.summary, item.status].some((value) => value?.toLocaleLowerCase(language).includes(query)))
+  )
   const today = new Date(now); today.setHours(0,0,0,0)
   const yesterday = new Date(today); yesterday.setDate(yesterday.getDate()-1)
   const groups = ['Today','Yesterday','Earlier'].map(label => ({label, items: visible.filter(item => {
@@ -41,8 +58,39 @@ export function NotificationsView() {
     <section aria-label={t('Notifications')} className="mx-auto max-w-3xl space-y-5">
       <InstallNudge />
       {error && <div role="alert" className="rounded-lg border border-destructive/30 p-3 text-sm text-destructive">{t(error)}{' '}<button className="underline" onClick={() => void refresh()}>{t('Retry')}</button></div>}
+      <div className="flex flex-col gap-3 sm:flex-row">
+        <label className="relative min-w-0 flex-1">
+          <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="search"
+            aria-label={t('Search notifications')}
+            placeholder={t('Search notifications')}
+            value={search}
+            onChange={(event) => updateParam('q', event.target.value)}
+            className="h-11 w-full rounded-md border border-input bg-transparent pl-9 pr-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          />
+        </label>
+        <label className="sr-only" htmlFor="notification-kind-filter">{t('Notification type')}</label>
+        <select
+          id="notification-kind-filter"
+          aria-label={t('Notification type')}
+          value={supportedKinds.includes(kind as AppNotification['kind']) ? kind : 'all'}
+          onChange={(event) => updateParam('kind', event.target.value === 'all' ? '' : event.target.value)}
+          className="h-11 w-full rounded-md border border-input bg-transparent px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-52"
+        >
+          <option value="all">{t('All types')}</option>
+          {supportedKinds.map((value) => <option key={value} value={value}>{t(({approval:'Needs approval',blocker:'Needs attention',completed:'Completed',customer:'Customer message'})[value])}</option>)}
+        </select>
+      </div>
       {loading && !items.length ? <p role="status" className="text-sm">{t('Loading…')}</p> : !visible.length ? (
+        items.length > 0 && (search || kind !== 'all' || filter === 'unread') ? (
+          <div className="py-12 text-center">
+            <p className="font-medium">{t('No notifications match')}</p>
+            <button type="button" className="mt-3 min-h-11 rounded-md px-3 text-sm font-medium text-primary hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" onClick={() => navigate('/notifications', { replace: true, state: location.state })}>{t('Show all notifications')}</button>
+          </div>
+        ) : (
         !error && <div className="py-12 text-center"><Bell className="mx-auto mb-3 h-7 w-7 text-muted-foreground" /><p className="font-medium">{t('You’re all caught up')}</p><p className="mx-auto mt-2 max-w-sm text-sm text-muted-foreground">{t('Approvals, blockers, completed work and new customer messages appear here.')}</p></div>
+        )
       ) : groups.map(group => (
         <section key={group.label} aria-label={t(group.label)}>
           <h2 className="mb-2 px-2 text-xs font-medium text-muted-foreground">{t(group.label)}</h2>
@@ -100,14 +148,20 @@ export function NotificationsNavigation() {
       new URLSearchParams(location.search).get('filter') === 'unread'
         ? 'unread'
         : 'all'
+  const statusHref = (value: 'all' | 'unread') => {
+    const params = new URLSearchParams(location.search)
+    if (value === 'unread') params.set('filter', 'unread')
+    else params.delete('filter')
+    return `/notifications${params.size ? `?${params.toString()}` : ''}`
+  }
   return (
     <nav
       aria-label={t('Notification filters')}
       className="flex shrink-0 items-center gap-4 border-b border-border bg-transparent px-4 md:px-6"
     >
       {[
-        { id: 'all', label: 'All', to: '/notifications' },
-        { id: 'unread', label: 'Unread', to: '/notifications?filter=unread' },
+        { id: 'all', label: 'All', to: statusHref('all') },
+        { id: 'unread', label: 'Unread', to: statusHref('unread') },
       ].map((item) => (
         <Link
           key={item.id}

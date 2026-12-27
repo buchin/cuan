@@ -59,6 +59,7 @@ const COMPONENTS_BY_AREA = {
   account: ['web/src/features/settings/SettingsView.tsx'],
   navigation: ['web/src/components/layout/AppShell.tsx'],
   media: ['web/src/features/media/MediaView.tsx'],
+  notifications: ['web/src/features/notifications/NotificationsView.tsx'],
   contacts: ['web/src/features/contacts/ContactsView.tsx'],
   projects: ['web/src/features/projects/ProjectDeploymentsView.tsx'],
 }
