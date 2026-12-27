@@ -185,3 +185,28 @@ func TestVerifySnapshotCommitAcceptsLinkedWorktree(t *testing.T) {
 	}
 	lease.Close()
 }
+
+func TestVerifySnapshotCommitReportsSpecificFailureCause(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "repo")
+	createTestBaseRepo(t, root)
+	headOut, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := strings.TrimSpace(string(headOut))
+	client := NewClient()
+
+	if err := client.VerifySnapshotCommit(context.Background(), root, "bad", head); err == nil || !strings.Contains(err.Error(), "invalid object id") {
+		t.Fatalf("expected invalid object id cause, got: %v", err)
+	}
+	other := strings.Repeat("0", 40)
+	if err := client.VerifySnapshotCommit(context.Background(), root, head, other); err == nil || !strings.Contains(err.Error(), "head mismatch") {
+		t.Fatalf("expected head mismatch cause, got: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "dirty.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.VerifySnapshotCommit(context.Background(), root, head, head); err == nil || !strings.Contains(err.Error(), "foreign worktree changes") {
+		t.Fatalf("expected foreign worktree changes cause, got: %v", err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -320,21 +321,27 @@ func (c *Client) VerifySnapshotCommit(ctx context.Context, root, sourceCommit, t
 func (c *Client) verifySnapshotCommitState(ctx context.Context, root, sourceCommit, targetCommit string) error {
 	bad := errors.New("verification snapshot commit, ancestry or clean state was not verified")
 	if !snapshotObjectID.MatchString(sourceCommit) || !snapshotObjectID.MatchString(targetCommit) {
-		return bad
+		return fmt.Errorf("%w: invalid object id", bad)
 	}
 	head, err := c.snapshotGit(ctx, root, "rev-parse", "--verify", "HEAD")
-	if err != nil || strings.TrimSpace(string(head)) != targetCommit {
-		return bad
+	if err != nil {
+		return fmt.Errorf("%w: rev-parse HEAD failed: %v", bad, err)
+	}
+	if got := strings.TrimSpace(string(head)); got != targetCommit {
+		return fmt.Errorf("%w: head mismatch (got %.8s, want %.8s)", bad, got, targetCommit)
 	}
 	if _, err := c.snapshotGit(ctx, root, "merge-base", "--is-ancestor", sourceCommit, targetCommit); err != nil {
-		return bad
+		return fmt.Errorf("%w: ancestry check failed", bad)
 	}
 	status, err := c.snapshotGit(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-	if err != nil || ValidatePrivateBuildOutput(root) != nil {
-		return bad
+	if err != nil {
+		return fmt.Errorf("%w: status check failed: %v", bad, err)
+	}
+	if err := ValidatePrivateBuildOutput(root); err != nil {
+		return fmt.Errorf("%w: build output check failed: %v", bad, err)
 	}
 	if snapshotHasForeignChanges(status) {
-		return bad
+		return fmt.Errorf("%w: foreign worktree changes", bad)
 	}
 	return nil
 }

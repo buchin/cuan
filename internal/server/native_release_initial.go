@@ -29,6 +29,7 @@ func (s *Server) ensureNativeReleasePreparation(ctx context.Context, taskID, att
 	stage := "authorization"
 	defer func() {
 		if failure != nil {
+			log.Printf("[NativeRelease] task=%s attempt=%s stage=%s failed: %v", taskID, attemptID, stage, failure)
 			failure = &nativePreparationError{stage: stage, cause: failure}
 		}
 	}()
@@ -131,7 +132,6 @@ func (s *Server) ensureNativeReleasePreparation(ctx context.Context, taskID, att
 	stage = "source_push"
 	pushed, err := s.projectSvc.PushNativeReleaseSource(ctx, d.ProjectID, d.Instructions, intent.Repository, sourcePath, d.BranchName, intent.SourceCommit)
 	if err != nil || pushed != intent.SourceCommit {
-		log.Printf("[NativeRelease] task=%s attempt=%s stage=%s push failed: %v", taskID, attemptID, stage, err)
 		if err != nil {
 			// Preserve the classified cause so a terminal authorization outcome
 			// (e.g. a missing workflow scope) is not flattened into a generic retry.
