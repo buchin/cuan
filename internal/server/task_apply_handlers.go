@@ -388,11 +388,33 @@ func hasManagedReleaseClaim(activities []*task.TaskActivity) bool {
 	return false
 }
 
+// commitAlreadyPublished reports whether detail.CommitSHA is already the
+// running live release commit or contained within it (e.g. a no-op code task
+// verifying a fix that landed before the task started).
+func (s *Server) commitAlreadyPublished(ctx context.Context, detail *task.TaskDetailResponse) bool {
+	if s == nil || s.projectSvc == nil || detail == nil || detail.ProjectID == "" || !releaseObjectID.MatchString(detail.CommitSHA) {
+		return false
+	}
+	running := s.runningProjectRelease(ctx, detail)
+	if running == nil || running.Commit == "" {
+		return false
+	}
+	if detail.CommitSHA == running.Commit {
+		return true
+	}
+	contained, err := s.projectSvc.PublishedCommitContained(ctx, detail.ProjectID, detail.CommitSHA, running.Commit)
+	return err == nil && contained
+}
+
 // autoApplyAndDeployTask is called when an agent completes a task on a project with auto_deploy enabled.
 // Returns true if auto-apply/deploy was attempted, or false if skipped by policy/preconditions.
 func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID string) bool {
 	taskDetail, err := s.taskSvc.GetTaskDetail(ctx, taskID)
 	if err != nil || taskDetail == nil {
+		return false
+	}
+	if taskDetail.Status == task.TaskStatusDone || taskDetail.Status == "cancelled" || taskDetail.Status == "canceled" {
+		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s: status is already %s", taskID, taskDetail.Status)
 		return false
 	}
 	if taskDetail.LatestAttempt == nil || taskDetail.LatestAttempt.Status != task.AttemptStatusSucceeded {
@@ -401,6 +423,10 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 	}
 	if hasManagedReleaseClaim(taskDetail.Activities) {
 		log.Printf("[AutoDeploy] Skipping legacy auto-apply for task %s: managed release owns publication after source review", taskID)
+		return false
+	}
+	if s.commitAlreadyPublished(ctx, taskDetail) {
+		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s: commit %s is already contained in running release", taskID, taskDetail.CommitSHA)
 		return false
 	}
 	if s.taskSvc != nil && s.taskSvc.Store() != nil {
@@ -483,6 +509,12 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 		}
 		if !policy.DenyDeploy {
 			note += " Verifikasi deployment production belum dikonfirmasi."
+		}
+	}
+	if fresh, fErr := s.taskSvc.GetTaskDetail(ctx, taskID); fErr == nil && fresh != nil {
+		if fresh.Status == task.TaskStatusDone || fresh.Status == "cancelled" || fresh.Status == "canceled" {
+			log.Printf("[AutoDeploy] Skipping post-apply review transition for task %s: status became %s", taskID, fresh.Status)
+			return false
 		}
 	}
 	doneStatus := task.TaskStatusReview

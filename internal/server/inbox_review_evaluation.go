@@ -959,7 +959,8 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 						// deploy script had never run (production: msg_dc14cc32 looped
 						// through Attempt 9 and stayed stuck in review after passing).
 						currentOutcomeVerified := inspection != nil && inspection.Purpose == task.CurrentOutcomeInspection
-						unmergedDeployScript := !currentOutcomeVerified && hasDeployScript && !strings.Contains(d.CompleteNote, "Perubahan telah berhasil diterapkan") && extractNativeReleaseHandoffCommit(d.Activities) == ""
+						alreadyLive := s.commitAlreadyPublished(ctx, d)
+						unmergedDeployScript := !currentOutcomeVerified && !alreadyLive && hasDeployScript && !strings.Contains(d.CompleteNote, "Perubahan telah berhasil diterapkan") && extractNativeReleaseHandoffCommit(d.Activities) == ""
 						needsMerge := unmergedDeployScript || (observation != nil && observation.Required && !observation.Verified)
 						if needsMerge {
 							if s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
