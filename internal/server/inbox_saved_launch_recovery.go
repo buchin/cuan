@@ -89,6 +89,36 @@ func (s *Server) authorizeSavedTaskLaunch(ctx context.Context, j task.TaskLaunch
 	return trigger, authorized, phaseErr
 }
 
+// authorizeNativeReleaseLaunch validates authorization for a native release
+// stage. Inbox-derived and delegated tasks require their persisted originating
+// Inbox user message; owner-launched tasks (UI/MCP/scheduled, with no
+// SourceMessageID) validate against the recorded owner launch lineage.
+func (s *Server) authorizeNativeReleaseLaunch(ctx context.Context, j task.TaskLaunch, d *task.TaskDetailResponse) (db.InboxRequest, bool, error) {
+	trigger, authorized, err := s.authorizeSavedTaskLaunch(ctx, j, d)
+	if err != nil || authorized {
+		return trigger, authorized, err
+	}
+	if d == nil || d.SourceMessageID != "" || inboxDelegationLineage(d) || isInboxDerivedTask(d) {
+		return trigger, false, nil
+	}
+	provenance := s.ownerLaunchedProvenance(ctx, d, db.InboxRequest{OwnerID: j.OwnerID})
+	if provenance == nil || provenance.SourceRequestID == "" || provenance.SourceRequestID != j.SourceRequestID {
+		return trigger, false, nil
+	}
+	if d.LatestAttempt != nil && (d.LatestAttempt.CancelRequested || d.LatestAttempt.CanceledAt != nil || d.LatestAttempt.Status == task.AttemptStatusCanceled) {
+		return trigger, false, nil
+	}
+	if reader, ok := s.taskSvc.Store().(task.AttemptLaunchStore); ok {
+		if intent, err := task.NativeReleaseIntentForLaunch(&d.Task, &j); err == nil && intent != nil && intent.SourceAttemptID != "" {
+			srcLaunch, srcErr := reader.LaunchForAttempt(ctx, intent.SourceAttemptID)
+			if srcErr != nil || srcLaunch == nil || srcLaunch.State == "cancelled" || srcLaunch.OwnerID != j.OwnerID || srcLaunch.RoomID != d.SourceRoomID || srcLaunch.ProjectID != d.ProjectID || srcLaunch.InstructionsHash != task.LaunchInstructionsHash(d.Instructions) || srcLaunch.SourceRequestID == "" || srcLaunch.SourceRequestID != j.SourceRequestID {
+				return trigger, false, nil
+			}
+		}
+	}
+	return db.InboxRequest{RequestID: provenance.SourceRequestID, OwnerID: provenance.OwnerID, RoomID: provenance.RoomID, AgentID: provenance.AgentID}, true, nil
+}
+
 func (s *Server) recoverUnstartedInboxTask(ctx context.Context, d *task.TaskDetailResponse, j task.TaskLaunch) bool {
 	if d == nil {
 		return false

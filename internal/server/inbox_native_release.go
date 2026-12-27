@@ -106,7 +106,17 @@ func (s *Server) recoverNativeReleaseHandoff(ctx context.Context, d *task.TaskDe
 	if err != nil || handoff.Repository != owner+"/"+repo || handoff.TargetBranch != branch || !settings.IsAutoDeployEnabled() || project.ParseEnvironment(settings.Environment)["CUAN_MANAGED_RELEASE"] != "1" {
 		return false
 	}
-	for _, origin := range requests {
+	candidates := requests
+	if d.SourceMessageID == "" && !inboxDelegationLineage(d) {
+		// Owner-launched tasks (UI/MCP/scheduled) have no originating Inbox
+		// message; bind native release to their recorded owner launch origin.
+		origin, ok := s.ownerLaunchedOrigin(ctx, d)
+		if !ok {
+			return false
+		}
+		candidates = []db.InboxRequest{origin}
+	}
+	for _, origin := range candidates {
 		if origin.RoomID != d.SourceRoomID || origin.OwnerID == "" || origin.RequestID == "" {
 			continue
 		}
@@ -161,7 +171,13 @@ func (s *Server) recoverNativePreparationFailure(ctx context.Context, d *task.Ta
 	if observed := s.inboxReviewPublication(ctx, d); observed != nil && observed.Verified {
 		return false
 	}
-	for _, origin := range requests {
+	candidates := requests
+	if d.SourceMessageID == "" && !inboxDelegationLineage(d) {
+		if origin, ok := s.ownerLaunchedOrigin(ctx, d); ok {
+			candidates = []db.InboxRequest{origin}
+		}
+	}
+	for _, origin := range candidates {
 		if origin.RequestID != proof.SourceRequestID || origin.MessageID != d.SourceMessageID || origin.OwnerID != proof.OwnerID || origin.RoomID != proof.RoomID || !s.reviewSnapshotRecoveryAuthorized(ctx, d, origin) {
 			continue
 		}

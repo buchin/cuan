@@ -35,7 +35,7 @@ func (s *Server) authorizedNativeReleaseAttempt(ctx context.Context, taskID, att
 	if err != nil || launch == nil {
 		return nil, nil, errors.New("native release launch unavailable")
 	}
-	trigger, authorized, err := s.authorizeSavedTaskLaunch(ctx, *launch, d)
+	trigger, authorized, err := s.authorizeNativeReleaseLaunch(ctx, *launch, d)
 	if err != nil || !authorized || !s.taskContinuationAfterCancel(ctx, trigger, d) {
 		return nil, nil, errors.New("original release authorization unavailable")
 	}

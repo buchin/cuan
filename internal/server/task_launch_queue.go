@@ -211,7 +211,7 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 		if err := task.ValidateNativeReleaseSource(ctx, s.taskSvc.Store(), &t.Task, nativeRelease); err != nil {
 			return "The native release source could not be verified. No execution was started."
 		}
-		trigger, authorized, err := s.authorizeSavedTaskLaunch(ctx, candidate, t)
+		trigger, authorized, err := s.authorizeNativeReleaseLaunch(ctx, candidate, t)
 		if err != nil || !authorized || !s.taskContinuationAfterCancel(ctx, trigger, t) {
 			return "The original release authorization could not be verified. No execution was started."
 		}

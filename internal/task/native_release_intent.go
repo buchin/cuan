@@ -60,7 +60,10 @@ func (p *NativeReleaseIntent) PredecessorAttemptID() string {
 	if p.PreparationRecoveryAttemptID != "" {
 		return p.PreparationRecoveryAttemptID
 	}
-	return p.SourceReviewAttemptID
+	if p.SourceReviewAttemptID != "" {
+		return p.SourceReviewAttemptID
+	}
+	return p.SourceAttemptID
 }
 
 func NativeReleaseIntentForLaunch(t *Task, j *TaskLaunch) (*NativeReleaseIntent, error) {
