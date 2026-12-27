@@ -110,6 +110,7 @@ import { isTaskActive } from './task-progress'
 import { cacheTasks } from './TaskCard'
 import { notifyTaskCompleted } from './task-notifications'
 import { isComposerWhisper, extractMentionHandle } from './mention-whisper'
+import { isInternalNoteMessage, isOutgoingMessage } from './message-alignment'
 import { cn } from '../../lib/utils'
 import { InboxSubPanel, ContactFilterTab } from './InboxSubPanel'
 
@@ -1873,20 +1874,6 @@ export function InboxView({
     if (!activeContact) return null
     return messages.map((msg, index) => {
                 // In WhatsApp/Telegram: User/Operator is right-aligned, Contact (Agent/Customer) is left-aligned.
-                // Never place a visitor message on the outgoing side, even before a fallback deep-link hydrates.
-                const isUserInAgentRoom =
-                  msg.author_type === 'user' &&
-                  msg.sender_type !== 'visitor' &&
-                  activeContact.type === 'agent'
-                const isOperatorInCustomerRoom =
-                  activeContact.type === 'customer' &&
-                  (msg.sender_type === 'operator' ||
-                    msg.author_name === 'You' ||
-                    msg.author_name === 'Owner' ||
-                    msg.author_id === 'operator_user') &&
-                  !(msg.author_type === 'agent' && msg.is_internal) &&
-                  msg.author_name !== msg.mention_handle &&
-                  !msg.author_name?.startsWith('@')
                 const isAgentMessage =
                   msg.author_type === 'agent' && activeContact.type === 'agent'
                 // Internal agent delegation in a customer room has the same task
@@ -1896,10 +1883,8 @@ export function InboxView({
                   (msg.author_type === 'system' && activeContact.type === 'agent')
                 const isFormattedMessage = true
 
-                const isOutgoing = isUserInAgentRoom || isOperatorInCustomerRoom
-                const isInternalNote = Boolean(
-                  msg.is_internal && (activeContact.type !== 'customer' || isOutgoing || msg.author_type === 'agent')
-                )
+                const isOutgoing = isOutgoingMessage(msg, activeContact)
+                const isInternalNote = isInternalNoteMessage(msg, activeContact, isOutgoing)
                 const msgContent = msg.content || msg.message || ''
 
                 // Suppress internal system cues (e.g. cuan_work_review) and stale notices

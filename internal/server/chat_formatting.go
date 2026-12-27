@@ -298,7 +298,9 @@ func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, pr
 				senderType = "operator"
 			}
 		} else {
-			if m.AuthorType == "agent" || m.AuthorType == "system" {
+			// In agent/internal rooms there is no external visitor; owner messages
+			// must be labeled "operator" rather than "visitor".
+			if m.AuthorType == "user" || m.AuthorType == "agent" || m.AuthorType == "system" {
 				senderType = "operator"
 			}
 		}

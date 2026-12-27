@@ -3,15 +3,16 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isInternalNoteMessage, isOutgoingMessage } from '../src/features/inbox/message-alignment.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const inboxViewPath = path.resolve(__dirname, '../src/features/inbox/InboxView.tsx')
 
-test('1. InboxView computes isInternalNote to protect incoming visitor replies from whisper styling', () => {
+test('1. InboxView computes isInternalNote via shared helper to protect incoming visitor replies', () => {
   const inboxViewSrc = fs.readFileSync(inboxViewPath, 'utf8')
   assert.ok(
-    inboxViewSrc.includes('const isInternalNote = Boolean('),
-    'InboxView must define isInternalNote guard'
+    inboxViewSrc.includes('const isInternalNote = isInternalNoteMessage(msg, activeContact, isOutgoing)'),
+    'InboxView must define isInternalNote via isInternalNoteMessage'
   )
   assert.ok(
     inboxViewSrc.includes('isInternalNote && \'wa-whisper\''),
@@ -30,24 +31,8 @@ test('1. InboxView computes isInternalNote to protect incoming visitor replies f
 test('2. Behavior simulation: visitor GitHub confirmation vs operator whisper vs agent note', () => {
   // InboxView logic simulation
   function computeMessageState(msg, activeContact) {
-    const isUserInAgentRoom =
-      msg.author_type === 'user' &&
-      msg.sender_type !== 'visitor' &&
-      activeContact.type === 'agent'
-    const isOperatorInCustomerRoom =
-      activeContact.type === 'customer' &&
-      (msg.sender_type === 'operator' ||
-        msg.author_name === 'You' ||
-        msg.author_name === 'Owner' ||
-        msg.author_id === 'operator_user') &&
-      !(msg.author_type === 'agent' && msg.is_internal) &&
-      msg.author_name !== msg.mention_handle &&
-      !msg.author_name?.startsWith('@')
-
-    const isOutgoing = Boolean(isUserInAgentRoom || isOperatorInCustomerRoom)
-    const isInternalNote = Boolean(
-      msg.is_internal && (activeContact.type !== 'customer' || isOutgoing || msg.author_type === 'agent')
-    )
+    const isOutgoing = isOutgoingMessage(msg, activeContact)
+    const isInternalNote = isInternalNoteMessage(msg, activeContact, isOutgoing)
 
     const bubbleClasses = [
       'wa-message-bubble',
