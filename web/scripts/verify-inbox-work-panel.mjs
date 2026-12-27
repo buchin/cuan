@@ -667,6 +667,11 @@ try{
       {...connected,id:'acct_agy',label:'@dm',provider:'agy',email:'dm@example.test',quota_remaining_percent:16.902997},
       {...connected,id:'byok_opencode',label:'OpenCode API',provider:'opencode',model_id:'openrouter/free'},
     ]
+  const contactsCsvFixture=[
+   {id:'csv-alpha',name:'=Alpha, Admin',email:'alpha@example.test',type:'customer',product:'Website',conversation_id:'csv-alpha',tags:['priority'],updated_at:now},
+   {id:'csv-beta',name:'Beta Admin',email:'beta@example.test',type:'customer',product:'Added manually',is_manual:true,conversation_id:'csv-beta',tags:['prospect'],updated_at:now},
+   {id:'csv-archived',name:'Archived Admin',email:'archived@example.test',type:'customer',product:'Website',conversation_id:'csv-archived',tags:['priority'],updated_at:now},
+  ]
   const handleApiRoute=async route=>{
    const pathname=new URL(route.request().url()).pathname
    if(!pathname.startsWith('/api/'))return route.continue()
@@ -1061,6 +1066,7 @@ try{
     data={agent:{...agents[0],name:assistantName}}
    }
    else if(pathname.includes('/agents'))data=pathname==='/api/v1/agents'?{agents:[{...agents[0],name:assistantName}]}:agents[0]
+   else if(pathname==='/api/v1/item-preferences'&&new URL(route.request().url()).searchParams.get('kind')==='contact')data={items:{'csv-archived':{archived_at:now}}}
    else if(pathname.includes('preferences'))data={items:{}}
    else if(pathname.includes('/chat/attachments/'))return route.fulfill({status:200,contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64')})
    else if(pathname==='/api/v1/projects/project'){
@@ -1094,10 +1100,15 @@ try{
    else if(pathname==='/api/v1/contacts/search'){
     const q=new URL(route.request().url()).searchParams.get('q')
     if(q==='fixture-error')return route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:'Fixture search failed'})})
-    data={contacts:[],has_more:false}
+    if(q==='slow-fixture')await new Promise(resolve=>setTimeout(resolve,600))
+    const haystack=value=>[value.name,value.email,...(value.tags||[])].join(' ').toLowerCase()
+    data={contacts:contactsCsvFixture.filter(c=>haystack(c).includes(q.toLowerCase())),has_more:false}
    }
    else if(pathname==='/api/v1/contacts'&&route.request().method()==='GET'){
-    data={contacts:contactsList.map(c=>({id:c.id,name:c.name,email:c.email,type:c.type,product:c.project_name||'Website',conversation_id:c.conversation_id||c.id,tags:[],created_at:now,updated_at:now,last_message:c.last_message}))}
+    const loadingFixture=new URL(page.url()).searchParams.get('contacts-fixture')==='loading'
+    const emptyFixture=new URL(page.url()).searchParams.get('contacts-fixture')==='empty'
+    if(loadingFixture)await new Promise(resolve=>setTimeout(resolve,600))
+    data={contacts:emptyFixture?[]:contactsCsvFixture}
    }
    else if(pathname==='/api/v1/tasks/work/run-agent/history'){
     data={history:[{session_id:'fixture-session',attempt_id:'attempt',status:'running'}],live_session:null}
@@ -1147,6 +1158,39 @@ try{
   }
   await page.route('**/api/**',handleApiRoute)
   if(wantsArea('contacts')){
+   page.setDefaultTimeout(10000)
+   let csvDownloadCount=0,contactPageErrors=[]
+   page.on('download',()=>{csvDownloadCount++})
+   page.on('pageerror',error=>contactPageErrors.push(error.message))
+   const parseCsvRows=text=>{
+    const input=text.replace(/^\uFEFF/,'');const rows=[];let row=[],field='',quoted=false
+    for(let i=0;i<input.length;i++){
+     const char=input[i]
+     if(quoted){if(char==='"'&&input[i+1]==='"'){field+='"';i++}else if(char==='"')quoted=false;else field+=char;continue}
+     if(char==='"'){quoted=true;continue}
+     if(char===','){row.push(field);field='';continue}
+     if(char==='\r'&&input[i+1]==='\n'){row.push(field);rows.push(row);row=[];field='';i++;continue}
+     if(char==='\n'||char==='\r'){row.push(field);rows.push(row);row=[];field='';continue}
+     field+=char
+    }
+    if(field||row.length){row.push(field);rows.push(row)}
+    return rows
+   }
+   const assertCsvNames=async(expected,context)=>{
+    await page.waitForFunction(count=>document.querySelectorAll('.contact-list-row').length===count,expected.length,{timeout:setupTimeoutMs})
+    const visible=await page.locator('.contact-list-row [data-list-row-content] > span:nth-child(2) > span:first-child').allTextContents()
+    const before=csvDownloadCount,downloadPromise=page.waitForEvent('download')
+    await exportButton.click();const download=await downloadPromise
+    assert.match(download.suggestedFilename(),/^kontak-\d{4}-\d{2}-\d{2}\.csv$/,`${context}: dated filename`)
+    const csv=await fs.readFile(await download.path(),'utf8')
+    assert.ok(csv.startsWith('\uFEFF'),`${context}: UTF-8 BOM`)
+    const rows=parseCsvRows(csv)
+    assert.deepEqual(rows[0],['Nama','Email','Label','Sumber','Status','Terakhir Diperbarui','Catatan'],`${context}: localized column order`)
+    assert.deepEqual(rows.slice(1).map(row=>row[0]),expected,`${context}: CSV rows exactly match the visible contacts`)
+    assert.deepEqual(visible,expected.map(name=>name.replace(/^'=Alpha, Admin$/,"=Alpha, Admin")),`${context}: visible contacts match fixture expectation`)
+    assert.equal(csvDownloadCount,before+1,`${context}: one download`)
+    if(context==='label filter')assert.ok(rows[1][0].startsWith("'=Alpha"),'Formula-leading name is protected in the actual CSV download')
+   }
    await page.goto(new URL('/contacts',origin).href,{waitUntil:'domcontentloaded'})
    const exportButton=page.getByRole('button',{name:'Unduh kontak sebagai CSV'})
    await exportButton.waitFor({state:'visible',timeout:setupTimeoutMs})
@@ -1159,22 +1203,58 @@ try{
    }))
    assert.ok(controls.every((box)=>box.left>=0&&box.right<=width&&box.bottom>box.top),'Contacts header controls must fit the viewport without clipping')
    await page.screenshot({path:path.join(output,`contacts-list-${width}.png`)})
-   const downloadPromise=page.waitForEvent('download')
-   await exportButton.click()
-   const download=await downloadPromise
-   assert.match(download.suggestedFilename(),/^kontak-\d{4}-\d{2}-\d{2}\.csv$/)
-   const csvPath=await download.path()
-   const csv=await fs.readFile(csvPath,'utf8')
-   assert.ok(csv.startsWith('\uFEFF'),'Downloaded CSV must include a UTF-8 BOM')
-   assert.ok(csv.includes('Website pelanggan'),'Downloaded CSV must contain visible contact data')
+   await assertCsvNames(["'=Alpha, Admin",'Beta Admin'],'default list')
+   await page.getByRole('button',{name:'Cari kontak'}).click()
+   await page.getByRole('button',{name:'Filter'}).click()
+   await page.getByRole('combobox',{name:'Filter berdasarkan tag'}).selectOption('priority')
+   await assertCsvNames(["'=Alpha, Admin"],'label filter')
+   await page.goto(new URL('/contacts',origin).href,{waitUntil:'domcontentloaded'})
+   await page.getByRole('button',{name:'Cari kontak'}).click()
+   await page.getByRole('button',{name:'Filter'}).click()
+   await page.getByRole('combobox',{name:'Filter berdasarkan sumber'}).selectOption('Added manually')
+   await assertCsvNames(['Beta Admin'],'source filter')
+   await page.goto(new URL('/contacts',origin).href,{waitUntil:'domcontentloaded'})
+   await page.getByRole('button',{name:'Cari kontak'}).click()
+   await page.getByRole('button',{name:'Filter'}).click()
+   await page.getByRole('button',{name:'Kontak diarsipkan'}).click()
+   await assertCsvNames(['Archived Admin'],'archived status filter')
+   await page.goto(new URL('/contacts',origin).href,{waitUntil:'domcontentloaded'})
    await page.getByRole('button',{name:'Cari kontak'}).click()
    const searchInput=page.getByRole('searchbox',{name:'Cari kontak dan catatan'})
+   await searchInput.fill('Alpha')
+   await page.locator('.contact-list-row').filter({hasText:'Alpha, Admin'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+   await assertCsvNames(["'=Alpha, Admin"],'search filter')
    await searchInput.fill('no-results')
    await page.getByText('Tidak ada kontak yang cocok.',{exact:true}).waitFor({state:'visible',timeout:setupTimeoutMs})
    assert.equal(await exportButton.isDisabled(),true,'CSV download must disable when search returns no contacts')
+   let disabledCount=csvDownloadCount
+   await exportButton.evaluate(button=>button.click());await page.waitForTimeout(50)
+   assert.equal(csvDownloadCount,disabledCount,'Disabled empty-result click must not download')
    await searchInput.fill('fixture-error')
    await page.getByRole('alert').waitFor({state:'visible',timeout:setupTimeoutMs})
    assert.equal(await exportButton.isDisabled(),true,'CSV download must disable when contact search fails')
+   disabledCount=csvDownloadCount
+   await exportButton.evaluate(button=>button.click());await page.waitForTimeout(50)
+   assert.equal(csvDownloadCount,disabledCount,'Disabled error-state click must not download')
+   await searchInput.fill('slow-fixture')
+   await page.getByText('Mencari…',{exact:true}).waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.equal(await exportButton.isDisabled(),true,'CSV download must disable while searching')
+   disabledCount=csvDownloadCount
+   await exportButton.evaluate(button=>button.click());await page.waitForTimeout(50)
+   assert.equal(csvDownloadCount,disabledCount,'Disabled searching click must not download')
+   await page.goto(new URL('/contacts?contacts-fixture=loading',origin).href,{waitUntil:'domcontentloaded'})
+   await page.getByText('Memuat kontak…',{exact:true}).waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.equal(await exportButton.isDisabled(),true,'CSV download must disable while loading contacts')
+   disabledCount=csvDownloadCount
+   await exportButton.evaluate(button=>button.click());await page.waitForTimeout(50)
+   assert.equal(csvDownloadCount,disabledCount,'Disabled loading click must not download')
+   await page.goto(new URL('/contacts?contacts-fixture=empty',origin).href,{waitUntil:'domcontentloaded'})
+   await page.getByText('Belum ada kontak',{exact:true}).waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.equal(await exportButton.isDisabled(),true,'CSV download must disable for a genuinely empty contact list')
+   disabledCount=csvDownloadCount
+   await exportButton.evaluate(button=>button.click());await page.waitForTimeout(50)
+   assert.equal(csvDownloadCount,disabledCount,'Disabled empty-list click must not download')
+   assert.deepEqual(contactPageErrors,[],'Disabled click attempts must not cause runtime errors')
   }
   async function verifyProjectTerminalFirstOpen(){
    await page.goto(new URL('/projects/project/deployments',origin).href,{waitUntil:'domcontentloaded'})
