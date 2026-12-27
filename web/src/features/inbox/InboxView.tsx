@@ -2428,7 +2428,16 @@ export function InboxView({
                           isCustomerRoom={activeContact.type === 'customer'}
                         />
                       )}
-                    {msg.reply_draft && (
+                    {msg.reply_draft && (() => {
+                      const normalizedDraft = msg.reply_draft.trim().replace(/\s+/g, ' ')
+                      const draftSentViaChat =
+                        normalizedDraft.length > 0 &&
+                        messages.slice(index + 1).some(
+                          (later) =>
+                            later.author_type === 'user' &&
+                            (later.content || later.message || '').trim().replace(/\s+/g, ' ') === normalizedDraft,
+                        )
+                      return (
                       <ReplyDraftCard
                         draft={msg.reply_draft}
                         internal={msg.is_internal === true}
@@ -2436,6 +2445,7 @@ export function InboxView({
                         conversationId={activeContact.conversation_id || activeContact.id}
                         defaultRecipient={activeContact.email}
                         emailDelivery={msg.email_delivery}
+                        sent={draftSentViaChat}
                         regenerateDisabled={sending || uploads.busy || !!pendingRef.current || requests.some((q) => ['queued', 'running', 'retrying'].includes(q.state))}
                         regenerating={!!msg.uuid && regeneratingDrafts.has(msg.uuid)}
                         onRegenerate={msg.uuid ? () => { void handleSendMessageRef.current(undefined, undefined, undefined, 'Regenerate draft', msg.uuid) } : undefined}
@@ -2451,7 +2461,8 @@ export function InboxView({
                           await loadConversation(convId)
                         }}
                       />
-                    )}
+                      )
+                    })()}
                     {(!msg.work_update ? requestsByMessage.get(msg.uuid || '') || [] : []).map((q) => {
                       // Provider selection and brain attribution only identify
                       // the route used; they do not prove a reply was produced.

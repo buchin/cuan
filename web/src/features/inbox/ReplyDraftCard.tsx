@@ -13,6 +13,7 @@ export interface ReplyDraftCardProps {
   conversationId?: string
   defaultRecipient?: string
   emailDelivery?: { status: string; recipient_type?: string }
+  sent?: boolean
   onUse: (draft: string) => void
   onRegenerate?: () => void
   onSendEmail?: (recipient: string) => Promise<void> | void
@@ -27,6 +28,7 @@ const MemoizedReplyDraftCard = memo(function MemoizedReplyDraftCard({
   conversationId,
   defaultRecipient = '',
   emailDelivery,
+  sent = false,
   onUse,
   onRegenerate,
   onSendEmail,
@@ -46,10 +48,11 @@ const MemoizedReplyDraftCard = memo(function MemoizedReplyDraftCard({
     }
   }, [defaultRecipient])
 
-  const isSent =
+  const isEmailSent =
     sendSuccess ||
     emailDelivery?.status === 'sent' ||
     emailDelivery?.status === 'delivered'
+  const isSent = isEmailSent || sent
 
   const handleSendEmail = async () => {
     const targetRecipient = recipient.trim()
@@ -92,7 +95,7 @@ const MemoizedReplyDraftCard = memo(function MemoizedReplyDraftCard({
       <div className="flex items-center gap-2 px-3 pt-3 text-xs text-muted-foreground">
         {internal && <InternalVisibility className="-ml-3 -my-2" />}
         <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
-        <span>{t('Customer reply draft · Not sent yet')}</span>
+        <span>{isSent ? t('Customer reply draft · Sent') : t('Customer reply draft · Not sent yet')}</span>
       </div>
 
       <div
@@ -152,55 +155,57 @@ const MemoizedReplyDraftCard = memo(function MemoizedReplyDraftCard({
       )}
 
       <CardActions data-draft-footer className="px-3">
-        {onRegenerate && (
-          <button
-            type="button"
-            onClick={onRegenerate}
-            disabled={regenerateDisabled || regenerating || sendingEmail}
-            aria-busy={regenerating}
-            className="inline-flex min-h-11 items-center gap-2 text-xs font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring cursor-pointer disabled:opacity-70 disabled:cursor-default"
-          >
-            <RefreshCw
-              className={`h-4 w-4${regenerating ? ' animate-spin' : ''}`}
-              aria-hidden="true"
-            />
-            {t(regenerating ? 'Regenerating…' : 'Regenerate')}
-          </button>
-        )}
-        <button
-          type="button"
-          data-primary-action
-          onClick={() => onUse(draft)}
-          className="inline-flex min-h-11 items-center gap-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring cursor-pointer"
-        >
-          <FileText className="h-4 w-4" aria-hidden="true" />
-          {t('Review & Use')}
-        </button>
         {isSent ? (
           <span
             data-email-sent-badge
             className="inline-flex min-h-11 items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400"
           >
             <Check className="h-4 w-4" aria-hidden="true" />
-            {t('Email sent')}
+            {isEmailSent ? t('Email sent') : t('Sent')}
           </span>
         ) : (
-          <button
-            type="button"
-            data-action="send-email"
-            data-send-email-action
-            onClick={handleSendEmail}
-            disabled={sendingEmail}
-            aria-busy={sendingEmail}
-            className="inline-flex min-h-11 items-center gap-2 text-xs font-medium text-primary hover:text-primary/90 focus-visible:outline-2 focus-visible:outline-ring cursor-pointer disabled:opacity-50 disabled:cursor-default"
-          >
-            {sendingEmail ? (
-              <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <Mail className="h-4 w-4" aria-hidden="true" />
+          <>
+            {onRegenerate && (
+              <button
+                type="button"
+                onClick={onRegenerate}
+                disabled={regenerateDisabled || regenerating || sendingEmail}
+                aria-busy={regenerating}
+                className="inline-flex min-h-11 items-center gap-2 text-xs font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring cursor-pointer disabled:opacity-70 disabled:cursor-default"
+              >
+                <RefreshCw
+                  className={`h-4 w-4${regenerating ? ' animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {t(regenerating ? 'Regenerating…' : 'Regenerate')}
+              </button>
             )}
-            {sendingEmail ? t('Sending email…') : t('Send Email')}
-          </button>
+            <button
+              type="button"
+              data-primary-action
+              onClick={() => onUse(draft)}
+              className="inline-flex min-h-11 items-center gap-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring cursor-pointer"
+            >
+              <FileText className="h-4 w-4" aria-hidden="true" />
+              {t('Review & Use')}
+            </button>
+            <button
+              type="button"
+              data-action="send-email"
+              data-send-email-action
+              onClick={handleSendEmail}
+              disabled={sendingEmail}
+              aria-busy={sendingEmail}
+              className="inline-flex min-h-11 items-center gap-2 text-xs font-medium text-primary hover:text-primary/90 focus-visible:outline-2 focus-visible:outline-ring cursor-pointer disabled:opacity-50 disabled:cursor-default"
+            >
+              {sendingEmail ? (
+                <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Mail className="h-4 w-4" aria-hidden="true" />
+              )}
+              {sendingEmail ? t('Sending email…') : t('Send Email')}
+            </button>
+          </>
         )}
       </CardActions>
     </div>
