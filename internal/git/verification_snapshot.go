@@ -302,8 +302,14 @@ func (c *Client) validateVerificationSnapshot(ctx context.Context, root string, 
 
 // VerifySnapshotCommit checks actual code/ancestry without repairing the clone.
 func (c *Client) VerifySnapshotCommit(ctx context.Context, root, sourceCommit, targetCommit string) error {
-	if _, err := os.Lstat(filepath.Join(root, ".git", verificationColdMarker)); !os.IsNotExist(err) {
-		return errors.New("verification snapshot is cold; acquire its lease to restore the exact source before inspection")
+	// Linked git worktrees store `.git` as a regular gitdir file rather than a
+	// directory, so probing `.git/<marker>` returns ENOTDIR instead of ENOENT.
+	if gitInfo, gitErr := os.Lstat(filepath.Join(root, ".git")); gitErr == nil && gitInfo.IsDir() {
+		if _, err := os.Lstat(filepath.Join(root, ".git", verificationColdMarker)); !os.IsNotExist(err) {
+			return errors.New("verification snapshot is cold; acquire its lease to restore the exact source before inspection")
+		}
+	} else if gitErr == nil && !gitInfo.Mode().IsRegular() {
+		return errors.New("verification snapshot git metadata is invalid")
 	}
 	if sparse, err := c.snapshotGit(ctx, root, "config", "--bool", "--get", "core.sparseCheckout"); err == nil && strings.TrimSpace(string(sparse)) == "true" {
 		return errors.New("verification snapshot is not fully materialized; native inspection cannot use a sparse source tree")

@@ -173,6 +173,22 @@ func TestS26ProfileEnvironmentDoesNotInheritSecrets(t *testing.T) {
 	}
 }
 
+func TestAntigravityProfileEnvironmentPreservesPATHPrecedence(t *testing.T) {
+	t.Setenv("PATH", "/opt/cuan/maintenance/go-build-gate:/usr/local/go/bin")
+	entries := AntigravityProfileEnvironment("/isolated/profile")
+	var gotPath string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry, "PATH=") {
+			gotPath = strings.TrimPrefix(entry, "PATH=")
+			break
+		}
+	}
+	want := "/isolated/profile/.local/bin:/opt/cuan/maintenance/go-build-gate:/usr/local/go/bin:/usr/local/bin:/opt/cuan/bin:/usr/bin:/bin"
+	if gotPath != want {
+		t.Fatalf("PATH precedence broken:\n got: %s\nwant: %s", gotPath, want)
+	}
+}
+
 func TestS26ScopedOAuthRejectsOtherOwnerAccountAndLegacy(t *testing.T) {
 	id := "s26-scoped-session"
 	writer := &s25EnterWriter{done: make(chan struct{})}

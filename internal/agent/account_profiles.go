@@ -1023,14 +1023,20 @@ func AntigravityProfileEnvironment(home string) []string {
 				for _, p := range paths {
 					pathSet[p] = true
 				}
-				candidates := []string{}
+				// Preserve caller/runner PATH precedence (e.g. go-build-gate,
+				// /usr/local/go/bin, ~/.local/go/bin). Prepend only the isolated
+				// profile bin, and append missing system fallback directories so
+				// an older /usr/bin tool never shadows a newer toolchain on PATH.
 				if home != "" {
-					candidates = append(candidates, filepath.Join(home, ".local", "bin"))
+					localBin := filepath.Join(home, ".local", "bin")
+					if !pathSet[localBin] {
+						paths = append([]string{localBin}, paths...)
+						pathSet[localBin] = true
+					}
 				}
-				candidates = append(candidates, "/usr/local/bin", "/opt/cuan/bin", "/usr/bin", "/bin")
-				for _, cand := range candidates {
+				for _, cand := range []string{"/usr/local/bin", "/opt/cuan/bin", "/usr/bin", "/bin"} {
 					if !pathSet[cand] {
-						paths = append([]string{cand}, paths...)
+						paths = append(paths, cand)
 						pathSet[cand] = true
 					}
 				}

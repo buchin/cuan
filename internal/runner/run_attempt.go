@@ -868,7 +868,8 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 								}
 								source, sourceErr := observeManagedReleaseSource(ctx, workingDir, commit, ws.BranchName, compReq.TestSummary)
 								if sourceErr != nil {
-									errNote = "Managed release source could not be verified; local work is preserved"
+									r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Managed release source verification failed: %v", sourceErr))
+									errNote = fmt.Sprintf("Managed release source could not be verified (%v); local work is preserved", sourceErr)
 								} else {
 									compReq.ManagedReleaseSource = source
 									compReq.BranchName = source.Branch

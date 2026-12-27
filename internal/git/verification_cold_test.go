@@ -3,7 +3,9 @@ package git
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/buchin/cuan/internal/agent"
@@ -159,5 +161,22 @@ func TestColdVerificationPreservesGeneratedDefaultsAndInterruptedTransition(t *t
 				}
 			}
 		})
+	}
+}
+
+func TestVerifySnapshotCommitAcceptsLinkedWorktree(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "source")
+	createTestBaseRepo(t, source)
+	wt := filepath.Join(t.TempDir(), "worktree")
+	if out, err := exec.Command("git", "-C", source, "worktree", "add", "-b", "cuan/task-wt", wt, "HEAD").CombinedOutput(); err != nil {
+		t.Fatalf("worktree add: %v: %s", err, out)
+	}
+	headOut, err := exec.Command("git", "-C", wt, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := strings.TrimSpace(string(headOut))
+	if err := NewClient().VerifySnapshotCommit(context.Background(), wt, head, head); err != nil {
+		t.Fatalf("VerifySnapshotCommit rejected linked git worktree: %v", err)
 	}
 }
