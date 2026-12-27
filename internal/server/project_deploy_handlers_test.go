@@ -864,3 +864,110 @@ func TestRunDeployBuildCommand_ActivityExtendsBeyondIdleAndKillsStalled(t *testi
 		t.Fatalf("expected build stalled error, got %v", stallErr)
 	}
 }
+
+func TestRunProjectDeploymentPipelineSkipsDuplicateAutomaticDeploy(t *testing.T) {
+	ctx := context.Background()
+	commitSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	projID := "proj_dup_skip"
+	repoDir := t.TempDir()
+	markerFile := filepath.Join(t.TempDir(), "script-ran.txt")
+	deployScript := "echo ran >> '" + markerFile + "'"
+
+	pStore := project.NewMemoryStore()
+	pSvc := project.NewService(pStore, git.NewClient(), "test-secret-key-deployments-32byte", t.TempDir())
+	meta, _ := json.Marshal(map[string]any{
+		"cuan_settings": map[string]any{
+			"auto_deploy":   true,
+			"deploy_script": deployScript,
+		},
+	})
+	proj := &project.Project{
+		ID:            projID,
+		Name:          "DupSkip",
+		DefaultBranch: "main",
+		LocalPath:     repoDir,
+		Metadata:      meta,
+		CreatedAt:     time.Now().UTC(),
+		UpdatedAt:     time.Now().UTC(),
+	}
+	if err := pStore.CreateProject(ctx, proj); err != nil {
+		t.Fatal(err)
+	}
+	projResp, err := pSvc.Get(ctx, projID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	depRepo := cuanDB.NewMemoryProjectDeploymentRepository()
+	now := time.Now().UTC()
+	if err := depRepo.Create(ctx, &cuanDB.ProjectDeployment{
+		ID:            "dep_already_ok",
+		ProjectID:     projID,
+		CommitSHA:     commitSHA,
+		ShortSHA:      commitSHA[:7],
+		Branch:        "main",
+		Status:        cuanDB.DeploymentStatusSuccess,
+		TriggerSource: cuanDB.TriggerSourceManual,
+		StartedAt:     now.Add(-time.Minute),
+		CompletedAt:   &now,
+		CreatedAt:     now.Add(-time.Minute),
+		UpdatedAt:     now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	webhookDep := &cuanDB.ProjectDeployment{
+		ID:            "dep_webhook_dup",
+		ProjectID:     projID,
+		CommitSHA:     commitSHA,
+		ShortSHA:      commitSHA[:7],
+		Branch:        "main",
+		Status:        cuanDB.DeploymentStatusBuilding,
+		TriggerSource: cuanDB.TriggerSourceWebhook,
+		StartedAt:     now,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Steps:         generateStandardDeploymentSteps("main", commitSHA, "dup", cuanDB.DeploymentStatusBuilding),
+	}
+	if err := depRepo.Create(ctx, webhookDep); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{projectSvc: pSvc, projectDeploymentRepo: depRepo}
+	srv.runProjectDeploymentPipeline(webhookDep.ID, projID, repoDir, projResp, "main", commitSHA)
+
+	got, err := depRepo.GetByID(ctx, webhookDep.ID)
+	if err != nil || got == nil {
+		t.Fatalf("get webhook dep: %v", err)
+	}
+	if got.Status != cuanDB.DeploymentStatusSuccess {
+		t.Fatalf("expected skipped webhook deployment to succeed, got %s", got.Status)
+	}
+	if !strings.Contains(got.Steps[1].Summary, "Skipped duplicate build") || !strings.Contains(got.Steps[1].Summary, "dep_already_ok") {
+		t.Fatalf("expected duplicate-skip summary referencing dep_already_ok, got %q", got.Steps[1].Summary)
+	}
+	if _, err := os.Stat(markerFile); !os.IsNotExist(err) {
+		t.Fatalf("expected webhook deploy script NOT to execute on duplicate commit")
+	}
+
+	// Explicit manual re-deploy must still run even when the same commit already succeeded.
+	manualDep := &cuanDB.ProjectDeployment{
+		ID:            "dep_manual_rerun",
+		ProjectID:     projID,
+		CommitSHA:     commitSHA,
+		ShortSHA:      commitSHA[:7],
+		Branch:        "main",
+		Status:        cuanDB.DeploymentStatusBuilding,
+		TriggerSource: cuanDB.TriggerSourceManual,
+		StartedAt:     now,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Steps:         generateStandardDeploymentSteps("main", commitSHA, "manual", cuanDB.DeploymentStatusBuilding),
+	}
+	if err := depRepo.Create(ctx, manualDep); err != nil {
+		t.Fatal(err)
+	}
+	srv.runProjectDeploymentPipeline(manualDep.ID, projID, repoDir, projResp, "main", commitSHA)
+	if _, err := os.Stat(markerFile); err != nil {
+		t.Fatalf("expected manual re-deploy to execute deploy script, got stat err=%v", err)
+	}
+}

@@ -156,6 +156,29 @@ func (s *Server) findDeploymentForCommit(ctx context.Context, projectID, commitS
 	return nil, nil
 }
 
+// findSucceededDeploymentForCommit returns an already-succeeded deployment for
+// (projectID, commitSHA), ignoring excludeDepID so an active automatic run
+// never matches itself. Shared by DeployCoordinator and the webhook pipeline
+// so neither re-builds a commit the other already deployed.
+func (s *Server) findSucceededDeploymentForCommit(ctx context.Context, projectID, commitSHA, excludeDepID string) (*cuanDB.ProjectDeployment, error) {
+	if s.projectDeploymentRepo == nil || strings.TrimSpace(projectID) == "" || strings.TrimSpace(commitSHA) == "" {
+		return nil, nil
+	}
+	deployments, err := s.projectDeploymentRepo.ListByProjectID(ctx, projectID, 100)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range deployments {
+		if d == nil || d.ID == excludeDepID {
+			continue
+		}
+		if d.Status == cuanDB.DeploymentStatusSuccess && strings.EqualFold(d.CommitSHA, commitSHA) {
+			return d, nil
+		}
+	}
+	return nil, nil
+}
+
 // deployEnvironmentalRetriesSpent counts the automatic attempts already burned
 // on one commit by host-side failures. Canceled rows are ignored: a superseded
 // deployment never ran, so it spent nothing.

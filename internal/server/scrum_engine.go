@@ -21,19 +21,11 @@ func (s *Server) InitScrumEngine(ctx context.Context) {
 	s.reconcileOrphanedDeploymentsOnStartup(ctx)
 	if s.deployCoordinator != nil {
 		s.deployCoordinator.SetShouldSkip(func(bgCtx context.Context, job DeployJob) (bool, string) {
-			if s.projectDeploymentRepo == nil || job.ProjectID == "" || job.CommitSHA == "" {
+			existing, err := s.findSucceededDeploymentForCommit(bgCtx, job.ProjectID, job.CommitSHA, "")
+			if err != nil || existing == nil {
 				return false, ""
 			}
-			deployments, err := s.projectDeploymentRepo.ListByProjectID(bgCtx, job.ProjectID, 100)
-			if err != nil {
-				return false, ""
-			}
-			for _, d := range deployments {
-				if d != nil && d.Status == db.DeploymentStatusSuccess && strings.EqualFold(d.CommitSHA, job.CommitSHA) {
-					return true, "deployment " + d.ID + " already succeeded for commit"
-				}
-			}
-			return false, ""
+			return true, "deployment " + existing.ID + " already succeeded for commit"
 		})
 		s.deployCoordinator.SetOnDeploySuccess(func(bgCtx context.Context, job DeployJob) {
 			s.handleDeployCoordinatorSuccess(bgCtx, job)

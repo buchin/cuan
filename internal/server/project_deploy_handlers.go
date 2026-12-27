@@ -887,6 +887,30 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 	dep.Steps[0].Log = checkoutLog.String()
 	persistDep(dep)
 
+	// Skip duplicate automatic builds (webhook / git_push) when another lane
+	// (e.g. DeployCoordinator) already succeeded deploying this exact commit
+	// while we waited on the checkout lock. Explicit manual re-deploys always run.
+	if dep.TriggerSource == cuanDB.TriggerSourceWebhook || dep.TriggerSource == cuanDB.TriggerSourceGitPush {
+		if existing, findErr := s.findSucceededDeploymentForCommit(ctx, projectID, dep.CommitSHA, dep.ID); findErr == nil && existing != nil {
+			skipNow := time.Now().UTC()
+			skipSummary := fmt.Sprintf("Skipped duplicate build; commit %s already deployed by %s", dep.ShortSHA, existing.ID)
+			for i := 1; i < len(dep.Steps); i++ {
+				dep.Steps[i].Status = cuanDB.StepStatusSuccess
+				dep.Steps[i].Summary = skipSummary
+				dep.Steps[i].CompletedAt = &skipNow
+			}
+			dep.Status = cuanDB.DeploymentStatusSuccess
+			dep.CompletedAt = &skipNow
+			dep.DurationSeconds = max(1, int(skipNow.Sub(startTime).Seconds()))
+			releaseCheckoutLock()
+			persistDep(dep)
+			s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusSuccess)
+			s.reconcileVerifiedPublicationTasks(ctx)
+			s.processNextQueuedDeployment(projectID, sourceDir, proj)
+			return
+		}
+	}
+
 	// Step 2: Compile & Build
 	step2Start := time.Now().UTC()
 	dep.Steps[1].StartedAt = &step2Start

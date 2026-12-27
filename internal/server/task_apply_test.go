@@ -796,8 +796,24 @@ func TestAutoApplyPreservesSourceCommitForVerificationAttempt(t *testing.T) {
 		t.Fatalf("fixture did not wire verification intent: proof=%v err=%v", verifProof, verifErr)
 	}
 
+	deployDone := make(chan struct{}, 1)
+	coord := NewDeployCoordinator()
+	coord.SetExecutor(func(context.Context, DeployJob) error {
+		select {
+		case deployDone <- struct{}{}:
+		default:
+		}
+		return nil
+	})
+	srv.deployCoordinator = coord
+
 	if !srv.autoApplyAndDeployTask(ctx, taskID, d.ProjectID) {
 		t.Fatal("autoApplyAndDeployTask must merge the verified branch for a verification attempt")
+	}
+	select {
+	case <-deployDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected DeployCoordinator executor to finish before test cleanup")
 	}
 	if merges.Load() != 1 {
 		t.Fatalf("expected 1 PR merge, got %d", merges.Load())
