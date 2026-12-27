@@ -1813,6 +1813,12 @@ try{
   assert.ok((await systemToast.innerText()).includes('Sistem baru saja diperbarui'), 'System update notice must appear as a temporary toast')
   const toastBox = await systemToast.boundingBox()
   assert.ok(toastBox && toastBox.x >= 0 && toastBox.x + toastBox.width <= width, `System toast must fit within ${width}px viewport`)
+  if (width >= 768) {
+    const headerBox = await page.locator('.wa-chat-header, .calm-chat-header').first().boundingBox()
+    assert.ok(headerBox && toastBox.y >= headerBox.y + headerBox.height, `Desktop system toast must not overlap chat header (toast y=${toastBox?.y}, header bottom=${headerBox ? headerBox.y + headerBox.height : 'missing'})`)
+    const composerBox = await page.locator('[data-inbox-composer]').first().boundingBox()
+    assert.ok(composerBox && toastBox.y + toastBox.height <= composerBox.y, `Desktop system toast must clear chat composer (toast bottom=${toastBox ? toastBox.y + toastBox.height : 'missing'}, composer top=${composerBox?.y})`)
+  }
   await page.screenshot({path:path.join(output,`inbox-timeline-notice-${width}.png`)})
   await page.evaluate(()=>window.__cuanFlushToastTimers())
   await systemToast.waitFor({ state: 'hidden', timeout:setupTimeoutMs })
