@@ -30,13 +30,13 @@ is not completion. The coordinator will return results to the original conversat
    Before editing code, verify the defect cleanly and capture tangible proof of the fix:
    - **Current Broken State:** What specific element, style, or logic fails or offends the user's intent?
    - **Expected Fixed State:** What exact state satisfies the user's intent?
-   - **Observable Delta:** Prove the fix using automated assertions and real rendered state. If `scripts/verify-ui.sh` / registered component fixtures already cover the component and state being changed, run that once after your fix instead of repeating a separate manual BEFORE+AFTER Playwright run.
+   - **Observable Delta:** Prove the fix using automated assertions and real rendered state. For narrow UI edits, prefer a lightweight real-component fixture (targeted `CUAN_UI_AREAS=<area>` or static-props component render without backend/SSE mocking) over running the full `verify-inbox-work-panel.mjs` monolith. Only run the full Inbox E2E suite for major Inbox workflow, routing, or API/state changes.
 
 4. **Visual Evidence Primacy & Anti-Deviation**:
    When visual screenshots are provided, locate the exact UI component and container visible in the image. NEVER abandon that component to modify an unrelated file simply because the unrelated file contains keywords found in the coordinator's prompt. Fix the real component shown in the user's visual evidence.
 
 5. **Strict Anti-Vanity Mock Rule**:
-   FORBIDDEN: Fabricating ad-hoc synthetic HTML/CSS mock test files (e.g., creating a standalone dummy test that asserts its own mocked classes pass) as evidence of visual or behavioral compliance. Verification MUST inspect the real application component or run established project test fixtures (such as `web/scripts/verify-inbox-work-panel.mjs`). Any report relying solely on self-fulfilling synthetic mocks will be rejected.
+   FORBIDDEN: Fabricating ad-hoc synthetic HTML/CSS mock test files (e.g., creating a standalone dummy test that asserts its own mocked classes pass) as evidence of visual or behavioral compliance. Verification MUST inspect the real application component using lightweight real-component fixtures (or targeted `CUAN_UI_AREAS=<area>` fixtures; do NOT require updating or running the full `verify-inbox-work-panel.mjs` monolith for narrow UI edits). Any report relying solely on self-fulfilling synthetic mocks will be rejected.
 
 6. **Lean and Modular Implementation**:
    Keep implementation focused, modular and efficient. Run relevant targeted checks and report actual timings; an invented timing threshold must not introduce unrelated work.

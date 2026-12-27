@@ -444,12 +444,15 @@ a new launch must not silently replace historical evidence.
 
 ### Protected UI verification without Owner access
 
-For Cuan UI work, the registered `scripts/verify-ui.sh PRIVATE_OUTPUT_DIR`
-renders actual application components using isolated API and terminal transport
-fixtures. It covers Inbox detail/back navigation, preserved drafts and scroll,
-and TaskSessionPage loading → running → completed transitions at390px and1440px,
-as well as Markdown/Mermaid. It fails on browser runtime errors and missing
-capture files. Inspect the resulting screenshots with native image tools.
+For Cuan UI work, prefer the lightest real-component fixture covering the
+changed component (targeted `CUAN_UI_AREAS=<area> scripts/verify-ui.sh PRIVATE_OUTPUT_DIR`
+or a static-props render without mocked backend/SSE). Reserve the full
+`verify-inbox-work-panel.mjs` suite (Inbox detail/back navigation, preserved
+drafts/scroll, TaskSessionPage transitions at 390px and 1440px, Markdown/Mermaid)
+for major Inbox workflow, routing, or API/state changes rather than narrow CSS,
+icon, copy, or single-component edits. Fixtures fail on browser runtime errors
+and missing capture files. Inspect the resulting screenshots with native image
+tools.
 The fixture terminal output is test data, not evidence of a real worker's PTY.
 These checks establish component behavior only; production health, publication
 and the original task outcome require separate independent evidence. Do not

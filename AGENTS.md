@@ -14,15 +14,17 @@ Passing automated/unit tests alone is NOT sufficient. The core goal is achieving
 4. **Predictable Flow & Usability:** Clean communication flow without interrupting workflows. Secondary technical details belong in `SlideDrawer`.
 5. **Mandatory Visual Inspection:** Agents must render and evaluate real screenshots (mobile 390px and desktop) before marking tasks complete.
 
-For protected application screens, start with `scripts/verify-ui.sh "${CUAN_TASK_ARTIFACTS_DIR:?}/ui"`
-and its real-component fixtures in `web/scripts/verify-inbox-work-panel.mjs`.
+For protected application screens, prefer the lightest real-component fixture
+that actually covers the changed component (e.g. `CUAN_UI_AREAS=<area> scripts/verify-ui.sh "${CUAN_TASK_ARTIFACTS_DIR:?}/ui"`
+or a small static-props component render without mocked backend/SSE).
+Do NOT require updating or running the full `web/scripts/verify-inbox-work-panel.mjs`
+monolith for narrow CSS, layout, icon, copy, or single-component UI edits —
+reserve that suite for major Inbox workflow, routing, or API/state changes
+(or when explicitly requested).
 Use the inspected source checkout and isolated fixture data; do not borrow an
-Owner login. Check which components and behaviors the fixture actually covers.
-Extend the relevant fixture for missing task-specific behavior rather than
-recreating application HTML: developers changing protected UI or Inbox/Work Panel
-interactions MUST update `web/scripts/verify-inbox-work-panel.mjs` in the same
-commit. A read-only verifier should only fall back to a temporary fixture
-outside the checkout if coverage is still missing; keep the inspected source unchanged.
+Owner login. A read-only verifier may use a temporary real-component fixture
+outside the checkout if coverage is missing; keep the inspected source unchanged.
+Never fabricate synthetic ad-hoc HTML/CSS mockups pretending to be the app.
 Before capturing, assert that the requested screen, control and state are
 visible, then inspect the resulting images. A successful navigation or HTTP200
 to a landing/login page is not evidence of protected Inbox behavior. Report
@@ -79,7 +81,7 @@ Deployment is fully decoupled from developer and verifier agent execution:
 ## Performance & Visual Consistency Standards (Cuan Repo)
 1. **Single-VPS OSS-First Builds:** Keep `scripts/deploy.sh` serialized with the isolated host build lock (`flock`), emit accurate `::cuan-release-stage::` milestones, skip unchanged `scripts/` and non-bundle `web/scripts`/`web/tests` diffs, and keep releases idempotent (exit 0 when the exact commit is already live and healthy after acquiring the lock).
 2. **Lean Frontend Unit Tests:** Keep `web/tests/*.test.mjs` as fast pure JS unit tests; never run hidden `execSync('npm run build')` or duplicate Python deploy-gate scripts inside web unit tests.
-3. **Component-Scoped UI Verification:** Route components that have standalone lightweight fixtures (e.g. `InboxActivity.tsx`, `TaskCompletionCard.tsx`) in `web/scripts/ui-visual-areas.mjs` and `web/scripts/verify-ui.mjs` so narrow UI edits do not trigger the full `verify-inbox-work-panel.mjs` suite.
+3. **Component-Scoped UI Verification:** Route narrow UI edits to lightweight standalone component fixtures (e.g. `InboxActivity.tsx`, `TaskCompletionCard.tsx`, or static-props component renders without backend/SSE mocking) in `web/scripts/ui-visual-areas.mjs` and `web/scripts/verify-ui.mjs`. Do NOT trigger or require updating the full `verify-inbox-work-panel.mjs` suite for narrow CSS, icon, copy, or single-component changes.
 4. **Uniform Calm Phase Indicators:** Reuse `activePhaseDotStatus()` + `StatusDot` across active task and conversation surfaces (`working` blue, `review` purple, `deploying` teal, pulsing calmly when active). Never hardcode `status="working"` for checking/deploying phases or mix static `<Eye>` icons for active checks.
 5. **Semantic UI Assertions & Stale-Selector Check:** Whenever replacing an icon, status primitive, or selector in UI components, grep the old selector across `web/tests/` and `web/scripts/` before committing. Prefer semantic assertions (`data-status-dot`, `data-testid`, `aria-label`) over brittle icon-class or JSX-literal checks (e.g. `svg.lucide-eye`, `StatusDot status="working"`).
 
