@@ -76,6 +76,8 @@ export function MediaView() {
   const [sort, setSort] = useState<SortFilter>('newest')
   const [selected, setSelected] = useState<MediaItem | null>(null)
   const [copied, setCopied] = useState(false)
+  const [copiedRowId, setCopiedRowId] = useState<string | null>(null)
+  const [rowDownloadErrors, setRowDownloadErrors] = useState<Record<string, string>>({})
   const [downloadError, setDownloadError] = useState('')
   const searchInputRef = useRef<HTMLInputElement>(null)
   const loadSeq = useRef(0)
@@ -206,7 +208,7 @@ export function MediaView() {
     setParams(next, { replace: true })
   }
 
-  const download = async (item: MediaItem) => {
+  const download = async (item: MediaItem): Promise<boolean> => {
     setDownloadError('')
     try {
       const res = await fetch(item.url, {
@@ -220,8 +222,10 @@ export function MediaView() {
       link.download = item.name
       link.click()
       setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+      return true
     } catch {
       setDownloadError(t('File unavailable. Try downloading again.'))
+      return false
     }
   }
 
@@ -239,6 +243,39 @@ export function MediaView() {
       document.body.removeChild(field)
     }
     setCopied(true)
+  }
+
+  const resetFilters = () => {
+    setQuery('')
+    setType('')
+    const next = new URLSearchParams(params)
+    next.delete('q')
+    setParams(next, { replace: true })
+  }
+
+  const downloadRow = async (item: MediaItem) => {
+    setRowDownloadErrors((old) => ({ ...old, [item.id]: '' }))
+    if (!await download(item)) {
+      setRowDownloadErrors((old) => ({ ...old, [item.id]: t('File unavailable. Try downloading again.') }))
+    }
+  }
+
+  const copyRowLink = async (item: MediaItem) => {
+    if (!item.public_url) return
+    try {
+      await navigator.clipboard.writeText(item.public_url)
+    } catch {
+      const field = document.createElement('textarea')
+      field.value = item.public_url
+      field.style.cssText = 'position:fixed;left:-9999px;top:0'
+      document.body.appendChild(field)
+      field.select()
+      const copied = document.execCommand('copy')
+      document.body.removeChild(field)
+      if (!copied) return
+    }
+    setCopiedRowId(item.id)
+    window.setTimeout(() => setCopiedRowId((id) => id === item.id ? null : id), 1800)
   }
 
   const roomHref = selected?.room?.id
@@ -350,11 +387,24 @@ export function MediaView() {
             </button>
           </div>
         ) : items.length === 0 && !searchTooShort ? (
-          <p className="px-3 py-10 text-sm text-muted-foreground" role="status">
-            {trimmedQuery || type ? t('No files match your search.') : t('No files yet. Files you share in chat will appear here.')}
-          </p>
+          <div className="px-3 py-10">
+            <p className="mb-2 text-xs tabular-nums text-muted-foreground" aria-live="polite">{total} {t('files')}</p>
+            <p className="text-sm text-muted-foreground" role="status">
+              {trimmedQuery || type ? t('No files match your search.') : t('No files yet. Files you share in chat will appear here.')}
+            </p>
+            {(trimmedQuery.length >= 2 || Boolean(type)) && (
+              <button
+                type="button"
+                className="action-secondary mt-3 inline-flex min-h-11 items-center px-4 text-sm"
+                onClick={resetFilters}
+              >
+                {t('Show all files')}
+              </button>
+            )}
+          </div>
         ) : (
           <>
+            {total > 0 && !searchTooShort && <p className="px-3 pt-3 text-xs tabular-nums text-muted-foreground" aria-live="polite">{total} {t('files')}</p>}
             <HairlineList as="ul" aria-label={t('Files')}>
               {items.map((item) => (
                 <HairlineListItem
@@ -371,8 +421,27 @@ export function MediaView() {
                     leading={fileIcon(item)}
                     title={item.name}
                     description={description(item)}
-                    trailing={formatSize(item.size)}
-                  />
+                    trailing={<span className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                      <span className="hidden sm:inline">{formatSize(item.size)}</span>
+                      <button
+                        type="button"
+                        aria-label={`${t('Download')} ${item.name}`}
+                        title={`${t('Download')} ${item.name}`}
+                        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        onClick={(event) => { event.stopPropagation(); void downloadRow(item) }}
+                      ><Download className="h-4 w-4" aria-hidden="true" /></button>
+                      {item.public_url && <button
+                        type="button"
+                        aria-label={`${t('Copy public link')} ${item.name}`}
+                        title={`${t('Copy public link')} ${item.name}`}
+                        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        onClick={(event) => { event.stopPropagation(); void copyRowLink(item) }}
+                      >{copiedRowId === item.id ? <Check className="h-4 w-4" aria-hidden="true" /> : <Link2 className="h-4 w-4" aria-hidden="true" />}</button>}
+                    </span>}
+                  >
+                    {copiedRowId === item.id && <span className="mt-1 block text-xs text-muted-foreground" role="status">{t('Link copied')}</span>}
+                    {rowDownloadErrors[item.id] && <span className="mt-1 block text-xs text-destructive" role="alert">{rowDownloadErrors[item.id]}</span>}
+                  </ListRowContent>
                 </HairlineListItem>
               ))}
             </HairlineList>
@@ -389,7 +458,6 @@ export function MediaView() {
                 </button>
               </div>
             )}
-            {total > 0 && <p className="sr-only">{`${total} ${t('files')}`}</p>}
           </>
         )}
       </div>
