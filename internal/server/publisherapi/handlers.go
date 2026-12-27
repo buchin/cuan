@@ -62,7 +62,7 @@ func (h *Handler) SetupWordPressIntegration(w http.ResponseWriter, r *http.Reque
 	}
 
 	var payload SetupWordPressIntegrationPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}
@@ -135,7 +135,7 @@ func (h *Handler) PublishTask(w http.ResponseWriter, r *http.Request) {
 
 	var payload PublishTaskPayload
 	if r.Body != nil && r.ContentLength > 0 {
-		_ = json.NewDecoder(r.Body).Decode(&payload)
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload)
 	}
 
 	convertMD := true

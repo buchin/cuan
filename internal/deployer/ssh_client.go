@@ -128,7 +128,8 @@ func DialSSH(ctx context.Context, cfg SSHConfig) (*SSHClient, error) {
 	d := net.Dialer{Timeout: cfg.Timeout}
 	netConn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) || strings.Contains(err.Error(), "timeout") {
+		var netErr net.Error
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) || strings.Contains(err.Error(), "timeout") {
 			return nil, fmt.Errorf("%w: %v", ErrSSHConnectionTimeout, err)
 		}
 		return nil, fmt.Errorf("%w: %v", ErrSSHHostUnreachable, err)

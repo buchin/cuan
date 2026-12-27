@@ -110,7 +110,7 @@ func (h *Handler) CreateTeamInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req auth.CreateInviteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -202,7 +202,7 @@ func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req auth.AcceptInviteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}

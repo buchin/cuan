@@ -62,7 +62,7 @@ func (s *Server) handleUpdateProjectDeploymentConfig(w http.ResponseWriter, r *h
 	}
 
 	var reqBody UpdateProjectDeploymentConfigRequest
-	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&reqBody); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}

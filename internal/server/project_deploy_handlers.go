@@ -479,7 +479,7 @@ func (s *Server) handleTriggerProjectDeployment(w http.ResponseWriter, r *http.R
 
 	var reqBody TriggerDeploymentRequestBody
 	if r.Body != nil && r.ContentLength > 0 {
-		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&reqBody)
 	}
 
 	branch := strings.TrimSpace(reqBody.Branch)

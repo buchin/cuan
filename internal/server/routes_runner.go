@@ -56,7 +56,7 @@ func (s *Server) runnerAuthMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) handleRunnerHeartbeat(w http.ResponseWriter, r *http.Request) {
 	var req runner.HeartbeatRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -150,7 +150,7 @@ func (s *Server) isExternalCodeRunner(id string) bool {
 
 func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	var req runner.ClaimTaskRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -394,7 +394,7 @@ func (s *Server) runnerRecoveryContext(ctx context.Context, taskID, currentAttem
 func (s *Server) handleRunnerStreamLogs(w http.ResponseWriter, r *http.Request) {
 	attemptID := chi.URLParam(r, "id")
 	var req runner.StreamLogsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -460,7 +460,7 @@ func (s *Server) handleRunnerGetStreamLogs(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleRunnerSteer(w http.ResponseWriter, r *http.Request) {
 	attemptID := chi.URLParam(r, "id")
 	var req runner.SteerAttemptRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -499,7 +499,7 @@ func (s *Server) handleRunnerSteer(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRunnerComplete(w http.ResponseWriter, r *http.Request) {
 	attemptID := chi.URLParam(r, "id")
 	var req runner.CompleteAttemptRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}

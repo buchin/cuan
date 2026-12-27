@@ -163,7 +163,7 @@ func (s *Server) handleUnarchiveProject(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleConnectProject(w http.ResponseWriter, r *http.Request) {
 	var req project.ConnectProjectRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -298,7 +298,7 @@ func (s *Server) handleUpdateProjectModules(w http.ResponseWriter, r *http.Reque
 		EnabledModules []string `json:"enabled_modules"`
 		Modules        []string `json:"modules"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}

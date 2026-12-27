@@ -56,7 +56,7 @@ func (h *Handler) DojoWebhook(w http.ResponseWriter, r *http.Request) {
 	// 2. Decode payload
 	r.Body = http.MaxBytesReader(w, r.Body, 1024*1024) // 1MB limit
 	var payload sponsorship.DojoWebhookPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "Invalid webhook JSON: "+err.Error())
 		return
 	}
@@ -171,7 +171,7 @@ func (h *Handler) SponsorIntake(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req sponsorship.CreateSponsorRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "Invalid JSON: "+err.Error())
 		return
 	}
@@ -193,7 +193,7 @@ func (h *Handler) SponsorCheckout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req sponsorship.CreateCheckoutRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "Invalid JSON: "+err.Error())
 		return
 	}
@@ -286,7 +286,7 @@ func (h *Handler) CreateLead(w http.ResponseWriter, r *http.Request) {
 		Email  string `json:"email"`
 		Source string `json:"source"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "Invalid JSON: "+err.Error())
 		return
 	}
@@ -416,7 +416,7 @@ func (h *Handler) AdminRejectSponsor(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
 
 	actor := "owner"
 	if o := auth.GetOwnerFromContext(r.Context()); o != nil && o.Email != "" {

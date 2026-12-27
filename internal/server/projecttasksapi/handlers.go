@@ -134,7 +134,7 @@ func (h *Handler) CreateProjectTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload CreateProjectTaskPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}
@@ -435,7 +435,7 @@ func (h *Handler) UpdateProjectTask(w http.ResponseWriter, r *http.Request) {
 	oldStatus := pt.Status
 
 	var payload UpdateProjectTaskPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}
@@ -618,7 +618,7 @@ func (h *Handler) PatchProjectTaskStatus(w http.ResponseWriter, r *http.Request)
 	}
 
 	var payload PatchTaskStatusPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request json: "+err.Error())
 		return
 	}

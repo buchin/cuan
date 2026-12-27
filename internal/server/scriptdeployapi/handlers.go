@@ -85,7 +85,7 @@ func (h *Handler) ScriptDeploy(w http.ResponseWriter, r *http.Request) {
 
 	var reqBody ScriptDeployRequestBody
 	if r.Body != nil && r.ContentLength > 0 {
-		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&reqBody); err != nil {
 			respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 			return
 		}

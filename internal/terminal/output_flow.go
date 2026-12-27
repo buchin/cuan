@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+var errOutputAckTimedOut = errors.New("terminal output acknowledgement timed out")
+
 // One bounded PTY frame is in flight for negotiated viewers. Input and ping
 // processing remain independent while the browser parses that frame.
 type terminalOutputFlow struct {
@@ -68,6 +70,6 @@ func (f *terminalOutputFlow) write(done <-chan struct{}, timeout time.Duration, 
 		f.mu.Lock()
 		f.waiting = 0
 		f.mu.Unlock()
-		return errors.New("terminal output acknowledgement timed out")
+		return errOutputAckTimedOut
 	}
 }

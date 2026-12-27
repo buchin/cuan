@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -643,7 +644,7 @@ func (h *Handler) ProxySocketToWebSocket(w http.ResponseWriter, r *http.Request,
 				var err error
 				if ackOutput {
 					err = outputFlow.write(done, defaultOutputAckTimeout, send)
-					if err != nil && strings.Contains(err.Error(), "acknowledgement timed out") {
+					if errors.Is(err, errOutputAckTimedOut) {
 						// Browser may be backgrounded or busy rendering; do not kill the connection.
 						outputFlow.unblock()
 						err = nil

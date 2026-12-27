@@ -63,7 +63,7 @@ func (h *Handler) Deploy(w http.ResponseWriter, r *http.Request) {
 
 	var reqBody WordPressDeployRequestBody
 	if r.Body != nil && r.ContentLength > 0 {
-		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&reqBody); err != nil {
 			respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 			return
 		}
@@ -383,7 +383,7 @@ func (h *Handler) UploadAsset(w http.ResponseWriter, r *http.Request) {
 		// 2. Handle JSON payload
 		var reqBody WordPressAssetUploadRequestBody
 		if r.Body != nil && r.ContentLength > 0 {
-			if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&reqBody); err != nil {
 				respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 				return
 			}
@@ -469,7 +469,7 @@ func (h *Handler) ToggleAssetStatus(w http.ResponseWriter, r *http.Request) {
 
 	var reqBody WordPressAssetStatusRequestBody
 	if r.Body != nil && r.ContentLength > 0 {
-		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&reqBody); err != nil {
 			respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 			return
 		}
@@ -557,7 +557,7 @@ func (h *Handler) InjectScript(w http.ResponseWriter, r *http.Request) {
 
 	var reqBody WordPressScriptInjectRequestBody
 	if r.Body != nil && r.ContentLength > 0 {
-		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&reqBody); err != nil {
 			respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 			return
 		}
@@ -646,7 +646,7 @@ func (h *Handler) ToggleScript(w http.ResponseWriter, r *http.Request) {
 
 	var reqBody WordPressScriptToggleRequestBody
 	if r.Body != nil && r.ContentLength > 0 {
-		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&reqBody); err != nil {
 			respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 			return
 		}
@@ -731,7 +731,7 @@ func (h *Handler) TweakConfig(w http.ResponseWriter, r *http.Request) {
 
 	var reqBody WordPressConfigTweakRequestBody
 	if r.Body != nil && r.ContentLength > 0 {
-		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&reqBody); err != nil {
 			respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 			return
 		}

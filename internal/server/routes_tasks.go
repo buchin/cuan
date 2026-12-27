@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -252,7 +253,7 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	var req task.CreateTaskRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -432,7 +433,7 @@ func (s *Server) handleGetTaskRefreshState(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req task.UpdateTaskRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -518,7 +519,7 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAddComment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req task.CreateCommentRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -548,7 +549,7 @@ func (s *Server) handleAddComment(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateAttempt(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req task.CreateAttemptRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err.Error() != "EOF" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -577,7 +578,7 @@ func (s *Server) handleCreateAttempt(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateAttempt(w http.ResponseWriter, r *http.Request) {
 	attemptId := chi.URLParam(r, "attemptId")
 	var req task.UpdateAttemptRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -806,7 +807,7 @@ func (s *Server) handleRetryTask(w http.ResponseWriter, r *http.Request) {
 		AgentName string `json:"agent_name"`
 		Reason    string `json:"reason"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
 	if req.RunnerID == "" {
 		req.RunnerID = "cuan-runner"
 	}
@@ -827,7 +828,7 @@ func (s *Server) handleRetryTask(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTaskSteer(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req runner.SteerAttemptRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}

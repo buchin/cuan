@@ -459,7 +459,7 @@ func (s *Server) handleUpdateSystemUpdateSettings(w http.ResponseWriter, r *http
 		return
 	}
 	var req updater.SettingsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request payload")
 		return
 	}
@@ -532,7 +532,7 @@ func (s *Server) handleCreateScheduledTask(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var task scheduler.ScheduledTask
-	if err := json.NewDecoder(r.Body).Decode(&task); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&task); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -565,7 +565,7 @@ func (s *Server) handleUpdateScheduledTask(w http.ResponseWriter, r *http.Reques
 	}
 	id := chi.URLParam(r, "id")
 	var task scheduler.ScheduledTask
-	if err := json.NewDecoder(r.Body).Decode(&task); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&task); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -599,7 +599,7 @@ func (s *Server) handleToggleScheduledTask(w http.ResponseWriter, r *http.Reques
 	var req struct {
 		Enabled *bool `json:"enabled"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
 	toggled, err := s.taskManager.ToggleTask(id, req.Enabled)
 	if err != nil {
 		respondJSONError(w, http.StatusNotFound, err.Error())
