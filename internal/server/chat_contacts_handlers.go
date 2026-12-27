@@ -531,9 +531,6 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	if cuanAgent == nil && s.agentRepo != nil {
-		cuanAgent, _ = s.agentRepo.GetAgentByID(r.Context(), db.AgentIDCuan)
-	}
 	if cuanAgent != nil && cuanAgent.Enabled {
 		for i := range contacts {
 			if contacts[i].Type == "agent" {
