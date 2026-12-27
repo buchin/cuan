@@ -523,8 +523,8 @@ export function AgentMemoryView({
     }
   }
 
-  // Items filtering (Active Memory)
-  const filteredItems = useMemo(() => {
+  // Apply category first so the count's total reflects the selected category.
+  const categoryItems = useMemo(() => {
     if (!profile) return []
     let list = profile.items || []
     if (selectedCategory === 'brand') {
@@ -535,18 +535,23 @@ export function AgentMemoryView({
         list.filter((i) => i.category === 'technical')
     }
 
-    if (!searchQuery.trim()) return list
+    return list
+  }, [profile, selectedCategory])
+
+  // Items filtering (Active Memory)
+  const filteredItems = useMemo(() => {
+    if (!searchQuery.trim()) return categoryItems
     const q = searchQuery.toLowerCase()
-    return list.filter(
+    return categoryItems.filter(
       (item) =>
         (item.topic && item.topic.toLowerCase().includes(q)) ||
         item.content.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q),
     )
-  }, [profile, selectedCategory, searchQuery])
+  }, [categoryItems, searchQuery])
 
   // Candidates filtering (Suggested Taste)
-  const filteredCandidates = useMemo(() => {
+  const categoryCandidates = useMemo(() => {
     let list = candidates || []
     if (selectedCategory === 'brand') {
       list = list.filter((c) => c.category === 'brand')
@@ -554,9 +559,13 @@ export function AgentMemoryView({
       list = list.filter((c) => c.category === 'technical')
     }
 
-    if (!searchQuery.trim()) return list
+    return list
+  }, [candidates, selectedCategory])
+
+  const filteredCandidates = useMemo(() => {
+    if (!searchQuery.trim()) return categoryCandidates
     const q = searchQuery.toLowerCase()
-    return list.filter(
+    return categoryCandidates.filter(
       (c) =>
         (c.topic && c.topic.toLowerCase().includes(q)) ||
         (c.text && c.text.toLowerCase().includes(q)) ||
@@ -565,7 +574,15 @@ export function AgentMemoryView({
         (c.rationale && c.rationale.toLowerCase().includes(q)) ||
         c.category.toLowerCase().includes(q),
     )
-  }, [candidates, selectedCategory, searchQuery])
+  }, [categoryCandidates, searchQuery])
+
+  const hasActiveFilter = searchQuery.trim().length > 0 || selectedCategory !== 'all'
+  const clearFilters = () => {
+    setSearchQuery('')
+    setSelectedCategory('all')
+  }
+  const visibleCount = activeView === 'active' ? filteredItems.length : filteredCandidates.length
+  const categoryCount = activeView === 'active' ? categoryItems.length : categoryCandidates.length
 
   // Quota and Counts calculations
   const brandCount = profile?.brand_items?.length ?? 0
@@ -1244,6 +1261,11 @@ export function AgentMemoryView({
           <ListTab selected={selectedCategory === 'brand'} onClick={() => setSelectedCategory('brand')}>{t('Brand & Voice')}</ListTab>
           <ListTab selected={selectedCategory === 'technical'} onClick={() => setSelectedCategory('technical')}>{t('Technical & Workflows')}</ListTab>
         </ListTabs>
+        {(activeView === 'active' ? !loading && !error : !candidatesLoading) && (
+          <p className="text-xs text-muted-foreground" aria-live="polite" data-testid="memory-visible-count">
+            {visibleCount} {t('of')} {categoryCount} {t('preferences')}
+          </p>
+        )}
       </section>
 
       {/* ======================= ACTIVE MEMORY VIEW ======================= */}
@@ -1283,35 +1305,41 @@ export function AgentMemoryView({
             <div className="rounded-xl border border-dashed border-border bg-card/50 p-8 text-center">
               <FileText className="mx-auto h-9 w-9 text-muted-foreground/60 mb-2" />
               <h3 className="text-base font-semibold text-foreground">
-                {searchQuery
-                  ? t('No matching preferences found')
+                {hasActiveFilter
+                  ? t('No preferences match these filters')
                   : t('No memory preferences recorded yet')}
               </h3>
               <p className="mt-1 text-xs text-muted-foreground max-w-sm mx-auto leading-relaxed">
-                {searchQuery
-                  ? t('Try adjusting your search query or switch categories.')
+                {hasActiveFilter
+                  ? t('Clear the search and category filters to see all active memories.')
                   : t(
                       'Add brand guidelines or technical rules to teach your agent how to work according to your taste.',
                     )}
               </p>
-              <div className="mt-4 flex flex-wrap justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleOpenAdd()}
-                  className="action-primary min-h-11 inline-flex items-center gap-1.5 px-3.5 text-xs font-medium"
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>{t('Add First Preference')}</span>
+              {hasActiveFilter ? (
+                <button type="button" onClick={clearFilters} className="action-primary mt-4 min-h-11 px-4 text-xs font-medium" data-testid="memory-clear-filters">
+                  {t('Show all active memories')}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setResetModalOpen(true)}
-                  className="action-secondary min-h-11 inline-flex items-center gap-1.5 px-3 text-xs"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>{t('Load Standard Defaults')}</span>
-                </button>
-              </div>
+              ) : (
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenAdd()}
+                    className="action-primary min-h-11 inline-flex items-center gap-1.5 px-3.5 text-xs font-medium"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>{t('Add First Preference')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setResetModalOpen(true)}
+                    className="action-secondary min-h-11 inline-flex items-center gap-1.5 px-3 text-xs"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>{t('Load Standard Defaults')}</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1438,16 +1466,22 @@ export function AgentMemoryView({
             <div className="rounded-xl border border-dashed border-border bg-card/50 p-8 text-center">
               <Sparkles className="mx-auto h-9 w-9 text-amber-500/70 mb-2" />
               <h3 className="text-base font-semibold text-foreground">
-                {searchQuery
-                  ? t('No matching preferences found')
+                {hasActiveFilter
+                  ? t('No preferences match these filters')
                   : t('No suggested preferences pending')}
               </h3>
               <p className="mt-1 text-xs text-muted-foreground max-w-md mx-auto leading-relaxed">
-                {searchQuery
-                  ? t('Try adjusting your search query or switch categories.')
+                {hasActiveFilter
+                  ? t('Clear the search and category filters to see all pending suggestions.')
                   : t('Agent automatically extracts new preferences from your chat conversations. You can also trigger reflection on demand.')}
               </p>
-              <div className="mt-4 flex justify-center">
+              {hasActiveFilter ? (
+                <div className="mt-4 flex justify-center">
+                  <button type="button" onClick={clearFilters} className="action-primary min-h-11 px-4 text-xs font-medium" data-testid="suggested-clear-filters">
+                    {t('Show all pending suggestions')}
+                  </button>
+                </div>
+              ) : <div className="mt-4 flex justify-center">
                 <button
                   type="button"
                   onClick={handleTriggerReflection}
@@ -1466,7 +1500,7 @@ export function AgentMemoryView({
                     </>
                   )}
                 </button>
-              </div>
+              </div>}
             </div>
           )}
 

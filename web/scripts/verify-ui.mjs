@@ -62,6 +62,7 @@ const COMPONENTS_BY_AREA = {
   notifications: ['web/src/features/notifications/NotificationsView.tsx'],
   contacts: ['web/src/features/contacts/ContactsView.tsx'],
   team: ['web/src/features/team/TeamMembersView.tsx'],
+  'agent-memory': ['web/src/features/settings/AgentMemoryView.tsx'],
   projects: ['web/src/features/projects/ProjectDeploymentsView.tsx'],
 }
 
@@ -94,6 +95,7 @@ const agentPermissionCaptures = captureNamesForAreas(areas).filter((name) =>
 const projectCaptures = captureNamesForAreas(areas).filter((name) =>
   name.startsWith('project-deployments-secret-'))
 const teamCaptures = captureNamesForAreas(areas).filter((name) => name.startsWith('team-members-'))
+const agentMemoryCaptures = captureNamesForAreas(areas).filter((name) => name.startsWith('agent-memory-'))
 if (mermaidCaptures.length + workflowCaptures.length > VISUAL_RECEIPT_BUDGET) {
   throw new Error(`Selected visual evidence exceeds the native receipt budget: ${areas.join(', ')}`)
 }
@@ -234,6 +236,21 @@ try {
     if (teamFixture.error || teamFixture.status !== 0)
       throw new Error('Team members visual verification failed', { cause: teamFixture.error })
     for (const name of teamCaptures) {
+      const stat = await fs.stat(path.join(workflowDirectory, name))
+      if (!stat.isFile() || stat.size === 0) throw new Error(`Missing visual evidence: ${name}`)
+      captures.push('workflow/' + name)
+    }
+  }
+
+  if (agentMemoryCaptures.length > 0) {
+    const memoryFixture = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./verify-agent-memory-ui.mjs', import.meta.url)),
+      workflowDirectory,
+    ], { cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: 'inherit',
+         env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=512' } })
+    if (memoryFixture.error || memoryFixture.status !== 0)
+      throw new Error('Agent memory visual verification failed', { cause: memoryFixture.error })
+    for (const name of agentMemoryCaptures) {
       const stat = await fs.stat(path.join(workflowDirectory, name))
       if (!stat.isFile() || stat.size === 0) throw new Error(`Missing visual evidence: ${name}`)
       captures.push('workflow/' + name)
