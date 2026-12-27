@@ -1029,7 +1029,17 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	}
 	if binary == "agy" {
 		disableMCP := !coordinator || formatRepair || directCoordinator
-		path, args, err = sandboxInboxCommandWithMode(path, args, profileEnv, home, executionWorkspace, attachmentPaths, crmSnapshot, chatSession, disableMCP)
+		path, args, err = sandboxInboxCommand(inboxSandboxCommandOptions{
+			Binary:      path,
+			Args:        args,
+			Env:         profileEnv,
+			Home:        home,
+			Workspace:   executionWorkspace,
+			Attachments: attachmentPaths,
+			CRMSnapshot: crmSnapshot,
+			ChatSession: chatSession,
+			DisableMCP:  disableMCP,
+		})
 		if err == nil {
 			// Probe the same namespace/mount setup before starting paid inference.
 			// A blocked kernel policy must produce a setup error, not a fake

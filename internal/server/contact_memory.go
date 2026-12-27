@@ -30,6 +30,8 @@ type ContactMemory struct {
 	DeletedAt       *time.Time `json:"-"`
 }
 
+var errContactMemoryConflict = errors.New("conflict")
+
 const memoryColumns = `id,contact_id,kind,body,recorded_by,source_room_id,source_message_id,created_at,updated_at,deleted_at`
 
 func scanMemory(row interface{ Scan(...any) error }) (ContactMemory, error) {
@@ -120,7 +122,7 @@ func (s *Server) memorySave(ctx context.Context, m ContactMemory) (saved Contact
 		}
 		old, err := scanMemory(s.db.QueryRowContext(ctx, `SELECT `+memoryColumns+` FROM contact_memory WHERE id=$1`, m.ID))
 		if err == nil && (old.ContactID != m.ContactID || old.Kind != m.Kind || old.Body != m.Body || old.RecordedBy != m.RecordedBy || old.SourceRoomID != m.SourceRoomID || old.SourceMessageID != m.SourceMessageID || old.DeletedAt != nil) {
-			return ContactMemory{}, errors.New("conflict")
+			return ContactMemory{}, errContactMemoryConflict
 		}
 		return old, err
 	}
@@ -131,7 +133,7 @@ func (s *Server) memorySave(ctx context.Context, m ContactMemory) (saved Contact
 	}
 	if old, ok := s.crm.memory[m.ID]; ok {
 		if old.ContactID != m.ContactID || old.Kind != m.Kind || old.Body != m.Body || old.RecordedBy != m.RecordedBy || old.SourceRoomID != m.SourceRoomID || old.SourceMessageID != m.SourceMessageID || old.DeletedAt != nil {
-			return ContactMemory{}, errors.New("conflict")
+			return ContactMemory{}, errContactMemoryConflict
 		}
 		return old, nil
 	}
@@ -199,7 +201,7 @@ func (s *Server) handleContactMemory(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
 		m, err := s.memorySave(r.Context(), ContactMemory{ID: p.ID, ContactID: contact, Kind: p.Kind, Body: p.Body, RecordedBy: "You", CreatedAt: now, UpdatedAt: now})
 		if err != nil {
-			if err.Error() == "conflict" {
+			if errors.Is(err, errContactMemoryConflict) {
 				respondJSONError(w, 409, "This request ID was already used. Refresh before retrying.")
 			} else {
 				respondJSONError(w, 503, "Could not save note")

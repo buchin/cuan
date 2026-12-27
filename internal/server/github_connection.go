@@ -144,6 +144,8 @@ func (s *Server) handleGitHubRepositoryCreate(w http.ResponseWriter, r *http.Req
 	s.createSavedGitHubRepository(w, r, owner)
 }
 
+var errGitHubNotConnected = errors.New("Connect GitHub in Settings first.")
+
 func (s *Server) loadSavedGitHubConnection(owner string) (git.Account, string, *git.Client, int, error) {
 	path, err := githubConnectionPath(owner)
 	if err != nil {
@@ -153,7 +155,7 @@ func (s *Server) loadSavedGitHubConnection(owner string) (git.Account, string, *
 	account, token, err := git.LoadConnection(path, s.cfg.AuthSecret)
 	githubConnectionMu.Unlock()
 	if err != nil {
-		return git.Account{}, "", nil, http.StatusConflict, errors.New("Connect GitHub in Settings first.")
+		return git.Account{}, "", nil, http.StatusConflict, errGitHubNotConnected
 	}
 	client := git.NewClient()
 	client.SetAPIBaseURL(githubAPIBase)

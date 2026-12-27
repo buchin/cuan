@@ -78,16 +78,12 @@ func TestAutonomousScrumEngine_AttemptSucceeded_PassAndDone(t *testing.T) {
 	srv.handleRunnerAttemptCompleted(ctx, runner.AttemptCompletedEvent{TaskID: taskID, AttemptID: attID, Status: string(task.AttemptStatusSucceeded), ExitCode: 0, Summary: tItem.Summary, CompleteNote: tItem.CompleteNote, SourceRoomID: room.ID})
 
 	// 5. Drain room so review request executes
-	deadline := time.Now().Add(2 * time.Second)
 	var detail *task.TaskDetailResponse
-	for time.Now().Before(deadline) {
+	waitUntil(t, 2*time.Second, "task reaches done after scrum review", func() bool {
 		srv.drainInboxRoom(room.ID)
 		detail, _ = srv.taskSvc.GetTaskDetail(ctx, taskID)
-		if detail != nil && detail.Status == task.TaskStatusDone {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return detail != nil && detail.Status == task.TaskStatusDone
+	})
 
 	// 6. Verify task status is now 'done'
 	if detail == nil {
@@ -322,16 +318,12 @@ func TestAutonomousScrumEngine_GlobalEventBusSubscription(t *testing.T) {
 	})
 
 	// 3. Drain room so review request executes
-	deadline := time.Now().Add(2 * time.Second)
 	var detail *task.TaskDetailResponse
-	for time.Now().Before(deadline) {
+	waitUntil(t, 2*time.Second, "task reaches done after scrum review", func() bool {
 		srv.drainInboxRoom(room.ID)
 		detail, _ = srv.taskSvc.GetTaskDetail(ctx, taskID)
-		if detail != nil && detail.Status == task.TaskStatusDone {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return detail != nil && detail.Status == task.TaskStatusDone
+	})
 
 	// 4. Verify task is completed
 	if detail == nil {

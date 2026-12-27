@@ -12,8 +12,10 @@ func inboxSandboxArgsWithChat(binary, home, workspace string, attachments []stri
 	return inboxsandbox.ArgsWithChat(binary, home, workspace, attachments, crmSnapshot, chatSession)
 }
 
-func sandboxInboxCommandWithMode(binary string, args, env []string, home, workspace string, attachments []string, crmSnapshot, chatSession string, disableMCP bool) (string, []string, error) {
-	return inboxsandbox.CommandWithMode(binary, args, env, home, workspace, attachments, crmSnapshot, chatSession, disableMCP)
+type inboxSandboxCommandOptions = inboxsandbox.CommandOptions
+
+func sandboxInboxCommand(opts inboxSandboxCommandOptions) (string, []string, error) {
+	return inboxsandbox.CommandWithOptions(opts)
 }
 
 func prepareInboxChatMCPBoundary(home string) (string, error) {

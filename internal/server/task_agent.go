@@ -996,7 +996,7 @@ func (s *Server) handleTaskAgentGitHubRepositoryInspect(w http.ResponseWriter, r
 	}
 	inspected, account, status, err := s.inspectGitHubRepoFromSavedConnection(r.Context(), ownerID, repoOwner, repoName, p.DefaultBranch)
 	if err != nil {
-		if status == http.StatusConflict && err.Error() == "Connect GitHub in Settings first." {
+		if status == http.StatusConflict && errors.Is(err, errGitHubNotConnected) {
 			_ = s.taskSvc.RecordGitHubPrerequisite(r.Context(), g.TaskID, g.AttemptID, false)
 			respondJSON(w, 409, map[string]any{"error": err.Error(), "code": "github_connection_required", "connect_url": "/settings/integrations/github?return_to=" + taskWebPath(latest.ProjectID, g.TaskID)})
 			return
@@ -1081,7 +1081,7 @@ func (s *Server) handleTaskAgentGitHubRepositoryCreate(w http.ResponseWriter, r 
 	}
 	repo, status, err := s.createGitHubRepoFromSavedConnection(r.Context(), owner, repoName, request.Description, isPrivate, false, true)
 	if err != nil {
-		if status == http.StatusConflict && err.Error() == "Connect GitHub in Settings first." {
+		if status == http.StatusConflict && errors.Is(err, errGitHubNotConnected) {
 			_ = s.taskSvc.RecordGitHubPrerequisite(r.Context(), g.TaskID, g.AttemptID, false)
 			respondJSON(w, 409, map[string]any{"error": err.Error(), "code": "github_connection_required", "connect_url": "/settings/integrations/github?return_to=" + taskWebPath(latest.ProjectID, g.TaskID)})
 			return

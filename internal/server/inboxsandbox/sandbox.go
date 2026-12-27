@@ -263,9 +263,38 @@ func CommandWithChat(binary string, args, env []string, home, workspace string, 
 	return CommandWithMode(binary, args, env, home, workspace, attachments, crmSnapshot, chatSession, false)
 }
 
+// CommandOptions configures a sandboxed external CLI command invocation so
+// callers cannot transpose string or slice arguments.
+type CommandOptions struct {
+	Binary      string
+	Args        []string
+	Env         []string
+	Home        string
+	Workspace   string
+	Attachments []string
+	CRMSnapshot string
+	ChatSession string
+	DisableMCP  bool
+}
+
 // CommandWithMode wraps a provider command with optional MCP boundary suppression.
 func CommandWithMode(binary string, args, env []string, home, workspace string, attachments []string, crmSnapshot, chatSession string, disableMCP bool) (string, []string, error) {
-	binary, err := filepath.EvalSymlinks(binary)
+	return CommandWithOptions(CommandOptions{
+		Binary:      binary,
+		Args:        args,
+		Env:         env,
+		Home:        home,
+		Workspace:   workspace,
+		Attachments: attachments,
+		CRMSnapshot: crmSnapshot,
+		ChatSession: chatSession,
+		DisableMCP:  disableMCP,
+	})
+}
+
+// CommandWithOptions wraps a provider command using structured options.
+func CommandWithOptions(opts CommandOptions) (string, []string, error) {
+	binary, err := filepath.EvalSymlinks(opts.Binary)
 	if err != nil {
 		return "", nil, err
 	}
@@ -281,18 +310,18 @@ func CommandWithMode(binary string, args, env []string, home, workspace string, 
 	if err != nil {
 		return "", nil, fmt.Errorf("external chat sandbox unavailable")
 	}
-	mounts, err := ArgsWithMode(binary, home, workspace, attachments, crmSnapshot, chatSession, disableMCP)
+	mounts, err := ArgsWithMode(binary, opts.Home, opts.Workspace, opts.Attachments, opts.CRMSnapshot, opts.ChatSession, opts.DisableMCP)
 	if err != nil {
 		return "", nil, err
 	}
-	for _, entry := range env {
+	for _, entry := range opts.Env {
 		key, value, ok := strings.Cut(entry, "=")
 		if ok && key != "TMPDIR" && key != "LD_LIBRARY_PATH" && key != "CUAN_CHAT_BROWSER_MANIFEST" && key != diagnostics.InboxChatSessionFileEnv {
 			mounts = append(mounts, "--setenv", key, value)
 		}
 	}
 	mounts = append(mounts, "--setenv", "TMPDIR", "/tmp", "--", binary)
-	return wrapper, append(mounts, args...), nil
+	return wrapper, append(mounts, opts.Args...), nil
 }
 
 // PrepareEmptyMCPBoundary creates a private empty MCP config boundary.
