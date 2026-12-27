@@ -103,10 +103,12 @@ try {
     await incomingAction.locator('xpath=../../..').hover()
     await incomingTrigger.waitFor({ state: 'visible' })
     assert.equal(await incomingTrigger.evaluate((el) => getComputedStyle(el).pointerEvents), 'auto', 'Incoming menu button must be interactive when its row is hovered')
-    await page.screenshot({ path: path.join(output, `message-actions-${width}-dark.png`) })
     await outgoingAction.locator('xpath=../../..').hover()
     await outgoingTrigger.waitFor({ state: 'visible' })
     assert.equal(await outgoingTrigger.evaluate((el) => getComputedStyle(el).pointerEvents), 'auto', 'Outgoing menu button must be interactive when its row is hovered')
+    const outgoingTime = outgoingAction.locator('.wa-message-meta time')
+    assert.equal((await outgoingTime.innerText()).trim(), '10:59', 'Outgoing timestamp must remain visible inside the bubble')
+    await page.screenshot({ path: path.join(output, `message-actions-${width}-dark.png`), fullPage: true })
 
     // Initial phrase must be Exploring workspace…
     const initialText = await activityTextEl.innerText()
@@ -276,7 +278,7 @@ try {
     const lightCaptureName = `inbox-activity-${width}-light.png`
     await page.screenshot({ path: path.join(output, lightCaptureName) })
     await outgoingAction.locator('xpath=../../..').hover()
-    await page.screenshot({ path: path.join(output, `message-actions-${width}-light.png`) })
+    await page.screenshot({ path: path.join(output, `message-actions-${width}-light.png`), fullPage: true })
     console.log(`Saved: ${lightCaptureName}`)
 
     // 3. Trigger Real Tool Step
