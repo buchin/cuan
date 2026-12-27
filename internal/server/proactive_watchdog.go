@@ -412,10 +412,35 @@ func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
 			continue
 		}
 		latest := detail.LatestAttempt
-		if detail.Status == task.TaskStatusReview {
-			if latest.Status == task.AttemptStatusRunning || latest.Status == task.AttemptStatusQueued || latest.CancelRequested || latest.CanceledAt != nil {
+		if latest.Status == task.AttemptStatusRunning || latest.Status == task.AttemptStatusQueued || latest.CancelRequested || latest.CanceledAt != nil {
+			continue
+		}
+		// An owner-launched task with a settled pending-publication verdict and
+		// a valid native release handoff must advance directly to publication
+		// instead of parking in review or blocked waiting for a nonexistent
+		// Inbox message.
+		if latest.Status == task.AttemptStatusSucceeded {
+			if launch, lErr := s.taskSvc.LatestLaunch(ctx, item.ID); lErr == nil && launch != nil && launchStillActive(launch) {
 				continue
 			}
+			if assessment, found := reviewAssessment(detail, ""); found &&
+				(pendingPublicationFromAssessment(assessment) || (assessment.SourceReview == "pass" && (assessment.RemainingWork == "publication" || assessment.RemainingWork == "none"))) &&
+				!s.visualAcceptancePending(ctx, detail) {
+				var requests []db.InboxRequest
+				if repo, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
+					requests, _ = repo.ListInboxRequests(ctx, detail.SourceRoomID)
+				}
+				if s.recoverNativeReleaseHandoff(ctx, detail, requests) {
+					s.kickTaskLaunches()
+					watchdogAlertMu.Lock()
+					delete(watchdogTaskCooldown, item.ID)
+					watchdogAlertMu.Unlock()
+					log.Printf("[Watchdog AI Orchestrator] Autonomously recovered native release handoff for owner-launched task %s", detail.ID)
+					continue
+				}
+			}
+		}
+		if detail.Status == task.TaskStatusReview {
 			// A settled verdict leaves the task to the completion funnel and
 			// the release sweeps, which own acceptance. Without one, nobody
 			// else ever reviews owner-launched work parked in review.
