@@ -245,6 +245,44 @@ func (c *Client) PrepareTaskWorkspace(ctx context.Context, cfg WorkspaceConfig) 
 	return ws, nil
 }
 
+// AttachPrebuiltWorkspace inspects an existing server-prepared isolated task
+// worktree (such as cuan/task-* or cuan/recovered-*) and populates its branch
+// and baseline commit metadata without resetting or replacing the directory.
+func (c *Client) AttachPrebuiltWorkspace(ctx context.Context, path, defaultBranch string) (*TaskWorkspace, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("prebuilt workspace path is required")
+	}
+	if strings.TrimSpace(defaultBranch) == "" {
+		defaultBranch = "main"
+	}
+	branchOut, err := exec.CommandContext(ctx, c.gitBinary, "-C", path, "branch", "--show-current").Output()
+	if err != nil {
+		return nil, fmt.Errorf("read prebuilt workspace branch: %w", err)
+	}
+	ws := &TaskWorkspace{
+		Path:          path,
+		BranchName:    strings.TrimSpace(string(branchOut)),
+		DefaultBranch: defaultBranch,
+	}
+	for _, ref := range []string{
+		"refs/remotes/cuan-base/" + defaultBranch,
+		"refs/remotes/origin/" + defaultBranch,
+		"refs/heads/" + defaultBranch,
+	} {
+		raw, err := exec.CommandContext(ctx, c.gitBinary, "-C", path, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}").Output()
+		if err != nil {
+			continue
+		}
+		commit := strings.TrimSpace(string(raw))
+		if IsCommitHash(commit) {
+			ws.BaseRef = ref
+			ws.BaseCommit = commit
+			break
+		}
+	}
+	return ws, nil
+}
+
 // Pin the imported branch before execution. Moving its remote-tracking alias
 // later must not change which code/verification contract this attempt compares.
 func (c *Client) pinWorkspaceBase(ctx context.Context, ws *TaskWorkspace) error {

@@ -268,3 +268,44 @@ func TestIndonesianStandaloneFileScopeRestrictsNativeClaim(t *testing.T) {
 		t.Fatalf("native claim lost file scope limits: category=%s auto_deploy=%v limits=%+v", claim.Task.ExecutionCategory, claim.AutoDeploy, claim.PublicationLimits)
 	}
 }
+
+func TestPrebuiltTaskWorkspacePreservesDirtyWork(t *testing.T) {
+	root := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatal(string(out), err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "--initial-branch=main")
+	os.WriteFile(filepath.Join(root, "README"), []byte("initial\n"), 0600)
+	run("add", "README")
+	run("commit", "-m", "Initial")
+	head := run("rev-parse", "HEAD")
+	os.WriteFile(filepath.Join(root, "README"), []byte("initial\npending staged edit\n"), 0600)
+	run("add", "README")
+	os.WriteFile(filepath.Join(root, "pending.txt"), []byte("untracked\n"), 0600)
+
+	runner := NewRunner(&config.Config{RunnerID: "fixture"}, nil)
+	outcome := CompleteAttemptRequest{Status: task.AttemptStatusSucceeded}
+	runner.postExecutionGitFlow(
+		context.Background(),
+		&cuangit.TaskWorkspace{Path: root, BranchName: "cuan/task-prebuilt"},
+		&task.Task{ID: "task", Title: "Recovered task"},
+		&task.TaskAttempt{ID: "attempt"},
+		ClaimTaskResponse{PrebuiltTaskWorkspace: true, DefaultBranch: "main"},
+		&outcome,
+		task.ExecutionCategoryCode,
+	)
+	if run("rev-parse", "HEAD") != head {
+		t.Fatalf("prebuilt workspace auto-committed dirty work: HEAD=%s want=%s", run("rev-parse", "HEAD"), head)
+	}
+	if got := run("status", "--porcelain"); got != "M  README\n?? pending.txt" {
+		t.Fatalf("pending git state changed: %q", got)
+	}
+	if outcome.CommitSHA != "" {
+		t.Fatalf("dirty prebuilt workspace attributed to HEAD: %q", outcome.CommitSHA)
+	}
+}

@@ -346,6 +346,26 @@ func (r *Runner) postExecutionGitFlow(ctx context.Context, ws *git.TaskWorkspace
 		r.streamLogLine(ctx, att.ID, "system", "Task scope forbids publication; local files retained without automatic commit, push or PR.")
 		return
 	}
+	if claim.PrebuiltTaskWorkspace {
+		// Server-managed isolated task worktrees may carry preserved pending work
+		// from a crashed or reconstructed attempt. Never silently sweep dirty or
+		// untracked files into an automatic commit; publish only an already clean
+		// checkpoint when publication is permitted.
+		if policy.DenyDeploy || policy.ReadOnlyRepository || lane != task.ExecutionCategoryCode || compReq.Status != task.AttemptStatusSucceeded || ws == nil || r.gitClient == nil {
+			return
+		}
+		if dirty, cleanErr := r.gitClient.WorktreeHasForeignChanges(ctx, ws.Path); cleanErr != nil || dirty {
+			return
+		}
+		if compReq.CommitSHA == "" {
+			if commit, commitErr := r.gitClient.GetLatestCommitSHA(ctx, ws.Path); commitErr == nil && commit != "" {
+				compReq.CommitSHA = commit
+				compReq.BranchName = ws.BranchName
+			}
+		}
+		r.publishCleanTaskBranch(ctx, att, claim, compReq, ws)
+		return
+	}
 	if lane != task.ExecutionCategoryCode || compReq.Status != task.AttemptStatusSucceeded || ws == nil || r.gitClient == nil {
 		if lane != task.ExecutionCategoryCode {
 			if compReq.TestSummary == "" {
@@ -438,12 +458,17 @@ func (r *Runner) postExecutionGitFlow(ctx context.Context, ws *git.TaskWorkspace
 
 	// Publication uses the task capability and the owner's saved connection.
 	// Never import runner-host GitHub credentials into a Cuan user's work.
-	if claim.RepoOwner != "" && claim.RepoName != "" {
-		if err := r.publishTaskExecutionWithBundle(ctx, claim.TaskAgent, compReq, ws.Path, ws.BranchName); err != nil {
-			r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Task publication not confirmed: %v. Local commit is preserved.", err))
-		} else {
-			r.streamLogLine(ctx, att.ID, "system", "Task branch saved through the project's GitHub connection.")
-		}
+	r.publishCleanTaskBranch(ctx, att, claim, compReq, ws)
+}
+
+func (r *Runner) publishCleanTaskBranch(ctx context.Context, att *task.TaskAttempt, claim ClaimTaskResponse, compReq *CompleteAttemptRequest, ws *git.TaskWorkspace) {
+	if compReq.CommitSHA == "" || claim.RepoOwner == "" || claim.RepoName == "" {
+		return
+	}
+	if err := r.publishTaskExecutionWithBundle(ctx, claim.TaskAgent, compReq, ws.Path, ws.BranchName); err != nil {
+		r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Task publication not confirmed: %v. Local commit is preserved.", err))
+	} else {
+		r.streamLogLine(ctx, att.ID, "system", "Task branch saved through the project's GitHub connection.")
 	}
 }
 

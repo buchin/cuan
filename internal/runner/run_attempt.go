@@ -137,6 +137,20 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		}
 	} else if claim.PrebuiltTaskWorkspace && claim.WorkingDir != "" && lane == task.ExecutionCategoryCode {
 		workingDir = claim.WorkingDir
+		defaultBranch := claim.DefaultBranch
+		if defaultBranch == "" {
+			defaultBranch = "main"
+		}
+		if r.gitClient != nil {
+			var attachErr error
+			ws, attachErr = r.gitClient.AttachPrebuiltWorkspace(ctx, workingDir, defaultBranch)
+			if attachErr != nil {
+				err = fmt.Errorf("attach prebuilt task workspace: %w", attachErr)
+			} else if ws != nil {
+				ws.TaskID = t.ID
+				ws.ProjectID = t.ProjectID
+			}
+		}
 		r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Melanjutkan workspace terisolasi dari server di '%s'.", workingDir))
 	} else if r.gitClient != nil && lane == task.ExecutionCategoryCode {
 		branchName := t.BranchName

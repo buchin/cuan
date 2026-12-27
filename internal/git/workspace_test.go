@@ -673,3 +673,35 @@ func TestCommitChangesExcludesHarnessWorkspaceConfig(t *testing.T) {
 		t.Fatalf("harness config must not leave the tree dirty, got:\n%s", status)
 	}
 }
+
+func TestAttachPrebuiltWorkspace(t *testing.T) {
+	ctx := context.Background()
+	repoDir := filepath.Join(t.TempDir(), "base")
+	createTestBaseRepo(t, repoDir)
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", repoDir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	baseSHA := run("rev-parse", "HEAD")
+	run("update-ref", "refs/remotes/origin/main", baseSHA)
+	run("checkout", "-b", "cuan/task-prebuilt")
+
+	client := NewClient()
+	ws, err := client.AttachPrebuiltWorkspace(ctx, repoDir, "main")
+	if err != nil {
+		t.Fatalf("AttachPrebuiltWorkspace failed: %v", err)
+	}
+	if ws.Path != repoDir || ws.BranchName != "cuan/task-prebuilt" || ws.DefaultBranch != "main" {
+		t.Fatalf("unexpected workspace metadata: %+v", ws)
+	}
+	if ws.BaseRef != "refs/remotes/origin/main" || ws.BaseCommit != baseSHA {
+		t.Fatalf("expected base refs/remotes/origin/main (%s), got %s (%s)", baseSHA, ws.BaseRef, ws.BaseCommit)
+	}
+	if _, err := client.AttachPrebuiltWorkspace(ctx, "", "main"); err == nil {
+		t.Fatal("expected error for empty path")
+	}
+}
