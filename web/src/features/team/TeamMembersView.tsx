@@ -331,9 +331,9 @@ export function TeamMembersView({ showHeading = true }: { showHeading?: boolean 
                             </Badge>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                          <div className="flex flex-col gap-0.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-1 text-xs text-muted-foreground">
                             <span>{member.email}</span>
-                            <span aria-hidden="true">·</span>
+                            <span aria-hidden="true" className="hidden sm:inline">·</span>
                             <span>{t('Bergabung')} {formatJoinedDate(member.created_at, language)}</span>
                           </div>
                         </div>
@@ -383,15 +383,17 @@ export function TeamMembersView({ showHeading = true }: { showHeading?: boolean 
                         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30">
                           <Clock className="h-4 w-4" />
                         </div>
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium text-sm text-foreground truncate">{invite.email}</span>
-                            <Badge variant="warning" size="sm" className="px-2 py-0.5 font-semibold">
-                              {t('Menunggu Konfirmasi')}
-                            </Badge>
-                            <Badge variant="neutral" size="sm" className="px-2 py-0.5 capitalize">
-                              {invite.role}
-                            </Badge>
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
+                            <span className="font-medium text-sm text-foreground break-all sm:break-normal sm:truncate">{invite.email}</span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant="warning" size="sm" className="whitespace-nowrap px-2 py-0.5 font-semibold">
+                                {t('Menunggu Konfirmasi')}
+                              </Badge>
+                              <Badge variant="neutral" size="sm" className="whitespace-nowrap px-2 py-0.5 capitalize">
+                                {invite.role}
+                              </Badge>
+                            </div>
                           </div>
                           <p className="text-xs text-muted-foreground">
                             {t('Dikirim')} {formatJoinedDate(invite.created_at, language)}

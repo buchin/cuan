@@ -142,6 +142,34 @@ try {
     for (const label of ['Semua', 'Pemilik', 'Anggota', 'Undangan menunggu']) {
       check(`${label} filter visible at ${width}px`, await page.getByRole('button', { name: label, exact: true }).isVisible(), true)
     }
+    const inviteRow = page.getByRole('listitem').filter({ hasText: 'dani@example.com' })
+    const inviteLayout = await inviteRow.evaluate((row) => {
+      const email = Array.from(row.querySelectorAll('span')).find((el) => el.textContent?.trim() === 'dani@example.com')
+      const pendingBadge = Array.from(row.querySelectorAll('[data-badge="true"]')).find((el) => el.textContent?.trim() === 'Menunggu Konfirmasi')
+      const roleBadge = Array.from(row.querySelectorAll('[data-badge="true"]')).find((el) => el.textContent?.trim().toLowerCase() === 'member')
+      const emailRect = email?.getBoundingClientRect()
+      const pendingRect = pendingBadge?.getBoundingClientRect()
+      const roleRect = roleBadge?.getBoundingClientRect()
+      return {
+        emailFits: Boolean(email && email.scrollWidth <= email.clientWidth + 1),
+        pendingSingleLine: Boolean(pendingRect && pendingRect.height <= 28),
+        roleSingleLine: Boolean(roleRect && roleRect.height <= 28),
+        badgesBelowEmail: Boolean(emailRect && pendingRect && pendingRect.top >= emailRect.bottom - 1),
+        withinRow: Boolean(pendingRect && roleRect && pendingRect.right <= row.getBoundingClientRect().right + 1 && roleRect.right <= row.getBoundingClientRect().right + 1),
+      }
+    })
+    check(`Pending invitation email is not truncated at ${width}px`, inviteLayout.emailFits, true)
+    check(`Pending invitation status badge stays single-line at ${width}px`, inviteLayout.pendingSingleLine, true)
+    check(`Pending invitation role badge stays single-line at ${width}px`, inviteLayout.roleSingleLine, true)
+    check(`Pending invitation badges stay within row bounds at ${width}px`, inviteLayout.withinRow, true)
+    if (width === 390) {
+      check(`Pending invitation badges stack below email at ${width}px`, inviteLayout.badgesBelowEmail, true)
+      const memberDotVisible = await page.getByRole('listitem').filter({ hasText: 'alya@example.com' }).evaluate((row) => {
+        const dot = Array.from(row.querySelectorAll('span[aria-hidden="true"]')).find((el) => el.textContent?.trim() === '·')
+        return dot ? getComputedStyle(dot).display !== 'none' : false
+      })
+      check(`Active member separator dot is hidden on mobile at ${width}px`, memberDotVisible, false)
+    }
     await page.screenshot({ path: path.join(output, `team-members-default-${width}.png`), fullPage: true })
 
     const filters = [
