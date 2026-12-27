@@ -19,19 +19,7 @@ import (
 // Prepare locked PHP dependencies in this private workspace only. Never run
 // Composer scripts/plugins or inherit provider, task, Git or Composer auth.
 func preparePHPDependencies(parent context.Context, root, cacheBase, owner string, runtimeBin ...string) error {
-	if !filepath.IsAbs(root) {
-		return fmt.Errorf("PHP dependency workspace must be private")
-	}
-	info, err := os.Lstat(root)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("PHP dependency workspace must be private")
-	}
-	resolved, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return fmt.Errorf("PHP dependency workspace must be private")
-	}
-	parentResolved, err := filepath.EvalSymlinks(filepath.Dir(root))
-	if err != nil || resolved != filepath.Join(parentResolved, filepath.Base(root)) {
+	if !isPrivateNonSymlinkDir(root) {
 		return fmt.Errorf("PHP dependency workspace must be private")
 	}
 	read := func(name string, value any) error {

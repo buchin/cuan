@@ -1401,12 +1401,14 @@ export function InboxView({
     }
   }, [convKey, loadConversation])
 
-  // Adaptive task poller: 3-5s (4000ms) when in-flight tasks exist, idle backoff (20000ms) otherwise
+  // Adaptive task poller: 4s when in-flight tasks exist; skip idle polling
+  // when the SSE stream is already live (focus/visibility + 10s reconnect poll cover drops).
   const hasActiveTasks = activeConversationTasks.length > 0
   useEffect(() => {
     if (!activeContact) return
     const convId = activeContact.conversation_id || activeContact.id
     if (!convId) return
+    if (!hasActiveTasks && streamState === 'live') return
 
     const intervalMs = hasActiveTasks ? 4000 : 20000
 
@@ -1417,7 +1419,7 @@ export function InboxView({
     }, intervalMs)
 
     return () => clearInterval(timer)
-  }, [activeContact?.conversation_id, activeContact?.id, hasActiveTasks, loadConversation])
+  }, [activeContact?.conversation_id, activeContact?.id, hasActiveTasks, streamState, loadConversation])
 
   useLayoutEffect(() => {
     if (!requestedMessageId || !activeContact) return

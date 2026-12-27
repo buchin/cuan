@@ -19,25 +19,35 @@ const (
 	maxWarmNodeModuleSnapshots        = 2
 )
 
+// isPrivateNonSymlinkDir reports whether dir is an absolute, existing real
+// directory whose canonical path matches its parent's resolved path plus base
+// name (rejecting symlinks at dir itself or any parent component shift).
+func isPrivateNonSymlinkDir(dir string) bool {
+	if !filepath.IsAbs(dir) {
+		return false
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	parentResolved, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err != nil {
+		return false
+	}
+	return resolved == filepath.Join(parentResolved, filepath.Base(dir))
+}
+
 // prepareDeveloperFrontendDependencies replaces any git-ignored shared
 // node_modules symlink created during workspace checkout with an isolated
 // locked install from warm snapshots or the owner's npm cache.
 func prepareDeveloperFrontendDependencies(parent context.Context, root string, managedCache ...string) error {
 	for _, relative := range []string{".", "web"} {
 		directory := filepath.Join(root, relative)
-		if !filepath.IsAbs(directory) {
-			continue
-		}
-		dirInfo, err := os.Lstat(directory)
-		if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
-			continue
-		}
-		resolved, err := filepath.EvalSymlinks(directory)
-		if err != nil {
-			continue
-		}
-		parentResolved, err := filepath.EvalSymlinks(filepath.Dir(directory))
-		if err != nil || resolved != filepath.Join(parentResolved, filepath.Base(directory)) {
+		if !isPrivateNonSymlinkDir(directory) {
 			continue
 		}
 		modulesPath := filepath.Join(directory, "node_modules")

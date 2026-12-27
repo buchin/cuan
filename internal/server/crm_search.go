@@ -93,7 +93,7 @@ func (s *Server) crmSearch(ctx context.Context, query, tag, source string, offse
 	s.crm.Lock()
 	defer s.crm.Unlock()
 	for _, c := range s.crm.contacts {
-		if c.Name == "" && c.Email == "" && !s.hasMessages(c.SessionUUID) {
+		if c.Name == "" && c.Email == "" && !s.hasMessages(ctx, c.SessionUUID) {
 			continue
 		}
 		if source != "" {

@@ -111,9 +111,9 @@ func (s *Server) crmFindByGuest(ctx context.Context, product, guest string) (CRM
 	return CRMContact{}, sql.ErrNoRows
 }
 
-func (s *Server) hasMessages(roomID string) bool {
+func (s *Server) hasMessages(ctx context.Context, roomID string) bool {
 	if s.projectStudioRepo != nil {
-		msgs, err := s.projectStudioRepo.ListMessagesByRoomID(context.Background(), roomID)
+		msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
 		return err == nil && len(msgs) > 0
 	}
 	return false
@@ -141,7 +141,7 @@ ORDER BY c.updated_at DESC`)
 	s.crm.Lock()
 	defer s.crm.Unlock()
 	for _, c := range s.crm.contacts {
-		if c.Name != "" || c.Email != "" || s.hasMessages(c.SessionUUID) {
+		if c.Name != "" || c.Email != "" || s.hasMessages(ctx, c.SessionUUID) {
 			out = append(out, c)
 		}
 	}

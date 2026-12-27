@@ -43,7 +43,7 @@ func (s *Server) PruneStaleAnonymousContacts(ctx context.Context, maxAge time.Du
 	s.crm.Lock()
 	for key, c := range s.crm.contacts {
 		if (c.Name == "" || strings.HasPrefix(c.Name, "Visitor #")) && c.Email == "" && c.CreatedAt.Before(cutoff) {
-			if !s.hasMessages(c.SessionUUID) {
+			if !s.hasMessages(ctx, c.SessionUUID) {
 				delete(s.crm.contacts, key)
 				if s.db == nil {
 					deletedCount++
