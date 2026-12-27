@@ -66,34 +66,43 @@ func (s *Server) taskAgentSourceAttachments(ctx context.Context, detail *task.Ta
 	return out
 }
 
+func (s *Server) taskAgentAuthorizedAttachment(ctx context.Context, latest *task.TaskDetailResponse, id string) (conversationAttachment, string, bool) {
+	if id == "" || latest == nil {
+		return conversationAttachment{}, "", false
+	}
+	for _, attachment := range s.taskAgentSourceAttachments(ctx, latest) {
+		if attachment.ID != id {
+			continue
+		}
+		owner, err := s.taskArtifactOwner(ctx, latest)
+		if err != nil {
+			return conversationAttachment{}, "", false
+		}
+		loaded, path, err := loadInboxAttachment(owner, id)
+		if err != nil || loaded.ID != id {
+			return conversationAttachment{}, "", false
+		}
+		return loaded, path, true
+	}
+	// Deliverables published by earlier attempts of this exact task are
+	// already listed in delivered_artifacts; serve them strictly read-only so
+	// verifiers never fall back to stale temp directories on disk.
+	for _, ref := range s.taskDeliveredAttachmentRefs(ctx, latest, 0) {
+		if ref.attachment.ID == id {
+			return ref.attachment, ref.path, true
+		}
+	}
+	return conversationAttachment{}, "", false
+}
+
 func (s *Server) handleTaskAgentSourceAttachment(w http.ResponseWriter, r *http.Request) {
 	_, latest, ok := s.authenticateTaskAgentGrant(w, r)
 	if !ok {
 		return
 	}
 	id := strings.TrimSpace(chi.URLParam(r, "attachmentID"))
-	if id == "" {
-		respondJSONError(w, http.StatusNotFound, "Task source attachment not found")
-		return
-	}
-	allowed := false
-	for _, attachment := range s.taskAgentSourceAttachments(r.Context(), latest) {
-		if attachment.ID == id {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
-		respondJSONError(w, http.StatusNotFound, "Task source attachment not found")
-		return
-	}
-	owner, err := s.taskArtifactOwner(r.Context(), latest)
-	if err != nil {
-		respondJSONError(w, http.StatusNotFound, "Task source attachment not found")
-		return
-	}
-	attachment, path, err := loadInboxAttachment(owner, id)
-	if err != nil || attachment.ID != id {
+	attachment, path, found := s.taskAgentAuthorizedAttachment(r.Context(), latest, id)
+	if !found {
 		respondJSONError(w, http.StatusNotFound, "Task source attachment not found")
 		return
 	}

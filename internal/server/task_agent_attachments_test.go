@@ -148,3 +148,125 @@ func TestBoundTaskCanListAndDownloadOnlyAuthorizedSourceAttachments(t *testing.T
 		t.Fatalf("task capability crossed into another task: status=%d", crossTaskResult.Code)
 	}
 }
+
+func TestBoundTaskCanDownloadOnlySameTaskDeliveredAttachments(t *testing.T) {
+	s, token, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	owner, err := s.authSvc.ValidateToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	now := time.Now().UTC()
+
+	accept := func(message string) db.InboxRequest {
+		t.Helper()
+		request := db.InboxRequest{
+			OwnerID: owner.ID, AgentID: "agent_lifecycle", RoomID: room.RoomID,
+			RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(),
+			State: "completed", CreatedAt: now, Deadline: now.Add(time.Hour), PayloadHash: db.GenerateUUID(),
+		}
+		if _, _, err := s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, request, &db.ProjectMessage{
+			ID: request.MessageID, RoomID: room.RoomID, AuthorType: "user", AuthorID: "operator_user", Content: message, CreatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Second)
+		return request
+	}
+
+	makeTaskWithDelivery := func(title, fileName, content string) (*task.TaskDetailResponse, *task.TaskAttempt, conversationAttachment) {
+		t.Helper()
+		req := accept("Approve " + title)
+		created, err := s.taskSvc.CreateTaskFromMessage(ctx, owner.ID, req.MessageID, task.CreateTaskRequest{
+			SourceRoomID: room.RoomID, ProjectID: "default", Title: title, Instructions: "Deliver " + fileName, AssignedAgent: req.AgentID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt, err := s.taskSvc.CreateAttempt(ctx, created.ID, owner.ID, task.CreateAttemptRequest{RunnerID: "local_terminal", AgentName: req.AgentID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		doing := task.TaskStatusDoing
+		if _, err := s.taskSvc.UpdateTask(ctx, created.ID, owner.ID, task.UpdateTaskRequest{Status: &doing}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+			t.Fatal(err)
+		}
+		detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := preparedTaskArtifact{
+			attachment: conversationAttachment{
+				ID:   delegationMessageID("delivered:" + attempt.ID),
+				Name: fileName,
+				Type: "text/plain; charset=utf-8",
+				Size: int64(len(content)),
+				URL:  "/api/v1/chat/attachments/" + delegationMessageID("delivered:"+attempt.ID),
+			},
+			data: []byte(content),
+		}
+		if err := s.publishTaskArtifacts(ctx, detail, owner.ID, []preparedTaskArtifact{file}); err != nil {
+			t.Fatal(err)
+		}
+		return detail, attempt, file.attachment
+	}
+
+	taskA, attemptA, deliveredA := makeTaskWithDelivery("Task A", "screenshot-a.txt", "task A deliverable")
+	_, _, deliveredB := makeTaskWithDelivery("Task B", "screenshot-b.txt", "task B secret deliverable")
+
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, attemptA.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusSucceeded}); err != nil {
+		t.Fatal(err)
+	}
+	verifierAttempt, err := s.taskSvc.CreateAttempt(ctx, taskA.ID, owner.ID, task.CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "agent_lifecycle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, verifierAttempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, capability, cleanup, err := s.issueTaskAgent(ctx, taskA.ID, verifierAttempt.ID, "agent_lifecycle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	get := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+taskA.ID, nil)
+	get.Header.Set("Authorization", "Bearer "+capability)
+	getResult := httptest.NewRecorder()
+	s.Router().ServeHTTP(getResult, get)
+	if getResult.Code != http.StatusOK {
+		t.Fatalf("task get status=%d body=%s", getResult.Code, getResult.Body.String())
+	}
+	var payload struct {
+		DeliveredArtifacts []map[string]string `json:"delivered_artifacts"`
+	}
+	if err := json.Unmarshal(getResult.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.DeliveredArtifacts) != 1 || payload.DeliveredArtifacts[0]["attachment_id"] != deliveredA.ID || payload.DeliveredArtifacts[0]["url"] != "/attachments/"+deliveredA.ID {
+		t.Fatalf("unexpected delivered_artifacts metadata: %#v", payload.DeliveredArtifacts)
+	}
+
+	download := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+taskA.ID+"/attachments/"+deliveredA.ID, nil)
+	download.Header.Set("Authorization", "Bearer "+capability)
+	downloadResult := httptest.NewRecorder()
+	s.Router().ServeHTTP(downloadResult, download)
+	if downloadResult.Code != http.StatusOK || downloadResult.Body.String() != "task A deliverable" {
+		t.Fatalf("same-task delivered download status=%d body=%q", downloadResult.Code, downloadResult.Body.String())
+	}
+	if downloadResult.Header().Get("Cache-Control") != "private, no-store" || downloadResult.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatal("delivered attachment response lacks private download headers")
+	}
+
+	other := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+taskA.ID+"/attachments/"+deliveredB.ID, nil)
+	other.Header.Set("Authorization", "Bearer "+capability)
+	otherResult := httptest.NewRecorder()
+	s.Router().ServeHTTP(otherResult, other)
+	if otherResult.Code != http.StatusNotFound || strings.Contains(otherResult.Body.String(), "secret") {
+		t.Fatalf("other task deliverable escaped task scope: status=%d", otherResult.Code)
+	}
+}
