@@ -4,14 +4,25 @@ set -euo pipefail
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [ -z "${CUAN_BROWSER_MODULE:-}" ]; then
-  if [ -d "/home/ubuntu/.local/lib/node_modules/playwright" ]; then
-    export CUAN_BROWSER_MODULE="/home/ubuntu/.local/lib/node_modules/playwright"
-  elif [ -d "/home/ubuntu/.local/node_modules/playwright" ]; then
-    export CUAN_BROWSER_MODULE="/home/ubuntu/.local/node_modules/playwright"
-  fi
+  for candidate in \
+    ${HOME:+"$HOME/.local/lib/node_modules/playwright" "$HOME/.local/node_modules/playwright"} \
+    "/home/ubuntu/.local/lib/node_modules/playwright" \
+    "/home/ubuntu/.local/node_modules/playwright"; do
+    if [ -d "$candidate" ]; then
+      export CUAN_BROWSER_MODULE="$candidate"
+      break
+    fi
+  done
 fi
-if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ] && [ -d "/home/ubuntu/.cache/ms-playwright" ]; then
-  export PLAYWRIGHT_BROWSERS_PATH="/home/ubuntu/.cache/ms-playwright"
+if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
+  for candidate in \
+    ${HOME:+"$HOME/.cache/ms-playwright"} \
+    "/home/ubuntu/.cache/ms-playwright"; do
+    if [ -d "$candidate" ]; then
+      export PLAYWRIGHT_BROWSERS_PATH="$candidate"
+      break
+    fi
+  done
 fi
 
 # Optional area selection for manual runs. The runner selects the area itself

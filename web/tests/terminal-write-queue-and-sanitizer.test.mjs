@@ -90,6 +90,10 @@ test('trimPendingTail cuts at safe escape boundaries and caps length', () => {
 
 test('createTerminalWriteQueue chunks rapid output and yields without locking main thread', async () => {
   const writes = []
+  let drainedResolve
+  const drained = new Promise((resolve) => {
+    drainedResolve = resolve
+  })
   const mockTerm = {
     write(data, cb) {
       writes.push(data)
@@ -99,15 +103,16 @@ test('createTerminalWriteQueue chunks rapid output and yields without locking ma
 
   const queue = createTerminalWriteQueue(mockTerm, {
     chunkSize: 64,
+    onDrained: () => drainedResolve(),
   })
 
-  // Enqueue 200 chars
+  // Enqueue 200 chars and wait for deterministic queue drain (no fixed timer flake)
   const data = 'A'.repeat(200)
   queue.enqueue(data)
+  await drained
 
-  // Wait a tick for microtask/MessageChannel pump
-  await new Promise((resolve) => setTimeout(resolve, 50))
-
+  assert.equal(queue.pendingChars(), 0)
+  assert.equal(queue.isFlushing(), false)
   assert(writes.length > 1, 'should slice 200 chars into multiple chunks')
   assert.equal(writes.join(''), data)
 })
