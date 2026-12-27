@@ -108,12 +108,12 @@ func (e *WebmasterEngine) InstallAsset(ctx context.Context, params InstallAssetP
 	if len(params.ZipBytes) > 0 {
 		zr, err = zip.NewReader(bytes.NewReader(params.ZipBytes), int64(len(params.ZipBytes)))
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidAssetZip, err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidAssetZip, err)
 		}
 	} else if params.ZipReader != nil && params.ZipSize > 0 {
 		zr, err = zip.NewReader(params.ZipReader, params.ZipSize)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidAssetZip, err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidAssetZip, err)
 		}
 	} else if params.SourceZipPath != "" {
 		file, err := os.Open(params.SourceZipPath)
@@ -127,7 +127,7 @@ func (e *WebmasterEngine) InstallAsset(ctx context.Context, params InstallAssetP
 		}
 		zr, err = zip.NewReader(file, fi.Size())
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidAssetZip, err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidAssetZip, err)
 		}
 	} else {
 		return nil, errors.New("no zip archive provided (ZipBytes, ZipReader, or SourceZipPath required)")

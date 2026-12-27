@@ -332,7 +332,7 @@ func ExtractAssetZip(zipReader *zip.Reader, destDir string, rootPrefix string) e
 
 	for _, f := range zipReader.File {
 		if err := CheckZipSlipEntry(f.Name); err != nil {
-			return fmt.Errorf("%w: %s (%v)", ErrZipSlipDetected, f.Name, err)
+			return fmt.Errorf("%w: %s (%w)", ErrZipSlipDetected, f.Name, err)
 		}
 
 		relPath := filepath.ToSlash(f.Name)

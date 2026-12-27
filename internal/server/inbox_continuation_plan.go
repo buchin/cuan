@@ -61,7 +61,7 @@ func (s *Server) validateInboxContinuation(ctx context.Context, room string, pla
 		return fmt.Errorf("%w: attempt status: %s", ErrInboxContinuationStale, d.LatestAttempt.Status)
 	}
 	if launch, err := s.taskSvc.LatestLaunch(ctx, d.ID); err != nil && !errors.Is(err, task.ErrTaskNotFound) {
-		return fmt.Errorf("%w: launch err=%v", ErrInboxContinuationStale, err)
+		return fmt.Errorf("%w: launch err=%w", ErrInboxContinuationStale, err)
 	} else if launchStillActive(launch) {
 		return fmt.Errorf("%w: active launch %s", ErrInboxContinuationStale, launch.State)
 	}

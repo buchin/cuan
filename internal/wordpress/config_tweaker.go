@@ -45,7 +45,7 @@ func ValidatePHPSyntax(content []byte) (string, error) {
 	}
 
 	if err := verifyBalancedTokens(contentStr); err != nil {
-		return "internal-linter", fmt.Errorf("%w: %v", ErrInvalidPHPSyntax, err)
+		return "internal-linter", fmt.Errorf("%w: %w", ErrInvalidPHPSyntax, err)
 	}
 
 	// 2. PHP CLI `php -l` validation if binary exists
