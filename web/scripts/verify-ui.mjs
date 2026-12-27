@@ -63,7 +63,12 @@ const COMPONENTS_BY_AREA = {
   contacts: ['web/src/features/contacts/ContactsView.tsx'],
   team: ['web/src/features/team/TeamMembersView.tsx'],
   'agent-memory': ['web/src/features/settings/AgentMemoryView.tsx'],
-  projects: ['web/src/features/projects/ProjectDeploymentsView.tsx'],
+  projects: [
+    'web/src/features/projects/ProjectsWorkspace.tsx',
+    'web/src/features/projects/ProjectsView.tsx',
+    'web/src/features/projects/project-sorting.ts',
+    'web/src/features/projects/ProjectDeploymentsView.tsx',
+  ],
 }
 
 const output = path.resolve(process.argv[2] || '')
@@ -82,7 +87,9 @@ const selection = selectVisualAreas({
 const areas = selection.areas
 const mermaidCaptures = mermaidCaptureNamesForAreas(areas)
 const workflowCaptures = workflowCaptureNamesForAreas(areas).filter((name) =>
-  !name.startsWith('project-deployments-secret-') && !name.startsWith('team-members-'))
+  !name.startsWith('project-deployments-secret-') &&
+  !name.startsWith('project-list-sort-count-') &&
+  !name.startsWith('team-members-'))
 const inboxTabsOnlyRun = areas.length === 1 && areas[0] === 'inbox-tabs'
 const inboxTerminalOnlyRun = areas.length === 1 && areas[0] === 'inbox-terminal'
 const schedulesOnlyRun = areas.length === 1 && areas[0] === 'schedules'
@@ -93,7 +100,7 @@ const taskCompletionCaptures = captureNamesForAreas(areas).filter((name) =>
 const agentPermissionCaptures = captureNamesForAreas(areas).filter((name) =>
   name.startsWith('agent-tool-permissions-'))
 const projectCaptures = captureNamesForAreas(areas).filter((name) =>
-  name.startsWith('project-deployments-secret-'))
+  name.startsWith('project-deployments-secret-') || name.startsWith('project-list-sort-count-'))
 const teamCaptures = captureNamesForAreas(areas).filter((name) => name.startsWith('team-members-'))
 const agentMemoryCaptures = captureNamesForAreas(areas).filter((name) => name.startsWith('agent-memory-'))
 if (mermaidCaptures.length + workflowCaptures.length > VISUAL_RECEIPT_BUDGET) {

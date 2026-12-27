@@ -26,8 +26,8 @@ const projects = [
     repo_url: 'https://github.com/buchin/cuan-landing',
     project_type: 'custom',
     task_progress: { total: 1, done: 1 },
-    created_at: new Date(Date.now() - 3600000 * 2).toISOString(),
-    updated_at: new Date(Date.now() - 3600000 * 2).toISOString(),
+    created_at: new Date(Date.now() - 600000).toISOString(),
+    updated_at: new Date(Date.now() - 600000).toISOString(),
     is_archived: false,
   },
   {
@@ -77,9 +77,19 @@ const projects = [
     project_type: 'custom',
     task_progress: { total: 5, done: 2, active: 1 },
     created_at: new Date(Date.now() - 3600000 * 8).toISOString(),
-    updated_at: new Date(Date.now() - 1800000).toISOString(),
+    updated_at: new Date(Date.now() - 3600000 * 8).toISOString(),
     metadata: { cuan_settings: { goal: 'Dojo platform for digital goods, member...' } },
     is_archived: false,
+  },
+  {
+    id: 'proj_8',
+    name: 'archived-notes',
+    repo_url: '',
+    project_type: 'custom',
+    task_progress: { total: 0, done: 0 },
+    created_at: new Date(Date.now() - 3600000 * 12).toISOString(),
+    updated_at: new Date(Date.now() - 3600000 * 12).toISOString(),
+    is_archived: true,
   },
 ]
 
@@ -235,6 +245,17 @@ try {
     const rows = page.locator('[data-project-row]')
     const rowCount = await rows.count()
     assert.equal(rowCount, 7, 'Expected 7 project rows')
+    const visibleCount = page.getByTestId('visible-project-count')
+    assert.equal(await visibleCount.innerText(), '7 project', 'Count must be visible before searching')
+    const sort = page.getByRole('combobox', { name: 'Urutkan project' })
+    const projectNames = async () => rows.locator('.project-list-row').evaluateAll(items => items.map(item => item.innerText.split('\n')[0]))
+    assert.equal(await sort.inputValue(), 'active', 'Most active must remain the default sort')
+    assert.deepEqual(await projectNames(), ['dojo', 'cuan-landing', 'reuploadr', 'barukopi.id', 'laravel-mcp-bridge', 'dracin', 'nerd'], 'Default sort must prioritize active work, then recency and name')
+    await sort.selectOption('updated')
+    assert.deepEqual(await projectNames(), ['cuan-landing', 'reuploadr', 'barukopi.id', 'laravel-mcp-bridge', 'dracin', 'nerd', 'dojo'], 'Updated sort must order by update time and then name')
+    await sort.selectOption('name')
+    assert.deepEqual(await projectNames(), ['barukopi.id', 'cuan-landing', 'dojo', 'dracin', 'laravel-mcp-bridge', 'nerd', 'reuploadr'], 'Name sort must order all projects A–Z')
+    await sort.selectOption('active')
 
     // 1. Verify no repetitive 'GitHub terhubung' or 'GitHub connected'
     const fullText = await page.locator('aside[aria-label="Daftar project"]').innerText()
@@ -280,7 +301,7 @@ try {
     }
 
     // Capture default collapsed screenshot
-    const screenshotName = width === 390 ? 'projects-mobile-390.png' : 'projects-desktop-1440.png'
+    const screenshotName = width === 390 ? 'project-list-sort-count-mobile-390.png' : 'project-list-sort-count-desktop-1440.png'
     const screenshotPath = path.join(output, screenshotName)
     await page.screenshot({ path: screenshotPath })
     console.log(`Saved screenshot: ${screenshotPath}`)
@@ -301,6 +322,7 @@ try {
     // Type query -> filters rows and shows inner clear button
     await searchInput.fill('dojo')
     assert.equal(await page.locator('[data-project-row]').count(), 1, 'Typing "dojo" must filter to 1 project')
+    assert.equal(await visibleCount.innerText(), '1 project', 'Count must follow the search filter')
     const innerClearBtn = page.locator('#projects-search-toolbar [data-list-search] button')
     assert.equal(await innerClearBtn.count(), 1, 'Inner clear button must appear inside input when text is entered')
 
@@ -314,7 +336,16 @@ try {
     await innerClearBtn.click()
     assert.equal(await searchInput.inputValue(), '', 'Inner clear button must clear search input')
     assert.equal(await page.locator('[data-project-row]').count(), 7, 'Clearing search must restore all 7 projects')
+    assert.equal(await visibleCount.innerText(), '7 project', 'Clearing search must restore the full active count')
     assert.equal(await innerClearBtn.count(), 0, 'Inner clear button must hide when input is empty')
+
+    // Tab filtering and the visible count must include archived projects only on the archive tab.
+    await page.getByRole('tab', { name: /Arsip/ }).click()
+    assert.equal(await page.locator('[data-project-row]').count(), 1, 'Archive tab must show the archived project')
+    assert.equal(await visibleCount.innerText(), '1 project', 'Count must follow the archive tab')
+    assert.equal((await rows.first().innerText()).split('\n')[0], 'archived-notes')
+    await page.getByRole('tab', { name: /Aktif/ }).click()
+    assert.equal(await visibleCount.innerText(), '7 project', 'Active tab must restore the active count')
 
     // Type query again and press Escape -> closes toolbar, keeps consistent filtered list, keeps active dot indicator
     await searchInput.fill('dojo')
