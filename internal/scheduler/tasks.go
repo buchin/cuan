@@ -204,6 +204,12 @@ func (tm *TaskManager) save() error {
 
 // CreateTask registers a new routine and calculates its next run time.
 func (tm *TaskManager) CreateTask(t *ScheduledTask) (*ScheduledTask, error) {
+	return tm.CreateTaskWithEnabled(t, true)
+}
+
+// CreateTaskWithEnabled registers a new routine with an explicit initial enabled state.
+// When enabled is false, NextRunAt stays nil so the routine will not execute until resumed.
+func (tm *TaskManager) CreateTaskWithEnabled(t *ScheduledTask, enabled bool) (*ScheduledTask, error) {
 	if t == nil {
 		return nil, errors.New("task cannot be nil")
 	}
@@ -238,13 +244,17 @@ func (tm *TaskManager) CreateTask(t *ScheduledTask) (*ScheduledTask, error) {
 	} else {
 		t.Timezone = "Asia/Jakarta"
 	}
-	t.Enabled = true
+	t.Enabled = enabled
 	t.CreatedAt = time.Now().UTC()
 	t.LastStatus = StatusIdle
 
-	now := time.Now()
-	next := calculateTaskNextRun(t, now)
-	t.NextRunAt = &next
+	if enabled {
+		now := time.Now()
+		next := calculateTaskNextRun(t, now)
+		t.NextRunAt = &next
+	} else {
+		t.NextRunAt = nil
+	}
 
 	tm.tasks[t.ID] = t
 	_ = tm.save()

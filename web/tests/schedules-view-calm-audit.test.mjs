@@ -150,6 +150,14 @@ test('5. Locales: id.json and en.json provide 100% complete dictionaries for Sch
     'Markdown and multi-step workflows supported',
     'characters',
     'This instruction will be executed automatically by the AI assistant on schedule.',
+    'Duplicate',
+    'Duplicate schedule',
+    'Duplicating...',
+    'Schedule duplicated as paused',
+    'Failed to duplicate schedule.',
+    'Search schedules...',
+    'No schedules match your search.',
+    'Clear search',
   ]
 
   for (const key of requiredKeys) {
@@ -253,4 +261,31 @@ test('9. SchedulesView: unified fieldControlClass guarantees symmetrical 44px fi
     /scheduleType === 'weekly'[\s\S]*grid grid-cols-1 sm:grid-cols-3 gap-3/,
     'Weekly cadence must render exactly 3 equal 33% columns',
   )
+})
+
+test('10. SchedulesView: duplicate creates paused copy with clear label and preserves source config', () => {
+  const viewPath = path.join(srcDir, 'features/schedules/SchedulesView.tsx')
+  const content = fs.readFileSync(viewPath, 'utf8')
+
+  assert.match(content, /export function buildDuplicateTitle/, 'Must export buildDuplicateTitle helper')
+  assert.match(content, /const handleDuplicate = async \(task: ScheduledTask\)/, 'Must define handleDuplicate handler')
+  assert.match(content, /enabled:\s*false/, 'Duplicate payload must explicitly set enabled: false')
+  assert.match(content, /prompt:\s*task\.prompt/, 'Duplicate payload must copy prompt')
+  assert.match(content, /project_id:\s*task\.project_id \|\| undefined/, 'Duplicate payload must copy project_id')
+  assert.match(content, /schedule_type:\s*task\.schedule_type/, 'Duplicate payload must copy schedule_type')
+  assert.match(content, /time_of_day:\s*task\.time_of_day/, 'Duplicate payload must copy time_of_day')
+  assert.match(content, /day_of_week:\s*task\.day_of_week/, 'Duplicate payload must copy day_of_week')
+  assert.match(content, /interval_mins:\s*task\.interval_mins/, 'Duplicate payload must copy interval_mins')
+  assert.match(content, /title=\{t\('Duplicate schedule'\)\}/, 'Duplicate button must expose accessible title')
+})
+
+test('11. SchedulesView: case-insensitive search with empty state and clear button', () => {
+  const viewPath = path.join(srcDir, 'features/schedules/SchedulesView.tsx')
+  const content = fs.readFileSync(viewPath, 'utf8')
+
+  assert.match(content, /role="searchbox"/, 'SchedulesView must render a searchbox input')
+  assert.match(content, /placeholder=\{t\('Search schedules\.\.\.'\)\}/, 'Search input must use localized placeholder')
+  assert.match(content, /toLowerCase\(\)\.includes\(normalizedQuery\)/, 'Search filter must be case-insensitive')
+  assert.match(content, /t\('No schedules match your search\.'\)/, 'Empty search state must show clear message')
+  assert.match(content, /onClick=\{\(\) => setSearchQuery\(''\)\}[\s\S]*t\('Clear search'\)/, 'Empty state must provide Clear search button')
 })
