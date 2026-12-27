@@ -1038,7 +1038,7 @@ func TestPlatformSetupFailureClassifiesAndRecoversOncePerRelease(t *testing.T) {
 		t.Fatalf("expected recovery launch for releaseA, err=%v", err)
 	}
 	if launch.State != "queued" && launch.State != "claimed" && launch.State != "started" {
-		t.Fatalf("expected active launch state, got %q", launch.State)
+		t.Fatalf("expected active launch state, got %q (safe_error=%q)", launch.State, launch.SafeError)
 	}
 
 	// Second sweep on the same release must not mint a duplicate launch.

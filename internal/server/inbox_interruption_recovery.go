@@ -264,12 +264,15 @@ func (s *Server) launchRecoveredAttempt(ctx context.Context, d *task.TaskDetailR
 	// The launch path revalidates approval, cancellation, scope, ownership and
 	// active execution, and persists an idempotent launch before starting work.
 	_ = output
-	// Deliver system update / auto-resume notices as transient toast events
-	// instead of persisting chat bubbles in the conversation timeline.
-	s.recordSystemNotice(d.SourceRoomID, delegationMessageID(key+":notice"), notice)
-	s.publishInbox(d.SourceRoomID)
 	saved, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, delegationMessageID(key)))
-	return err == nil && saved != nil && (saved.State == "queued" || saved.State == "claimed" || saved.State == "started")
+	launched := err == nil && saved != nil && (saved.State == "queued" || saved.State == "claimed" || saved.State == "started")
+	if launched {
+		// Deliver system update / auto-resume notices as transient toast events
+		// instead of persisting chat bubbles in the conversation timeline.
+		s.recordSystemNotice(d.SourceRoomID, delegationMessageID(key+":notice"), notice)
+		s.publishInbox(d.SourceRoomID)
+	}
+	return launched
 }
 
 // SystemNoticeEvent represents a transient system lifecycle notice delivered
