@@ -53,11 +53,16 @@ func TestOperationalWorkingDirNeverFallsBackToHome(t *testing.T) {
 	if err != nil || home == "" {
 		t.Skip("no user home available")
 	}
-	dir, dirErr := operationalWorkingDir(t.TempDir(), ClaimTaskResponse{Task: &task.Task{ID: "ops-task"}}, "")
+	projectsDir := t.TempDir()
+	dir, dirErr := operationalWorkingDir(projectsDir, ClaimTaskResponse{Task: &task.Task{ID: "ops-task"}}, "")
 	if dirErr != nil {
 		t.Fatalf("operational working dir: %v", dirErr)
 	}
-	if dir == home || strings.HasPrefix(dir, home+string(filepath.Separator)) {
+	want := filepath.Join(filepath.Clean(projectsDir), ".ops-workspace")
+	if dir != want {
+		t.Fatalf("operational working dir = %q, want %q", dir, want)
+	}
+	if dir == home || (!strings.HasPrefix(projectsDir, home+string(filepath.Separator)) && strings.HasPrefix(dir, home+string(filepath.Separator))) {
 		t.Fatalf("operational working dir resolved into the service account home: %q", dir)
 	}
 }

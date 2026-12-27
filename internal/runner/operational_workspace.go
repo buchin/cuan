@@ -23,19 +23,16 @@ import (
 // the runner's own login state. Operational work gets a dedicated workspace.
 func operationalWorkingDir(projectsDir string, claim ClaimTaskResponse, projectID string) (string, error) {
 	candidate := claim.WorkingDir
-	if candidate == "" && projectID != "" {
-		base := projectsDir
-		if base == "" {
-			base = filepath.Join("data", "projects")
-		}
-		candidate = filepath.Join(base, projectID)
-	}
 	if candidate == "" {
 		base := projectsDir
 		if base == "" {
 			base = filepath.Join("data", "projects")
 		}
-		candidate = filepath.Join(base, ".ops-workspace")
+		leaf := projectID
+		if leaf == "" {
+			leaf = ".ops-workspace"
+		}
+		candidate = filepath.Join(base, leaf)
 	}
 
 	clean := filepath.Clean(candidate)

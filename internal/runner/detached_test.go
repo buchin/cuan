@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -460,16 +462,45 @@ func (f *detachedReportFixture) checkCompletion(t *testing.T, w http.ResponseWri
 	})
 }
 
+var (
+	detachedTestRunnerBinOnce sync.Once
+	detachedTestRunnerBinPath string
+	detachedTestRunnerBinErr  error
+)
+
+func buildDetachedTestRunnerBinary(t *testing.T) string {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping detached runner binary E2E test in short mode")
+	}
+	detachedTestRunnerBinOnce.Do(func() {
+		repoRoot, err := filepath.Abs("../..")
+		if err != nil {
+			detachedTestRunnerBinErr = fmt.Errorf("resolve repo root: %w", err)
+			return
+		}
+		dir, err := os.MkdirTemp("", "cuan-runner-e2e-bin-*")
+		if err != nil {
+			detachedTestRunnerBinErr = fmt.Errorf("create temp dir for runner binary: %w", err)
+			return
+		}
+		binPath := filepath.Join(dir, "cuan-runner")
+		cmd := exec.Command("go", "build", "-o", binPath, "./cmd/runner")
+		cmd.Dir = repoRoot
+		if out, err := cmd.CombinedOutput(); err != nil {
+			detachedTestRunnerBinErr = fmt.Errorf("build ./cmd/runner: %w\n%s", err, string(out))
+			return
+		}
+		detachedTestRunnerBinPath = binPath
+	})
+	if detachedTestRunnerBinErr != nil {
+		t.Fatalf("prepare detached test runner binary: %v", detachedTestRunnerBinErr)
+	}
+	return detachedTestRunnerBinPath
+}
+
 func TestDetachedWorker_EndToEndExecutionWithBinary(t *testing.T) {
-	// Look for compiled runner binary in bin/cuan-runner
-	repoRoot, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatalf("resolve repo root: %v", err)
-	}
-	runnerBin := filepath.Join(repoRoot, "bin", "cuan-runner")
-	if _, err := os.Stat(runnerBin); err != nil {
-		t.Skip("bin/cuan-runner not built; skipping e2e binary test")
-	}
+	runnerBin := buildDetachedTestRunnerBinary(t)
 
 	tmpDir := t.TempDir()
 	installDetachedAgentFixture(t, tmpDir)
@@ -563,14 +594,7 @@ func TestDetachedWorker_EndToEndExecutionWithBinary(t *testing.T) {
 }
 
 func TestDetachedWorker_SupervisorRestart_NonDisruptive(t *testing.T) {
-	repoRoot, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatalf("resolve repo root: %v", err)
-	}
-	runnerBin := filepath.Join(repoRoot, "bin", "cuan-runner")
-	if _, err := os.Stat(runnerBin); err != nil {
-		t.Skip("bin/cuan-runner not built; skipping test")
-	}
+	runnerBin := buildDetachedTestRunnerBinary(t)
 
 	tmpDir := t.TempDir()
 	installDetachedAgentFixture(t, tmpDir)
