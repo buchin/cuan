@@ -1,20 +1,10 @@
 import fs from 'node:fs/promises'
 import fsSync from 'node:fs'
 import path from 'node:path'
-import os from 'node:os'
-import { createRequire } from 'node:module'
 import { build, createServer } from 'vite'
+import { chromiumLaunchOptions, loadChromium } from './lib/playwright.mjs'
 
-const require = createRequire(import.meta.url)
-const playwrightPath = process.env.CUAN_BROWSER_MODULE ||
-  [
-    '/home/ubuntu/.local/lib/node_modules/playwright',
-    '/home/ubuntu/.local/node_modules/playwright',
-    path.join(os.homedir(), '.local/lib/node_modules/playwright'),
-    path.join(os.homedir(), '.local/node_modules/playwright'),
-  ].find((p) => fsSync.existsSync(p)) ||
-  'playwright'
-const { chromium } = require(playwrightPath)
+const chromium = loadChromium()
 const outputDir = path.resolve(process.argv[2] || '/tmp/agent-tool-permissions-ui')
 await fs.mkdir(outputDir, { recursive: true })
 
@@ -139,7 +129,7 @@ await server.listen()
 const origin = server.resolvedUrls.local[0]
 let browser
 try {
-  browser = await chromium.launch({ headless: true, executablePath: process.env.CUAN_CHROMIUM_EXECUTABLE || undefined, args: ['--no-sandbox', '--disable-setuid-sandbox'] })
+  browser = await chromium.launch(chromiumLaunchOptions())
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   await page.addInitScript(() => {
     localStorage.setItem('cuan-language', 'id')
