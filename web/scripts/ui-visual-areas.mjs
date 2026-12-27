@@ -17,6 +17,7 @@ export const VISUAL_AREAS = [
   'media',
   'contacts',
   'team',
+  'agent-memory',
   'projects',
   'notifications',
 ]
@@ -71,6 +72,16 @@ const AREA_CAPTURES = {
     'team-members-default-1440.png',
     'team-members-filtered-1440.png',
     'team-members-empty-1440.png',
+  ],
+  'agent-memory': [
+    'agent-memory-active-search-empty-390.png',
+    'agent-memory-active-category-empty-390.png',
+    'agent-memory-suggested-search-empty-390.png',
+    'agent-memory-suggested-category-empty-390.png',
+    'agent-memory-active-search-empty-1440.png',
+    'agent-memory-active-category-empty-1440.png',
+    'agent-memory-suggested-search-empty-1440.png',
+    'agent-memory-suggested-category-empty-1440.png',
   ],
   notifications: [
     'notifications-filtered-390.png',
@@ -379,6 +390,7 @@ function changedFileAreas(value) {
   if (lower === 'web/src/features/team/editagentmodal.tsx') return ['settings']
   if (lower.startsWith('web/src/features/team/')) return ['team']
   if (lower === 'web/src/features/settings/appsskillsview.tsx') return ['settings']
+  if (lower === 'web/src/features/settings/agentmemoryview.tsx') return ['agent-memory']
   if (lower === 'web/src/features/settings/integrationoverview.tsx') return ['settings']
   if (MERMAID_LOADER_FILES.has(lower)) return ['diagrams']
   if (lower === 'internal/server/inbox_resolution_approval.go') return ['inbox']
@@ -494,13 +506,15 @@ const TASK_COMPLETION_CAPTURES = new Set(AREA_CAPTURES['task-completion'])
 
 // Workflow captures are produced by the real-component fixture; mermaid
 // captures come from the diagram browser check. Agent connector permissions,
-// InboxActivity, and TaskCompletionCard have dedicated lightweight fixtures.
+// InboxActivity, TaskCompletionCard, and AgentMemoryView have dedicated
+// lightweight fixtures.
 export function workflowCaptureNamesForAreas(areas) {
   return captureNamesForAreas(areas).filter((name) =>
     !name.startsWith('mermaid-') &&
     !AGENT_TOOL_PERMISSION_CAPTURES.has(name) &&
     !INBOX_ACTIVITY_CAPTURES.has(name) &&
-    !TASK_COMPLETION_CAPTURES.has(name))
+    !TASK_COMPLETION_CAPTURES.has(name) &&
+    !name.startsWith('agent-memory-'))
 }
 
 export function mermaidCaptureNamesForAreas(areas) {
