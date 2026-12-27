@@ -67,10 +67,16 @@ func VerifyProjectTerminalVisual(ctx context.Context, source string, request tas
 		return nil, err
 	}
 	browser["CUAN_UI_CHANGED_FILES"] = strings.Join(request.Files, ",")
-	receipt, err := runNativeVisualVerificationWithLauncher(ctx, root, artifacts, baseline, recipe, browser,
-		func(ctx context.Context, dir string, env []string, script, output string) verificationResult {
+	receipt, err := runNativeVisualVerificationWithLauncher(ctx, visualVerificationRequest{
+		Root:        root,
+		Artifacts:   artifacts,
+		Baseline:    baseline,
+		Recipe:      recipe,
+		Environment: browser,
+		Launch: func(ctx context.Context, dir string, env []string, script, output string) verificationResult {
 			return runLoopbackVisualVerifier(ctx, sandbox, dir, env, script, output)
-		})
+		},
+	})
 	if err != nil {
 		tail := nativeVisualFailureTail(artifacts)
 		if len(tail) > 5 {

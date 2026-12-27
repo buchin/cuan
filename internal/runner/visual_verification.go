@@ -72,14 +72,32 @@ func visualCaptureContext(parent context.Context) (context.Context, context.Canc
 	return context.WithTimeout(parent, projectVerifierMaxTimeout)
 }
 
-func runNativeVisualVerification(ctx context.Context, root, artifacts, baseline string, recipe *task.VisualRecipe, environment map[string]string) (*task.VisualVerification, error) {
-	return runNativeVisualVerificationWithLauncher(ctx, root, artifacts, baseline, recipe, environment,
-		func(ctx context.Context, root string, env []string, script, output string) verificationResult {
-			return runProjectVerifierCommandEnvironment(ctx, root, env, script, output)
-		})
+// visualVerificationRequest bundles the inputs for native visual verification
+// so launcher overrides and callers cannot drop or transpose arguments.
+type visualVerificationRequest struct {
+	Root        string
+	Artifacts   string
+	Baseline    string
+	Recipe      *task.VisualRecipe
+	Environment map[string]string
+	Launch      func(context.Context, string, []string, string, string) verificationResult
 }
 
-func runNativeVisualVerificationWithLauncher(ctx context.Context, root, artifacts, baseline string, recipe *task.VisualRecipe, environment map[string]string, launch func(context.Context, string, []string, string, string) verificationResult) (*task.VisualVerification, error) {
+func runNativeVisualVerification(ctx context.Context, root, artifacts, baseline string, recipe *task.VisualRecipe, environment map[string]string) (*task.VisualVerification, error) {
+	return runNativeVisualVerificationWithLauncher(ctx, visualVerificationRequest{
+		Root:        root,
+		Artifacts:   artifacts,
+		Baseline:    baseline,
+		Recipe:      recipe,
+		Environment: environment,
+		Launch: func(ctx context.Context, root string, env []string, script, output string) verificationResult {
+			return runProjectVerifierCommandEnvironment(ctx, root, env, script, output)
+		},
+	})
+}
+
+func runNativeVisualVerificationWithLauncher(ctx context.Context, req visualVerificationRequest) (*task.VisualVerification, error) {
+	root, artifacts, baseline, recipe, environment, launch := req.Root, req.Artifacts, req.Baseline, req.Recipe, req.Environment, req.Launch
 	if !recipe.Valid() {
 		return nil, errors.New("invalid bound visual recipe")
 	}
