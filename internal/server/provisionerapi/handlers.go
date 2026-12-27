@@ -3,6 +3,7 @@ package provisionerapi
 import (
 	"encoding/json"
 	"errors"
+	"github.com/buchin/cuan/internal/server/httpresp"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,13 +27,11 @@ type Handler struct {
 }
 
 func respondJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	httpresp.JSON(w, status, payload)
 }
 
 func respondJSONError(w http.ResponseWriter, status int, message string) {
-	respondJSON(w, status, map[string]string{"error": message})
+	httpresp.Error(w, status, message)
 }
 
 // ProvisionDBRequestBody defines JSON input for POST /api/v1/projects/{id}/provision-db.

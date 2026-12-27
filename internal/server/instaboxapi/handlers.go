@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"github.com/buchin/cuan/internal/server/httpresp"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,13 +29,11 @@ type Handler struct {
 }
 
 func respondJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	httpresp.JSON(w, status, payload)
 }
 
 func respondJSONError(w http.ResponseWriter, status int, message string) {
-	respondJSON(w, status, map[string]string{"error": message})
+	httpresp.Error(w, status, message)
 }
 
 // InstaboxSettings represents the configuration for the remote Instabox browser service.

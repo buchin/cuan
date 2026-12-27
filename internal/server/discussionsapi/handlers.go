@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/buchin/cuan/internal/server/httpresp"
 	"net/http"
 	"strings"
 	"sync"
@@ -175,13 +176,11 @@ type Handler struct {
 }
 
 func respondJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	httpresp.JSON(w, status, payload)
 }
 
 func respondJSONError(w http.ResponseWriter, status int, message string) {
-	respondJSON(w, status, map[string]string{"error": message})
+	httpresp.Error(w, status, message)
 }
 
 // CreateProjectRoom creates a new discussion room bound to a project.
@@ -744,7 +743,7 @@ func (h *Handler) DistillTaskFromRoom(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]any{
-		"task":                     task.ToDTO(),
+		"task":                    task.ToDTO(),
 		"distilled_from_messages": len(messages),
 		"explicit_dod_count":      res.ExplicitDoDCount,
 		"inferred_dod_count":      res.InferredDoDCount,
