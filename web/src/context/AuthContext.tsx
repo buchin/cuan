@@ -6,6 +6,7 @@ import React, {
   useCallback,
 } from 'react'
 import { clearInboxContactsCache } from '../features/inbox/contacts-cache'
+import { TOKEN_KEY } from '../api/client'
 
 export interface OwnerInfo {
   id: string
@@ -41,8 +42,6 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
-
-const TOKEN_KEY = 'cuan_token'
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState<string>(() => {

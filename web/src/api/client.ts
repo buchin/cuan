@@ -1,6 +1,6 @@
 // Unified Fetch Client with automatic Auth Bearer Injection
 
-const TOKEN_KEY = 'cuan_token'
+export const TOKEN_KEY = 'cuan_token'
 
 export function getAuthToken(): string {
   if (typeof window !== 'undefined') {
