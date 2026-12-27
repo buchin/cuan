@@ -37,8 +37,10 @@ func ResourceGuardrailsForMemoryMB(totalMB int64) ResourceGuardrails {
 			NodeOptions: "--max-old-space-size=512",
 		}
 	default:
+		// Keep memory guardrails conservative on small/unknown hosts without
+		// pinning GOMAXPROCS=1 (which slows cold go vet/test >2.5x).
 		return ResourceGuardrails{
-			GoMaxProcs:  "1",
+			GoMaxProcs:  "",
 			GoMemLimit:  "400MiB",
 			GoGC:        "50",
 			NodeOptions: "--max-old-space-size=512",
@@ -105,7 +107,7 @@ func ensureResourceGuardrailEnvWithDefaults(env []string, defaults ResourceGuard
 		}
 	}
 	res := append([]string(nil), env...)
-	if !hasGoMaxProcs {
+	if !hasGoMaxProcs && defaults.GoMaxProcs != "" {
 		res = append(res, "GOMAXPROCS="+defaults.GoMaxProcs)
 	}
 	if !hasNodeOptions {

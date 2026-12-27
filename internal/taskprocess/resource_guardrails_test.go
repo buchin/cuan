@@ -7,12 +7,12 @@ import (
 
 func TestResourceGuardrailsForMemoryMB(t *testing.T) {
 	small := ResourceGuardrailsForMemoryMB(1024)
-	if small.GoMaxProcs != "1" || small.GoMemLimit != "400MiB" || small.GoGC != "50" {
+	if small.GoMaxProcs != "" || small.GoMemLimit != "400MiB" || small.GoGC != "50" {
 		t.Fatalf("unexpected small host tier: %+v", small)
 	}
 
 	unknown := ResourceGuardrailsForMemoryMB(0)
-	if unknown.GoMaxProcs != "1" || unknown.GoMemLimit != "400MiB" || unknown.GoGC != "50" {
+	if unknown.GoMaxProcs != "" || unknown.GoMemLimit != "400MiB" || unknown.GoGC != "50" {
 		t.Fatalf("unexpected unknown host tier: %+v", unknown)
 	}
 
