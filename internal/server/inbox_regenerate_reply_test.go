@@ -155,15 +155,14 @@ func TestRegenerateWorkerReturnsDraftAndRejectsTaskAction(t *testing.T) {
 	}
 }
 
-func TestLegacyGeneratedRegenerateCommandHasExactCompatibility(t *testing.T) {
+func TestDecodeRegenerateReplyIDUsesStructuredEnvelopeOnly(t *testing.T) {
 	id := db.GenerateUUID()
-	command := "@renamed Buat ulang draft balasan pelanggan dari pesan " + id + ". Gunakan taste personal saya yang tersimpan, sesuaikan dengan konteks pelanggan, pertahankan fakta yang didukung bukti. Kembalikan satu customer reply draft siap Review & Use. Jangan kirim ke pelanggan, jangan membuat task atau menjalankan ulang pekerjaan."
-	if decodeRegenerateReplyID(command) != id {
-		t.Fatal("old generated action not recognized")
+	plain := "@renamed Buat ulang draft balasan pelanggan dari pesan " + id + ". Gunakan taste personal saya yang tersimpan, sesuaikan dengan konteks pelanggan, pertahankan fakta yang didukung bukti. Kembalikan satu customer reply draft siap Review & Use. Jangan kirim ke pelanggan, jangan membuat task atau menjalankan ulang pekerjaan."
+	if decodeRegenerateReplyID(plain) != "" {
+		t.Fatal("plain prose must not trigger regenerate reply action")
 	}
-	for _, text := range []string{"Buat ulang draft balasan pelanggan dari pesan " + id, command + " and do something else", "> " + command} {
-		if decodeRegenerateReplyID(text) != "" {
-			t.Fatal("arbitrary prose interpreted as generated action")
-		}
+	wrapped := attachmentEnvelope + `{"text":"regenerate","regenerate_reply_id":"` + id + `"}`
+	if decodeRegenerateReplyID(wrapped) != id {
+		t.Fatal("structured regenerate_reply_id envelope not decoded")
 	}
 }
