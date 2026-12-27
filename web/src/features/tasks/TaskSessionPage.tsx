@@ -1,5 +1,6 @@
 import { GitHubPrerequisite } from './GitHubPrerequisite'
 import { workspacePath } from './workspacePath'
+import { taskLaunchStorageKey } from '../../lib/storage-keys'
 import { useCallback, useEffect, useRef, useState, lazy, Suspense } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -301,7 +302,7 @@ export function TaskSessionPage({
     launchAttemptRef.current = true
     let payload: any = null
     try {
-      const stored = localStorage.getItem('cuan-task-launch:' + taskId)
+      const stored = localStorage.getItem(taskLaunchStorageKey(taskId))
       if (stored) payload = JSON.parse(stored)
     } catch {}
     if (!payload || !payload.runner_id) {
@@ -315,7 +316,7 @@ export function TaskSessionPage({
     }
     tasksApi.runAgent(taskId, payload).then((res) => {
       try {
-        localStorage.removeItem('cuan-task-launch:' + taskId)
+        localStorage.removeItem(taskLaunchStorageKey(taskId))
       } catch {}
       if (res.attempt?.id) {
         navigate(basePath + '/sessions/' + encodeURIComponent(res.attempt.id) + suffix, { replace: true, state })
@@ -1013,7 +1014,7 @@ export function TaskSessionPage({
               }
               try {
                 localStorage.setItem(
-                  'cuan-task-launch:' + taskId,
+                  taskLaunchStorageKey(taskId),
                   JSON.stringify(request),
                 )
                 navigate(basePath + '/sessions/start' + suffix, {

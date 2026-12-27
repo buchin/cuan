@@ -1,3 +1,4 @@
+import { LANGUAGE_STORAGE_KEY } from '../lib/storage-keys'
 // Unified Fetch Client with automatic Auth Bearer Injection
 
 export const TOKEN_KEY = 'cuan_token'
@@ -49,7 +50,7 @@ async function performApiFetch<T>(
   options: RequestInit = {}
 ): Promise<T> {
   const token = getAuthToken()
-  const langPref = typeof window !== 'undefined' ? localStorage.getItem('cuan-language') : ''
+  const langPref = typeof window !== 'undefined' ? localStorage.getItem(LANGUAGE_STORAGE_KEY) : ''
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(langPref ? { 'Accept-Language': langPref } : {}),

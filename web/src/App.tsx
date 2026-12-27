@@ -3,6 +3,7 @@ import {
   NotificationsNavigation,
   NotificationsActions,
 } from './features/notifications/NotificationsView'
+import { taskLaunchStorageKey } from './lib/storage-keys'
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, lazy, Suspense } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
@@ -1104,7 +1105,7 @@ export function App() {
     const payload = { request_id: crypto.randomUUID(), agent_id: startAgentId }
     try {
       localStorage.setItem(
-        'cuan-task-launch:' + created.id,
+        taskLaunchStorageKey(created.id),
         JSON.stringify(payload),
       )
     } catch {

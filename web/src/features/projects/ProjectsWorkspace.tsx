@@ -3,6 +3,7 @@ import { PageHeader, PageHeaderBrand, PageTitle } from '../../components/layout/
 import { IconButton } from '../../components/ui/IconButton'
 import { cn } from '../../lib/utils'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
+import { TERMINAL_PIN_STORAGE_KEY, taskLaunchStorageKey } from '../../lib/storage-keys'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Folder, FolderGit2, ChevronLeft, Archive, MoreHorizontal, Sparkles, Terminal, ExternalLink, Loader2, Plus, Search, X } from 'lucide-react'
@@ -249,8 +250,8 @@ export function ProjectsWorkspace({
           runner_id: 'local_terminal',
         }
         try {
-          localStorage.setItem('cuan_terminal_pin', 'true')
-          localStorage.setItem('cuan-task-launch:' + targetTask.id, JSON.stringify(launchPayload))
+          localStorage.setItem(TERMINAL_PIN_STORAGE_KEY, 'true')
+          localStorage.setItem(taskLaunchStorageKey(targetTask.id), JSON.stringify(launchPayload))
         } catch {}
 
         try {

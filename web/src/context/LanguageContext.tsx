@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { getAuthToken } from '../api/client'
+import { LANGUAGE_STORAGE_KEY } from '../lib/storage-keys'
 import id from '../locales/id.json'
 import en from '../locales/en.json'
 
@@ -29,7 +30,7 @@ const LanguageContext = createContext({
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const [preference, setValue] = useState<LanguagePreference>(() => {
     try {
-      const value = localStorage.getItem('cuan-language')
+      const value = localStorage.getItem(LANGUAGE_STORAGE_KEY)
       return value === 'en' || value === 'id' || value === 'auto' ? value : 'id'
     } catch {
       return 'id'
@@ -51,7 +52,7 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
       language,
       setPreference: (next: LanguagePreference) => {
         try {
-          localStorage.setItem('cuan-language', next)
+          localStorage.setItem(LANGUAGE_STORAGE_KEY, next)
         } catch {
           /* Preference still works in this tab. */
         }

@@ -3,6 +3,7 @@ import { ListSearch, ListTabs, ListTab } from '../../components/layout/ListContr
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Project, Task } from '../../api/types'
+import { TERMINAL_PIN_STORAGE_KEY, taskLaunchStorageKey } from '../../lib/storage-keys'
 import { tasksApi } from '../../api/tasks'
 import { agentsApi } from '../../api/agents'
 import { workStatus, taskSessionUrl } from '../tasks/task-ui'
@@ -113,8 +114,8 @@ export function ProjectsView({
           runner_id: 'local_terminal',
         }
         try {
-          localStorage.setItem('cuan_terminal_pin', 'true')
-          localStorage.setItem('cuan-task-launch:' + targetTask.id, JSON.stringify(launchPayload))
+          localStorage.setItem(TERMINAL_PIN_STORAGE_KEY, 'true')
+          localStorage.setItem(taskLaunchStorageKey(targetTask.id), JSON.stringify(launchPayload))
         } catch {}
 
         try {

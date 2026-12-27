@@ -1,6 +1,7 @@
 import { ActionDialog } from '../../components/dialogs/ActionDialog'
 import { ListRowContent, ListTab, ListTabs } from '../../components/layout/ListControls'
 import { ItemActions } from '../../components/ui/ItemActions'
+import { TERMINAL_PIN_STORAGE_KEY, taskLaunchStorageKey } from '../../lib/storage-keys'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Bot, LogIn, Play, Plus, RefreshCw, Terminal } from 'lucide-react'
@@ -300,8 +301,8 @@ export function AgentSettingsView({
       }
 
       try {
-        localStorage.setItem('cuan_terminal_pin', 'true')
-        localStorage.setItem('cuan-task-launch:' + targetTask.id, JSON.stringify(launchPayload))
+        localStorage.setItem(TERMINAL_PIN_STORAGE_KEY, 'true')
+        localStorage.setItem(taskLaunchStorageKey(targetTask.id), JSON.stringify(launchPayload))
       } catch {}
 
       let targetSessionId = targetTask.latest_attempt?.id || 'latest'

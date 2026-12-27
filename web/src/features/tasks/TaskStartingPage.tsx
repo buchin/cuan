@@ -1,4 +1,5 @@
 import { workspacePath } from './workspacePath'
+import { taskLaunchStorageKey } from '../../lib/storage-keys'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { LoaderCircle, Bot, Play } from 'lucide-react'
@@ -9,7 +10,7 @@ import { ApiError } from '../../api/client'
 export function TaskStartingPage({ taskId }: { taskId: string }) {
   const location = useLocation(),
     navigate = useNavigate()
-  const key = 'cuan-task-launch:' + taskId,
+  const key = taskLaunchStorageKey(taskId),
     resultKey = 'cuan-task-launch-result:' + taskId
   const [request, setRequest] = useState<RunTaskRequest | null>(() => {
     try {

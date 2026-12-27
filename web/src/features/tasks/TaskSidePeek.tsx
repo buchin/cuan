@@ -3,6 +3,7 @@ import { TaskDuration } from './TaskDuration'
 import { StatusDot } from '../../components/ui/StatusDot'
 import { IconButton } from '../../components/ui/IconButton'
 import { GitHubPrerequisite } from './GitHubPrerequisite'
+import { taskLaunchStorageKey } from '../../lib/storage-keys'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams, useNavigate, useLocation } from 'react-router-dom'
 import {
@@ -109,7 +110,7 @@ function makeDraft(t: Task): Draft {
   }
 }
 function pendingKey(id: string) {
-  return `cuan-task-launch:${id}`
+  return taskLaunchStorageKey(id)
 }
 function readPending(id: string): RunTaskRequest | null {
   try {

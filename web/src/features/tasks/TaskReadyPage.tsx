@@ -2,6 +2,7 @@ import { GitHubPrerequisite } from './GitHubPrerequisite'
 import { tasksApi } from '../../api/tasks'
 import { projectsApi } from '../../api/projects'
 import { workspacePath } from './workspacePath'
+import { taskLaunchStorageKey } from '../../lib/storage-keys'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
@@ -392,7 +393,7 @@ export function TaskReadyPage({ task }: { task: TaskDetail }) {
                     agent_id: agent,
                   }
                   localStorage.setItem(
-                    'cuan-task-launch:' + task.id,
+                    taskLaunchStorageKey(task.id),
                     JSON.stringify(request),
                   )
                   navigate(basePath + '/sessions/start' + suffix, {
