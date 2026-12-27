@@ -2412,6 +2412,7 @@ export function TaskTerminal({
             window.open(
               `/api/v1/tasks/${encodeURIComponent(taskId)}/files/raw?path=${encodeURIComponent(previewAttachment.id)}&download=1`,
               '_blank',
+              'noopener,noreferrer',
             )
           }}
         />

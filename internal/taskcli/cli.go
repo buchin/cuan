@@ -3,6 +3,7 @@ package taskcli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -230,17 +231,19 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		method = "GET"
 		endpoint = strings.TrimRight(c.API, "/") + "/attachments/" + url.PathEscape(fs.Arg(0))
 	}
-	req, e := http.NewRequest(method, endpoint, body)
+	timeout := 10 * time.Second
+	if command == "push" || command == "create-repo" || command == "inspect-repo" {
+		timeout = 65 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, e := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if e != nil {
 		fmt.Fprintln(errOut, "Invalid task API")
 		return 1
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Content-Type", "application/json")
-	timeout := 10 * time.Second
-	if command == "push" || command == "create-repo" || command == "inspect-repo" {
-		timeout = 65 * time.Second
-	}
 	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, e := client.Do(req)
 	if e != nil {

@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -176,7 +177,9 @@ func RunGitAskpassCLI(args []string) int {
 		fmt.Fprintln(os.Stderr, "cuan git-askpass: terminal git credentials are not configured")
 		return 1
 	}
-	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cuan git-askpass: %v\n", err)
 		return 1
