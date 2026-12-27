@@ -59,11 +59,19 @@ func hasFrontendVerificationScopeForClaim(claim *ClaimTaskResponse) bool {
 	return false
 }
 
-// Prepare frontend tooling only for visual development in an isolated code
-// workspace. Inspectors, operational jobs and ordinary backend work retain
+// claimNeedsFrontendDependencies is the single predicate shared across
+// developer, read-only audit, and isolated verifier lanes so every frontend
+// task gets locked node_modules from the runner's warm cache even when
+// RequiresVision is false (e.g. text-only UI/CSV/layout feature prompts).
+func claimNeedsFrontendDependencies(claim *ClaimTaskResponse) bool {
+	return claim != nil && (claim.RequiresVision || hasFrontendVerificationScopeForClaim(claim))
+}
+
+// Prepare frontend tooling only for visual/frontend development in an isolated
+// code workspace. Inspectors, operational jobs and ordinary backend work retain
 // their existing preparation paths and execution permissions.
 func developerFrontendDependenciesRequired(claim *ClaimTaskResponse, isolated bool) bool {
-	return isolated && claim != nil && claim.Task != nil && claim.RequiresVision &&
+	return isolated && claim != nil && claim.Task != nil && claimNeedsFrontendDependencies(claim) &&
 		task.NormalizeExecutionCategory(claim.Task.ExecutionCategory) == task.ExecutionCategoryCode &&
 		!claim.PublicationLimits.ReadOnlyRepository && claim.Verification == nil &&
 		claim.LiveInspection == nil && claim.NativeRelease == nil
@@ -84,7 +92,7 @@ func readOnlyFrontendDependenciesRequired(claim *ClaimTaskResponse, lane string)
 	if !policy.ReadOnlyRepository {
 		return false
 	}
-	return claim.RequiresVision || hasFrontendVerificationScopeForClaim(claim)
+	return claimNeedsFrontendDependencies(claim)
 }
 
 // verificationFrontendDependenciesRequired determines whether an isolated source
@@ -97,21 +105,5 @@ func verificationFrontendDependenciesRequired(claim *ClaimTaskResponse, _ string
 	if claim == nil || claim.Verification == nil {
 		return false
 	}
-	if claim.RequiresVision {
-		return true
-	}
-	if claim.VisualRecipe != nil {
-		return true
-	}
-	if claim.Task != nil {
-		if hasFrontendVerificationScope(claim.Task.Title) || hasFrontendVerificationScope(claim.Task.Instructions) {
-			return true
-		}
-		for _, item := range claim.Task.DoDChecklist {
-			if hasFrontendVerificationScope(item.Text) {
-				return true
-			}
-		}
-	}
-	return false
+	return claimNeedsFrontendDependencies(claim)
 }

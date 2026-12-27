@@ -8,13 +8,18 @@ import (
 )
 
 func TestDeveloperFrontendPreparationOnlyOwnsVisualCodeWorkspace(t *testing.T) {
-	for _, mode := range []string{"visual developer", "backend developer", "shared workspace", "readonly", "operations", "source verifier", "live inspector", "native release", "missing task", "missing claim"} {
+	for _, mode := range []string{"visual developer", "frontend scope developer without vision", "backend developer", "shared workspace", "readonly", "operations", "source verifier", "live inspector", "native release", "missing task", "missing claim"} {
 		t.Run(mode, func(t *testing.T) {
 			claim := &ClaimTaskResponse{RequiresVision: true, Task: &task.Task{ExecutionCategory: task.ExecutionCategoryCode}}
 			isolated := true
 			switch mode {
+			case "frontend scope developer without vision":
+				claim.RequiresVision = false
+				claim.Task.Title = "Tambah tombol unduh CSV pada menu Kontak"
+				claim.Task.DoDChecklist = []task.DoDItem{{Text: "Verifikasi build/typecheck frontend dan screenshot UI mobile (390px)."}}
 			case "backend developer":
 				claim.RequiresVision = false
+				claim.Task.Title = "Ekstrak helper backend dan unit test"
 			case "shared workspace":
 				isolated = false
 			case "readonly":
@@ -32,8 +37,9 @@ func TestDeveloperFrontendPreparationOnlyOwnsVisualCodeWorkspace(t *testing.T) {
 			case "missing claim":
 				claim = nil
 			}
-			if got := developerFrontendDependenciesRequired(claim, isolated); got != (mode == "visual developer") {
-				t.Fatalf("preparation admitted=%t for %s", got, mode)
+			want := mode == "visual developer" || mode == "frontend scope developer without vision"
+			if got := developerFrontendDependenciesRequired(claim, isolated); got != want {
+				t.Fatalf("preparation admitted=%t for %s, want %t", got, mode, want)
 			}
 		})
 	}
