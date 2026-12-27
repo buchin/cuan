@@ -430,15 +430,24 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for non-code investigation task %s", taskID)
 		return false
 	}
-	if taskDetail.PRNumber <= 0 && taskDetail.BranchName == "" {
-		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s without branch or PR", taskID)
-		return false
-	}
 	if !releaseObjectID.MatchString(taskDetail.CommitSHA) {
 		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s without valid commit SHA", taskID)
 		return false
 	}
 	branch := taskDetail.BranchName
+	if branch == "" && taskDetail.PRNumber <= 0 && s.projectSvc != nil {
+		if proj, pErr := s.projectSvc.TaskWorkspace(ctx, taskDetail.ProjectID, taskDetail.Instructions); pErr == nil && proj != nil {
+			if wtDir, ok := s.projectSvc.TaskWorkspaceDir(taskDetail.ID, proj); ok {
+				if wtBranch := taskWorktreeCheckedOutBranch(ctx, wtDir); wtBranch != "" {
+					branch = wtBranch
+				}
+			}
+		}
+	}
+	if taskDetail.PRNumber <= 0 && branch == "" {
+		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s without branch or PR", taskID)
+		return false
+	}
 	mergeRes, err := s.applyTaskInternal(ctx, taskDetail.ID, taskDetail.ProjectID, taskDetail.Title, taskDetail.Summary, branch, taskDetail.PRNumber)
 	if err != nil {
 		log.Printf("[AutoDeploy] Auto-apply failed for task %s: %v", taskID, err)

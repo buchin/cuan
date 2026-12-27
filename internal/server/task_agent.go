@@ -455,7 +455,15 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 		var repoURL string
 		var pr *git.PullRequestResult
 		branch := latest.BranchName
-		if root != nil && g.ArtifactRoot != nil && root != g.ArtifactRoot {
+		nativeRoot := root != nil && g.ArtifactRoot != nil && root != g.ArtifactRoot
+		prebuiltWorktree := false
+		if !nativeRoot && publish && root != nil && g.ArtifactRoot != nil && s.isVerifiedTaskWorktree(ctx, latest, root.Name()) {
+			nativeRoot, prebuiltWorktree = true, true
+		}
+		if nativeRoot {
+			if branch == "" && prebuiltWorktree {
+				branch = taskWorktreeCheckedOutBranch(ctx, root.Name())
+			}
 			if branch == "" {
 				branch = "task/" + latest.ID
 			}
@@ -470,9 +478,11 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 					respondJSONError(w, 409, fmt.Sprintf("Bundle branch %q does not match bound task branch %q", bundleBranch, branch))
 					return
 				}
-				if err = git.NewClient().ImportBranchBundle(ctx, root.Name(), r.Body, branch, bundleCommit); err != nil {
-					respondJSONError(w, 409, fmt.Sprintf("Failed to import runner git bundle: %v", err))
-					return
+				if !(prebuiltWorktree && taskWorktreeCleanHeadMatch(ctx, root.Name(), branch, bundleCommit)) {
+					if err = git.NewClient().ImportBranchBundle(ctx, root.Name(), r.Body, branch, bundleCommit); err != nil {
+						respondJSONError(w, 409, fmt.Sprintf("Failed to import runner git bundle: %v", err))
+						return
+					}
 				}
 			}
 			commit, pr, err = s.projectSvc.PushNativeTaskBranch(ctx, latest.ID, latest.ProjectID, latest.Instructions, root.Name(), branch, publish, latest.Title)

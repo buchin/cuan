@@ -879,14 +879,14 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 							// publication fails. A commit is not a deployment receipt;
 							// reconciliation needs both facts kept separately.
 							compReq.CommitSHA = commit
+							if ws != nil && compReq.BranchName == "" && strings.TrimSpace(ws.BranchName) != "" {
+								// Always preserve the workspace branch identity for BOTH managed
+								// and auto-deploy projects so DB task rows retain branch_name;
+								// otherwise autoApplyAndDeployTask skips verified work because
+								// BranchName is empty.
+								compReq.BranchName = ws.BranchName
+							}
 							if claim.ManagedRelease != nil && ws != nil {
-								// Always preserve the workspace branch identity so DB task row
-								// retains branch_name even if release handoff verification fails.
-								// Without this, native_release_initial.go rejects the merge with
-								// "native developer source workspace identity unavailable".
-								if compReq.BranchName == "" {
-									compReq.BranchName = ws.BranchName
-								}
 								source, sourceErr := observeManagedReleaseSource(ctx, workingDir, commit, ws.BranchName, compReq.TestSummary)
 								if sourceErr != nil {
 									r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Managed release source verification failed: %v", sourceErr))

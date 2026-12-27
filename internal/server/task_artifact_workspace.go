@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/task"
@@ -90,4 +92,70 @@ func (s *Server) taskExecutionRoot(ctx context.Context, grant taskAgentGrant, de
 		return nil, keep, errors.New("The native task workspace could not be opened")
 	}
 	return root, func() { _ = root.Close() }, nil
+}
+
+// isVerifiedTaskWorktree reports whether rootPath resolves to the server-managed
+// isolated git worktree created for detail.ID (never the project's base clone).
+// Callers use this when handleRunnerClaim pre-binds a task grant directly to the
+// prebuilt worktree so /publish recognizes it without relying on *os.Root pointer
+// inequality.
+func (s *Server) isVerifiedTaskWorktree(ctx context.Context, detail *task.TaskDetailResponse, rootPath string) bool {
+	if s == nil || s.projectSvc == nil || detail == nil || detail.ProjectID == "" || rootPath == "" {
+		return false
+	}
+	proj, err := s.projectSvc.TaskWorkspace(ctx, detail.ProjectID, detail.Instructions)
+	if err != nil || proj == nil || proj.LocalPath == "" {
+		return false
+	}
+	worktreeDir, ok := s.projectSvc.TaskWorkspaceDir(detail.ID, proj)
+	if !ok || worktreeDir == "" {
+		return false
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(rootPath)
+	if err != nil {
+		return false
+	}
+	resolvedWT, err := filepath.EvalSymlinks(worktreeDir)
+	if err != nil {
+		return false
+	}
+	resolvedProject, err := filepath.EvalSymlinks(proj.LocalPath)
+	if err != nil {
+		return false
+	}
+	return resolvedRoot == resolvedWT && resolvedRoot != resolvedProject
+}
+
+func taskWorktreeCleanHeadMatch(ctx context.Context, repoDir, branch, expectedCommit string) bool {
+	if repoDir == "" || branch == "" || expectedCommit == "" || !git.IsCommitHash(expectedCommit) {
+		return false
+	}
+	branchOut, err := exec.CommandContext(ctx, "git", "-C", repoDir, "symbolic-ref", "--short", "HEAD").Output()
+	if err != nil || strings.TrimSpace(string(branchOut)) != branch {
+		return false
+	}
+	headOut, err := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--verify", "HEAD").Output()
+	if err != nil || strings.TrimSpace(string(headOut)) != expectedCommit {
+		return false
+	}
+	statusOut, err := exec.CommandContext(ctx, "git", "-C", repoDir, "status", "--porcelain=v1", "--untracked-files=all").Output()
+	if err != nil || git.HasForeignWorktreeChanges(statusOut) {
+		return false
+	}
+	return true
+}
+
+func taskWorktreeCheckedOutBranch(ctx context.Context, repoDir string) string {
+	if repoDir == "" {
+		return ""
+	}
+	out, err := exec.CommandContext(ctx, "git", "-C", repoDir, "symbolic-ref", "--short", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	branch := strings.TrimSpace(string(out))
+	if strings.HasPrefix(branch, "cuan/task-") || strings.HasPrefix(branch, "cuan/recovered-") {
+		return branch
+	}
+	return ""
 }
