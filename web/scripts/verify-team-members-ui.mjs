@@ -170,6 +170,7 @@ try {
       })
       check(`Active member separator dot is hidden on mobile at ${width}px`, memberDotVisible, false)
     }
+    const activeBorderColor = await page.getByRole('button', { name: 'Semua', exact: true }).evaluate((el) => getComputedStyle(el).borderBottomColor)
     await page.screenshot({ path: path.join(output, `team-members-default-${width}.png`), fullPage: true })
 
     const filters = [
@@ -183,14 +184,19 @@ try {
       check(`${label} filter count at ${width}px`, await page.locator('[aria-live="polite"]').innerText(), `Menampilkan ${expected} item`)
     }
     await page.getByRole('button', { name: 'Pemilik', exact: true }).click()
-    await page.waitForFunction(() => {
+    await page.waitForFunction((expectedColor) => {
       const buttons = Array.from(document.querySelectorAll('[role="group"] button'))
       const selected = buttons.find((button) => button.textContent?.trim() === 'Pemilik')
       const all = buttons.find((button) => button.textContent?.trim() === 'Semua')
-      return selected?.getAttribute('aria-pressed') === 'true' && all?.getAttribute('aria-pressed') === 'false'
-    })
+      return selected?.getAttribute('aria-pressed') === 'true' &&
+        all?.getAttribute('aria-pressed') === 'false' &&
+        selected !== undefined && getComputedStyle(selected).borderBottomColor === expectedColor &&
+        all !== undefined && getComputedStyle(all).borderBottomColor === 'rgba(0, 0, 0, 0)'
+    }, activeBorderColor)
     check(`Owner filter is active before screenshot at ${width}px`, await page.getByRole('button', { name: 'Pemilik', exact: true }).getAttribute('aria-pressed'), 'true')
     check(`All filter is inactive before owner screenshot at ${width}px`, await page.getByRole('button', { name: 'Semua', exact: true }).getAttribute('aria-pressed'), 'false')
+    check(`Owner filter underline settled at ${width}px`, await page.getByRole('button', { name: 'Pemilik', exact: true }).evaluate((el) => getComputedStyle(el).borderBottomColor), activeBorderColor)
+    check(`All filter underline cleared at ${width}px`, await page.getByRole('button', { name: 'Semua', exact: true }).evaluate((el) => getComputedStyle(el).borderBottomColor), 'rgba(0, 0, 0, 0)')
     check(`Owner filter shows only owner at ${width}px`, await page.getByRole('listitem').count(), 1)
     await page.screenshot({ path: path.join(output, `team-members-filtered-${width}.png`), fullPage: true })
 
@@ -223,9 +229,12 @@ try {
     const inviteDialog = page.getByRole('dialog', { name: 'Undang Anggota Tim' })
     await inviteDialog.waitFor({ state: 'visible' })
     await inviteDialog.locator('#invite-email').fill('erika@example.com')
+    await inviteDialog.locator('input[name="invite-role"][value="owner"]').check()
     await inviteDialog.getByRole('button', { name: 'Buat Tautan Undangan' }).click()
     await page.getByRole('dialog', { name: 'Tautan Undangan Siap' }).waitFor({ state: 'visible' })
-    check(`Invite creation flow completes at ${width}px`, await page.getByRole('listitem').filter({ hasText: 'erika@example.com' }).count(), 1)
+    const createdInviteRow = page.getByRole('listitem').filter({ hasText: 'erika@example.com' })
+    check(`Invite creation flow completes at ${width}px`, await createdInviteRow.count(), 1)
+    check(`Invite role selection persists as owner at ${width}px`, await createdInviteRow.getByText('owner', { exact: true }).isVisible(), true)
     await page.getByRole('dialog', { name: 'Tautan Undangan Siap' }).getByRole('button', { name: 'Selesai' }).click()
     check(`Invite creation updates visible count at ${width}px`, await page.locator('[aria-live="polite"]').innerText(), 'Menampilkan 5 item')
 
@@ -233,12 +242,14 @@ try {
     page.once('dialog', (dialog) => dialog.accept())
     await bimaRow.getByRole('button', { name: 'Hapus Akses' }).click()
     await bimaRow.waitFor({ state: 'detached' })
+    await page.getByText('Menampilkan 4 item', { exact: true }).waitFor({ state: 'visible' })
     check(`Member removal flow updates visible count at ${width}px`, await page.locator('[aria-live="polite"]').innerText(), 'Menampilkan 4 item')
 
     const daniRow = page.getByRole('listitem').filter({ hasText: 'dani@example.com' })
     page.once('dialog', (dialog) => dialog.accept())
     await daniRow.getByRole('button', { name: 'Cabut' }).click()
     await daniRow.waitFor({ state: 'detached' })
+    await page.getByText('Menampilkan 3 item', { exact: true }).waitFor({ state: 'visible' })
     check(`Invitation revoke flow updates visible count at ${width}px`, await page.locator('[aria-live="polite"]').innerText(), 'Menampilkan 3 item')
     await context.close()
   }
