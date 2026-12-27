@@ -8,7 +8,12 @@ import { createServer } from 'vite'
 const require = createRequire(import.meta.url)
 const playwrightPath =
   process.env.CUAN_BROWSER_MODULE ||
-  ['/home/ubuntu/.local/node_modules/playwright', path.join(os.homedir(), '.local/node_modules/playwright')].find((p) => fsSync.existsSync(p)) ||
+  [
+    '/home/ubuntu/.local/lib/node_modules/playwright',
+    '/home/ubuntu/.local/node_modules/playwright',
+    path.join(os.homedir(), '.local/lib/node_modules/playwright'),
+    path.join(os.homedir(), '.local/node_modules/playwright'),
+  ].find((p) => fsSync.existsSync(p)) ||
   'playwright'
 const { chromium } = require(playwrightPath)
 
@@ -223,6 +228,7 @@ async function verifyCodexConnection(page, viewport) {
 try {
   browser = await chromium.launch({
     headless: true,
+    executablePath: process.env.CUAN_CHROMIUM_EXECUTABLE || undefined,
     args: ['--no-sandbox', '--disable-setuid-sandbox'],
   })
 

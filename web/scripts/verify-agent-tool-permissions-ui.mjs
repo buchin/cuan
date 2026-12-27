@@ -7,7 +7,12 @@ import { build, createServer } from 'vite'
 
 const require = createRequire(import.meta.url)
 const playwrightPath = process.env.CUAN_BROWSER_MODULE ||
-  ['/home/ubuntu/.local/node_modules/playwright', path.join(os.homedir(), '.local/node_modules/playwright')].find((p) => fsSync.existsSync(p)) ||
+  [
+    '/home/ubuntu/.local/lib/node_modules/playwright',
+    '/home/ubuntu/.local/node_modules/playwright',
+    path.join(os.homedir(), '.local/lib/node_modules/playwright'),
+    path.join(os.homedir(), '.local/node_modules/playwright'),
+  ].find((p) => fsSync.existsSync(p)) ||
   'playwright'
 const { chromium } = require(playwrightPath)
 const outputDir = path.resolve(process.argv[2] || '/tmp/agent-tool-permissions-ui')
@@ -134,7 +139,7 @@ await server.listen()
 const origin = server.resolvedUrls.local[0]
 let browser
 try {
-  browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] })
+  browser = await chromium.launch({ headless: true, executablePath: process.env.CUAN_CHROMIUM_EXECUTABLE || undefined, args: ['--no-sandbox', '--disable-setuid-sandbox'] })
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   await page.addInitScript(() => {
     localStorage.setItem('cuan-language', 'id')
