@@ -31,6 +31,14 @@ import {
 } from './contacts-cache'
 import './chat-calm.css'
 
+export function isFailedPreviewPlaceholder(message?: string): boolean {
+  const reason = message?.trim()
+  return Boolean(reason && (
+    /^(?:the work has stopped\.?|pekerjaan tertahan\.?|work stopped\.?)/i.test(reason) ||
+    /^no messages yet\.?$/i.test(reason)
+  ))
+}
+
 export function conversationPreview(message?: string, counts?: ChatContact, t: (value: string) => string = value => value) {
   const resolved = resolveConversationStatus(counts, message)
   const { activeTasks, queuedTasks, reviewTasks, substage } = resolved
@@ -56,11 +64,7 @@ export function conversationPreview(message?: string, counts?: ChatContact, t: (
   }
   if (resolved.status === 'failed') {
     const reason = message?.trim()
-    const isPlaceholder = Boolean(reason && (
-      /^(?:the work has stopped\.?|pekerjaan tertahan\.?|work stopped\.?)/i.test(reason) ||
-      /^no messages yet\.?$/i.test(reason)
-    ))
-    if (reason && !isPlaceholder) {
+    if (reason && !isFailedPreviewPlaceholder(reason)) {
       const firstLine = reason.split(/\r?\n/).find(line => line.trim() && !/^\s*\[(?:view work|lihat pekerjaan)\]/i.test(line))?.trim()
       if (firstLine) return firstLine.length > 112 ? `${firstLine.slice(0, 109).trimEnd()}…` : firstLine
     }
@@ -521,7 +525,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
 
           <p
             className="text-sm line-clamp-1 leading-normal font-normal text-muted-foreground dark:text-zinc-400"
-            title={hasFailed ? contact.last_message : undefined}
+            title={hasFailed && contact.last_message?.trim() && !isFailedPreviewPlaceholder(contact.last_message) ? contact.last_message : undefined}
           >
             {contact.project_name && (
               <>

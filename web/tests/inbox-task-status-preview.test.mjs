@@ -69,15 +69,17 @@ const convStatusUrl = 'data:text/javascript;base64,' + Buffer.from(convStatusTra
 const { resolveConversationStatus, resolveScopedSubstage, pickPriorityTask } = await import(convStatusUrl)
 
 const subPanelSource = fs.readFileSync(path.resolve(__dirname, '../src/features/inbox/InboxSubPanel.tsx'), 'utf8')
+const placeholderFnMatch = subPanelSource.match(/export function isFailedPreviewPlaceholder[\s\S]*?\n\}/)
+if (!placeholderFnMatch) throw new Error('isFailedPreviewPlaceholder not found in InboxSubPanel.tsx')
 const fnMatch = subPanelSource.match(/export function conversationPreview[\s\S]*?\n\}/)
 if (!fnMatch) throw new Error('conversationPreview not found in InboxSubPanel.tsx')
 
 const previewTranspiled = ts.transpileModule(
-  `import { workConversationPreview } from '${workPreviewUrl}';\nimport { getRoomActiveSubstage, setRoomActiveSubstage } from '${substageUrl}';\nimport { resolveConversationStatus, resolveScopedSubstage } from '${convStatusUrl}';\n${fnMatch[0]}`,
+  `import { workConversationPreview } from '${workPreviewUrl}';\nimport { getRoomActiveSubstage, setRoomActiveSubstage } from '${substageUrl}';\nimport { resolveConversationStatus, resolveScopedSubstage } from '${convStatusUrl}';\n${placeholderFnMatch[0]}\n${fnMatch[0]}`,
   { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }
 ).outputText
 const previewUrl = 'data:text/javascript;base64,' + Buffer.from(previewTranspiled).toString('base64')
-const { conversationPreview } = await import(previewUrl)
+const { conversationPreview, isFailedPreviewPlaceholder } = await import(previewUrl)
 
 const idDict = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../src/locales/id.json'), 'utf8'))
 const enDict = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../src/locales/en.json'), 'utf8'))
@@ -190,6 +192,7 @@ test('conversationPreview ignores the empty-message placeholder for failed tasks
   }
 
   for (const placeholder of ['No messages yet.', 'No messages yet', 'NO MESSAGES YET.']) {
+    assert.equal(isFailedPreviewPlaceholder(placeholder), true)
     assert.equal(
       conversationPreview(placeholder, failedContact, tId),
       'Pekerjaan tertahan',
@@ -197,6 +200,7 @@ test('conversationPreview ignores the empty-message placeholder for failed tasks
     )
   }
 
+  assert.equal(isFailedPreviewPlaceholder('Build failed: dependency could not be resolved.'), false)
   assert.equal(
     conversationPreview('Build failed: dependency could not be resolved.', failedContact, tId),
     'Build failed: dependency could not be resolved.',

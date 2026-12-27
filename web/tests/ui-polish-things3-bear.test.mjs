@@ -89,8 +89,8 @@ test('2. Inbox Room List: only the title carries unread weight, with a soft roun
     'ConversationItem preview must keep normal weight and muted tone regardless of unread state'
   )
   assert.ok(
-    inboxSubPanelSrc.includes('title={hasFailed ? contact.last_message : undefined}'),
-    'Stopped work preview must expose the complete blocker on hover'
+    /title=\{\s*hasFailed\s*&&\s*contact\.last_message\?\.trim\(\)\s*&&\s*!isFailedPreviewPlaceholder\(contact\.last_message\)\s*\?\s*contact\.last_message\s*:\s*undefined\s*\}/.test(inboxSubPanelSrc),
+    'Stopped work preview must expose the complete real blocker on hover without leaking placeholders'
   )
   assert.ok(
     !inboxSubPanelSrc.includes('font-bold text-foreground/90'),
