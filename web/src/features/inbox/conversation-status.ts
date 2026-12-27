@@ -155,10 +155,10 @@ export function resolveConversationStatus(
   let status: ConversationStatusKey = 'none'
   if (isComplete) {
     status = 'done'
-  } else if (isWorking || isSubstageDeploying) {
-    status = 'active'
   } else if (isSubstageChecking) {
     status = 'review'
+  } else if (isWorking || isSubstageDeploying) {
+    status = 'active'
   } else if (isQueued) {
     status = 'queued'
   } else if (hasReview) {

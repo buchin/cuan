@@ -635,6 +635,9 @@ func codexTaskApprovedMCPTools(limits executionpolicy.PublicationPolicy) []strin
 		"inspect_database_schema",
 		"inspect_database_query",
 	}
+	if !limits.ReadOnlyRepository {
+		tools = append(tools, "provision_current_project_remote_mcp")
+	}
 	if !limits.DenyPush && !limits.ReadOnlyRepository {
 		tools = append(tools, "push_current_task", "create_current_project_repository")
 	}

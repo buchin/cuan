@@ -25,12 +25,37 @@ type Capability struct {
 	ReportFile   string `json:"report_file,omitempty"`
 }
 
+type provisionRemotePayload struct {
+	ID          string            `json:"id,omitempty"`
+	Name        string            `json:"name"`
+	Description string            `json:"description,omitempty"`
+	BaseURL     string            `json:"base_url"`
+	Transport   string            `json:"transport,omitempty"`
+	APIKey      string            `json:"api_key,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+}
+
+func redactSecrets(raw []byte, secrets []string) []byte {
+	out := raw
+	for _, s := range secrets {
+		if s == "" {
+			continue
+		}
+		out = bytes.ReplaceAll(out, []byte(s), []byte("[REDACTED]"))
+	}
+	return out
+}
+
 func Run(args []string, out, errOut io.Writer) int {
+	return RunWithInput(args, os.Stdin, out, errOut)
+}
+
+func RunWithInput(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 1 && args[0] == "stop-hook" {
-		return runStopHook(os.Stdin, out)
+		return runStopHook(in, out)
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintln(out, "Usage: cuan-server task get | attachment --output FILE <attachment-id> | report-template | push | report [--title TEXT] [--priority low|normal|high|urgent] [--summary TEXT] [--deliverable TEXT ...] [--complete-note TEXT] [--progress TEXT] [--state progress|review|blocked|done] [--result-kind answer|implementation] [--report-file FILE] [--dod-item TEXT --dod-evidence TEXT ...] [--artifact RELATIVE_PATH ...]\nUses CUAN_TASK_CAPABILITY_FILE or CUAN_TASK_CAPABILITY_JSON; reports affect only the current task/session. Human instructions cannot be changed. Done requests verified implementation completion; it does not bypass independent review. Review requires summary and verification evidence; workflow changes after process exit.")
+		fmt.Fprintln(out, "Usage: cuan-server task get | attachment --output FILE <attachment-id> | report-template | push | provision-remote | report [--title TEXT] [--priority low|normal|high|urgent] [--summary TEXT] [--deliverable TEXT ...] [--complete-note TEXT] [--progress TEXT] [--state progress|review|blocked|done] [--result-kind answer|implementation] [--report-file FILE] [--dod-item TEXT --dod-evidence TEXT ...] [--artifact RELATIVE_PATH ...]\nUses CUAN_TASK_CAPABILITY_FILE or CUAN_TASK_CAPABILITY_JSON; reports affect only the current task/session. Human instructions cannot be changed. Done requests verified implementation completion; it does not bypass independent review. Review requires summary and verification evidence; workflow changes after process exit.")
 		fmt.Fprintln(out, `Optional --report-file JSON example:
 {"state":"review","summary":"Actual result","deliverables":["optional concrete output item requested by user"],"complete_note":"Verification and limitations","dod_checklist":[{"text":"Verified requirement","completed":true,"evidence":"Observed output or check result"}],"commit_sha":"optional commit","test_summary":"Actual checks"}
 Use task report-template for current criterion IDs/text/order, or task get when more task context is needed. If the task has saved criteria, review/done require every original criterion with unchanged ID, text and order and current observed evidence. Use completed:false with a factual gap for unmet criteria, or state blocked for a blocker. Correct rejected reports within the same attempt. Only tasks without a saved checklist may use --state review --summary TEXT --complete-note TEXT alone. Final results require an explicit state; progress checkpoints do not finish the session.`)
@@ -39,7 +64,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		return 0
 	}
 	command := args[0]
-	if command != "get" && command != "attachment" && command != "report" && command != "push" && command != "report-template" && command != "create-repo" && command != "inspect-repo" {
+	if command != "get" && command != "attachment" && command != "report" && command != "push" && command != "report-template" && command != "create-repo" && command != "inspect-repo" && command != "provision-remote" {
 		fmt.Fprintln(errOut, "Unknown task command; use task --help")
 		return 2
 	}
@@ -124,6 +149,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	}
 	method := "GET"
 	var body io.Reader
+	secretsToRedact := []string{c.Token}
 	if command == "report" {
 		method = "POST"
 		data := map[string]any{}
@@ -227,6 +253,69 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 			return 2
 		}
 		body = bytes.NewReader(encoded)
+	} else if command == "provision-remote" {
+		if fs.NFlag() != 0 {
+			fmt.Fprintln(errOut, "task provision-remote reads JSON from stdin and does not accept flags")
+			return 2
+		}
+		if in == nil {
+			fmt.Fprintln(errOut, "task provision-remote requires JSON input on stdin")
+			return 2
+		}
+		rawPayload, readErr := io.ReadAll(io.LimitReader(in, 64*1024+1))
+		if readErr != nil || len(bytes.TrimSpace(rawPayload)) == 0 || len(rawPayload) > 64*1024 {
+			fmt.Fprintln(errOut, "task provision-remote payload must be non-empty JSON up to 65536 bytes")
+			return 2
+		}
+		var payload provisionRemotePayload
+		dec := json.NewDecoder(bytes.NewReader(rawPayload))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&payload); err != nil {
+			fmt.Fprintln(errOut, "invalid provision-remote JSON payload")
+			return 2
+		}
+		if err := dec.Decode(&struct{}{}); err != io.EOF {
+			fmt.Fprintln(errOut, "invalid provision-remote JSON payload")
+			return 2
+		}
+		payload.ID = strings.TrimSpace(payload.ID)
+		payload.Name = strings.TrimSpace(payload.Name)
+		payload.Description = strings.TrimSpace(payload.Description)
+		payload.BaseURL = strings.TrimSpace(payload.BaseURL)
+		payload.Transport = strings.ToLower(strings.TrimSpace(payload.Transport))
+		payload.APIKey = strings.TrimSpace(payload.APIKey)
+		if payload.APIKey != "" {
+			secretsToRedact = append(secretsToRedact, payload.APIKey)
+		}
+		for _, v := range payload.Headers {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				secretsToRedact = append(secretsToRedact, trimmed)
+			}
+			if v != "" {
+				secretsToRedact = append(secretsToRedact, v)
+			}
+		}
+		if payload.Name == "" {
+			fmt.Fprintln(errOut, "name is required")
+			return 2
+		}
+		if payload.Transport != "" && payload.Transport != "http" && payload.Transport != "sse" {
+			fmt.Fprintln(errOut, "only http or sse transport is permitted")
+			return 2
+		}
+		parsedBase, parseErr := url.Parse(payload.BaseURL)
+		if parseErr != nil || parsedBase.Scheme != "https" || parsedBase.Host == "" {
+			fmt.Fprintln(errOut, "base_url must be a valid https:// URL")
+			return 2
+		}
+		encoded, encodeErr := json.Marshal(payload)
+		if encodeErr != nil || len(encoded) > 64*1024 {
+			fmt.Fprintln(errOut, "invalid provision-remote JSON payload")
+			return 2
+		}
+		method = "POST"
+		endpoint = strings.TrimRight(endpoint, "/") + "/apps/provision-remote"
+		body = bytes.NewReader(encoded)
 	} else if command == "attachment" {
 		method = "GET"
 		endpoint = strings.TrimRight(c.API, "/") + "/attachments/" + url.PathEscape(fs.Arg(0))
@@ -234,6 +323,8 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	timeout := 10 * time.Second
 	if command == "push" || command == "create-repo" || command == "inspect-repo" {
 		timeout = 65 * time.Second
+	} else if command == "provision-remote" {
+		timeout = 30 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -261,7 +352,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		return 1
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		fmt.Fprintf(errOut, "Task API %d: %s\n", resp.StatusCode, bytes.TrimSpace(data))
+		fmt.Fprintf(errOut, "Task API %d: %s\n", resp.StatusCode, redactSecrets(bytes.TrimSpace(data), secretsToRedact))
 		return 1
 	}
 	if command == "attachment" {
@@ -305,6 +396,9 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 			fmt.Fprintln(errOut, e.Error())
 			return 1
 		}
+	}
+	if command == "provision-remote" {
+		data = redactSecrets(data, secretsToRedact)
 	}
 	_, e = out.Write(data)
 	if e != nil {

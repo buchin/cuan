@@ -34,11 +34,15 @@ try {
     const zeroDot = page.locator('[data-conversation-row]').nth(1).locator('[data-status-dot]')
     const failedDot = page.locator('[data-conversation-row]').nth(2).locator('[data-status-dot]')
     const workingDot = page.locator('[data-conversation-row]').nth(3).locator('[data-status-dot]')
-    for (const dot of [idleDot, zeroDot, failedDot, workingDot]) await dot.waitFor({ state: 'visible' })
+    const checkingRow = page.locator('[data-conversation-row]').nth(4)
+    const checkingDot = checkingRow.locator('[data-status-dot]')
+    for (const dot of [idleDot, zeroDot, failedDot, workingDot, checkingDot]) await dot.waitFor({ state: 'visible' })
     if (await idleDot.getAttribute('data-status-dot') !== 'idle') throw new Error('No-task conversation must use the idle dot')
     if (await zeroDot.getAttribute('data-status-dot') !== 'idle') throw new Error('Zero-progress conversation must use the idle dot')
     if (await failedDot.getAttribute('data-status-dot') !== 'exception') throw new Error('Failed conversation must use the exception dot')
     if (await workingDot.getAttribute('data-status-dot') !== 'working' || !(await workingDot.evaluate((el) => el.classList.contains('animate-pulse')))) throw new Error('Working conversation must keep the pulsing blue dot')
+    if (await checkingDot.getAttribute('data-status-dot') !== 'review') throw new Error('Active checking must outrank a failed task and display the purple review dot')
+    if (await checkingRow.locator('.task-pie-progress').count() !== 0) throw new Error('Active checking must not display the stale failed-task pie')
     for (const dot of [idleDot, zeroDot, failedDot]) {
       if (await dot.evaluate((el) => el.classList.contains('animate-pulse'))) throw new Error('Idle and failed dots must not pulse')
     }
@@ -48,7 +52,7 @@ try {
     }
     await page.close()
   }
-  process.stdout.write('Inbox status visual verification passed for idle, 0%, failed and working states at 390px and 1440px.\n')
+  process.stdout.write('Inbox status visual verification passed for idle, 0%, failed, working, and blocked-with-active-checking states at 390px and 1440px.\n')
 } finally {
   await browser.close()
   await server.close()

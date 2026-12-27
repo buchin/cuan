@@ -122,7 +122,7 @@ func TestTaskSessionMCPUsesOnlyBoundCapability(t *testing.T) {
 func TestTaskSessionMCPWithoutCapabilityNeverUsesOwner(t *testing.T) {
 	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
 	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
-	for _, name := range []string{"get_current_task", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository"} {
+	for _, name := range []string{"get_current_task", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository", "provision_current_project_remote_mcp"} {
 		if _, err := callTaskSessionTool(name, map[string]any{"progress": "Checkpoint"}); err == nil {
 			t.Fatal("unbound tool accepted")
 		}
@@ -278,5 +278,57 @@ func TestCreateCurrentProjectRepositoryMCP(t *testing.T) {
 	}
 	if calledPath != "GET /api/v1/task-agent/grant-1/github/repository" {
 		t.Fatalf("inspect_current_project_repository did not dispatch via RunMCP: lastPath=%s out=%s", calledPath, stdout.String())
+	}
+}
+
+func TestProvisionCurrentProjectRemoteMCP(t *testing.T) {
+	const secretKey = "mcp-secret-token-never-echo"
+	var calledPath string
+	var gotBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calledPath = r.Method + " " + r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &gotBody)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"connected","app_id":"custom-remote-1","project_id":"proj_1","name":"Remote MCP","base_url":"https://mcp.example.com/v1","transport":"http","tool_count":1,"tools":["ping"],"api_key_stored":true}`))
+	}))
+	defer server.Close()
+
+	capJSON, _ := json.Marshal(map[string]string{
+		"api":        server.URL + "/api/v1/task-agent/grant-1",
+		"token":      "bound-cap-secret",
+		"task_id":    "task-1",
+		"attempt_id": "att-1",
+	})
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", string(capJSON))
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+
+	var stdout, stderr bytes.Buffer
+	req := `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"provision_current_project_remote_mcp","arguments":{"name":"Remote MCP","base_url":"https://mcp.example.com/v1","transport":"http","api_key":"` + secretKey + `"}}}` + "\n"
+	if code := RunMCP(strings.NewReader(req), &stdout, &stderr); code != 0 {
+		t.Fatalf("RunMCP failed (%d): stderr=%s", code, stderr.String())
+	}
+	if calledPath != "POST /api/v1/task-agent/grant-1/apps/provision-remote" || gotBody["api_key"] != secretKey {
+		t.Fatalf("unexpected provision call: %s body=%+v", calledPath, gotBody)
+	}
+	combined := stdout.String() + stderr.String()
+	if strings.Contains(combined, secretKey) || strings.Contains(combined, "bound-cap-secret") {
+		t.Fatalf("secret leaked in MCP output: %s", combined)
+	}
+	if !strings.Contains(stdout.String(), "api_key_stored") {
+		t.Fatalf("expected non-secret metadata in MCP output: %s", stdout.String())
+	}
+
+	// Non-HTTPS URL must be rejected without calling server.
+	calledPath = ""
+	if _, err := callTaskSessionTool("provision_current_project_remote_mcp", map[string]any{
+		"name":     "Plain HTTP",
+		"base_url": "http://mcp.example.com/v1",
+		"api_key":  secretKey,
+	}); err == nil || strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("expected non-HTTPS rejection without secret leak, got err=%v", err)
+	}
+	if calledPath != "" {
+		t.Fatalf("non-HTTPS MCP request must not reach server, got %s", calledPath)
 	}
 }

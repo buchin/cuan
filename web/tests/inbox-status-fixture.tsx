@@ -12,6 +12,7 @@ const contacts: ChatContact[] = [
   { id: 'zero', conversation_id: 'zero', type: 'customer', name: 'Not started', avatar: '', status: 'idle', unread_count: 0, updated_at: new Date(now).toISOString(), task_count: 2, active_tasks: 0, queued_tasks: 0, review_tasks: 0, done_tasks: 0, failed_tasks: 0, last_message: 'Work not started' },
   { id: 'failed', conversation_id: 'failed', type: 'customer', name: 'Needs attention', avatar: '', status: 'idle', unread_count: 0, updated_at: new Date(now).toISOString(), task_count: 2, failed_tasks: 1, last_message: 'A task needs attention' },
   { id: 'working', conversation_id: 'working', type: 'customer', name: 'Working now', avatar: '', status: 'idle', unread_count: 0, updated_at: new Date(now).toISOString(), task_count: 2, active_tasks: 1, active_substage: 'Working on task', last_message: 'Working on it' },
+  { id: 'checking', conversation_id: 'checking', type: 'customer', name: 'Checking result', avatar: '', status: 'idle', unread_count: 0, updated_at: new Date(now).toISOString(), task_count: 1, active_tasks: 0, failed_tasks: 1, active_substage: 'Checking result', last_message: 'A result is being checked' },
 ]
 
 const archive = {

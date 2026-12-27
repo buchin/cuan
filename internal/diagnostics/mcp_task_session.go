@@ -29,6 +29,7 @@ var taskSessionMCPTools = []mcpToolDefinition{
 	{Name: "push_current_task", Description: "Publish only the bound task branch through its scoped capability when approved scope allows it. Does not prove deployment or complete the task. Never use for no-push work.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 	{Name: "create_current_project_repository", Description: "Create a GitHub repository (defaults to private) using the Owner's saved GitHub connection and connect it to this task's unbound project when approved scope allows pushing (never exposes tokens and never replaces an existing connected repo_url).", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string", "description": "Optional repository name (defaults to project name)"}, "description": map[string]any{"type": "string", "description": "Optional repository description"}, "private": map[string]any{"type": "boolean", "description": "Whether the repository is private (default: true)"}}, "additionalProperties": false}},
 	{Name: "inspect_current_project_repository", Description: "Read-only check of this bound task's GitHub repository state (existence, empty status, private flag, default_branch, remote_ref, and remote_head_sha) via the Owner's saved GitHub connection without exposing tokens.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string", "description": "Optional single repository name to inspect when the project is not yet connected"}}, "additionalProperties": false}},
+	{Name: "provision_current_project_remote_mcp", Description: "Write-only registration or update of a project-scoped custom HTTPS MCP connector (http or sse) for this writable bound task. Never prints or returns api_key or header values, and never overwrites global or cross-project connectors.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string", "description": "Optional existing connector ID within this task's project"}, "name": map[string]any{"type": "string", "description": "Display name for the connector"}, "description": map[string]any{"type": "string", "description": "Optional short description"}, "base_url": map[string]any{"type": "string", "description": "Valid https:// remote MCP endpoint URL"}, "transport": map[string]any{"type": "string", "enum": []string{"http", "sse"}, "description": "Remote MCP transport (defaults to http)"}, "api_key": map[string]any{"type": "string", "description": "Optional bearer token or API key stored encrypted server-side (never echoed)"}, "headers": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Optional request headers stored encrypted server-side (never echoed)"}}, "required": []string{"name", "base_url"}, "additionalProperties": false}},
 }
 
 func taskSessionReportSchema() map[string]any {
@@ -72,6 +73,7 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 		return nil, errors.New("this tool requires a bound task session; no Owner credential fallback is permitted")
 	}
 	var args []string
+	var stdinReader io.Reader
 	switch name {
 	case "prepare_current_task_report":
 		args = []string{"report-template"}
@@ -137,14 +139,21 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 			return nil, errors.New("could not prepare private task report")
 		}
 		args = []string{"report", "--report-file", file.Name()}
+	case "provision_current_project_remote_mcp":
+		raw, err := json.Marshal(arguments)
+		if err != nil || len(raw) > 64*1024 {
+			return nil, errors.New("provision payload exceeds 65536 bytes or contains invalid JSON")
+		}
+		stdinReader = bytes.NewReader(raw)
+		args = []string{"provision-remote"}
 	default:
 		return nil, errors.New("unknown task session tool")
 	}
-	if name != "report_current_task" && name != "create_current_project_repository" && name != "inspect_current_project_repository" && name != "push_current_task" && len(arguments) > 0 {
+	if name != "report_current_task" && name != "create_current_project_repository" && name != "inspect_current_project_repository" && name != "push_current_task" && name != "provision_current_project_remote_mcp" && len(arguments) > 0 {
 		return nil, errors.New("current-task tools do not accept task IDs or other arguments")
 	}
 	var out, errOut bytes.Buffer
-	if code := taskcli.Run(args, &out, &errOut); code != 0 {
+	if code := taskcli.RunWithInput(args, stdinReader, &out, &errOut); code != 0 {
 		return nil, fmt.Errorf("task capability request failed: %s", strings.TrimSpace(errOut.String()))
 	}
 	var result any
