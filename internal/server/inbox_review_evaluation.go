@@ -759,6 +759,38 @@ func (s *Server) enforcePassEvidenceAndScope(ctx context.Context, d *task.TaskDe
 	return decision
 }
 
+func (s *Server) applyReviewPolicyGates(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, decision inboxReviewEvaluation) inboxReviewEvaluation {
+	decision = s.requireVisualReview(ctx, d, decision)
+	decision = s.requirePublicationReview(ctx, d, decision)
+	decision = s.requireIndependentCodeReview(ctx, d, decision)
+	decision = s.requireIndependentArtifactReview(ctx, q, d, decision)
+	decision = s.rerouteCoordinatorPublicationGap(ctx, d, decision)
+	decision = s.requireVerifiableStage(ctx, d, decision)
+	return decision
+}
+
+func (s *Server) tryAutoApplyPendingRelease(ctx context.Context, d *task.TaskDetailResponse, decision inboxReviewEvaluation) bool {
+	if !pendingPublicationFromAssessment(decision) {
+		return false
+	}
+	if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
+		if requests, err := store.ListInboxRequests(ctx, d.SourceRoomID); err == nil && s.recoverNativeReleaseHandoff(ctx, d, requests) {
+			return true
+		}
+	}
+	if s.projectSvc == nil || d.ProjectID == "" {
+		return false
+	}
+	proj, err := s.projectSvc.Get(ctx, d.ProjectID)
+	if err != nil || proj == nil || !project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+		return false
+	}
+	// If independent verification is still owed for d.CommitSHA, auto-apply
+	// must wait so it does not overwrite d.CommitSHA before the verifier claims it.
+	verificationSettled := decision.RemainingWork != "verification" || s.independentVerificationCompletedForCommit(ctx, d)
+	return verificationSettled && !s.visualAcceptancePending(ctx, d) && s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID)
+}
+
 func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxRequest, raw string) string {
 	d := s.inboxReviewedTask(ctx, q)
 	if d != nil && (d.Status == "cancelled" || d.Status == "canceled") {
@@ -805,10 +837,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	clarification := decision.CustomerClarificationDraft
 	decision.CustomerClarificationDraft = ""
 	decision = requireOperationalOutcome(d, decision)
-	decision = s.requireVisualReview(ctx, d, decision)
-	decision = s.requirePublicationReview(ctx, d, decision)
-	decision = s.requireIndependentCodeReview(ctx, d, decision)
-	decision = s.requireIndependentArtifactReview(ctx, q, d, decision)
+	decision = s.applyReviewPolicyGates(ctx, q, d, decision)
 	if sourceReview != "" {
 		decision.SourceReview = sourceReview
 	}
@@ -822,6 +851,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	if decision.Decision != "pass" && q.RoomID == d.SourceRoomID && s.isCustomerRoom(ctx, q.RoomID) {
 		decision.CustomerClarificationDraft = clarification
 	}
+	preSaveDecision := decision
 	if d.Status != task.TaskStatusDone {
 		var duplicate bool
 		decision, duplicate, err = s.saveReviewAssessmentDeduped(ctx, d, q, decision)
@@ -836,22 +866,8 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			// the same evidence and is applying its effects. Re-applying here
 			// flapped the task status and duplicated the revision comment in
 			// production; answer from the stored verdict without side effects.
-			// The durable assessment plus watchdog recovery re-drive the
-			// release handoff if the first application was interrupted.
-			if pendingPublicationFromAssessment(decision) {
-				if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
-					if requests, err := store.ListInboxRequests(ctx, d.SourceRoomID); err == nil && s.recoverNativeReleaseHandoff(ctx, d, requests) {
-						return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
-					}
-				}
-				if s.projectSvc != nil && d.ProjectID != "" {
-					if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil && project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
-						verificationSettled := decision.RemainingWork != "verification" || s.independentVerificationCompletedForCommit(ctx, d)
-						if verificationSettled && !s.visualAcceptancePending(ctx, d) && s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
-							return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
-						}
-					}
-				}
+			if s.tryAutoApplyPendingRelease(ctx, d, decision) {
+				return "Hasil perubahan sudah diperiksa. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			}
 			if text := strings.TrimSpace(decision.Explanation); text != "" {
 				return deduplicateWorkLinks(text + "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")")
@@ -859,42 +875,13 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			return "Hasil pekerjaan sedang ditinjau ulang oleh tim. Konteks dan bukti pekerjaan tersimpan aman.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 		}
 	}
-	decision = s.requireVisualReview(ctx, d, decision)
-	decision = s.requirePublicationReview(ctx, d, decision)
-	decision = s.requireIndependentCodeReview(ctx, d, decision)
-	decision = s.requireIndependentArtifactReview(ctx, q, d, decision)
-	decision = s.rerouteCoordinatorPublicationGap(ctx, d, decision)
-	decision = s.requireVerifiableStage(ctx, d, decision)
-	canAutoApplyPendingRelease := pendingPublicationFromAssessment(decision)
-	if canAutoApplyPendingRelease {
-		if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
-			if requests, err := store.ListInboxRequests(ctx, d.SourceRoomID); err == nil && s.recoverNativeReleaseHandoff(ctx, d, requests) {
-				return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
-			}
-		}
-		if s.projectSvc != nil && d.ProjectID != "" {
-			if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil {
-				if project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
-					// Independent verification is still owed for d.CommitSHA:
-					// auto-applying first overwrites task.CommitSHA with the
-					// merge commit and causes the verifier launch created
-					// below to fail immediately on claim with
-					// "verification source commit changed" (production:
-					// msg_dc14cc32 merged 606df479 into 92178d04 seconds
-					// before Attempt 3 claimed 606df479). Fall through to
-					// the revise handling below, which owns verification
-					// scheduling; auto-apply runs after verification settles.
-					// If independent verification already succeeded for this
-					// exact commit, proceed to auto-apply instead of looping.
-					verificationSettled := decision.RemainingWork != "verification" || s.independentVerificationCompletedForCommit(ctx, d)
-					if verificationSettled && !s.visualAcceptancePending(ctx, d) {
-						if s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
-							return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
-						}
-					}
-				}
-			}
-		}
+	// Re-run policy gates only when saveReviewAssessmentDeduped returned a
+	// different previously-stored verdict.
+	if !decision.Equal(preSaveDecision) {
+		decision = s.applyReviewPolicyGates(ctx, q, d, decision)
+	}
+	if s.tryAutoApplyPendingRelease(ctx, d, decision) {
+		return "Hasil perubahan sudah diperiksa. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 	}
 	decision = s.enforcePassEvidenceAndScope(ctx, d, decision)
 	if decision.Decision == "pass" {

@@ -35,8 +35,8 @@ func readTaskArtifacts(root *os.Root, taskID, attemptID string, paths []string, 
 	if len(evidenceRoots) > 0 {
 		evidenceRoot = evidenceRoots[0]
 	}
-	if (root == nil && evidenceRoot == nil) || len(paths) > 8 {
-		return nil, errors.New("File delivery requires the bound task workspace and at most eight files")
+	if (root == nil && evidenceRoot == nil) || len(paths) > 16 {
+		return nil, errors.New("File delivery requires the bound task workspace and at most sixteen files")
 	}
 	var result []preparedTaskArtifact
 	seen := map[string]bool{}

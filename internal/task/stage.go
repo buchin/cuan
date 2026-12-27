@@ -68,6 +68,14 @@ func HasStage(stages []string, stage string) bool {
 	return false
 }
 
+// RequiresVerify reports whether the task explicitly declared that its result
+// must pass a separate independent verification session. When false (or nil)
+// and native project checks already settled, the coordinator accepts on the
+// single worker attempt instead of spawning a second read-only verifier.
+func RequiresVerify(stages []string) bool {
+	return HasStage(stages, StageVerify)
+}
+
 // RequiresPublish reports whether the task declared that its result must reach
 // a production target. This replaces reading a project-wide auto-deploy default
 // as if it were a per-task requirement.

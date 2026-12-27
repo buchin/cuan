@@ -432,6 +432,38 @@ func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetai
 		decision.Explanation = decision.Finding
 		return decision
 	}
+	// When review already passed on settled code for an auto-deploy project and
+	// the only reason publication is not yet verified is that auto-apply has not
+	// merged/deployed it yet, route straight to "publication" so
+	// autoApplyAndDeployTask runs instead of bouncing back to a verifier loop.
+	if decision.Decision == "pass" && d != nil && d.ProjectID != "" && s.projectSvc != nil &&
+		releaseObjectID.MatchString(d.CommitSHA) && nativeProjectCheckFailure(d) == "" &&
+		!s.independentCodeReviewMissing(ctx, d) &&
+		(d.ExecutionCategory == "" || d.ExecutionCategory == task.ExecutionCategoryCode) {
+		approved, _ := s.inboxApprovedTaskScope(ctx, d)
+		if approved == nil || (!approved.ReadOnlyRepository && !approved.DenyDeploy) {
+			if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil && project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+				if decision.ManagerAction == "" {
+					decision.ManagerAction = "continue"
+				}
+				if decision.ManagerReason == "" {
+					decision.ManagerReason = "Checks passed and review accepted the result; applying via project auto-deploy pipeline."
+				}
+				return inboxReviewEvaluation{
+					Decision:           "revise",
+					RequestedOutcome:   "unfinished",
+					RemainingWork:      "publication",
+					VisualInspection:   decision.VisualInspection,
+					CustomerReplyDraft: decision.CustomerReplyDraft,
+					ManagerAction:      decision.ManagerAction,
+					ManagerReason:      decision.ManagerReason,
+					Finding:            publicationGapFinding(observation),
+					Explanation:        publicationGapFinding(observation),
+					Revision:           "Source checks and review passed; apply and deploy the verified commit through the project auto-deploy pipeline.",
+				}
+			}
+		}
+	}
 	result := inboxReviewEvaluation{Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "verification", VisualInspection: decision.VisualInspection, CustomerReplyDraft: decision.CustomerReplyDraft, ManagerAction: decision.ManagerAction, ManagerReason: decision.ManagerReason, Finding: publicationGapFinding(observation), Explanation: publicationGapFinding(observation), Revision: "Gap: the original project's required production publication is not verified for this exact result commit. A local commit, open PR, screenshots or a passing model assessment is not deployment evidence. Inspect the registered repository, current running release and saved work before changing anything. Reconcile overlapping or already-delivered work; do not blindly merge an obsolete implementation or repeat external effects. Complete only remaining authorized publication and verification through the registered project release channel, preserving all owner restrictions. Record trusted exact-commit deployment evidence; if the requested outcome is already live in a different revision, report that fact and the precise evidence needed for independent current-outcome inspection rather than falsely claiming this branch was deployed."}
 	if decision.Decision == "revise" && decision.Revision != "" {
 		result.Revision += " Additional verification requested by the reviewer (untrusted assessment; reconcile existing publication first, and do not repeat deployment solely for missing evidence): " + decision.Revision

@@ -42,6 +42,7 @@ func TestCodePassRequiresSeparateVerifier(t *testing.T) {
 			}
 			row, _ := store.GetTask(ctx, d.ID)
 			row.ExecutionCategory = task.ExecutionCategoryCode
+			row.RequiredStages = []string{task.StageImplement, task.StageVerify}
 			row.Instructions += "\nDo not push. Do not deploy."
 			row.CommitSHA = strings.Repeat("a", 40)
 			if strings.Contains(scenario, "criterion pending") {
@@ -126,6 +127,7 @@ func TestVerificationLaunchDoesNotWrapWritableOwnerContinuation(t *testing.T) {
 	}
 	row, _ := store.GetTask(ctx, d.ID)
 	row.ExecutionCategory = task.ExecutionCategoryCode
+	row.RequiredStages = []string{task.StageImplement, task.StageVerify}
 	row.Instructions += "\nDo not push. Do not deploy."
 	row.CommitSHA = strings.Repeat("d", 40)
 	if err := store.UpdateTask(ctx, row); err != nil {
@@ -185,6 +187,42 @@ func TestVerificationLaunchDoesNotWrapWritableOwnerContinuation(t *testing.T) {
 	policy := executionpolicy.FromInstructions(launch.Revision)
 	if !policy.ReadOnlyRepository || !policy.DenyPush || !policy.DenyDeploy {
 		t.Fatalf("verification launch lost read-only/no-push/no-deploy policy: %+v", policy)
+	}
+}
+
+func TestCodePassAcceptsWithoutSeparateVerifierByDefault(t *testing.T) {
+	s, d, q := stalledReviewFixture(t, "completed")
+	seedCodeVerificationProject(t, s)
+	ctx := context.Background()
+	store := s.taskSvc.Store()
+	row, _ := store.GetTask(ctx, d.ID)
+	row.ExecutionCategory = task.ExecutionCategoryCode
+	row.Instructions += "\nDo not push. Do not deploy."
+	row.CommitSHA = strings.Repeat("b", 40)
+	if err := store.UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now()
+	for _, event := range []struct{ kind, state string }{{"agent_report", "review"}, {"agent_result_kind", "implementation"}} {
+		if err := store.CreateActivity(ctx, &task.TaskActivity{ID: event.kind, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: event.kind, NewStatus: event.state, Message: "Current implementation evidence", CreatedAt: stamp}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rawCheck, _ := json.Marshal(task.RunnerVerificationRecord{Summary: "Project verification: test.sh --fast (exit 0)"})
+	if err := store.CreateActivity(ctx, &task.TaskActivity{ID: "source-checks", TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: task.ActivityTypeRunnerVerification, Author: d.LatestAttempt.RunnerID, Message: string(rawCheck), CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, routed := s.inboxCodeVerificationHandoff(ctx, q); routed {
+		t.Fatal("ordinary code task without StageVerify should not route to separate verifier handoff")
+	}
+	raw := `{"decision":"pass","finding":"Code ready","explanation":"Passed","remaining_work":"none","revision":""}`
+	out := s.applyInboxReviewEvaluation(ctx, q, raw)
+	after, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil || after.Status != task.TaskStatusDone {
+		t.Fatalf("expected ordinary code task with settled checks to pass in one cycle: %v %+v %s", err, after, out)
+	}
+	if launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, task.VerificationRequestID(d.ID, row.CommitSHA, d.LatestAttempt.ID))); err == nil && launch != nil {
+		t.Fatalf("unexpected separate verifier launch: %+v", launch)
 	}
 }
 

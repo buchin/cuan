@@ -118,8 +118,8 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 		if report.ResultKind != "" && report.ResultKind != "answer" && report.ResultKind != "implementation" {
 			return nil, errors.New("invalid task result kind")
 		}
-		if len(report.Artifacts) > 8 {
-			return nil, errors.New("at most eight workspace-relative artifacts may be attached")
+		if len(report.Artifacts) > 16 {
+			return nil, errors.New("at most sixteen workspace-relative artifacts may be attached")
 		}
 		if len(report.Deliverables) > 30 {
 			return nil, errors.New("at most thirty deliverables may be listed")

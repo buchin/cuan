@@ -60,6 +60,13 @@ func (s *Server) independentCodeReviewMissing(ctx context.Context, d *task.TaskD
 	// reachable acceptance path (production: a Daily Ship Log drafting task whose
 	// pinned commit had no delta stayed blocked for days). Content-only results are
 	// accepted on their report, exactly like other non-code outcomes.
+	// Only force a separate read-only verifier session when explicitly requested
+	// via required_stages ("verify"), or when native project checks have not
+	// settled yet. Ordinary code tasks with settled native checks proceed in
+	// one cycle without spawning a redundant second agent session.
+	if !task.RequiresVerify(d.RequiredStages) && task.ProjectChecksSettled(d) {
+		return false
+	}
 	if taskHasNoSourceDelta(d) {
 		return false
 	}
