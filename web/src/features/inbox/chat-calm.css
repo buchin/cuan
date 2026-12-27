@@ -292,18 +292,19 @@
   background-image: none !important;
 }
 
-/* Desktop Typographic Constraint (Principle 2.4: 65-80ch) */
+/* Let the chat stream align cleanly with the pane edges (incoming left,
+   outgoing right); individual bubbles keep the 75ch reading measure below. */
 .calm-stream-constraint {
-  max-width: min(75ch, 100%);
-  margin-left: auto;
-  margin-right: auto;
+  max-width: 100% !important;
+  margin-left: 0;
+  margin-right: 0;
   width: 100%;
 }
 
 /* One width boundary for speech and its separate preview attachments. */
 .message-actions,
 .inbox-attachment {
-  max-width: 92%;
+  max-width: min(75ch, 92%);
 }
 .inbox-attachment {
   width: 100%;
@@ -314,7 +315,7 @@
 /* Calm speech surfaces; only the first bubble in a speaker group gets a small tail. */
 .wa-message-bubble,
 .calm-message-bubble {
-  max-width: calc(100% - 32px);
+  max-width: min(75ch, calc(100% - 32px));
   width: fit-content;
   padding: 8px 14px 8px;
   border-radius: 16px !important;
