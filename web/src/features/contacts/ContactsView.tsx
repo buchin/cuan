@@ -25,11 +25,13 @@ import {
   Radio,
   MoreHorizontal,
   Link2,
+  Download,
 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { useLanguage } from '../../context/LanguageContext'
 import { apiFetch } from '../../api/client'
 import { Input, Select } from '../../components/ui/forms'
+import { contactsCsvFilename, createContactsCsv } from './csvExport.mjs'
 
 type Contact = {
   search_note?: { id: string; snippet: string }
@@ -164,6 +166,27 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
   const hasActiveFilters = Boolean(tag || product || showArchived)
   const hasActiveSearchOrFilter = Boolean(query.trim() || hasActiveFilters)
   const filteredActive = hasActiveSearchOrFilter
+  const exportDisabled = loading || searching || Boolean(searchError) || filtered.length === 0
+  const exportContacts = () => {
+    if (exportDisabled) return
+    const headers = [t('Name'), t('Email'), t('Contact label'), t('Source'), t('Status'), t('Last updated'), t('Note')]
+    const rows = filtered.map((contact) => [
+      label(contact),
+      contact.email,
+      contact.tags.join(', '),
+      source(contact),
+      t(archive.isArchived(contact.id) ? 'Archived contact status' : 'Active'),
+      new Date(contact.updated_at).toLocaleString(language),
+      contact.search_note?.snippet || '',
+    ])
+    const blob = new Blob([createContactsCsv(headers, rows)], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = contactsCsvFilename()
+    link.click()
+    URL.revokeObjectURL(url)
+  }
   useEffect(() => {
     if (!searchOpen) return
     const frameId = window.requestAnimationFrame(() => searchInputRef.current?.focus())
@@ -340,6 +363,15 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                   className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-primary"
                 />
               )}
+            </IconButton>
+            <IconButton
+              type="button"
+              label={t('Download contacts as CSV')}
+              title={t('Download contacts as CSV')}
+              disabled={exportDisabled}
+              onClick={exportContacts}
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
             </IconButton>
             <IconButton
               type="button"

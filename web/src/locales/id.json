@@ -2643,5 +2643,9 @@
   "Could not load webhook secret.": "Kunci webhook tidak dapat dimuat.",
   "No active tokens": "Tidak ada token aktif",
   "1 active token": "1 token aktif",
-  "active tokens": "token aktif"
+  "active tokens": "token aktif",
+  "Download contacts as CSV": "Unduh kontak sebagai CSV",
+  "Contact label": "Label",
+  "Last updated": "Terakhir Diperbarui",
+  "Archived contact status": "Diarsipkan"
 }
