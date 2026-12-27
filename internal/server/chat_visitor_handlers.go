@@ -428,7 +428,7 @@ func (s *Server) handleVisitorPageTelemetry(w http.ResponseWriter, r *http.Reque
 		Product     string `json:"product"`
 	}
 
-	_ = json.NewDecoder(r.Body).Decode(&payload)
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&payload)
 
 	globalChatManager.Lock()
 	if sess, ok := globalChatManager.sessions[uuid]; ok && sess != nil {

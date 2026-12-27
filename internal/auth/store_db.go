@@ -3,10 +3,46 @@ package auth
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+func isMissingColumnError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such column") ||
+		strings.Contains(msg, "has no column") ||
+		strings.Contains(msg, "does not exist")
+}
+
+func isMissingTableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such table") ||
+		strings.Contains(msg, "does not exist")
+}
+
+func isUniqueConstraintError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique") ||
+		strings.Contains(msg, "duplicate") ||
+		strings.Contains(msg, "23505")
+}
 
 type DBStore struct {
 	db *sql.DB
@@ -83,7 +119,7 @@ func (s *DBStore) CreateOwner(ctx context.Context, owner *Owner) error {
 		owner.CreatedAt,
 		owner.UpdatedAt,
 	)
-	if err != nil && (strings.Contains(err.Error(), "no such column") || strings.Contains(err.Error(), "has no column") || strings.Contains(err.Error(), "does not exist")) {
+	if isMissingColumnError(err) {
 		queryFallback := `
 			INSERT INTO owners (id, email, username, password_hash, is_setup, created_at, updated_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -136,7 +172,7 @@ func (s *DBStore) CreateUser(ctx context.Context, user *Owner) error {
 		user.UpdatedAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "UNIQUE constraint failed") {
+		if isUniqueConstraintError(err) {
 			return ErrUserAlreadyExists
 		}
 		return fmt.Errorf("create user: %w", err)
@@ -165,7 +201,7 @@ func (s *DBStore) GetOwner(ctx context.Context) (*Owner, error) {
 		&o.Role,
 		&o.IsActive,
 	)
-	if err != nil && (strings.Contains(err.Error(), "no such column") || strings.Contains(err.Error(), "does not exist")) {
+	if isMissingColumnError(err) {
 		err = s.db.QueryRowContext(ctx, `
 			SELECT id, email, COALESCE(username, 'admin'), password_hash, is_setup, created_at, updated_at
 			FROM owners
@@ -204,7 +240,7 @@ func (s *DBStore) GetOwnerByID(ctx context.Context, id string) (*Owner, error) {
 		&o.ID, &o.Email, &o.Username, &o.PasswordHash, &o.IsSetup, &o.CreatedAt, &o.UpdatedAt,
 		&o.Name, &o.Role, &o.IsActive,
 	)
-	if err != nil && (strings.Contains(err.Error(), "no such column") || strings.Contains(err.Error(), "does not exist")) {
+	if isMissingColumnError(err) {
 		err = s.db.QueryRowContext(ctx, `
 			SELECT id, email, COALESCE(username, 'admin'), password_hash, is_setup, created_at, updated_at
 			FROM owners
@@ -238,7 +274,7 @@ func (s *DBStore) GetOwnerByEmailOrUsername(ctx context.Context, identifier stri
 		&o.ID, &o.Email, &o.Username, &o.PasswordHash, &o.IsSetup, &o.CreatedAt, &o.UpdatedAt,
 		&o.Name, &o.Role, &o.IsActive,
 	)
-	if err != nil && (strings.Contains(err.Error(), "no such column") || strings.Contains(err.Error(), "does not exist")) {
+	if isMissingColumnError(err) {
 		err = s.db.QueryRowContext(ctx, `
 			SELECT id, email, COALESCE(username, 'admin'), password_hash, is_setup, created_at, updated_at
 			FROM owners
@@ -268,7 +304,7 @@ func (s *DBStore) ListOwners(ctx context.Context) ([]*Owner, error) {
 	`
 	rows, err := s.db.QueryContext(ctx, query)
 	hasNewCols := true
-	if err != nil && (strings.Contains(err.Error(), "no such column") || strings.Contains(err.Error(), "does not exist")) {
+	if isMissingColumnError(err) {
 		hasNewCols = false
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT id, email, COALESCE(username, 'admin'), password_hash, is_setup, created_at, updated_at
@@ -379,7 +415,7 @@ func (s *DBStore) GetSession(ctx context.Context, tokenHash string) (*Session, *
 		&o.Role,
 		&o.IsActive,
 	)
-	if err != nil && (strings.Contains(err.Error(), "no such column") || strings.Contains(err.Error(), "does not exist")) {
+	if isMissingColumnError(err) {
 		err = s.db.QueryRowContext(ctx, `
 			SELECT 
 				s.token_hash, s.owner_id, s.expires_at, s.created_at,
@@ -477,7 +513,7 @@ func (s *DBStore) GetRefreshToken(ctx context.Context, tokenHash string) (*Sessi
 		&o.Role,
 		&o.IsActive,
 	)
-	if err != nil && (strings.Contains(err.Error(), "no such column") || strings.Contains(err.Error(), "does not exist")) {
+	if isMissingColumnError(err) {
 		err = s.db.QueryRowContext(ctx, `
 			SELECT
 				s.token_hash, s.owner_id, s.expires_at, s.created_at,
@@ -583,7 +619,7 @@ func (s *DBStore) ListInvitations(ctx context.Context) ([]*UserInvitation, error
 	`
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
-		if strings.Contains(err.Error(), "no such table") || strings.Contains(err.Error(), "does not exist") {
+		if isMissingTableError(err) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("list invitations: %w", err)

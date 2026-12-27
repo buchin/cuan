@@ -64,8 +64,10 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
   }, [selectedDepId, data])
 
   const loadDeployments = async (silent = false) => {
-    if (!silent) setLoading(true)
-    setError('')
+    if (!silent) {
+      setLoading(true)
+      setError('')
+    }
     try {
       const res = await projectsApi.getDeployments(project.id, 50)
       setData(res)
@@ -92,7 +94,7 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
   }, [data])
 
   useEffect(() => {
-    const intervalMs = isAnyActive ? 2500 : 3500
+    const intervalMs = isAnyActive ? 2500 : 8000
     const timer = setInterval(() => {
       void loadDeployments(true)
     }, intervalMs)
@@ -119,7 +121,7 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
       }
       await loadDeployments(true)
     } catch (e: any) {
-      alert(e?.message || t('Gagal memicu deployment.'))
+      setError(e?.message || t('Gagal memicu deployment.'))
     } finally {
       setTriggering(false)
     }
@@ -141,7 +143,7 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
   const handleVisit = () => {
     let url = data?.domain
     if (!url) {
-      alert(t('Domain proyek belum dikonfigurasi.'))
+      setError(t('Domain proyek belum dikonfigurasi.'))
       return
     }
     if (!url.startsWith('http://') && !url.startsWith('https://')) {

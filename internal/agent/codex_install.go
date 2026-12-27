@@ -82,7 +82,8 @@ func installCodexDistribution(ctx context.Context, url string, dist codexDistrib
 	if err != nil {
 		return err
 	}
-	res, err := http.DefaultClient.Do(req)
+	client := &http.Client{Timeout: 3 * time.Minute}
+	res, err := client.Do(req)
 	if err != nil {
 		return err
 	}

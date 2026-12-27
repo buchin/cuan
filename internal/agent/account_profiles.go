@@ -1249,7 +1249,7 @@ func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAcco
 	if a.Email == "" {
 		a.Email = extractAccountEmail(home)
 		if a.Email == "" && !a.Legacy {
-			a.Email = lookupGoogleAccountEmail(ctx, home, http.DefaultClient)
+			a.Email = lookupGoogleAccountEmail(ctx, home, &http.Client{Timeout: 15 * time.Second})
 		}
 	}
 	if a.Legacy {
