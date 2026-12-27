@@ -38,10 +38,15 @@ test('3. Workspace File Upload in Terminal Composer', () => {
     'src/features/tasks/terminal/TerminalComposer.tsx',
   )
   const content = fs.readFileSync(composerPath, 'utf8')
+  const tasksApiContent = fs.readFileSync(
+    path.join(rootDir, 'src/api/tasks.ts'),
+    'utf8',
+  )
 
   assert.match(content, /Paperclip/, 'Must render Paperclip upload button')
   assert.match(content, /handleFileUpload/, 'Must have handleFileUpload handler')
-  assert.match(content, /\/api\/v1\/tasks\/.*\/files/, 'Must upload files to task files endpoint')
+  assert.match(content, /tasksApi\.uploadFiles\(/, 'Must upload files via shared tasksApi.uploadFiles helper')
+  assert.match(tasksApiContent, /path\(id\)\s*\+\s*'\/files'/, 'tasksApi.uploadFiles must POST to task files endpoint')
   assert.match(content, /uploadedFiles/, 'Must track uploaded file state')
 })
 
@@ -219,12 +224,15 @@ test('11. Binary wire protocol & xterm.js auto-response drop guard', () => {
 
 test('12. TerminalComposer uses server-returned upload path and quotes whitespace', () => {
   const composerContent = fs.readFileSync(path.join(rootDir, 'src/features/tasks/terminal/TerminalComposer.tsx'), 'utf8')
-  assert.match(composerContent, /data\?\.files/, 'TerminalComposer must read uploaded file metadata from server response')
+  const tasksApiContent = fs.readFileSync(path.join(rootDir, 'src/api/tasks.ts'), 'utf8')
+  assert.match(tasksApiContent, /data\?\.files/, 'tasksApi.uploadFiles must read uploaded file metadata from server response')
+  assert.match(composerContent, /tasksApi\.uploadFiles\(/, 'TerminalComposer must upload files via shared tasksApi.uploadFiles helper')
   assert.match(composerContent, /serverFile\?\.abs_path\s*\|\|\s*serverFile\?\.path/, 'TerminalComposer must prefer server-returned abs_path with path fallback')
   assert.match(composerContent, /\/\\s\/\.test\(f\.path\)/, 'TerminalComposer must quote paths containing whitespace')
   assert.match(composerContent, /const quotedPath = `"\$\{target\.path\}"`/, 'handleRemoveFile must cleanly remove quoted paths with spaces')
 
   const terminalContent = fs.readFileSync(path.join(rootDir, 'src/features/tasks/TaskTerminal.tsx'), 'utf8')
+  assert.match(terminalContent, /tasksApi\.uploadFiles\(/, 'TaskTerminal drag-drop upload must use shared tasksApi.uploadFiles helper')
   assert.match(terminalContent, /sf\.abs_path\s*\|\|\s*sf\.path/, 'TaskTerminal drag-drop upload must prefer server-returned abs_path with path fallback')
 })
 

@@ -170,42 +170,41 @@ test('8. TaskSessionPage declares all hooks unconditionally before early returns
 })
 
 test('9. Project terminal launches dedicated interactive session with agent and does not hijack regular tasks', () => {
-  const projectsViewPath = path.join(
+  const helperPath = path.join(
     rootDir,
-    'src/features/projects/ProjectsView.tsx',
+    'src/features/projects/open-project-terminal.ts',
   )
-  const viewContent = fs.readFileSync(projectsViewPath, 'utf8')
-
+  const helperContent = fs.readFileSync(helperPath, 'utf8')
   assert.ok(
-    !viewContent.includes('const sorted = [...projTasks].sort('),
-    'ProjectsView must not redirect to old completed tasks',
+    !helperContent.includes('const sorted = [...projTasks].sort('),
+    'openProjectTerminal must not redirect to old completed tasks',
   )
   assert.match(
-    viewContent,
+    helperContent,
     /item\.title\.startsWith\('Terminal ·'\)/,
-    'ProjectsView must look for dedicated Terminal session if already alive',
+    'openProjectTerminal must look for dedicated Terminal session if already alive',
   )
   assert.match(
-    viewContent,
+    helperContent,
     /agentsApi\.list/,
-    'ProjectsView must query available agents to launch interactive session',
+    'openProjectTerminal must query available agents to launch interactive session',
   )
 
-  const workspacePath = path.join(
-    rootDir,
+  for (const rel of [
+    'src/features/projects/ProjectsView.tsx',
     'src/features/projects/ProjectsWorkspace.tsx',
-  )
-  const workspaceContent = fs.readFileSync(workspacePath, 'utf8')
-
-  assert.ok(
-    !workspaceContent.includes('const sorted = [...projTasks].sort('),
-    'ProjectsWorkspace must not redirect to old completed tasks',
-  )
-  assert.match(
-    workspaceContent,
-    /item\.title\.startsWith\('Terminal ·'\)/,
-    'ProjectsWorkspace must look for dedicated Terminal session if already alive',
-  )
+  ]) {
+    const content = fs.readFileSync(path.join(rootDir, rel), 'utf8')
+    assert.ok(
+      !content.includes('const sorted = [...projTasks].sort('),
+      `${rel} must not redirect to old completed tasks`,
+    )
+    assert.match(
+      content,
+      /openProjectTerminal\(/,
+      `${rel} must delegate terminal launch to shared openProjectTerminal helper`,
+    )
+  }
 })
 
 test('10. TaskSessionPage keeps terminal open and pinned for dedicated project terminal sessions', () => {
