@@ -106,6 +106,34 @@ func TestSystemEndpoints_UpdateAndScheduler(t *testing.T) {
 	if taskID == "" {
 		t.Fatalf("expected task id in created response")
 	}
+	if enabled, _ := createdTask["enabled"].(bool); !enabled {
+		t.Fatalf("expected omitted enabled field to default to true, got %+v", createdTask)
+	}
+
+	// Create explicitly paused task (duplicate flow)
+	createPausedBody, _ := json.Marshal(map[string]interface{}{
+		"title":         "Follow Up Pelanggan (Salinan)",
+		"prompt":        "Kirim reminder ke pelanggan yang belum menyelesaikan transaksi",
+		"project_id":    "proj_demo",
+		"schedule_type": "daily",
+		"time_of_day":   "09:30",
+		"timezone":      "Asia/Jakarta",
+		"enabled":       false,
+	})
+	reqCreatePaused := httptest.NewRequest(http.MethodPost, "/api/system/scheduler/tasks", bytes.NewReader(createPausedBody))
+	rrCreatePaused := httptest.NewRecorder()
+	s.Router().ServeHTTP(rrCreatePaused, reqCreatePaused)
+	if rrCreatePaused.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created for disabled task, got %d: %s", rrCreatePaused.Code, rrCreatePaused.Body.String())
+	}
+	var pausedTask map[string]interface{}
+	_ = json.Unmarshal(rrCreatePaused.Body.Bytes(), &pausedTask)
+	if enabled, ok := pausedTask["enabled"].(bool); !ok || enabled {
+		t.Fatalf("expected enabled=false when requested, got %+v", pausedTask)
+	}
+	if _, hasNextRun := pausedTask["next_run_at"]; hasNextRun && pausedTask["next_run_at"] != nil {
+		t.Fatalf("expected nil/omitted next_run_at for paused task, got %+v", pausedTask["next_run_at"])
+	}
 
 	// List tasks
 	reqList := httptest.NewRequest(http.MethodGet, "/api/system/scheduler/tasks", nil)

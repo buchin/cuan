@@ -631,6 +631,17 @@ try{
   let resolutionApproved=false
   let settingsRole='owner'
   let instaboxConfigured=false
+  let scheduledTasksFixture=null
+  let lastDuplicatePayload=null
+  const resetScheduledTasksFixture=()=>{
+    const nextRun=new Date(Date.now()+19*60_000).toISOString()
+    scheduledTasksFixture=[
+      {id:'weekly-review',title:'Ringkasan mingguan',prompt:'Rangkum pekerjaan tim.',project_id:'proj-cuan',enabled:true,last_status:'success',next_run_at:nextRun,created_at:now,schedule_type:'daily',time_of_day:'09:00',timezone:'Asia/Jakarta'},
+      {id:'support-review',title:'Periksa Inbox dukungan',prompt:'Catat percakapan yang perlu ditinjau.',enabled:true,last_status:'failed',next_run_at:nextRun,created_at:now,schedule_type:'daily',time_of_day:'09:00',timezone:'Asia/Jakarta'},
+      {id:'report-paused',title:'Laporan bulanan',prompt:'Buat ringkasan laporan bulanan.',enabled:false,last_status:'success',next_run_at:nextRun,created_at:now,schedule_type:'daily',time_of_day:'09:00',timezone:'Asia/Jakarta'},
+    ]
+    lastDuplicatePayload=null
+  }
   let instaboxState='running'
   let instaboxBusy=false
   let instaboxActions=[]
@@ -770,12 +781,22 @@ try{
      ]}
    }
    else if(pathname==='/api/system/scheduler/tasks'){
-     const nextRun=new Date(Date.now()+19*60_000).toISOString()
-     data={tasks:[
-       {id:'weekly-review',title:'Ringkasan mingguan',prompt:'Rangkum pekerjaan tim.',enabled:true,last_status:'success',next_run_at:nextRun},
-       {id:'support-review',title:'Periksa Inbox dukungan',prompt:'Catat percakapan yang perlu ditinjau.',enabled:true,last_status:'failed',next_run_at:nextRun},
-       {id:'report-paused',title:'Laporan bulanan',prompt:'Buat ringkasan laporan bulanan.',enabled:false,last_status:'success',next_run_at:nextRun},
-     ].map(task=>({...task,created_at:now,schedule_type:'daily',time_of_day:'09:00',timezone:'Asia/Jakarta'}))}
+     if(!scheduledTasksFixture)resetScheduledTasksFixture()
+     if(route.request().method()==='POST'){
+       const body=route.request().postDataJSON()||{}
+       lastDuplicatePayload=body
+       const created={
+         ...body,
+         id:`sched-copy-${scheduledTasksFixture.length+1}`,
+         enabled:body.enabled!==false,
+         created_at:now,
+         last_status:'idle',
+         next_run_at:body.enabled===false?null:new Date(Date.now()+19*60_000).toISOString(),
+       }
+       scheduledTasksFixture=[...scheduledTasksFixture,created]
+       return route.fulfill({status:201,contentType:'application/json',body:JSON.stringify(created)})
+     }
+     data={tasks:scheduledTasksFixture}
    }
    else if(pathname==='/api/v1/settings/instabox'){
      data={settings:{endpoint_url:'https://api.instabox.sh',has_api_key:true,masked_api_key:'***test',enabled:true,validation_status:'valid'}}
@@ -1153,14 +1174,54 @@ try{
    continue
   }
   if(schedulesOnly||shouldCapture(path.join(output,`schedules-${width}.png`))){
+   resetScheduledTasksFixture()
    await page.goto(new URL('/fixture-schedules',origin).href,{waitUntil:'domcontentloaded'})
    await page.getByText('Ringkasan mingguan',{exact:true}).waitFor({state:'visible'})
    await page.getByText('Periksa Inbox dukungan',{exact:true}).waitFor({state:'visible'})
    await page.getByText('Laporan bulanan',{exact:true}).waitFor({state:'visible'})
+   const searchbox=page.getByRole('searchbox',{name:'Cari jadwal...'})
+   await searchbox.waitFor({state:'visible'})
    for(const label of ['Berhasil','Gagal','Dijeda'])await page.locator(`[data-status-dot][title="${label}"]`).waitFor({state:'visible'})
    assert.equal(await page.getByText(/Jalan berikutnya:.*mnt/).count(),2,'Only active routines show a next run')
    await page.screenshot({path:path.join(output,`schedules-${width}.png`)})
-   checks.push({width,schedules_status_and_countdown:true})
+
+   // Duplicate flow: expand active source routine, click Duplikat, verify disabled copy with clear label
+   await page.getByText('Ringkasan mingguan',{exact:true}).click()
+   await page.getByRole('button',{name:'Duplikat'}).click()
+   await page.getByText('Ringkasan mingguan (Salinan)',{exact:true}).waitFor({state:'visible'})
+   assert.ok(lastDuplicatePayload,'Duplicate must POST to /api/system/scheduler/tasks')
+   assert.equal(lastDuplicatePayload.enabled,false,'Duplicate must be created disabled by default')
+   assert.equal(lastDuplicatePayload.prompt,'Rangkum pekerjaan tim.','Duplicate must copy prompt')
+   assert.equal(lastDuplicatePayload.project_id,'proj-cuan','Duplicate must copy project_id')
+   assert.equal(lastDuplicatePayload.time_of_day,'09:00','Duplicate must copy time_of_day')
+   assert.equal(lastDuplicatePayload.timezone,'Asia/Jakarta','Duplicate must copy timezone')
+   assert.equal(await page.getByText(/Jalan berikutnya:.*mnt/).count(),2,'Duplicated paused routine must not add a next run')
+   const dupOverflow=await page.evaluate(()=>document.documentElement.scrollWidth>document.documentElement.clientWidth+1)
+   assert.equal(dupOverflow,false,`Schedules view must not overflow horizontally at ${width}px`)
+   if(schedulesOnly||shouldCapture(path.join(output,`schedules-duplicated-${width}.png`))){
+    await page.screenshot({path:path.join(output,`schedules-duplicated-${width}.png`)})
+   }
+
+   // Case-insensitive search filter
+   await searchbox.fill('inbox')
+   await page.getByText('Periksa Inbox dukungan',{exact:true}).waitFor({state:'visible'})
+   assert.equal(await page.getByText('Ringkasan mingguan',{exact:true}).count(),0,'Search must filter non-matching rows')
+
+   // Empty state + clear search button
+   await searchbox.fill('tidak-ada-jadwal-xyz')
+   await page.getByText('Tidak ada jadwal yang cocok dengan pencarian Anda.',{exact:true}).waitFor({state:'visible'})
+   const clearBtn=page.getByRole('button',{name:'Hapus pencarian'}).last()
+   await clearBtn.waitFor({state:'visible'})
+   if(schedulesOnly||shouldCapture(path.join(output,`schedules-search-empty-${width}.png`))){
+    await page.screenshot({path:path.join(output,`schedules-search-empty-${width}.png`)})
+   }
+   await clearBtn.click()
+   await page.getByText('Ringkasan mingguan',{exact:true}).waitFor({state:'visible'})
+   await page.getByText('Periksa Inbox dukungan',{exact:true}).waitFor({state:'visible'})
+   await page.getByText('Ringkasan mingguan (Salinan)',{exact:true}).waitFor({state:'visible'})
+   assert.equal(await searchbox.inputValue(),'','Clear search must reset query')
+
+   checks.push({width,schedules_status_and_countdown:true,schedules_duplicate_disabled:true,schedules_search_and_clear:true})
    if(schedulesOnly){
     await context.close()
     await browser.close()

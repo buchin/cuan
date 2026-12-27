@@ -531,12 +531,19 @@ func (s *Server) handleCreateScheduledTask(w http.ResponseWriter, r *http.Reques
 		respondJSONError(w, http.StatusServiceUnavailable, "task manager not available")
 		return
 	}
-	var task scheduler.ScheduledTask
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&task); err != nil {
+	var req struct {
+		scheduler.ScheduledTask
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	created, err := s.taskManager.CreateTask(&task)
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	created, err := s.taskManager.CreateTaskWithEnabled(&req.ScheduledTask, enabled)
 	if err != nil {
 		respondJSONError(w, http.StatusBadRequest, err.Error())
 		return

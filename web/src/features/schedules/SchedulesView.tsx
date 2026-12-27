@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   CalendarClock,
@@ -6,6 +6,9 @@ import {
   Play,
   Trash2,
   Pencil,
+  Copy,
+  Search,
+  X,
   Clock,
   CheckCircle2,
   AlertCircle,
@@ -52,6 +55,26 @@ interface SchedulesViewProps {
 export const fieldControlClass =
   'h-11 min-h-11 w-full rounded-xl border border-border/60 bg-background/80 px-3.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring transition-colors'
 
+export function buildDuplicateTitle(
+  title: string,
+  existingTitles: string[],
+  language: string,
+): string {
+  const base = title.trim()
+  const label = language === 'id' ? 'Salinan' : 'Copy'
+  const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const stripped =
+    base.replace(new RegExp(`\\s*\\(${escapedLabel}(?:\\s+\\d+)?\\)$`, 'i'), '').trim() || base
+  const taken = new Set(existingTitles.map((item) => item.trim().toLowerCase()))
+  const first = `${stripped} (${label})`
+  if (!taken.has(first.toLowerCase())) return first
+  let index = 2
+  while (taken.has(`${stripped} (${label} ${index})`.toLowerCase())) {
+    index += 1
+  }
+  return `${stripped} (${label} ${index})`
+}
+
 export function SchedulesView({ embedded = false }: SchedulesViewProps) {
   const { language, t } = useLanguage()
   const [now, setNow] = useState(Date.now)
@@ -66,6 +89,8 @@ export function SchedulesView({ embedded = false }: SchedulesViewProps) {
   const [loading, setLoading] = useState(true)
   const [editingTask, setEditingTask] = useState<ScheduledTask | null>(null)
   const [triggeringId, setTriggeringId] = useState<string | null>(null)
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
   const [actionFeedback, setActionFeedback] = useState<string | null>(null)
   const [errorFeedback, setErrorFeedback] = useState<string | null>(null)
   const [expandedId, setExpandedId] = useState<string | null>(null)
@@ -268,6 +293,46 @@ export function SchedulesView({ embedded = false }: SchedulesViewProps) {
     }
   }
 
+  const handleDuplicate = async (task: ScheduledTask) => {
+    if (duplicatingId) return
+    try {
+      setDuplicatingId(task.id)
+      setErrorFeedback(null)
+      const userTz = task.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Jakarta'
+      const payload = {
+        title: buildDuplicateTitle(
+          task.title,
+          tasks.map((item) => item.title),
+          language,
+        ),
+        prompt: task.prompt,
+        project_id: task.project_id || undefined,
+        schedule_type: task.schedule_type,
+        time_of_day: task.time_of_day,
+        day_of_week: task.day_of_week,
+        interval_mins: task.interval_mins,
+        timezone: userTz,
+        enabled: false,
+      }
+      const res = await fetch('/api/system/scheduler/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      if (!res.ok) {
+        setErrorFeedback(t('Failed to duplicate schedule.'))
+        return
+      }
+      setActionFeedback(t('Schedule duplicated as paused'))
+      setTimeout(() => setActionFeedback(null), 3000)
+      await fetchTasks()
+    } catch {
+      setErrorFeedback(t('Failed to duplicate schedule.'))
+    } finally {
+      setDuplicatingId(null)
+    }
+  }
+
   const handleDelete = async (id: string) => {
     if (!window.confirm(t('Are you sure you want to delete this schedule?'))) return
     try {
@@ -331,6 +396,27 @@ export function SchedulesView({ embedded = false }: SchedulesViewProps) {
     if (task.schedule_type === 'weekly') return t('Weekly')
     return t('Interval')
   }
+
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const p of projects) {
+      map.set(p.id, p.name)
+    }
+    return map
+  }, [projects])
+
+  const normalizedQuery = searchQuery.trim().toLowerCase()
+  const filteredTasks = useMemo(() => {
+    if (!normalizedQuery) return tasks
+    return tasks.filter((task) => {
+      const projectName = task.project_id ? projectNameById.get(task.project_id) || '' : ''
+      return (
+        task.title.toLowerCase().includes(normalizedQuery) ||
+        task.prompt.toLowerCase().includes(normalizedQuery) ||
+        projectName.toLowerCase().includes(normalizedQuery)
+      )
+    })
+  }, [tasks, normalizedQuery, projectNameById])
 
   return (
     <div className={`space-y-5 ${embedded ? '' : 'p-4 sm:p-6 max-w-4xl mx-auto'}`}>
@@ -420,11 +506,54 @@ export function SchedulesView({ embedded = false }: SchedulesViewProps) {
           </button>
         </div>
       ) : (
-        <div className="rounded-xl border border-border/40 bg-card/40 overflow-hidden transition-colors">
-          <HairlineList>
-            {tasks.map((task) => {
+        <div className="space-y-3">
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground/70"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              role="searchbox"
+              aria-label={t('Search schedules...')}
+              placeholder={t('Search schedules...')}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="h-11 sm:h-10 w-full rounded-xl border border-border/60 bg-background/80 pl-9 pr-10 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-1 focus:ring-ring transition-colors"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label={t('Clear search')}
+                onClick={() => setSearchQuery('')}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          {filteredTasks.length === 0 ? (
+            <div className="rounded-xl border border-border/40 bg-card/40 py-10 px-4 text-center">
+              <div className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-muted/60 text-muted-foreground mb-3">
+                <Search className="h-4 w-4" />
+              </div>
+              <p className="text-sm text-foreground">{t('No schedules match your search.')}</p>
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="action-secondary mt-4 inline-flex items-center gap-1.5 px-4 min-h-11 sm:min-h-9 text-xs"
+              >
+                {t('Clear search')}
+              </button>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-border/40 bg-card/40 overflow-hidden transition-colors">
+              <HairlineList>
+                {filteredTasks.map((task) => {
               const isExpanded = expandedId === task.id
               const isTriggering = triggeringId === task.id
+              const isDuplicating = duplicatingId === task.id
               const status = !task.enabled ? 'neutral' : isTriggering || task.last_status === 'running'
                 ? 'running' : task.last_status === 'failed' ? 'error' : task.last_status === 'success' ? 'healthy' : 'idle'
               const statusLabel = {
@@ -576,7 +705,7 @@ export function SchedulesView({ embedded = false }: SchedulesViewProps) {
                       )}
 
                       {/* Detail actions & trigger bar */}
-                      <div className="flex items-center justify-between pt-1 text-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1 text-xs">
                         <div className="text-muted-foreground">
                           {task.last_run_at ? (
                             <span>
@@ -603,6 +732,20 @@ export function SchedulesView({ embedded = false }: SchedulesViewProps) {
                           >
                             <Pencil className="h-3.5 w-3.5" />
                             <span>{t('Edit')}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void handleDuplicate(task)
+                            }}
+                            disabled={isDuplicating}
+                            title={t('Duplicate schedule')}
+                            className="action-secondary text-xs px-2.5 min-h-11 sm:min-h-9 text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                            <span>{isDuplicating ? t('Duplicating...') : t('Duplicate')}</span>
                           </button>
 
                           <button
@@ -637,7 +780,9 @@ export function SchedulesView({ embedded = false }: SchedulesViewProps) {
                 </div>
               )
             })}
-          </HairlineList>
+              </HairlineList>
+            </div>
+          )}
         </div>
       )}
 

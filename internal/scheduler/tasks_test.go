@@ -261,3 +261,41 @@ func TestCalculateTaskNextRun_Timezone(t *testing.T) {
 		t.Errorf("expected next day 24 at 21:00, got %d at %d:%d", nextDay.Day(), nextDay.Hour(), nextDay.Minute())
 	}
 }
+
+func TestTaskManager_CreateTaskWithEnabledFalse(t *testing.T) {
+	tmpDir := t.TempDir()
+	storagePath := filepath.Join(tmpDir, "scheduled_tasks.json")
+	tm := NewTaskManager(storagePath)
+
+	created, err := tm.CreateTaskWithEnabled(&ScheduledTask{
+		Title:        "Ringkasan mingguan (Salinan)",
+		Prompt:       "Rangkum pekerjaan tim.",
+		ProjectID:    "proj_demo",
+		ScheduleType: ScheduleWeekly,
+		DayOfWeek:    2,
+		TimeOfDay:    "10:15",
+		Timezone:     "Asia/Jakarta",
+	}, false)
+	if err != nil {
+		t.Fatalf("CreateTaskWithEnabled(false) failed: %v", err)
+	}
+	if created.Enabled {
+		t.Fatalf("expected duplicated task to be disabled on creation")
+	}
+	if created.NextRunAt != nil {
+		t.Fatalf("expected NextRunAt to be nil for disabled task, got %v", created.NextRunAt)
+	}
+	if created.ProjectID != "proj_demo" || created.DayOfWeek != 2 || created.TimeOfDay != "10:15" || created.Timezone != "Asia/Jakarta" {
+		t.Fatalf("expected task configuration to be preserved, got %+v", created)
+	}
+
+	// Reload from disk to verify persistence
+	reloaded := NewTaskManager(storagePath)
+	got, ok := reloaded.GetTask(created.ID)
+	if !ok {
+		t.Fatalf("expected task %s to persist", created.ID)
+	}
+	if got.Enabled || got.NextRunAt != nil {
+		t.Fatalf("expected persisted task to stay disabled with nil NextRunAt, got %+v", got)
+	}
+}
