@@ -71,7 +71,7 @@ func TestStandaloneArtifactClaimUsesPrivateOutputWithoutProjectSecrets(t *testin
 	if err := projects.CreateProject(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	s.projectSvc = project.NewService(projects, nil, "fixture", t.TempDir())
 	store := task.NewMemoryStore()
 	s.taskSvc = task.NewService(store, s.projectSvc)
 	s.runnerSvc = runner.NewService(runner.NewMemoryStore(store), store, s.projectSvc)
