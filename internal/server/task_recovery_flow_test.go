@@ -79,7 +79,7 @@ func runInboxProcessLossRecovery(t *testing.T, structured, repository bool, reco
 			t.Fatal(err)
 		}
 		bin := t.TempDir()
-		wrapper := "#!/bin/sh\nif [ \"$1\" = '-C' ] && [ \"$3\" = 'fetch' ]; then\n exec " + strconv.Quote(realGit) + " -C \"$2\" fetch --no-tags -- " + strconv.Quote(source) + " '+refs/heads/main:refs/remotes/origin/main'\nfi\nexec " + strconv.Quote(realGit) + " \"$@\"\n"
+		wrapper := "#!/bin/sh\nif [ \"$1\" = '-C' ] && [ \"$3\" = 'fetch' ]; then\n case \"$*\" in *':refs/remotes/cuan-base/'*) exec " + strconv.Quote(realGit) + " \"$@\" ;; esac\n exec " + strconv.Quote(realGit) + " -C \"$2\" fetch --no-tags -- " + strconv.Quote(source) + " '+refs/heads/main:refs/remotes/origin/main'\nfi\nexec " + strconv.Quote(realGit) + " \"$@\"\n"
 		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +114,8 @@ func runInboxProcessLossRecovery(t *testing.T, structured, repository bool, reco
 	script := `#!/bin/sh
 if [ "$1" = "--dangerously-skip-permissions" ]; then
 guide=""; for _a in "$@"; do case "$_a" in *"Read the session guidance at "*) guide="${_a##*Read the session guidance at }"; guide="${guide%% before proceeding*}"; break;; esac; done
- sed -n 's/^Approval message: //p' "$guide" | head -n 1 > "$HOME/recovery-auth"
+ auth_found=$({ printf '%s\n' "$@"; [ -n "$guide" ] && [ -f "$guide" ] && cat "$guide"; } | sed -n 's/^Approval message: //p' | head -n 1)
+ [ -n "$auth_found" ] && printf '%s\n' "$auth_found" > "$HOME/recovery-auth"
  if [ ! -f "$HOME/recovery-artifact" ]; then
   if [ -f .git ]; then
    grep -q 'fresh remote baseline' current-baseline.txt || exit 39

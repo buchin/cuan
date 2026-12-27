@@ -433,7 +433,13 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 			// the recorded cooldown both keep this route out of the next lease.
 			continue
 		}
-		if result.Status == "FAILED" && result.ExitCode != 0 && !result.SawWorkOutput && routed.Err() == nil && !r.confirmAgentReport(routed, claim) {
+		if result.Status == "FAILED" && result.ExitCode != 0 && !result.SawWorkOutput && routed.Err() == nil {
+			reportSnap := r.agentReportSnapshot(routed, claim)
+			confirmedFinal := reportSnap.finalState == task.TaskStatusReview || reportSnap.finalState == task.TaskStatusDone
+			hasProgressReport := !reportSnap.progressReportAt.IsZero()
+			if confirmedFinal {
+				return result, runErr
+			}
 			diagnostic := result.Stdout + "\n" + result.Stderr + "\n" + result.Error
 			shouldFailover := false
 			if agent.IsAuthRefusal(diagnostic) {
@@ -441,7 +447,7 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 				tried[brain.ID] = true
 				r.streamLogLine(routed, att.ID, "system", "Provider sign-in expired or was revoked; marking this account login_required before trying available capacity.")
 				shouldFailover = true
-			} else if time.Since(brainStarted) < 30*time.Second {
+			} else if !hasProgressReport && time.Since(brainStarted) < 30*time.Second {
 				repoUnchanged := claim.PublicationLimits.ReadOnlyRepository || workingDir == "" || (beforeFPErr != nil && r.gitClient == nil)
 				if !repoUnchanged && beforeFPErr == nil {
 					if afterFP, afterFPErr := repositoryFingerprint(routed, workingDir); afterFPErr == nil && afterFP == beforeFP {
