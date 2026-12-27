@@ -16,6 +16,7 @@ export const VISUAL_AREAS = [
   'navigation',
   'media',
   'contacts',
+  'team',
   'projects',
   'notifications',
 ]
@@ -62,6 +63,14 @@ const AREA_CAPTURES = {
   contacts: [
     'contacts-list-390.png',
     'contacts-list-1440.png',
+  ],
+  team: [
+    'team-members-default-390.png',
+    'team-members-filtered-390.png',
+    'team-members-empty-390.png',
+    'team-members-default-1440.png',
+    'team-members-filtered-1440.png',
+    'team-members-empty-1440.png',
   ],
   notifications: [
     'notifications-filtered-390.png',
@@ -368,6 +377,7 @@ function changedFileAreas(value) {
   if (lower === 'web/src/api/projects.ts') return ['projects']
   if (lower.startsWith('web/src/features/projects/')) return ['projects']
   if (lower === 'web/src/features/team/editagentmodal.tsx') return ['settings']
+  if (lower.startsWith('web/src/features/team/')) return ['team']
   if (lower === 'web/src/features/settings/appsskillsview.tsx') return ['settings']
   if (lower === 'web/src/features/settings/integrationoverview.tsx') return ['settings']
   if (MERMAID_LOADER_FILES.has(lower)) return ['diagrams']
