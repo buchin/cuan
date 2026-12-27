@@ -14,6 +14,27 @@ import (
 // succeeded with a verified healthy deployment receipt, and no acceptance gap
 // remains. This avoids a redundant coordinator LLM evaluation call (~19s) on
 // clean releases while keeping every safety gate intact.
+func hasHealthyNativeDeployReceipt(detail *task.TaskDetailResponse, attemptID string) bool {
+	if detail == nil || attemptID == "" {
+		return false
+	}
+	for _, act := range detail.Activities {
+		if act == nil || act.ActivityType != "deployment_verified" || act.Author != "cuan-deploy" || act.AttemptID == nil || *act.AttemptID != attemptID {
+			continue
+		}
+		var payload struct {
+			Health string `json:"health"`
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal([]byte(act.Message), &payload); err == nil {
+			if strings.EqualFold(payload.Health, "healthy") || strings.EqualFold(payload.Status, "success") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *Server) tryDeterministicNativeReleaseCompletion(ctx context.Context, detail *task.TaskDetailResponse) bool {
 	if s == nil || s.taskSvc == nil || detail == nil || detail.LatestAttempt == nil {
 		return false
@@ -43,28 +64,13 @@ func (s *Server) tryDeterministicNativeReleaseCompletion(ctx context.Context, de
 		return false
 	}
 	hasSourceApproval := false
-	hasHealthyDeploy := false
 	for _, act := range detail.Activities {
-		if act == nil {
-			continue
-		}
-		if act.ActivityType == "native_source_review_approved" {
+		if act != nil && act.ActivityType == "native_source_review_approved" {
 			hasSourceApproval = true
-		}
-		if act.ActivityType == "deployment_verified" &&
-			act.Author == "cuan-deploy" &&
-			act.AttemptID != nil && *act.AttemptID == detail.LatestAttempt.ID {
-			var payload struct {
-				Health string `json:"health"`
-				Status string `json:"status"`
-			}
-			if err := json.Unmarshal([]byte(act.Message), &payload); err == nil {
-				if strings.EqualFold(payload.Health, "healthy") || strings.EqualFold(payload.Status, "success") {
-					hasHealthyDeploy = true
-				}
-			}
+			break
 		}
 	}
+	hasHealthyDeploy := hasHealthyNativeDeployReceipt(detail, detail.LatestAttempt.ID)
 	stage := resolveTaskCompletionStage(taskStageInput{
 		TaskStatus:          detail.Status,
 		LatestAttemptKind:   detail.LatestAttempt.Kind,

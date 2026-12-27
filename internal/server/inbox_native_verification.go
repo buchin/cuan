@@ -2,11 +2,15 @@ package server
 
 import (
 	"context"
+	"regexp"
 	"strings"
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/task"
 )
+
+var postDeploySpecificEvidencePattern = regexp.MustCompile(`\b(screenshot|visual|ui|tampilan|layout|mobile|desktop|390px|1440px|browser|tombol|halaman|login|oauth|migras\w*|migration|schema|database|endpoint|status code)\b`)
+var postDeployPubOrHealthPattern = regexp.MustCompile(`\b(publish|publikasi|push|merge|deploy\w*|rilis|release|live|health\w*|sehat|branch dev)\b`)
 
 // isNonRuntimeChangedFiles reports whether every changed path is a test file,
 // markdown documentation, or standalone CLI presentation code, meaning a
@@ -38,6 +42,69 @@ func isNonRuntimeChangedFiles(files []string) bool {
 		}
 	}
 	return true
+}
+
+// requiresPostDeployLiveInspectionFiles reports whether a commit touches a
+// surface (UI, migrations, release/deploy plumbing, or HTTP routes/handlers)
+// whose live behavior cannot be certified by independent exact-commit source
+// review plus native deployment health verification alone. Fails closed (true)
+// for empty or blank inputs.
+func requiresPostDeployLiveInspectionFiles(files []string) bool {
+	if len(files) == 0 {
+		return true
+	}
+	for _, raw := range files {
+		p := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/")))
+		if p == "" {
+			return true
+		}
+		if isNonRuntimeChangedFiles([]string{raw}) {
+			continue
+		}
+		base := p
+		if idx := strings.LastIndex(p, "/"); idx >= 0 {
+			base = p[idx+1:]
+		}
+		switch {
+		case strings.HasPrefix(p, "web/"),
+			strings.HasSuffix(p, ".tsx"), strings.HasSuffix(p, ".jsx"),
+			strings.HasSuffix(p, ".css"), strings.HasSuffix(p, ".scss"),
+			strings.HasSuffix(p, ".html"), strings.HasSuffix(p, ".svg"):
+			return true
+		case strings.HasPrefix(p, "migrations/"), strings.Contains(p, "/migrations/"),
+			strings.HasSuffix(p, ".sql"):
+			return true
+		case strings.HasPrefix(p, ".cuan/"), strings.HasPrefix(p, "scripts/deploy"),
+			strings.HasPrefix(p, "scripts/activate-release"),
+			base == "dockerfile" || strings.HasPrefix(base, "docker-compose"):
+			return true
+		case strings.HasPrefix(base, "routes_") && strings.HasSuffix(base, ".go"),
+			strings.HasSuffix(base, "_handlers.go"),
+			strings.HasSuffix(base, "_handler.go"),
+			strings.Contains(p, "api/") && strings.HasSuffix(p, ".go"):
+			return true
+		}
+	}
+	return false
+}
+
+// allIncompleteDoDArePublicationOrHealth reports whether every still-open DoD
+// item is solely about publishing the branch or verifying live release health
+// (both already proven natively by NativeReleaseDelivery and /healthz), with no
+// UI, visual, migration, or endpoint-specific live check remaining.
+func allIncompleteDoDArePublicationOrHealth(items []task.DoDItem) bool {
+	hasIncomplete := false
+	for _, item := range items {
+		if item.Completed {
+			continue
+		}
+		hasIncomplete = true
+		lower := strings.ToLower(strings.TrimSpace(item.Text))
+		if lower == "" || postDeploySpecificEvidencePattern.MatchString(lower) || !postDeployPubOrHealthPattern.MatchString(lower) {
+			return false
+		}
+	}
+	return hasIncomplete
 }
 
 // Delivered native work enters the existing independent read-only inspection
@@ -109,12 +176,22 @@ func (s *Server) recoverNativeReleaseVerification(ctx context.Context, d *task.T
 	if task.ValidateLiveInspectionSource(ctx, s.taskSvc.Store(), &d.Task, proof) != nil {
 		return false
 	}
-	// When an independent read-only verifier already reviewed this exact commit
-	// and every changed file is test-only or documentation, skip a redundant
-	// post-deploy live inspection session and let normal DoD review finalize.
+	// When an independent read-only verifier already reviewed this exact commit,
+	// skip a redundant post-deploy AI inspection session if either:
+	//   (a) every changed file is test-only, docs, or standalone CLI, or
+	//   (b) the diff touches no UI/migration/deploy/route-handler surface, a
+	//       healthy native deploy receipt matches this release, and every
+	//       remaining DoD item asks only for publication/live-health proof.
 	if proof.SourceVerifierAttemptID != "" {
-		if files, fErr := s.projectSvc.ChangedFilesForCommit(ctx, d.ProjectID, delivery.SourceCommit); fErr == nil && isNonRuntimeChangedFiles(files) {
-			return false
+		if files, fErr := s.projectSvc.ChangedFilesForCommit(ctx, d.ProjectID, delivery.SourceCommit); fErr == nil {
+			if isNonRuntimeChangedFiles(files) {
+				return false
+			}
+			if !requiresPostDeployLiveInspectionFiles(files) &&
+				hasHealthyNativeDeployReceipt(d, d.LatestAttempt.ID) &&
+				allIncompleteDoDArePublicationOrHealth(d.DoDChecklist) {
+				return false
+			}
 		}
 	}
 	for _, origin := range requests {
