@@ -24,10 +24,12 @@ func repositoryEnvironment(token string) []string {
 	return environment
 }
 
+var boundTaskBranchRegex = regexp.MustCompile(`^cuan/task-[a-f0-9]{64}$`)
+
 // PushBoundBranch pushes exactly one managed branch, with no force or arbitrary refspec.
 // PushBoundBranch publishes only the task's bound branch through the stored GitHub connection.
 func (c *Client) PushBoundBranch(ctx context.Context, path, repoURL, branch, token string) (string, error) {
-	if !regexp.MustCompile(`^cuan/task-[a-f0-9]{64}$`).MatchString(branch) {
+	if !boundTaskBranchRegex.MatchString(branch) {
 		return "", errors.New("Only the bound task branch can be pushed")
 	}
 	return c.pushExactBranch(ctx, path, repoURL, branch, token)

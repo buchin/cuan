@@ -39,8 +39,10 @@ func githubOAuthConfig() (string, string, string, bool) {
 	valid := err == nil && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && u.Path == "/api/v1/integrations/github/oauth/callback" && (u.Scheme == "https" || (u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1")))
 	return client, secret, callback, valid && client != "" && secret != ""
 }
+var githubTaskReturnRegex = regexp.MustCompile(`^(?:/projects/[A-Za-z0-9_-]+/tasks|/tasks)/[A-Za-z0-9_-]+(?:/sessions/[A-Za-z0-9_-]+)?$`)
+
 func githubTaskReturn(value string) string {
-	if regexp.MustCompile(`^(?:/projects/[A-Za-z0-9_-]+/tasks|/tasks)/[A-Za-z0-9_-]+(?:/sessions/[A-Za-z0-9_-]+)?$`).MatchString(value) {
+	if githubTaskReturnRegex.MatchString(value) {
 		return value
 	}
 	return ""

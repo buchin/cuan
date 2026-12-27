@@ -1489,10 +1489,12 @@ func SetProviderAccountModelFallback(owner, id string, enabled bool) (*ProviderA
 	return a, nil
 }
 
+var providerModelIDRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]*$`)
+
 // SetProviderAccountFallbackModel retains the primary model and its cooldown.
 // Catalog membership is checked by the authenticated settings boundary.
 func SetProviderAccountFallbackModel(owner, id, model string) (*ProviderAccount, error) {
-	if len(model) > 200 || (model != "" && !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]*$`).MatchString(model)) {
+	if len(model) > 200 || (model != "" && !providerModelIDRegex.MatchString(model)) {
 		return nil, errors.New("Choose a valid fallback model")
 	}
 	accountProfileMu.Lock()
@@ -1853,7 +1855,7 @@ func UpdateProviderAccountModelSettings(ctx context.Context, owner, id, label, m
 	if label == "" || len([]rune(label)) > 100 || strings.ContainsAny(label, "\r\n\x00") {
 		return nil, errors.New("Enter a name of 1–100 characters")
 	}
-	if len(model) > 200 || (model != "" && !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]*$`).MatchString(model)) {
+	if len(model) > 200 || (model != "" && !providerModelIDRegex.MatchString(model)) {
 		return nil, errors.New("Enter a valid model ID or leave it empty for Auto")
 	}
 	if effort != nil && *effort != "" {

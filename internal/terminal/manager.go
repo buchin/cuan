@@ -29,7 +29,10 @@ var (
 	ErrSessionNotFound = errors.New("terminal session not found")
 )
 
-var validTaskIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_\-]+$`)
+var (
+	validTaskIDRegex     = regexp.MustCompile(`^[a-zA-Z0-9_\-]+$`)
+	terminalModelIDRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$`)
+)
 
 // TaskRunHistory records the metadata and outcome of an agent execution on a task.
 type TaskRunHistory struct {
@@ -532,7 +535,7 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		if withDir && workDir != "" {
 			args = append(args, "--add-dir", workDir)
 		}
-		if withModel && envModel != "" && regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$`).MatchString(envModel) {
+		if withModel && envModel != "" && terminalModelIDRegex.MatchString(envModel) {
 			args = append(args, "--model", envModel)
 		}
 		env = append(env, "SSH_CONNECTION=127.0.0.1 22 127.0.0.1 22", "SSH_CLIENT=127.0.0.1 22 22", "SSH_TTY=/dev/pts/0")
@@ -1366,7 +1369,7 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 		return nil, fmt.Errorf("unsupported task harness %q", commandLabel)
 	}
 	if commandLabel == "agy" && cfg.Model != "" {
-		if !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$`).MatchString(cfg.Model) {
+		if !terminalModelIDRegex.MatchString(cfg.Model) {
 			return nil, fmt.Errorf("invalid model identifier")
 		}
 		ptyArgs = append(ptyArgs, "--model", cfg.Model)

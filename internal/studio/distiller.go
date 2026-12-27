@@ -377,6 +377,13 @@ func (e *DistillerEngine) DistillWithResult(ctx context.Context, room *db.Projec
 	return result, nil
 }
 
+var (
+	distillerTaskHeaderRegex   = regexp.MustCompile(`(?i)^(?:#+\s*)?(?:task|judul|objective|goal|sprint\s*\d+\.\d+)\s*[:—\-]\s*(.+)`)
+	distillerCheckboxRegex     = regexp.MustCompile(`(?i)^[\*\-\+]\s*\[([ xX])\]\s*(.+)`)
+	distillerDoDPrefixRegex    = regexp.MustCompile(`(?i)^(?:dod|acceptance criteria|kriteria penerimaan|kriteria|ac)\s*[:—\-]\s*(.+)`)
+	distillerNumberedListRegex = regexp.MustCompile(`^\d+[\.\)]\s*(.+)`)
+)
+
 // ExtractTitle determines the most accurate and concise task title.
 func (e *DistillerEngine) ExtractTitle(room *db.ProjectRoom, messages []db.ProjectMessage, explicitTitle string) string {
 	trimmed := strings.TrimSpace(explicitTitle)
@@ -385,7 +392,7 @@ func (e *DistillerEngine) ExtractTitle(room *db.ProjectRoom, messages []db.Proje
 	}
 
 	// Try extracting explicit title pattern from messages e.g. "Task: Foo" or "# Task: Foo"
-	taskHeaderRegex := regexp.MustCompile(`(?i)^(?:#+\s*)?(?:task|judul|objective|goal|sprint\s*\d+\.\d+)\s*[:—\-]\s*(.+)`)
+	taskHeaderRegex := distillerTaskHeaderRegex
 	for _, msg := range messages {
 		lines := strings.Split(msg.Content, "\n")
 		for _, line := range lines {
@@ -458,12 +465,9 @@ func (e *DistillerEngine) ExtractDoDChecklist(messages []db.ProjectMessage, sele
 	var items []db.DoDItem
 	seen := make(map[string]bool)
 
-	// Regex for markdown checkboxes: - [ ], - [x], * [ ], * [x], + [ ], + [x]
-	checkboxRegex := regexp.MustCompile(`(?i)^[\*\-\+]\s*\[([ xX])\]\s*(.+)`)
-	// Regex for DoD/AC headers e.g. "DoD: foo", "Acceptance Criteria: foo", "Kriteria: foo"
-	dodPrefixRegex := regexp.MustCompile(`(?i)^(?:dod|acceptance criteria|kriteria penerimaan|kriteria|ac)\s*[:—\-]\s*(.+)`)
-	// Regex for numbered list items e.g. "1. foo", "2) foo"
-	numberedListRegex := regexp.MustCompile(`^\d+[\.\)]\s*(.+)`)
+	checkboxRegex := distillerCheckboxRegex
+	dodPrefixRegex := distillerDoDPrefixRegex
+	numberedListRegex := distillerNumberedListRegex
 
 	inDoDBlock := false
 

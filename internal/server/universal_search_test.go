@@ -65,7 +65,7 @@ func TestCRMSearchNotesDistinctRankAndIsolation(t *testing.T) {
 	w = call("GET", "/api/v1/search?q=dinosaur", true)
 	var result struct{ Groups []UniversalSearchGroup }
 	json.Unmarshal(w.Body.Bytes(), &result)
-	if len(result.Groups) != 5 {
+	if len(result.Groups) != 6 {
 		t.Fatal(w.Body.String())
 	}
 	for _, g := range result.Groups {

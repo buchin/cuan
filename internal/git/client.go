@@ -66,6 +66,8 @@ func (c *Client) repoURL(owner, repo string) string {
 	return BuildAuthURL(owner, repo, "")
 }
 
+var shortGitHubRepoRegex = regexp.MustCompile(`^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`)
+
 // ParseGitHubURL parses various URL formats (HTTPS, github.com shorthand, owner/repo)
 // and extracts the owner and repo name.
 func ParseGitHubURL(rawURL string) (owner string, repo string, err error) {
@@ -77,8 +79,7 @@ func ParseGitHubURL(rawURL string) (owner string, repo string, err error) {
 	trimmed = strings.TrimSuffix(trimmed, ".git")
 
 	// Pattern 1: owner/repo
-	shortRegex := regexp.MustCompile(`^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`)
-	if shortRegex.MatchString(trimmed) {
+	if shortGitHubRepoRegex.MatchString(trimmed) {
 		parts := strings.Split(trimmed, "/")
 		return parts[0], parts[1], nil
 	}
