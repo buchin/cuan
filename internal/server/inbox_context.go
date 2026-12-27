@@ -328,7 +328,9 @@ func (s *Server) inboxActiveProjectAndTaskContext(ctx context.Context, q db.Inbo
 	}
 	var b strings.Builder
 	var boundProjectID string
-	if room.ProjectID != "" && !project.IsSystemProjectID(room.ProjectID) {
+	if room.ProjectID == project.ProjectIDOps || isStorageAlertRoom(*room) {
+		boundProjectID = project.ProjectIDOps
+	} else if room.ProjectID != "" && !project.IsSystemProjectID(room.ProjectID) {
 		boundProjectID = room.ProjectID
 	}
 	if boundProjectID != "" && s.projectSvc != nil {
@@ -336,6 +338,9 @@ func (s *Server) inboxActiveProjectAndTaskContext(ctx context.Context, q db.Inbo
 			settings := project.SettingsFromMetadata(p.Metadata)
 			b.WriteString("\n## Bound Project Context (Active Room Project)\n")
 			b.WriteString(fmt.Sprintf("- Project: %s (ID: %s)\n", p.Name, p.ID))
+			if p.ID == project.ProjectIDOps {
+				b.WriteString("- Scope: Installation-level host operations on the Cuan host itself (no external repository or separate server). Keep `\"project_id\":\"ops\"` in proposals; never use `\"project_name\":\"ops\"`.\n")
+			}
 			if p.RepoURL != "" {
 				b.WriteString(fmt.Sprintf("- Repository: %s (Default Branch: %s)\n", p.RepoURL, p.DefaultBranch))
 			}

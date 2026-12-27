@@ -533,9 +533,18 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		return fail("the plan belongs to another project")
 	}
 	if d.ProjectID == "" {
+		// Installation-level host maintenance always binds to the system ops
+		// project; never materialize a blank user project named "ops".
+		if isOpsProjectName(d.ProjectName) {
+			opsProject, opsErr := s.projectSvc.EnsureOps(ctx)
+			if opsErr != nil || opsProject == nil {
+				return fail("the system ops project could not be prepared (" + delegationFailureCause(opsErr) + ")")
+			}
+			d.ProjectID = opsProject.ID
+		}
 		// A generic Default label may use the active conversation project or
 		// the sole active registered project, never an arbitrary list entry.
-		if strings.EqualFold(d.ProjectName, "default") {
+		if d.ProjectID == "" && strings.EqualFold(d.ProjectName, "default") {
 			if room.ProjectID != "" && room.ProjectID != "default" {
 				if p, err := s.projectSvc.Get(ctx, room.ProjectID); err == nil && p != nil && !p.IsArchived {
 					d.ProjectID = p.ID
@@ -569,6 +578,13 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		}
 	}
 	p, err := s.projectSvc.Get(ctx, d.ProjectID)
+	if (err != nil || p == nil) && s.projectSvc != nil && strings.EqualFold(strings.TrimSpace(d.ProjectID), project.ProjectIDOps) {
+		if opsProject, opsErr := s.projectSvc.EnsureOps(ctx); opsErr == nil && opsProject != nil {
+			p = opsProject
+			d.ProjectID = opsProject.ID
+			err = nil
+		}
+	}
 	if (err != nil || p == nil) && s.projectSvc != nil {
 		if projects, lErr := s.projectSvc.List(ctx); lErr == nil {
 			for _, candidate := range projects {
@@ -712,6 +728,9 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			contractLine = "\n" + executionpolicy.FormatContract(allowPush, allowDeploy, readOnly)
 		}
 		instructions := "Cuan managed delegation v1.\n" + delegationScopeDigest(*d) + contractLine + "\n" + d.Description + "\n\nApproval message: " + d.AuthorizationID + "\nUser authorization: " + approvalText + attachmentContextWithBudget(q.OwnerID, s.inboxAttachmentIDs(ctx, q), 0) + "\nConversation: " + q.RoomID
+		if d.ProjectID == project.ProjectIDOps {
+			instructions += "\n\nHost scope: This task targets the local Cuan host installation itself (project 'ops' / Server Ops; no external repository or separate server). inspect_system_health and runner disk checks read this same host directly."
+		}
 		if plan := decodeApprovedInboxPlan(authorization.Content); plan != nil && len(plan.Plan.ResolveRoomIDs) > 0 {
 			instructions += "\n\nApproved Inbox resolution room IDs: " + strings.Join(plan.Plan.ResolveRoomIDs, ", ")
 			instructions += "\nUse cuan chat resolve ROOM_ID or resolve_inbox_conversation for these rooms."
@@ -1091,6 +1110,14 @@ func (s *Server) cancelledLaunchNeedsOutcomeDelivery(ctx context.Context, launch
 
 // Bind replayed initial delegation to its first stored scope and action. This
 // does not infer consent from natural language; structured approval is separate.
+func isOpsProjectName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case project.ProjectIDOps, "server ops":
+		return true
+	}
+	return false
+}
+
 func delegationScopeDigest(d inboxDelegation) string {
 	action := d.Action
 	if action == "" {

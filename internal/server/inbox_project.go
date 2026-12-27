@@ -128,7 +128,14 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 	linkedContext := s.resolveInternalCuanLinks(ctx, combinedLinksText, q.RoomID)
 
 	var selected *project.ProjectResponse
-	if room != nil && roomAgentID(room.Topic) == "" && !customerRoom {
+	if room != nil && !customerRoom && (room.ProjectID == project.ProjectIDOps || isStorageAlertRoom(*room)) {
+		// System ops rooms (including storage alerts) carry an agent-topic:*
+		// prefix and bind to the archived Server Ops project, so resolve them
+		// directly instead of falling through to user repository projects.
+		if p, opsErr := s.projectSvc.EnsureOps(ctx); opsErr == nil && p != nil {
+			selected = p
+		}
+	} else if room != nil && roomAgentID(room.Topic) == "" && !customerRoom {
 		for _, p := range projects {
 			if p.ID == room.ProjectID && !p.IsArchived {
 				selected = p
@@ -319,7 +326,9 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 	dir := selected.LocalPath
 	validDir := ""
 	var gitRead func(args ...string) string
-	if dir == "" {
+	if selected.ID == project.ProjectIDOps {
+		b.WriteString("Installation-level host operations project (Server Ops [ops]): targets the local Cuan host installation itself (no repository is attached). When proposing or revising a cuan-approval plan, always keep \"project_id\":\"ops\" and never use \"project_name\":\"ops\" or invent a separate project. inspect_system_health and runner disk checks read this same Cuan host directly.\n")
+	} else if dir == "" {
 		b.WriteString("Repository not connected: the project workspace is empty. Use available backlog data and explain that a repository must be connected through Projects to inspect files. Do not claim to have read code.\n")
 	} else if absDir, absErr := filepath.Abs(dir); absErr != nil {
 		b.WriteString("Invalid workspace.\n")
