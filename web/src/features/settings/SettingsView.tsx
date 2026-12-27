@@ -18,7 +18,7 @@ import {
 import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import type { Project } from '../../api/types'
-import { useTheme } from '../../context/ThemeContext'
+import { PALETTE_THEME_OPTIONS, useTheme } from '../../context/ThemeContext'
 import { AppsSkillsView } from './AppsSkillsView'
 import { ExtensionsSettingsCard } from './ExtensionsSettingsCard'
 import { AgentSettingsView } from '../agents/AgentSettingsView'
@@ -189,6 +189,37 @@ export function SettingsView({
                               id
                             ]
                           }
+                        </button>
+                      ))}
+                    </div>
+                  }
+                />
+                <GroupedRow
+                  label={t('Color palette')}
+                  description={t(
+                    'Optional calm themes tuned for comfortable long reading.',
+                  )}
+                  control={
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      {PALETTE_THEME_OPTIONS.map((palette) => (
+                        <button
+                          key={palette.id}
+                          type="button"
+                          data-testid={`theme-palette-${palette.id}`}
+                          aria-pressed={theme === palette.id}
+                          onClick={() => setTheme(palette.id)}
+                          className={`action-secondary inline-flex items-center gap-1.5 text-xs px-2.5 py-1 ${
+                            theme === palette.id
+                              ? 'bg-accent font-semibold ring-2 ring-ring'
+                              : ''
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="inline-block h-3 w-3 shrink-0 rounded-full border border-border"
+                            style={{ backgroundColor: palette.swatch }}
+                          />
+                          <span>{t(palette.label)}</span>
                         </button>
                       ))}
                     </div>

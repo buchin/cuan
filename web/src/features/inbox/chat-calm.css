@@ -32,6 +32,63 @@
   --wa-pattern: transparent;
 }
 
+/* Optional calm chat palettes synced with ThemeContext data-theme. */
+[data-theme="warm-paper"] .wa-chat,
+[data-theme="warm-paper"] .calm-chat {
+  --wa-bg: #faf6ee;
+  --wa-header: #f5f0e6;
+  --wa-incoming: #efe9dc;
+  --wa-outgoing: #e3d9c6;
+  --wa-text: #2c241b;
+  --wa-meta: #635647;
+  --wa-outgoing-meta: #635647;
+  --wa-send: #3b2f24;
+  --wa-send-text: #faf6ee;
+  --wa-pattern: transparent;
+}
+
+[data-theme="evergreen-mist"] .wa-chat,
+[data-theme="evergreen-mist"] .calm-chat {
+  --wa-bg: #f5f8f5;
+  --wa-header: #eff4ef;
+  --wa-incoming: #e6ede7;
+  --wa-outgoing: #d4e2d7;
+  --wa-text: #1f2a23;
+  --wa-meta: #4b5d51;
+  --wa-outgoing-meta: #4b5d51;
+  --wa-send: #244736;
+  --wa-send-text: #f5f8f5;
+  --wa-pattern: transparent;
+}
+
+[data-theme="nordic-slate"] .wa-chat,
+[data-theme="nordic-slate"] .calm-chat {
+  --wa-bg: #f7f9fc;
+  --wa-header: #f0f4f8;
+  --wa-incoming: #e8edf4;
+  --wa-outgoing: #d7e2f0;
+  --wa-text: #1c2430;
+  --wa-meta: #556275;
+  --wa-outgoing-meta: #556275;
+  --wa-send: #253852;
+  --wa-send-text: #f7f9fc;
+  --wa-pattern: transparent;
+}
+
+.dark[data-theme="midnight-espresso"] .wa-chat,
+.dark[data-theme="midnight-espresso"] .calm-chat {
+  --wa-bg: #151210;
+  --wa-header: #1e1916;
+  --wa-incoming: #25201c;
+  --wa-outgoing: #372e28;
+  --wa-text: #f3ece4;
+  --wa-meta: #aba095;
+  --wa-outgoing-meta: #aba095;
+  --wa-send: #f3ece4;
+  --wa-send-text: #171311;
+  --wa-pattern: transparent;
+}
+
 /* The terminal canvas is permanently dark (#141414), so its composer is an
    explicit dark island that resolves the calibrated dark palette in both themes. */
 .wa-chat[data-terminal-composer] {
