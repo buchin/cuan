@@ -215,11 +215,18 @@ test('11. Global stylesheet: .field-control adheres to calm 44px rounded-xl stan
 
 test('12. Chat Loading Performance: InboxView has SWR conversation cache and calm skeleton stream', () => {
   const inboxPath = path.join(srcDir, 'features/inbox/InboxView.tsx')
+  const cachePath = path.join(srcDir, 'features/inbox/inbox-cache.ts')
   const content = fs.readFileSync(inboxPath, 'utf8')
+  const cacheContent = fs.readFileSync(cachePath, 'utf8')
   assert.match(
     content,
+    /from '\.\/inbox-cache'/,
+    'InboxView must delegate SWR conversation caching to inbox-cache.ts',
+  )
+  assert.match(
+    cacheContent,
     /conversationCache\s*=\s*new Map/,
-    'InboxView must maintain an in-memory SWR conversationCache for 0ms room switching',
+    'inbox-cache.ts must maintain an in-memory SWR conversationCache for 0ms room switching',
   )
   assert.match(
     content,
