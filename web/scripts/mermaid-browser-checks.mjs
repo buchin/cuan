@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import os from 'node:os'
-import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
+import { chromiumLaunchOptions, loadChromium } from './lib/playwright.mjs'
 export const flowSource =
   'flowchart TD\n  A[Ide] --> B[Diskusi]\n  B --> C[Kerjakan]\n  C --> D[Hasil terverifikasi]'
 // wantedCaptures (optional): when given, only these screenshot files are
@@ -14,19 +13,10 @@ export async function runMermaidChecks(base, output, wantedCaptures) {
   const wanted = wantedCaptures ? new Set(wantedCaptures.map((name) => path.basename(name))) : null
   const shouldWrite = (filePath) => !wanted || wanted.has(path.basename(filePath))
   await fs.mkdir(output, { recursive: true })
-  const require = createRequire(import.meta.url)
-  const { chromium } = require(
-    process.env.CUAN_PLAYWRIGHT_MODULE ||
-      process.env.CUAN_BROWSER_MODULE ||
-      path.join(os.homedir(), '.local/lib/node_modules/playwright'),
-  )
+  const chromium = loadChromium()
   const browser = process.env.CUAN_REMOTE_BROWSER_URL
     ? await chromium.connectOverCDP(process.env.CUAN_REMOTE_BROWSER_URL)
-    : await chromium.launch({
-        headless: true,
-        executablePath: process.env.CUAN_CHROMIUM_EXECUTABLE,
-        args: process.env.CUAN_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : [],
-      })
+    : await chromium.launch(chromiumLaunchOptions())
   const source = flowSource
   try {
     const errors = [],

@@ -1,12 +1,10 @@
 // Isolated real React components. This is UI evidence, never live task evidence.
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import os from 'node:os'
 import assert from 'node:assert/strict'
-import {createRequire} from 'node:module'
 import {createServer} from 'vite'
-const require=createRequire(import.meta.url)
-const {chromium}=require(process.env.CUAN_BROWSER_MODULE||path.join(os.homedir(),'.local/lib/node_modules/playwright'))
+import {chromiumLaunchOptions, loadChromium} from './lib/playwright.mjs'
+const chromium=loadChromium()
 const output=process.argv[2]
 if(!output)throw Error('Supply a new private evidence directory')
 await fs.mkdir(output,{mode:0o700})
@@ -25,7 +23,7 @@ const webRoot=path.resolve('web')
 process.chdir(webRoot)
 const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:path.join(path.resolve(output),'vite-cache'),server:{host:'127.0.0.1',port:0},plugins:[{name:'review-finding-fixture',enforce:'pre',resolveId(id){if(id==='/__finding.jsx')return'\0finding.jsx'},load(id){if(id==='\0finding.jsx')return entry},configureServer(s){s.middlewares.use(async(req,res,next)=>{if(req.url.startsWith('/review-finding')){res.setHeader('Content-Type','text/html');res.end(await s.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__finding.jsx"></script></body></html>'))}else next()})}}]})
 await server.listen()
-const browser=await chromium.launchPersistentContext(path.join(output,'profile'),{headless:true,executablePath:process.env.CUAN_CHROMIUM_EXECUTABLE,args:process.env.CUAN_BROWSER_NO_SANDBOX==='1'?['--no-sandbox']:[]})
+const browser=await chromium.launchPersistentContext(path.join(output,'profile'),chromiumLaunchOptions())
 const checks=[]
 try{
  for(const width of[390,1440]){

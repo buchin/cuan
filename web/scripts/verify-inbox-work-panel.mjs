@@ -3,9 +3,9 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import assert from 'node:assert/strict'
-import {createRequire} from 'node:module'
 import {createHash} from 'node:crypto'
 import {createServer} from 'vite'
+import {chromiumLaunchOptions, loadChromium} from './lib/playwright.mjs'
 import {createCaptureFilter, ensureOutputDir, equivalentCssColor} from './fixtures/inbox-harness.mjs'
 import {createContactsFixture} from './fixtures/inbox-contacts-data.mjs'
 import {createMediaFixture} from './fixtures/inbox-media-data.mjs'
@@ -16,8 +16,7 @@ import {runSessionChecks} from './fixtures/session-checks.mjs'
 import {runInboxActivityChecks} from './fixtures/inbox-activity-checks.mjs'
 import {runMediaChecks} from './fixtures/media-checks.mjs'
 import {runTaskSessionActorChecks} from './fixtures/task-session-actor-checks.mjs'
-const require=createRequire(import.meta.url)
-const {chromium}=require(process.env.CUAN_BROWSER_MODULE||path.join(os.homedir(),'.local/lib/node_modules/playwright'))
+const chromium=loadChromium()
 const output=await ensureOutputDir(process.argv[2])
 // A present-but-empty wanted list means "capture nothing" (e.g. a
 // diagrams-only verify-ui run); only an unset variable captures everything.
@@ -423,7 +422,7 @@ try{
   let workTaskOverride=null
   browser=process.env.CUAN_REMOTE_BROWSER_URL
     ? await chromium.connectOverCDP(process.env.CUAN_REMOTE_BROWSER_URL)
-    : await chromium.launch({headless:true,executablePath:process.env.CUAN_CHROMIUM_EXECUTABLE,args:process.env.CUAN_BROWSER_NO_SANDBOX==='1'?['--no-sandbox']:[]})
+    : await chromium.launch(chromiumLaunchOptions())
   const context=await browser.newContext({viewport:{width,height:width===390?844:1000},hasTouch:width===390})
   await context.route('https://login.provider.example/**',route=>route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><title>Provider authorization fixture</title><p>Authorization complete.</p>'}))
   await context.addInitScript(()=>{

@@ -2,12 +2,9 @@
 // Keeps individual fixtures (inbox-tabs, inbox-list, etc.) focused on one UI
 // responsibility instead of duplicating server/browser boilerplate.
 import fs from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
-import { createRequire } from 'node:module'
 import { createServer } from 'vite'
-
-const require = createRequire(import.meta.url)
+import { chromiumLaunchOptions, loadChromium } from '../lib/playwright.mjs'
 
 export async function ensureOutputDir(output) {
   if (!output) {
@@ -47,11 +44,7 @@ export function equivalentCssColor(left, right) {
 }
 
 export async function launchChromium(options = {}) {
-  const modulePath =
-    process.env.CUAN_BROWSER_MODULE ||
-    path.join(os.homedir(), '.local/lib/node_modules/playwright')
-  const { chromium } = require(modulePath)
-  return chromium.launch({ headless: true, ...options })
+  return loadChromium().launch(chromiumLaunchOptions(options))
 }
 
 export async function withInboxFixtureServer(configOverrides, fn) {

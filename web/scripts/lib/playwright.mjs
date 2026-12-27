@@ -9,6 +9,9 @@ const require = createRequire(import.meta.url)
  * Resolves the Playwright module across Ubuntu VPS, Fural Alpine sandbox, and local installs.
  */
 export function resolvePlaywrightPath() {
+  if (process.env.CUAN_PLAYWRIGHT_MODULE) {
+    return process.env.CUAN_PLAYWRIGHT_MODULE
+  }
   if (process.env.CUAN_BROWSER_MODULE) {
     return process.env.CUAN_BROWSER_MODULE
   }

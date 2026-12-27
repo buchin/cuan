@@ -1,13 +1,11 @@
 // Isolated real React components. UI evidence for Calm Task Card & Mobile Header.
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import os from 'node:os'
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { createServer } from 'vite'
+import { chromiumLaunchOptions, loadChromium } from './lib/playwright.mjs'
 
-const require = createRequire(import.meta.url)
-const { chromium } = require(process.env.CUAN_BROWSER_MODULE || path.join(os.homedir(), '.local/lib/node_modules/playwright'))
+const chromium = loadChromium()
 const output = process.argv[2]
 if (!output) throw Error('Supply a new private evidence directory')
 await fs.mkdir(output, { recursive: true, mode: 0o700 })
@@ -137,11 +135,7 @@ const server = await createServer({
 })
 await server.listen()
 
-const browser = await chromium.launchPersistentContext(path.join(output, 'profile'), {
-  headless: true,
-  executablePath: process.env.CUAN_CHROMIUM_EXECUTABLE,
-  args: process.env.CUAN_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : [],
-})
+const browser = await chromium.launchPersistentContext(path.join(output, 'profile'), chromiumLaunchOptions())
 
 const results = []
 try {
