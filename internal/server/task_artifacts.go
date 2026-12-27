@@ -220,11 +220,12 @@ func isPlainTextLogArtifact(name string) bool {
 	return ext == ".log" || ext == ".txt"
 }
 
-// existingRoomArtifactHashes returns the set of (filename, sha256) pairs already
-// delivered in prior work-session messages in the same room (excluding message
-// currentMsgID so retries for the same attempt remain strictly idempotent).
-// Only attachments whose filename matches wantedNames are read from disk.
-func (s *Server) existingRoomArtifactHashes(ctx context.Context, roomID, owner, currentMsgID string, wantedNames map[string]struct{}) map[string]struct{} {
+// existingRoomArtifactHashes returns a map of (filename, sha256) pairs already
+// delivered in prior work-session messages in the same room to their existing
+// attachment ID (excluding message currentMsgID so retries for the same attempt
+// remain strictly idempotent). Only attachments whose filename matches
+// wantedNames are read from disk.
+func (s *Server) existingRoomArtifactHashes(ctx context.Context, roomID, owner, currentMsgID string, wantedNames map[string]struct{}) map[string]string {
 	if s.projectStudioRepo == nil || roomID == "" || owner == "" || len(wantedNames) == 0 {
 		return nil
 	}
@@ -232,7 +233,7 @@ func (s *Server) existingRoomArtifactHashes(ctx context.Context, roomID, owner, 
 	if err != nil || len(messages) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{})
+	seen := make(map[string]string)
 	for _, msg := range messages {
 		if msg.ID == currentMsgID {
 			continue
@@ -254,7 +255,10 @@ func (s *Server) existingRoomArtifactHashes(ctx context.Context, roomID, owner, 
 				continue
 			}
 			sum := sha256.Sum256(data)
-			seen[meta.Name+"\x00"+hex.EncodeToString(sum[:])] = struct{}{}
+			key := meta.Name + "\x00" + hex.EncodeToString(sum[:])
+			if _, exists := seen[key]; !exists {
+				seen[key] = attID
+			}
 		}
 	}
 	return seen
@@ -296,6 +300,7 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 	}
 	id := delegationMessageID(key)
 	foldRoomArtifacts := s.allowsCrossAttemptArtifactFolding(ctx, d, key)
+	var reusedIDs []string
 	if foldRoomArtifacts {
 		wantedNames := make(map[string]struct{}, len(files))
 		for _, f := range files {
@@ -307,13 +312,23 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 			for _, f := range files {
 				sum := sha256.Sum256(f.data)
 				k := f.attachment.Name + "\x00" + hex.EncodeToString(sum[:])
-				if _, dup := existingHashes[k]; dup {
+				if prevID, dup := existingHashes[k]; dup {
+					reusedIDs = append(reusedIDs, prevID)
 					continue
 				}
 				filtered = append(filtered, f)
 			}
 			files = filtered
 			if len(files) == 0 {
+				// Record the reused attachment IDs in this attempt's work_files
+				// activity so inboxReviewImages still sees every artifact the
+				// current attempt submitted, without posting a duplicate chat bubble.
+				if d.LatestAttempt != nil && s.taskSvc != nil && s.taskSvc.Store() != nil && len(reusedIDs) > 0 {
+					attemptID := d.LatestAttempt.ID
+					activityID := taskActivityID("task-files", d.ID, key)
+					manifest := encodeAttachmentMessage("Files from this work session", reusedIDs)
+					_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: activityID, TaskID: d.ID, AttemptID: &attemptID, ActivityType: "work_files", Author: "Cuan", Message: manifest, CreatedAt: time.Now().UTC()})
+				}
 				return nil
 			}
 		}
@@ -338,6 +353,13 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 			}
 		}
 		ids = append(ids, a.ID)
+	}
+	if len(reusedIDs) > 0 && d.SourceRoomID != "" && d.LatestAttempt != nil && s.taskSvc != nil && s.taskSvc.Store() != nil {
+		attemptID := d.LatestAttempt.ID
+		activityID := taskActivityID("task-files", d.ID, key)
+		combined := append(append([]string{}, reusedIDs...), ids...)
+		manifest := encodeAttachmentMessage("Files from this work session", combined)
+		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: activityID, TaskID: d.ID, AttemptID: &attemptID, ActivityType: "work_files", Author: "Cuan", Message: manifest, CreatedAt: time.Now().UTC()})
 	}
 	content := encodeAttachmentMessage("Files from this work session", ids)
 	if d.SourceRoomID == "" {
