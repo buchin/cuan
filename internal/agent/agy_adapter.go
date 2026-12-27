@@ -77,7 +77,9 @@ func (a *AGYAdapter) BinaryPath() string {
 }
 
 func (a *AGYAdapter) Version() (string, error) {
-	cmd := exec.Command(a.binaryPath, "--version")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, a.binaryPath, "--version")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("execute agy --version: %w", err)

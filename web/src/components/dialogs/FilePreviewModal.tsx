@@ -912,6 +912,7 @@ export function FilePreviewModal({
       link.href = resolveAttachmentUrl(attachment)
       link.download = attachment.name
       link.target = '_blank'
+      link.rel = 'noopener noreferrer'
       link.click()
     }
   }

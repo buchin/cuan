@@ -150,11 +150,7 @@ func autoProvisionBubblewrap(ctx context.Context) error {
 											if err := os.Rename(tmpDest, destPath); err == nil {
 												_ = os.Chmod(destPath, 0755)
 												EnsureCandidateInPath(destDir)
-												if sudo, sErr := exec.LookPath("sudo"); sErr == nil {
-													_ = exec.Command(sudo, "-n", "chown", "root:root", destPath).Run()
-													_ = exec.Command(sudo, "-n", "chmod", "4755", destPath).Run()
-													_ = exec.Command(sudo, "-n", "ln", "-sf", destPath, "/usr/local/bin/bwrap").Run()
-												}
+												installSetuidBwrap(destPath)
 												log.Printf("[RuntimeProvisioner] Successfully provisioned bubblewrap into %s", destPath)
 												return nil
 											}
@@ -230,17 +226,21 @@ func autoProvisionAntigravity(ctx context.Context) error {
 	return fmt.Errorf("could not auto-provision antigravity CLI")
 }
 
+func installSetuidBwrap(bwrapPath string) {
+	if sudo, sErr := exec.LookPath("sudo"); sErr == nil {
+		_ = exec.Command(sudo, "-n", "chown", "root:root", bwrapPath).Run()
+		_ = exec.Command(sudo, "-n", "chmod", "4755", bwrapPath).Run()
+		_ = exec.Command(sudo, "-n", "ln", "-sf", bwrapPath, "/usr/local/bin/bwrap").Run()
+	}
+}
+
 func ensureSandboxUsable(bwrapPath string) {
 	if runtime.GOOS != "linux" || IsIsolatedTestEnv() || bwrapPath == "" {
 		return
 	}
 	probeCmd := exec.Command(bwrapPath, "--ro-bind", "/usr", "/usr", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--", findTrueBinary())
 	if err := probeCmd.Run(); err != nil {
-		if sudo, sErr := exec.LookPath("sudo"); sErr == nil {
-			_ = exec.Command(sudo, "-n", "chown", "root:root", bwrapPath).Run()
-			_ = exec.Command(sudo, "-n", "chmod", "4755", bwrapPath).Run()
-			_ = exec.Command(sudo, "-n", "ln", "-sf", bwrapPath, "/usr/local/bin/bwrap").Run()
-		}
+		installSetuidBwrap(bwrapPath)
 	}
 }
 

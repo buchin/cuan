@@ -59,8 +59,11 @@ func DetectAgentBinaries() []AgentBinary {
 			item.Available = true
 			item.Path = path
 			if len(c.versionArgs) > 0 {
-				cmd := exec.Command(path, c.versionArgs...)
-				if out, errV := cmd.CombinedOutput(); errV == nil {
+				probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				cmd := exec.CommandContext(probeCtx, path, c.versionArgs...)
+				out, errV := cmd.CombinedOutput()
+				cancel()
+				if errV == nil {
 					firstLine := strings.Split(strings.TrimSpace(string(out)), "\n")[0]
 					item.Version = strings.TrimSpace(firstLine)
 				}
