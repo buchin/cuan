@@ -4,16 +4,13 @@ import fs from 'node:fs'
 import ts from 'typescript'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { getDistAssetsDir } from './helpers/dist-assets.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
 const archivedHookPath = path.join(__dirname, '../src/hooks/useArchivedItems.tsx')
 const archivedHookSource = fs.readFileSync(archivedHookPath, 'utf8')
-
-const distDir = path.join(__dirname, '../dist/assets')
-const distJsFile = fs.readdirSync(distDir).find((f) => f.startsWith('index-') && f.endsWith('.js'))
-const distJsContent = distJsFile ? fs.readFileSync(path.join(distDir, distJsFile), 'utf8') : ''
 
 const policySource = fs.readFileSync(new URL('../src/features/inbox/conversation-resolution-policy.ts', import.meta.url), 'utf8')
 const policyJS = ts.transpileModule(policySource, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText
@@ -66,7 +63,11 @@ test('2. useArchivedItems: batch mark-all API integration and event dispatch', (
 // Replaced by rendered interaction checks in docs/evidence/accounts/model-picker-check.cjs.
 
 
-test('4. Production bundle contains compiled mark-all logic', () => {
+test('4. Production bundle contains compiled mark-all logic', (t) => {
+  const distDir = getDistAssetsDir(t)
+  if (!distDir) return
+  const distJsFile = fs.readdirSync(distDir).find((f) => f.startsWith('index-') && f.endsWith('.js'))
+  const distJsContent = distJsFile ? fs.readFileSync(path.join(distDir, distJsFile), 'utf8') : ''
   assert.ok(distJsContent.length > 0, 'Production bundle must exist')
   assert.ok(
     distJsContent.includes('markAllItemPreferencesRead') || distJsContent.includes('cuan-item-preferences'),

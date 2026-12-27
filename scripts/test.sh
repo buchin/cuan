@@ -281,7 +281,7 @@ if [[ "$MODE" == "all" || "$MODE" == "frontend" ]]; then
         (cd "$ROOT_DIR/web" && npm run build)
       fi
       echo "==> Running frontend TypeScript & unit tests in web..."
-      (cd "$ROOT_DIR/web" && npm test)
+      (cd "$ROOT_DIR/web" && CUAN_REQUIRE_DIST=1 npm test)
       echo "✓ Frontend TypeScript & unit tests passed."
     fi
     if [[ -x "$ROOT_DIR/scripts/verify-ui.sh" ]] && [[ -n "${CHANGED_FILES:-}" ]] && printf '%s\n' "$CHANGED_FILES" | grep -qE '^web/src/' && git -C "$ROOT_DIR" symbolic-ref --quiet HEAD >/dev/null 2>&1; then

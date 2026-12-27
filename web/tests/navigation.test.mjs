@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { getDistIndexPath } from './helpers/dist-assets.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const webDir = path.resolve(__dirname, '..')
@@ -147,12 +148,14 @@ test('All navigation routes have valid targets and no broken links', async (t) =
     )
   }
 
-  // Check built html dist exists
-  const distIndexPath = path.join(webDir, 'dist/index.html')
-  assert.ok(
-    fs.existsSync(distIndexPath),
-    'Build dist/index.html must exist after build',
-  )
+  // Check built html dist exists (enforced when CUAN_REQUIRE_DIST=1)
+  const distIndexPath = getDistIndexPath()
+  if (distIndexPath !== null) {
+    assert.ok(
+      fs.existsSync(distIndexPath),
+      'Build dist/index.html must exist after build',
+    )
+  }
 })
 
 test('Mobile bottom navigation labels use t() and Indonesian translations match desktop sidebar', () => {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { getDistAssetsDir } from './helpers/dist-assets.mjs'
 
 const sharedListSource = fs.readFileSync(new URL('../src/components/layout/ListControls.tsx', import.meta.url), 'utf8')
 const sharedHeaderSource = fs.readFileSync(new URL('../src/components/layout/PageHeader.tsx', import.meta.url), 'utf8')
@@ -135,8 +136,9 @@ test('4. Requirement 3: Elimination of Repetitive "Agent: @sm" on Card Footer', 
   )
 })
 
-test('5. Production Bundle Verification', () => {
-  const distDir = path.join(__dirname, '..', 'dist', 'assets')
+test('5. Production Bundle Verification', (t) => {
+  const distDir = getDistAssetsDir(t)
+  if (!distDir) return
   assert.ok(fs.existsSync(distDir), 'web/dist/assets must exist')
   const jsFiles = fs.readdirSync(distDir).filter((f) => f.endsWith('.js'))
   assert.ok(jsFiles.length > 0, 'Compiled JS files must exist in web/dist/assets')
