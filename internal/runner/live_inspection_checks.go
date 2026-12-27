@@ -24,7 +24,7 @@ func (req projectVerificationRequest) verifyLiveInspection(ctx context.Context) 
 	if !checks.Passed || !task.PassingProjectCheckSummary(checks.Summary) {
 		result.Passed = false
 		result.Error = "Live result inspection project checks did not pass"
-		if checks.Error == "Project verification timed out after 5 minutes" {
+		if checks.TimedOut {
 			result.Error = task.InspectionProjectVerificationTimeout
 		}
 	}

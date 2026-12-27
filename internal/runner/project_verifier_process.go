@@ -221,6 +221,7 @@ func runProjectVerifierCommandWithWatchdog(parent context.Context, root string, 
 			summary = strings.Replace(summary, "Project verification:", "Project verification incomplete:", 1)
 		}
 		reason := "Project verification failed"
+		timedOut := false
 		switch {
 		case errors.Is(parent.Err(), context.DeadlineExceeded):
 			reason = "Project verification stopped at the task deadline"
@@ -228,14 +229,16 @@ func runProjectVerifierCommandWithWatchdog(parent context.Context, root string, 
 			reason = "Project verification canceled"
 		case stalled.Load():
 			reason = fmt.Sprintf("Project verification stalled after %s without output", idleTimeout.Round(time.Second))
+			timedOut = true
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			reason = fmt.Sprintf("Project verification timed out after %s safety ceiling", maxTimeout.Round(time.Second))
+			timedOut = true
 		case errors.Is(err, exec.ErrWaitDelay):
 			reason = "Project verifier exited without closing child output"
 		case cmd.ProcessState == nil:
 			reason = "Project verifier could not start"
 		}
-		return verificationResult{Summary: summary + "\nNative verifier result: " + reason, Error: reason}
+		return verificationResult{Summary: summary + "\nNative verifier result: " + reason, Error: reason, TimedOut: timedOut}
 	}
 	return verificationResult{Passed: true, Summary: summary}
 }

@@ -19,9 +19,10 @@ import (
 )
 
 type verificationResult struct {
-	Passed  bool
-	Summary string
-	Error   string
+	Passed   bool
+	TimedOut bool
+	Summary  string
+	Error    string
 }
 
 // runProjectVerification uses only repository-local, fixed commands. It never
