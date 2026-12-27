@@ -39,6 +39,8 @@ func acceptedCustomerTaskResult(d *task.TaskDetailResponse, explanation string, 
 	return deduplicateWorkLinks(body + "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")")
 }
 
+const customerReplyDraftHeader = "**Customer reply draft:**"
+
 func formatCustomerReplyDraft(draft string) string {
-	return "**Customer reply draft:**\n> " + strings.ReplaceAll(draft, "\n", "\n> ")
+	return customerReplyDraftHeader + "\n> " + strings.ReplaceAll(draft, "\n", "\n> ")
 }

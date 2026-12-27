@@ -94,12 +94,11 @@ func TestReviewCandidateCarriesVerdictDistinguishesRepairFromRedo(t *testing.T) 
 		// Transport truncated after the decision token.
 		{"{\"decision\":\"revise\",\"explanation\":\"Gap yang perlu diperbaiki", true},
 		{`{"decision":"unknown","explanation":"Done.","revision":""}`, false},
-		// Prose with no verdict: the review must be re-run with its images.
+		// Prose with no structured JSON verdict: the review must be re-run with its images.
 		{"Saya akan memeriksa gambar yang dikirim sekarang.", false},
 		{"", false},
-		// Legacy text verdicts carry a decision without JSON.
-		{"### Evaluasi\n**Status:** LULUS\nSemua kriteria terpenuhi.", true},
-		{"### Evaluasi\n**Status:** BELUM LULUS\nMasih ada gap.", true},
+		{"### Evaluasi\n**Status:** LULUS\nSemua kriteria terpenuhi.", false},
+		{"### Evaluasi\n**Status:** BELUM LULUS\nMasih ada gap.", false},
 	} {
 		if got := reviewCandidateCarriesVerdict(item.raw); got != item.want {
 			t.Fatalf("reviewCandidateCarriesVerdict(%q)=%t want %t", item.raw, got, item.want)

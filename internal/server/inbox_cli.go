@@ -369,12 +369,6 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		if snapshotReview {
 			reviewedTask, _ := ctx.Value(inboxTaskReviewDetailKey{}).(*task.TaskDetailResponse)
 			decision, err := parseInboxReviewEvaluationFor(reviewedTask, reply)
-			if err != nil && (formatRepair || alreadyRepaired) {
-				trimmed := strings.TrimSpace(reply)
-				if !strings.HasPrefix(trimmed, "{") {
-					decision, err = parseFallbackTextReview(reply)
-				}
-			}
 			if err != nil {
 				if step != nil {
 					step("response_contract", inboxReviewResponseDiagnostic(reply))

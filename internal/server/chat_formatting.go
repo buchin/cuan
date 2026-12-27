@@ -73,27 +73,8 @@ func splitCustomerReplyDraft(content string) (string, string) {
 		}
 		return content, ""
 	}
-	lower := strings.ToLower(content)
-	markers := []string{
-		"**draf balasan untuk pengunjung:**",
-		"**draft balasan untuk pengunjung:**",
-		"**draf balasan pengunjung:**",
-		"**draft balasan pengunjung:**",
-		"**draf balasan:**",
-		"**draft balasan:**",
-		"**customer reply draft:**",
-		"draf balasan untuk pengunjung:",
-		"draft balasan untuk pengunjung:",
-		"draf balasan pengunjung:",
-		"draft balasan pengunjung:",
-		"balasan siap pakai:",
-	}
-	for _, marker := range markers {
-		idx := strings.Index(lower, marker)
-		if idx < 0 {
-			continue
-		}
-		start := idx + len(marker)
+	if idx := strings.Index(content, customerReplyDraftHeader); idx >= 0 {
+		start := idx + len(customerReplyDraftHeader)
 		lines := strings.SplitAfter(content[start:], "\n")
 		consumed := 0
 		var draftLines []string

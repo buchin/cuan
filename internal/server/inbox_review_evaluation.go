@@ -629,85 +629,6 @@ func parseInboxReviewEvaluationFor(d *task.TaskDetailResponse, raw string) (inbo
 	return result, nil
 }
 
-func parseFallbackTextReview(raw string) (inboxReviewEvaluation, error) {
-	cleanExplanation := raw
-	trimmed := strings.TrimSpace(raw)
-	if strings.HasPrefix(trimmed, "```json") {
-		if start := strings.Index(trimmed, "\n"); start >= 0 {
-			if end := strings.LastIndex(trimmed, "```"); end > start {
-				trimmed = strings.TrimSpace(trimmed[start:end])
-			}
-		}
-	}
-
-	var extractedExp string
-	var extractedRev string
-	var extractedDec string
-	dec := json.NewDecoder(strings.NewReader(trimmed))
-	for {
-		var jsonObj map[string]any
-		if err := dec.Decode(&jsonObj); err != nil {
-			break
-		}
-		if exp, ok := jsonObj["explanation"].(string); ok && strings.TrimSpace(exp) != "" && extractedExp == "" {
-			extractedExp = strings.TrimSpace(exp)
-		}
-		if rev, ok := jsonObj["revision"].(string); ok && strings.TrimSpace(rev) != "" && extractedRev == "" {
-			extractedRev = strings.TrimSpace(rev)
-		}
-		if d, ok := jsonObj["decision"].(string); ok && strings.TrimSpace(d) != "" && extractedDec == "" {
-			extractedDec = strings.Trim(strings.ToLower(strings.TrimSpace(d)), "\"")
-		}
-	}
-
-	if extractedExp != "" {
-		cleanExplanation = extractedExp
-	} else if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
-		var jsonObj map[string]any
-		if err := json.Unmarshal([]byte(trimmed), &jsonObj); err == nil {
-			if exp, ok := jsonObj["explanation"].(string); ok && strings.TrimSpace(exp) != "" {
-				cleanExplanation = strings.TrimSpace(exp)
-			}
-		}
-	}
-	if strings.HasPrefix(cleanExplanation, "\"") && strings.HasSuffix(cleanExplanation, "\"") && len(cleanExplanation) >= 2 {
-		var unquoted string
-		if err := json.Unmarshal([]byte(cleanExplanation), &unquoted); err == nil {
-			cleanExplanation = strings.TrimSpace(unquoted)
-		}
-	}
-
-	upper := strings.ToUpper(raw)
-	if extractedDec == "revise" || strings.Contains(upper, "BELUM LULUS") || strings.Contains(upper, "TIDAK LULUS") || strings.Contains(upper, "PERLU REVISI") {
-		revision := "Lengkapi kriteria Definition of Done yang belum terpenuhi sesuai evaluasi."
-		if extractedRev != "" {
-			revision = extractedRev
-		} else if idx := strings.Index(cleanExplanation, "Gap yang Perlu Diperbaiki"); idx != -1 {
-			gapText := strings.TrimSpace(cleanExplanation[idx:])
-			if len(gapText) > 20 {
-				revision = truncateProjectText(gapText, 1000)
-			}
-		}
-		return inboxReviewEvaluation{
-			Decision:         "revise",
-			RequestedOutcome: "unfinished",
-			RemainingWork:    "implementation",
-			Explanation:      truncateProjectText(cleanExplanation, 6000),
-			Revision:         revision,
-		}, nil
-	}
-	if extractedDec == "pass" || (strings.Contains(upper, "LULUS") && !strings.Contains(upper, "BELUM") && !strings.Contains(upper, "TIDAK")) {
-		return inboxReviewEvaluation{
-			Decision:         "pass",
-			RequestedOutcome: "completed",
-			RemainingWork:    "none",
-			Explanation:      truncateProjectText(cleanExplanation, 6000),
-			Revision:         "",
-		}, nil
-	}
-	return inboxReviewEvaluation{}, errors.New("cannot determine review decision from text")
-}
-
 func (s *Server) enforcePassEvidenceAndScope(ctx context.Context, d *task.TaskDetailResponse, decision inboxReviewEvaluation) inboxReviewEvaluation {
 	if decision.Decision != "pass" || d == nil {
 		return decision
@@ -817,9 +738,6 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			return "Draf balasan belum berhasil disiapkan. Hasil investigasi tetap tersimpan."
 		}
 		return s.applyAcceptedCustomerReply(ctx, q, d, decision)
-	}
-	if err != nil {
-		decision, err = parseFallbackTextReview(raw)
 	}
 	traceInboxReviewContract(q, len(raw), structuredValid, err == nil, decision)
 	if err != nil && d != nil && d.LatestAttempt != nil {

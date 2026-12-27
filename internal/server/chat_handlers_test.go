@@ -721,8 +721,7 @@ Fix checkout 500 error
 2. Fix checkout handler
 3. Run test
 
-**Draf Balasan untuk Pengunjung:**
-> "Halo Kak, terima kasih sudah menunggu. Kendala checkout sudah kami perbaiki dan sudah live kembali. Silakan dicoba ya kak! 🙏"
+` + "```cuan-customer-reply\n{\"draft\":\"Halo Kak, terima kasih sudah menunggu. Kendala checkout sudah kami perbaiki dan sudah live kembali. Silakan dicoba ya kak! 🙏\"}\n```" + `
 
 **Recommended worker agent:** antigravity-flash.`
 

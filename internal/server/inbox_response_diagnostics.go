@@ -170,9 +170,6 @@ func inboxReconciliationResponseDiagnostic(raw string) string {
 // "I will inspect the images now") needs the full review re-run, because
 // format repair contractually cannot inspect images.
 func reviewCandidateCarriesVerdict(raw string) bool {
-	if _, err := parseFallbackTextReview(raw); err == nil {
-		return true
-	}
 	cleaned, ok := stripReviewJSONFences(raw)
 	if !ok {
 		cleaned = raw

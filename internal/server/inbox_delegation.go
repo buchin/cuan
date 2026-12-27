@@ -10,7 +10,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -1127,14 +1126,8 @@ func delegationScopeDigest(d inboxDelegation) string {
 	return fmt.Sprintf("Approved scope digest: %x", sha256.Sum256(raw))
 }
 
-var dodSectionHeaderRegex = regexp.MustCompile(`(?i)^(?:target area|pemeriksaan & eksekusi|pemeriksaan|eksekusi|kriteria selesai|kriteria|catatan|langkah|tahapan|scope|lingkup|catatan penting)\s*[:—\-]?$`)
-
 func isDoDSectionHeader(text string) bool {
-	t := strings.TrimSpace(text)
-	if strings.HasSuffix(t, ":") {
-		return true
-	}
-	return dodSectionHeaderRegex.MatchString(t)
+	return strings.HasSuffix(strings.TrimSpace(text), ":")
 }
 
 func normalizeDelegationText(s string) string {
