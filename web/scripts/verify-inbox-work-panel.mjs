@@ -22,6 +22,14 @@ const output=await ensureOutputDir(process.argv[2])
 // diagrams-only verify-ui run); only an unset variable captures everything.
 // Screenshot writes are gated here, never the assertions above each capture.
 const shouldCapture=createCaptureFilter()
+async function assertAgentAvatarsUseBot(scope, label) {
+  const avatars = scope.locator('[data-avatar-type="agent"]')
+  const count = await avatars.count()
+  assert.ok(count > 0, `${label} must show at least one agent avatar`)
+  for (let index = 0; index < count; index += 1) {
+    assert.equal(await avatars.nth(index).locator('svg.lucide-bot').count(), 1, `${label} agent avatar ${index + 1} must render the robot icon`)
+  }
+}
 const devnullPreviewPng=await fs.readFile(path.resolve('screenshots/s70-desktop-inbox-mail.png'))
 const now='2026-11-06T05:00:00Z',room='work-fixture'
 const resolveApprovalRoomIDs=['097fe49e-0321-49eb-837e-8a6251b65ab0','77cc9052-c513-4895-8230-25bde00607ae']
@@ -1725,6 +1733,7 @@ try{
       assert.ok(await page.locator('[data-avatar="true"]:has-text("AZ")').count()>=1,'Mobile contacts must display AZ monogram')
       const inboxList=page.locator('.inbox-list:visible').first()
       await inboxList.waitFor({state:'visible'})
+      await assertAgentAvatarsUseBot(inboxList, 'Mobile Inbox discussion list')
       const tabBar=inboxList.locator('[data-list-tabs]')
       const tabs=tabBar.locator('button[role="tab"]')
       assert.deepEqual(await tabs.allInnerTexts(),['Diskusi','Dikerjakan','Selesai'],'Inbox main tabs must be Diskusi, Dikerjakan, Selesai')
@@ -1758,6 +1767,7 @@ try{
       await page.waitForFunction(() => document.querySelector('.inbox-list [data-list-tabs] button[role="tab"]:nth-child(2)')?.getAttribute('aria-selected') === 'true')
       assert.equal(await tabs.nth(1).getAttribute('aria-selected'),'true','Dikerjakan must be selected after clicking it')
       await inboxList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first().waitFor({state:'visible'})
+      await assertAgentAvatarsUseBot(inboxList, 'Mobile Inbox working list')
       assert.ok(await inboxList.locator('[data-avatar="true"]:has-text("WP")').count()>=1,'Working must contain the running conversation')
       assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Sedang dikerjakan")').count()>=1,'Working must show "Sedang dikerjakan" for active running task')
       assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Memeriksa hasil")').count()>=1,'Working must show "Memeriksa hasil" for active substage matching task card')
@@ -1943,6 +1953,7 @@ try{
     const desktopNav = page.locator('nav.primary-navigation')
     const desktopList = page.locator('.conversation-sidebar .inbox-list')
     await desktopList.waitFor({state:'visible'})
+    await assertAgentAvatarsUseBot(desktopList, 'Desktop Inbox discussion list')
     const desktopTabs = desktopList.locator('[data-list-tabs] button[role="tab"]')
     assert.deepEqual(await desktopTabs.allInnerTexts(),['Diskusi','Dikerjakan','Selesai'],'Desktop Inbox tabs must be Diskusi, Dikerjakan, Selesai')
     assert.ok(await desktopList.locator('[data-list-tabs]').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Three workflow tabs must fit on desktop without horizontal scrolling')
@@ -1967,6 +1978,7 @@ try{
     await page.screenshot({path:path.join(output,'inbox-discussion-1440.png')})
     await desktopTabs.nth(1).click()
     await desktopList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first().waitFor({state:'visible'})
+    await assertAgentAvatarsUseBot(desktopList, 'Desktop Inbox working list')
     assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("WP")').count()>=1,'Desktop working must display WP monogram')
     assert.ok(await desktopList.locator('[data-testid="conversation-item"]:has-text("Sedang dikerjakan")').count()>=1,'Desktop working must show "Sedang dikerjakan" for active running task')
     const desktopQueuedItem = desktopList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first()
@@ -2956,10 +2968,15 @@ try{
     await boundHeader.waitFor({state:'visible'})
     assert.equal((await boundHeader.innerText()).trim(),'cuan','Bound Chat Room header must show the project name')
     const headerName=page.locator('.wa-chat-header h2').first()
+    await assertAgentAvatarsUseBot(page.locator('.wa-chat-header'), `Agent chat header ${width}px`)
     const nameBox=await headerName.boundingBox(),projectBox=await boundHeader.boundingBox()
     assert.ok(projectBox && nameBox && projectBox.y>=nameBox.y+nameBox.height-2,'Project sub-text must sit below the assistant name')
     assert.ok(projectBox.x>=nameBox.x-1 && projectBox.x+projectBox.width<=width+1,'Project sub-text must stay within the header')
     await page.screenshot({path:path.join(output,`chat-room-project-header-${width}.png`)})
+
+    await page.goto(new URL('/inbox/c-qa-isolated',origin).href,{waitUntil:'domcontentloaded'})
+    await page.locator('.wa-chat-header h2').first().waitFor({state:'visible'})
+    await assertAgentAvatarsUseBot(page.locator('.wa-chat-header'), `Agent chat header without a configured avatar ${width}px`)
 
     await page.goto(new URL('/inbox/c-review',origin).href,{waitUntil:'domcontentloaded'})
     await page.locator('.wa-chat-header h2').first().waitFor({state:'visible'})

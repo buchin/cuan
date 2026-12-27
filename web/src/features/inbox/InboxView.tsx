@@ -17,6 +17,7 @@ import { pickPriorityTask, resolveConversationStatus } from './conversation-stat
 import { startsMessageGroup } from './message-group'
 import { PageHeader, PageTitle } from '../../components/layout/PageHeader'
 import { IconButton } from '../../components/ui/IconButton'
+import { Avatar } from '../../components/ui/Avatar'
 import { ActionDialog } from '../../components/dialogs/ActionDialog'
 import { updateItemPreference } from '../../hooks/useArchivedItems'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
@@ -2639,24 +2640,12 @@ export function InboxView({
                 <IconButton label={t('Back to conversations')} onClick={handleBackToContacts} className="min-[1200px]:hidden"><ChevronLeft /></IconButton>
 
                 <div className="relative shrink-0">
-                  <div
-                    data-avatar="true"
-                    className="h-8 w-8 rounded-full bg-secondary flex items-center justify-center text-xs font-semibold border border-border avatar overflow-hidden select-none"
-                  >
-                    {activeContact.avatar && activeContact.avatar !== '👤' ? (
-                      activeContact.avatar.startsWith('http') || activeContact.avatar.startsWith('/') ? (
-                        <img src={activeContact.avatar} alt="" className="h-full w-full object-cover rounded-full" />
-                      ) : (
-                        <span>{activeContact.avatar}</span>
-                      )
-                    ) : activeContact.type === 'agent' ? (
-                      <Bot className="h-4 w-4 text-primary" />
-                    ) : getContactInitials(activeContact.name) ? (
-                      <span className="tracking-wide select-none">{getContactInitials(activeContact.name)}</span>
-                    ) : (
-                      <User className="h-4 w-4 text-muted-foreground" />
-                    )}
-                  </div>
+                  <Avatar
+                    name={activeContact.name}
+                    avatar={activeContact.avatar}
+                    type={activeContact.type}
+                    size="sm"
+                  />
                 </div>
 
                 <div className="min-w-0 flex-1 flex flex-col justify-center">
