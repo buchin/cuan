@@ -584,6 +584,140 @@ func TestCuanWorkReviewCustomerRoomUsesDraftInSinglePass(t *testing.T) {
 	}
 }
 
+func TestInboxPostDoneTurnPromptSupersedesPreDeployReviewAfterDeployReceipt(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_test", Title: "Dojo MCP", Topic: "agent-topic:dojo"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+
+	preDeployTime := time.Now().UTC().Add(-2 * time.Minute)
+	deployTime := time.Now().UTC().Add(-1 * time.Minute)
+	attemptID := "att_verify_pre_deploy"
+	item := &task.Task{
+		ID:                "task_stale_post_done",
+		ProjectID:         "proj_test",
+		SourceRoomID:      room.ID,
+		Title:             "Perbaiki 404 route mcp/dojo",
+		Status:            task.TaskStatusDone,
+		ExecutionCategory: task.ExecutionCategoryCode,
+		Instructions:      "Fix 404 route mcp/dojo",
+		CommitSHA:         "753ce7f62be7fa53e21dd634f86234e5c451a4db",
+		Summary:           "Source fix verified; production still returns 404 prior to deploy.",
+		CompleteNote:      "Pre-deploy snapshot returned 404.",
+		CreatedAt:         preDeployTime.Add(-time.Minute),
+		UpdatedAt:         deployTime,
+	}
+	if err := taskStore.CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	zero := 0
+	if err := taskStore.CreateAttempt(ctx, &task.TaskAttempt{
+		ID:         attemptID,
+		TaskID:     item.ID,
+		Status:     task.AttemptStatusSucceeded,
+		ExitCode:   &zero,
+		CreatedAt:  preDeployTime.Add(-30 * time.Second),
+		FinishedAt: &preDeployTime,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	detail, err := taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordBytes, err := json.Marshal(reviewAssessmentRecord{
+		RequestID:        "req_pre_deploy",
+		InstructionsHash: task.LaunchInstructionsHash(item.Instructions),
+		EvidenceDigest:   inboxReviewEvidenceDigest(detail),
+		Assessment: inboxReviewEvaluation{
+			Decision:          "revise",
+			SourceReview:      "pass",
+			RequestedOutcome:  "unfinished",
+			RemainingWork:     "publication",
+			ManagerAction:     "continue",
+			ManagerReason:     "Source fix passed; waiting for production deploy.",
+			Revision:          "Complete production deployment and re-check /mcp/dojo.",
+			Explanation:       "Rilis hasil yang diperiksa belum tuntas.",
+			Finding:           "Rilis hasil yang diperiksa belum tuntas.",
+			HasActionableGaps: boolPtr(true),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := taskStore.CreateActivity(ctx, &task.TaskActivity{
+		ID:           "act_pre_deploy_review",
+		TaskID:       item.ID,
+		AttemptID:    &attemptID,
+		ActivityType: reviewAssessmentActivity,
+		Author:       "coordinator",
+		Message:      string(recordBytes),
+		CreatedAt:    preDeployTime,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskStore.CreateActivity(ctx, &task.TaskActivity{
+		ID:           task.DeploymentReceiptID(item.ID, attemptID, item.CommitSHA),
+		TaskID:       item.ID,
+		AttemptID:    &attemptID,
+		ActivityType: "deployment_verified",
+		Author:       "cuan-deploy",
+		Message:      `{"health":"healthy","release_sha":"753ce7f62be7fa53e21dd634f86234e5c451a4db"}`,
+		CreatedAt:    deployTime,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	msgID := db.GenerateUUID()
+	q := db.InboxRequest{MessageID: msgID, RoomID: room.ID}
+	if err := repo.CreateMessage(ctx, &db.ProjectMessage{
+		ID:         msgID,
+		RoomID:     room.ID,
+		AuthorType: "system",
+		AuthorID:   inboxPostDoneAuthorID,
+		AuthorName: "Cuan",
+		Content:    "Task completed: [Perbaiki 404](" + taskWebPath(item.ProjectID, item.ID) + ").",
+		CreatedAt:  deployTime.Add(time.Second),
+		UpdatedAt:  deployTime.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	rawPrompt, _, handled := srv.inboxPostDoneTurnPrompt(ctx, q)
+	if !handled {
+		t.Fatal("expected post-done prompt to be handled")
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(rawPrompt), &payload); err != nil {
+		t.Fatalf("decode prompt payload: %v", err)
+	}
+	if _, hasStaleReview := payload["review_assessment"]; hasStaleReview {
+		t.Fatalf("expected stale pre-deploy review_assessment to be omitted after healthy deployment_verified, got %+v", payload["review_assessment"])
+	}
+	receipt, ok := payload["deployment_receipt"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected deployment_receipt in post-done payload, got %#v", payload["deployment_receipt"])
+	}
+	if receipt["health"] != "healthy" || receipt["release_sha"] != item.CommitSHA {
+		t.Fatalf("unexpected deployment_receipt: %#v", receipt)
+	}
+	if receipt["supersedes_pre_deploy_review"] != true || receipt["summary_predates_deploy"] != true {
+		t.Fatalf("expected pre-deploy superseding flags on deployment_receipt, got %#v", receipt)
+	}
+	if !strings.Contains(inboxPostDoneInstruction, "MUST NOT be reported as the current live production state") {
+		t.Fatal("expected post-done instruction to guard against repeating pre-deploy observations as live state")
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }
+
 func mustListRoomMessages(t *testing.T, repo db.ProjectStudioRepository, roomID string) []db.ProjectMessage {
 	t.Helper()
 	msgs, err := repo.ListMessagesByRoomID(context.Background(), roomID)

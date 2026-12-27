@@ -30,7 +30,8 @@ Rules:
 2. If customer_room is true and the conversation needs a customer-facing reply supported by verified findings, emit action kind "customer_reply" with payload {"draft": "..."} containing a concise, truthful ready-to-send customer reply in the customer's language. Never claim repairs or publication happened if only investigation ran, and never include /tasks/, /inbox/, code blocks, credentials, or internal logs in draft. Set reply to a brief internal summary for the owner.
 3. Else if the completed findings reveal a concrete, high-value next task or remaining implementation gap that is NOT yet proposed (has_existing_followup_proposal is false) and genuinely needs owner authorization, emit action kind "approval" with a concise proposal payload (title, description, project_id/project_name, execution_category). Never auto-start work; keep scope concrete.
 4. Otherwise (when the owner's intent is already 100% fulfilled), set action to null and write one concise, factual, readable close-out summary in reply using the user's language. Never force upsells or redundant follow-up proposals.
-5. Set topic_title to "". Never invent facts outside the supplied evidence, and keep git/internal jargon out of everyday replies unless requested.`
+5. If deployment_receipt is present with health "healthy", treat it as the authoritative post-deploy state for release_sha. Worker summary/complete_note text captured before deployment_receipt.verified_at (such as "not yet deployed", "still 404 before deploy", or pre-deploy review gaps) describes the pre-deploy state and MUST NOT be reported as the current live production state. Never claim the release is incomplete or still failing unless there is post-deploy evidence recorded after deployment_receipt.verified_at; if a specific live check (like an optional env token or authenticated endpoint call) remains unverified after deploy, state that deployment succeeded and briefly note only that remaining check.
+6. Set topic_title to "". Never invent facts outside the supplied evidence, and keep git/internal jargon out of everyday replies unless requested.`
 
 func (s *Server) recentVisibleRoomExcerpt(ctx context.Context, roomID string, maxMessages int, maxBytes int) []map[string]string {
 	if s == nil || s.projectStudioRepo == nil || roomID == "" || maxMessages <= 0 || maxBytes <= 0 {
@@ -348,7 +349,26 @@ func (s *Server) inboxPostDoneTurnPrompt(ctx context.Context, q db.InboxRequest)
 	if pub := s.inboxReviewPublication(ctx, d); pub != nil {
 		payload["publication_context"] = pub
 	}
-	if assessment, ok := reviewAssessment(d, ""); ok {
+	deploySHA, deployedAt, hasDeployed := latestHealthyDeploymentReceipt(d)
+	assessment, assessmentAt, hasAssessment := reviewAssessmentWithTime(d, "")
+	assessmentSuperseded := hasDeployed && hasAssessment && !deployedAt.IsZero() && assessmentAt.Before(deployedAt)
+	if hasDeployed {
+		receipt := map[string]any{
+			"health":      "healthy",
+			"release_sha": deploySHA,
+		}
+		if !deployedAt.IsZero() {
+			receipt["verified_at"] = deployedAt.UTC().Format(time.RFC3339)
+		}
+		if assessmentSuperseded {
+			receipt["supersedes_pre_deploy_review"] = true
+		}
+		if d.LatestAttempt != nil && d.LatestAttempt.FinishedAt != nil && !deployedAt.IsZero() && d.LatestAttempt.FinishedAt.Before(deployedAt) {
+			receipt["summary_predates_deploy"] = true
+		}
+		payload["deployment_receipt"] = receipt
+	}
+	if hasAssessment && !assessmentSuperseded {
 		payload["review_assessment"] = assessment
 	}
 	if len(d.Deliverables) > 0 {

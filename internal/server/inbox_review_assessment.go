@@ -25,8 +25,13 @@ type reviewAssessmentRecord struct {
 // A model assessment is evidence of a review, not task acceptance. State changes,
 // independent execution checks and approved publication gates remain authoritative.
 func reviewAssessment(d *task.TaskDetailResponse, requestID string) (inboxReviewEvaluation, bool) {
+	assessment, _, ok := reviewAssessmentWithTime(d, requestID)
+	return assessment, ok
+}
+
+func reviewAssessmentWithTime(d *task.TaskDetailResponse, requestID string) (inboxReviewEvaluation, time.Time, bool) {
 	if d == nil || d.LatestAttempt == nil {
-		return inboxReviewEvaluation{}, false
+		return inboxReviewEvaluation{}, time.Time{}, false
 	}
 	var selected *task.TaskActivity
 	var assessment inboxReviewEvaluation
@@ -45,7 +50,10 @@ func reviewAssessment(d *task.TaskDetailResponse, requestID string) (inboxReview
 			}
 		}
 	}
-	return assessment, selected != nil
+	if selected == nil {
+		return inboxReviewEvaluation{}, time.Time{}, false
+	}
+	return assessment, selected.CreatedAt, true
 }
 func reviewAssessmentMissing(d *task.TaskDetailResponse) bool {
 	if d == nil || d.LatestAttempt == nil {

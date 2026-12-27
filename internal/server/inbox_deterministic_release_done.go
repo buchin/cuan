@@ -5,9 +5,59 @@ import (
 	"encoding/json"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/buchin/cuan/internal/task"
 )
+
+type deploymentReceiptPayload struct {
+	Health     string `json:"health"`
+	Status     string `json:"status"`
+	ReleaseSHA string `json:"release_sha"`
+	CommitSHA  string `json:"commit_sha"`
+}
+
+func parseHealthyDeploymentReceiptActivity(act *task.TaskActivity) (string, bool) {
+	if act == nil || act.ActivityType != "deployment_verified" || act.Author != "cuan-deploy" {
+		return "", false
+	}
+	var payload deploymentReceiptPayload
+	if err := json.Unmarshal([]byte(act.Message), &payload); err != nil {
+		return "", false
+	}
+	if !strings.EqualFold(payload.Health, "healthy") && !strings.EqualFold(payload.Status, "success") {
+		return "", false
+	}
+	sha := strings.TrimSpace(payload.ReleaseSHA)
+	if sha == "" {
+		sha = strings.TrimSpace(payload.CommitSHA)
+	}
+	return sha, true
+}
+
+// latestHealthyDeploymentReceipt returns the most recent verified healthy
+// deployment receipt recorded for the task (regardless of which attempt ran it).
+func latestHealthyDeploymentReceipt(detail *task.TaskDetailResponse) (releaseSHA string, verifiedAt time.Time, ok bool) {
+	if detail == nil {
+		return "", time.Time{}, false
+	}
+	var best *task.TaskActivity
+	for _, act := range detail.Activities {
+		sha, healthy := parseHealthyDeploymentReceiptActivity(act)
+		if !healthy {
+			continue
+		}
+		if best == nil || act.CreatedAt.After(best.CreatedAt) || (act.CreatedAt.Equal(best.CreatedAt) && act.ID > best.ID) {
+			best = act
+			releaseSHA = sha
+			verifiedAt = act.CreatedAt
+		}
+	}
+	if best == nil {
+		return "", time.Time{}, false
+	}
+	return releaseSHA, verifiedAt, true
+}
 
 // tryDeterministicNativeReleaseCompletion closes a task straight to done when
 // independent source review already approved the implementation, native_release
@@ -19,23 +69,11 @@ func healthyNativeDeployReceipt(detail *task.TaskDetailResponse, attemptID strin
 		return "", false
 	}
 	for _, act := range detail.Activities {
-		if act == nil || act.ActivityType != "deployment_verified" || act.Author != "cuan-deploy" || act.AttemptID == nil || *act.AttemptID != attemptID {
+		if act == nil || act.AttemptID == nil || *act.AttemptID != attemptID {
 			continue
 		}
-		var payload struct {
-			Health     string `json:"health"`
-			Status     string `json:"status"`
-			ReleaseSHA string `json:"release_sha"`
-			CommitSHA  string `json:"commit_sha"`
-		}
-		if err := json.Unmarshal([]byte(act.Message), &payload); err == nil {
-			if strings.EqualFold(payload.Health, "healthy") || strings.EqualFold(payload.Status, "success") {
-				sha := strings.TrimSpace(payload.ReleaseSHA)
-				if sha == "" {
-					sha = strings.TrimSpace(payload.CommitSHA)
-				}
-				return sha, true
-			}
+		if sha, healthy := parseHealthyDeploymentReceiptActivity(act); healthy {
+			return sha, true
 		}
 	}
 	return "", false
