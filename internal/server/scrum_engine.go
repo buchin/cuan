@@ -45,7 +45,7 @@ func (s *Server) InitScrumEngine(ctx context.Context) {
 			if s.disableBackgroundInboxUpdates.Load() || s.inboxStopping.Load() {
 				return nil
 			}
-			s.handleRunnerAttemptCompleted(evtCtx, evt.TaskID, evt.AttemptID, evt.Status, evt.ExitCode, evt.Summary, evt.CompleteNote, evt.ErrorMessage, evt.SourceRoomID)
+			s.handleRunnerAttemptCompleted(evtCtx, evt)
 			return nil
 		})
 	}
@@ -67,7 +67,13 @@ func (s *Server) onRunnerAttemptCompleted(ctx context.Context, att *task.TaskAtt
 	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 	go func() {
 		defer cancel()
-		s.handleRunnerAttemptCompleted(bgCtx, att.TaskID, att.ID, string(att.Status), exitCode, "", "", att.ErrorMessage, "")
+		s.handleRunnerAttemptCompleted(bgCtx, runner.AttemptCompletedEvent{
+			TaskID:       att.TaskID,
+			AttemptID:    att.ID,
+			Status:       string(att.Status),
+			ExitCode:     exitCode,
+			ErrorMessage: att.ErrorMessage,
+		})
 	}()
 }
 
@@ -291,18 +297,18 @@ func shouldAutoRepairDeployDependencyFailure(detail *task.TaskDetailResponse, de
 
 // handleRunnerAttemptCompleted processes the completion of an attempt (exit 0 or non-zero/failed),
 // automatically triggering a Scrum Master / Chat Agent review turn in the associated chat room.
-func (s *Server) handleRunnerAttemptCompleted(ctx context.Context, taskID, attemptID, status string, exitCode int, summary, completeNote, errMsg, sourceRoomID string) {
-	if s.taskSvc == nil || s.projectStudioRepo == nil || taskID == "" {
+func (s *Server) handleRunnerAttemptCompleted(ctx context.Context, evt runner.AttemptCompletedEvent) {
+	if s.taskSvc == nil || s.projectStudioRepo == nil || evt.TaskID == "" {
 		return
 	}
 
-	detail, err := s.taskSvc.GetTaskDetail(ctx, taskID)
+	detail, err := s.taskSvc.GetTaskDetail(ctx, evt.TaskID)
 	if err != nil || detail == nil || detail.LatestAttempt == nil {
 		return
 	}
 
 	// A stale completion must not review another attempt or canceled work.
-	if detail.LatestAttempt.ID != attemptID || detail.LatestAttempt.Status != status || detail.Status == "cancelled" || detail.Status == "canceled" {
+	if detail.LatestAttempt.ID != evt.AttemptID || detail.LatestAttempt.Status != evt.Status || detail.Status == "cancelled" || detail.Status == "canceled" {
 		return
 	}
 	if detail.Status == task.TaskStatusQueued {
@@ -314,8 +320,8 @@ func (s *Server) handleRunnerAttemptCompleted(ctx context.Context, taskID, attem
 
 	// Resolve the target discussion/chat room
 	targetRoomID := detail.SourceRoomID
-	if targetRoomID == "" && sourceRoomID != "" {
-		targetRoomID = sourceRoomID
+	if targetRoomID == "" && evt.SourceRoomID != "" {
+		targetRoomID = evt.SourceRoomID
 	}
 	if targetRoomID == "" {
 		if launch, err := s.taskSvc.LatestLaunch(ctx, detail.ID); err == nil && launch != nil && launch.RoomID != "" {
@@ -341,7 +347,7 @@ func (s *Server) handleRunnerAttemptCompleted(ctx context.Context, taskID, attem
 	// Background or system tasks without a dedicated chat room must NOT hijack
 	// unrelated user conversations.
 	if targetRoomID == "" {
-		log.Printf("[ScrumEngine] Task %s is not bound to a chat room; skipping room notification", taskID)
+		log.Printf("[ScrumEngine] Task %s is not bound to a chat room; skipping room notification", evt.TaskID)
 		return
 	}
 

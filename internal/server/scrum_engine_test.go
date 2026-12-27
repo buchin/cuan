@@ -75,7 +75,7 @@ func TestAutonomousScrumEngine_AttemptSucceeded_PassAndDone(t *testing.T) {
 	}
 
 	// 4. Trigger attempt completion event through Scrum Engine
-	srv.handleRunnerAttemptCompleted(ctx, taskID, attID, string(task.AttemptStatusSucceeded), 0, tItem.Summary, tItem.CompleteNote, "", room.ID)
+	srv.handleRunnerAttemptCompleted(ctx, runner.AttemptCompletedEvent{TaskID: taskID, AttemptID: attID, Status: string(task.AttemptStatusSucceeded), ExitCode: 0, Summary: tItem.Summary, CompleteNote: tItem.CompleteNote, SourceRoomID: room.ID})
 
 	// 5. Drain room so review request executes
 	deadline := time.Now().Add(2 * time.Second)
@@ -223,7 +223,7 @@ func TestAutonomousScrumEngine_AttemptFailed_TriggersRequeue(t *testing.T) {
 	}
 
 	// 4. Trigger attempt completion event through Scrum Engine
-	srv.handleRunnerAttemptCompleted(ctx, taskID, attID, string(task.AttemptStatusFailed), 1, "", "", att.ErrorMessage, room.ID)
+	srv.handleRunnerAttemptCompleted(ctx, runner.AttemptCompletedEvent{TaskID: taskID, AttemptID: attID, Status: string(task.AttemptStatusFailed), ExitCode: 1, ErrorMessage: att.ErrorMessage, SourceRoomID: room.ID})
 
 	// 5. Drain room so review request executes
 	srv.drainInboxRoom(room.ID)
@@ -486,7 +486,7 @@ func TestAutonomousScrumEngine_TaskAlreadyDone_DeliversProactiveSummary(t *testi
 	}
 
 	// Trigger attempt completion event through Scrum Engine
-	srv.handleRunnerAttemptCompleted(ctx, taskID, attID, string(task.AttemptStatusSucceeded), 0, tItem.Summary, tItem.CompleteNote, "", room.ID)
+	srv.handleRunnerAttemptCompleted(ctx, runner.AttemptCompletedEvent{TaskID: taskID, AttemptID: attID, Status: string(task.AttemptStatusSucceeded), ExitCode: 0, Summary: tItem.Summary, CompleteNote: tItem.CompleteNote, SourceRoomID: room.ID})
 
 	// Verify that the completion summary report was immediately and proactively posted to the room
 	messages, err := srv.projectStudioRepo.ListMessagesByRoomID(ctx, room.ID)
@@ -560,7 +560,7 @@ func TestAutonomousScrumEngine_BackgroundTask_DoesNotHijackUnrelatedRoom(t *test
 	}
 
 	// Trigger attempt completion event with NO room specified
-	srv.handleRunnerAttemptCompleted(ctx, taskID, attID, string(task.AttemptStatusSucceeded), 0, tItem.Summary, tItem.CompleteNote, "", "")
+	srv.handleRunnerAttemptCompleted(ctx, runner.AttemptCompletedEvent{TaskID: taskID, AttemptID: attID, Status: string(task.AttemptStatusSucceeded), ExitCode: 0, Summary: tItem.Summary, CompleteNote: tItem.CompleteNote})
 
 	// Verify that the unrelated room was NOT spammed with the background task completion
 	messages, err := srv.projectStudioRepo.ListMessagesByRoomID(ctx, room.ID)

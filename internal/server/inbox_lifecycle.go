@@ -504,13 +504,13 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 								if turn.PostDoneTask != nil {
 									inferenceCtx = context.WithValue(inferenceCtx, inboxPostDoneTaskKey{}, turn.PostDoneTask)
 								}
-								output, failure = s.executeInboxWithFailover(inferenceCtx, q.OwnerID, registered, prompt, home, "", status == "quota_limited", step)
+								output, failure = s.executeInboxWithFailoverReq(inferenceCtx, inboxFailoverRequest{Owner: q.OwnerID, Registered: registered, Prompt: prompt, Home: home, Limited: status == "quota_limited", Step: step})
 							}
 						} else if db.InboxRetryNeedsReconciliation(q) {
 							step("reconciliation", "Checking the saved message against current recorded state without replaying earlier actions.")
 							reconcileCtx := context.WithValue(ctx, inboxRetryReconcileKey{}, true)
 							attachments := s.inboxAttachmentPaths(ctx, q)
-							output, failure = s.executeInboxWithFailover(reconcileCtx, q.OwnerID, registered, prompt, home, "", status == "quota_limited", step, attachments...)
+							output, failure = s.executeInboxWithFailoverReq(reconcileCtx, inboxFailoverRequest{Owner: q.OwnerID, Registered: registered, Prompt: prompt, Home: home, Limited: status == "quota_limited", Step: step, Attachments: attachments})
 						} else {
 							if autoDelegation, ok := s.inboxAutoDelegationPrompt(ctx, q); ok {
 								step("auto_delegation", "Advancing to the next approved phase automatically.")
@@ -556,7 +556,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 											attachments = nil
 										}
 									}
-									output, failure = s.executeInboxWithFailover(inferenceCtx, q.OwnerID, registered, prompt, home, workspace, status == "quota_limited", step, attachments...)
+									output, failure = s.executeInboxWithFailoverReq(inferenceCtx, inboxFailoverRequest{Owner: q.OwnerID, Registered: registered, Prompt: prompt, Home: home, Workspace: workspace, Limited: status == "quota_limited", Step: step, Attachments: attachments})
 								}
 							}
 						}
@@ -580,7 +580,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 									}
 									answerPrompt, contextErr := s.inboxContext(ctx, q)
 									if contextErr == nil {
-										output, failure = s.executeInboxWithFailover(answerCtx, q.OwnerID, registered, answerPrompt+results, home, "", false, answerStep)
+										output, failure = s.executeInboxWithFailoverReq(answerCtx, inboxFailoverRequest{Owner: q.OwnerID, Registered: registered, Prompt: answerPrompt + results, Home: home, Step: answerStep})
 									}
 									answerCancel()
 									if contextErr != nil || output == "" || strings.Contains(output, "```cuan-") {
@@ -611,7 +611,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							if contextErr == nil {
 								directCtx = inboxWorkInferenceContext(directCtx, turnCtx)
 								attachments := s.inboxTargetAttachmentPaths(ctx, q)
-								recOutput, recFailure := s.executeInboxWithFailover(directCtx, q.OwnerID, registered, turnCtx.Prompt, home, turnCtx.Workspace, false, step, attachments...)
+								recOutput, recFailure := s.executeInboxWithFailoverReq(directCtx, inboxFailoverRequest{Owner: q.OwnerID, Registered: registered, Prompt: turnCtx.Prompt, Home: home, Workspace: turnCtx.Workspace, Step: step, Attachments: attachments})
 								if recOutput != "" {
 									output = recOutput
 									failure = ""
@@ -658,7 +658,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 										repairInstruction = "\n\nApproved prompt-choice recovery: the owner selected the prompt option \"" + safeLabel + "\" from your immediately preceding message. That selection is the owner's execution approval for that option, limited to the scope discussed in this conversation. Your previous reply said execution had started but carried no delegation action, so no task was stored and the application rejected the claim. Answer the same owner message again with exactly one valid schema object whose action is kind \"delegation\" with a complete payload: concise title, description limited to the selected option and the discussed constraints and acceptance criteria, project_id or project_name, and authorization_message_id \"" + q.MessageID + "\". Do not expand scope beyond the selected option. Never claim work started unless the delegation action is present."
 									}
 									attachments := s.inboxAttachmentPaths(ctx, q)
-									if recOutput, _ := s.executeInboxWithFailover(repairCtx, q.OwnerID, registered, prompt+repairInstruction, home, workspace, false, step, attachments...); recOutput != "" {
+									if recOutput, _ := s.executeInboxWithFailoverReq(repairCtx, inboxFailoverRequest{Owner: q.OwnerID, Registered: registered, Prompt: prompt + repairInstruction, Home: home, Workspace: workspace, Step: step, Attachments: attachments}); recOutput != "" {
 										output = recOutput
 										failure = ""
 										if clean, suggestion := extractTopicTitle(output); suggestion != "" {

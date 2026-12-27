@@ -285,10 +285,37 @@ func pickVisionFallback(owner, agentID, connectionID, provider, current, agentFa
 	return ""
 }
 
+// inboxFailoverRequest bundles the inputs for one read-only Inbox turn with
+// failover so callers cannot transpose prompt, home, workspace or attachments.
+type inboxFailoverRequest struct {
+	Owner       string
+	Registered  *db.Agent
+	Prompt      string
+	Home        string
+	Workspace   string
+	Limited     bool
+	Step        func(string, string)
+	Attachments []string
+}
+
 // Only read-only Inbox turns can fail over. Execution tasks are never replayed.
 // No native conversation is resumed under a different profile: the same durable
 // Cuan conversation context is supplied to a fresh CLI turn, with the same agent.
 func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, registered *db.Agent, prompt, home, workspace string, limited bool, step func(string, string), attachments ...string) (string, string) {
+	return s.executeInboxWithFailoverReq(ctx, inboxFailoverRequest{
+		Owner:       owner,
+		Registered:  registered,
+		Prompt:      prompt,
+		Home:        home,
+		Workspace:   workspace,
+		Limited:     limited,
+		Step:        step,
+		Attachments: attachments,
+	})
+}
+
+func (s *Server) executeInboxWithFailoverReq(ctx context.Context, req inboxFailoverRequest) (string, string) {
+	owner, registered, prompt, home, workspace, limited, step, attachments := req.Owner, req.Registered, req.Prompt, req.Home, req.Workspace, req.Limited, req.Step, req.Attachments
 	ctx = context.WithValue(ctx, tasteMemberKey{}, owner)
 	isCuanFacade := isPublicCuanIdentity(registered)
 	hasImageAttachment := false
