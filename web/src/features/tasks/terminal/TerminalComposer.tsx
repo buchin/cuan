@@ -22,6 +22,7 @@ import {
   MicOff,
 } from 'lucide-react'
 import { getAuthToken } from '../../../api/client'
+import { tasksApi } from '../../../api/tasks'
 import { ActionDialog } from '../../../components/dialogs/ActionDialog'
 import { useLanguage } from '../../../context/LanguageContext'
 import { isImageFile } from '../../../components/dialogs/filePreviewUtils'
@@ -542,32 +543,8 @@ export function TerminalComposer({
     setUploadError('')
 
     const fileList = Array.from(files)
-    const formData = new FormData()
-    for (const f of fileList) {
-      formData.append('file', f)
-    }
-
     try {
-      const token = getAuthToken()
-      const headers: Record<string, string> = {}
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`
-      }
-      const res = await fetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/files`, {
-        method: 'POST',
-        headers,
-        credentials: 'include',
-        body: formData,
-      })
-
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}))
-        throw new Error(errJson.error || errJson.message || `Upload failed (${res.status})`)
-      }
-
-      const data = await res.json().catch(() => ({}))
-      const serverFiles: Array<{ filename?: string; path?: string; abs_path?: string; size?: number }> =
-        Array.isArray(data?.files) ? data.files : []
+      const serverFiles = await tasksApi.uploadFiles(taskId, fileList)
 
       const newUploaded: { name: string; path: string; size: number; previewUrl?: string }[] = []
 

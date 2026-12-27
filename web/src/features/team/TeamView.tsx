@@ -27,7 +27,7 @@ import {
 import { useAuth } from '../../context/AuthContext'
 import { teamApi, type TeamMember, type UserInvitation } from '../../api/team'
 import { InviteMemberModal } from './InviteMemberModal'
-import { connectionStatus } from '../agents/connection'
+import { connectionStatus, friendlyAccountText as formatFriendlyAccountText } from '../agents/connection'
 import {
   accountsApi,
   type AccountUsage,
@@ -825,19 +825,7 @@ export function TeamView({
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not reconnect. Try again.') }
     finally { setLifecycleBusy('') }
   }
-  // Same plain-language rendering as the AI brains settings drawer: an
-  // Antigravity eligibility refusal is a valid sign-in on a refused account,
-  // and owners should read the remedy, not the provider's raw wording.
-  const friendlyAccountText = (text: string) =>
-    /not eligible for Antigravity/i.test(text)
-      ? t(
-          'This Google account cannot be used for Antigravity yet. Your sign-in itself is fine — Google is refusing this account, not the login. Verify the account with Google, or reconnect with a different personal Google account.'
-        )
-      : /last sign-in attempt failed|authorization failed/i.test(text)
-        ? t(
-            'The last sign-in attempt failed, but your saved login did not change. Use Check connection to see the current status.'
-          )
-        : text
+  const friendlyAccountText = (text: string) => formatFriendlyAccountText(text, t)
   const submitReconnectCode = async (agent: Agent, account: ProviderAccount) => {
     const codeValue = reconnectCode.trim()
     if (!codeValue || !reconnectSessionId || reconnectBusy) return

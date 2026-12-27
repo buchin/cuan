@@ -1,4 +1,4 @@
-import { apiFetch } from './client'
+import { apiFetch, getAuthToken } from './client'
 import type {
   Task,
   TaskDetail,
@@ -243,4 +243,34 @@ export const tasksApi = {
     apiFetch(path(id) + '/apply', {
       method: 'POST',
     }),
+  uploadFiles: async (
+    id: string,
+    files: File[],
+  ): Promise<
+    Array<{ filename?: string; path?: string; abs_path?: string; size?: number }>
+  > => {
+    const formData = new FormData()
+    for (const f of files) {
+      formData.append('file', f)
+    }
+    const token = getAuthToken()
+    const headers: Record<string, string> = {}
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`
+    }
+    const res = await fetch(path(id) + '/files', {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+      body: formData,
+    })
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}))
+      throw new Error(
+        errJson.error || errJson.message || `Upload failed (${res.status})`,
+      )
+    }
+    const data = await res.json().catch(() => ({}))
+    return Array.isArray(data?.files) ? data.files : []
+  },
 }

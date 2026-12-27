@@ -16,6 +16,7 @@ import { projectsApi } from '../../api/projects'
 import type { Project } from '../../api/types'
 import { AddBrainModal } from './AddBrainModal'
 import { CodexSubscriptionConnect } from './CodexSubscriptionConnect'
+import { friendlyAccountText as formatFriendlyAccountText } from './connection'
 import { AccountModelPicker } from './AccountModelPicker'
 import { AccountUsageDetails } from './AccountUsageDetails'
 import { SlideDrawer } from '../../components/layout/SlideDrawer'
@@ -550,20 +551,7 @@ export function AgentSettingsView({
     (!!selected.byok ||
       (!!selected.account && selected.account.id.startsWith('byok_')))
 
-  // Server account/error strings are operational English; an Antigravity
-  // eligibility refusal (valid sign-in, Google refuses the account) is shown
-  // as one plain sentence naming the remedy instead of the raw provider
-  // wording owners were copying out of the drawer.
-  const friendlyAccountText = (text: string) =>
-    /not eligible for Antigravity/i.test(text)
-      ? t(
-          'This Google account cannot be used for Antigravity yet. Your sign-in itself is fine — Google is refusing this account, not the login. Verify the account with Google, or reconnect with a different personal Google account.'
-        )
-      : /last sign-in attempt failed|authorization failed/i.test(text)
-        ? t(
-            'The last sign-in attempt failed, but your saved login did not change. Use Check connection to see the current status.'
-          )
-        : text
+  const friendlyAccountText = (text: string) => formatFriendlyAccountText(text, t)
 
   // A broken Antigravity credential reconnects by signing in again; the server
   // only permits that for unavailable/login_required accounts, so the action

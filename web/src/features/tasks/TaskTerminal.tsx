@@ -434,29 +434,7 @@ export function TaskTerminal({
       setUploadingFiles(true)
       setError('')
       try {
-        const formData = new FormData()
-        for (const f of fileList) {
-          formData.append('file', f)
-        }
-        const token = getAuthToken()
-        const headers: Record<string, string> = {}
-        if (token) {
-          headers['Authorization'] = `Bearer ${token}`
-        }
-        const res = await fetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/files`, {
-          method: 'POST',
-          headers,
-          credentials: 'include',
-          body: formData,
-        })
-        if (!res.ok) {
-          const errJson = await res.json().catch(() => ({}))
-          throw new Error(errJson.error || errJson.message || `Upload failed (${res.status})`)
-        }
-
-        const data = await res.json().catch(() => ({}))
-        const serverFiles: Array<{ filename?: string; path?: string; abs_path?: string }> =
-          Array.isArray(data?.files) ? data.files : []
+        const serverFiles = await tasksApi.uploadFiles(taskId, fileList)
         const paths =
           serverFiles.length > 0
             ? serverFiles
