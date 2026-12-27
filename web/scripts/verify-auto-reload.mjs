@@ -6,28 +6,11 @@ import http from 'node:http'
 import path from 'node:path'
 import os from 'node:os'
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { chromiumLaunchOptions, loadChromium } from './lib/playwright.mjs'
 
-const require = createRequire(import.meta.url)
+const chromium = loadChromium()
 
-function resolvePlaywright() {
-  const candidates = [
-    process.env.CUAN_BROWSER_MODULE,
-    path.join(os.homedir(), '.local/lib/node_modules/playwright'),
-    path.join(os.homedir(), '.local/node_modules/playwright'),
-    '/home/ubuntu/.local/lib/node_modules/playwright',
-    '/home/ubuntu/.local/node_modules/playwright',
-  ].filter(Boolean)
-  for (const candidate of candidates) {
-    if (fsSync.existsSync(candidate)) {
-      return require(candidate)
-    }
-  }
-  throw new Error(`Playwright module not found. Checked: ${candidates.join(', ')}`)
-}
-
-const { chromium } = resolvePlaywright()
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const distDir = path.join(webRoot, 'dist')
 const outputDir = path.resolve(process.argv[2] || path.join(os.tmpdir(), 'cuan-auto-reload-verify'))
@@ -264,7 +247,7 @@ async function waitForReload(page, previousCount, timeoutMs = 6000) {
   await page.waitForTimeout(250)
 }
 
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch(chromiumLaunchOptions())
 const results = []
 
 try {

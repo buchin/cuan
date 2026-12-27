@@ -4,15 +4,10 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { createServer } from 'vite'
+import { chromiumLaunchOptions, loadChromium } from './lib/playwright.mjs'
 
-const require = createRequire(import.meta.url)
-const playwrightPath = process.env.CUAN_BROWSER_MODULE ||
-  (fsSync.existsSync(path.join(os.homedir(), '.local/node_modules/playwright'))
-    ? path.join(os.homedir(), '.local/node_modules/playwright')
-    : path.join(os.homedir(), '.local/lib/node_modules/playwright'))
-const { chromium } = require(playwrightPath)
+const chromium = loadChromium()
 
 const outputArg = process.argv[2] || process.env.CUAN_TASK_ARTIFACTS_DIR
 if (!outputArg) throw new Error('Supply an output directory')
@@ -43,11 +38,7 @@ const origin = server.resolvedUrls.local[0]
 let browser
 
 try {
-  browser = await chromium.launch({
-    headless: true,
-    executablePath: process.env.CUAN_CHROMIUM_EXECUTABLE,
-    args: process.env.CUAN_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : [],
-  })
+  browser = await chromium.launch(chromiumLaunchOptions())
 
   // Test Mobile (390px) and Desktop (1440px)
   for (const width of [390, 1440]) {

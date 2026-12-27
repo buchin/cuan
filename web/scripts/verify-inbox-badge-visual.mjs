@@ -1,13 +1,11 @@
 // Real React components visual verification for Inbox Navigation Unread Badge.
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import os from 'node:os'
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { createServer } from 'vite'
+import { chromiumLaunchOptions, loadChromium } from './lib/playwright.mjs'
 
-const require = createRequire(import.meta.url)
-const { chromium } = require(process.env.CUAN_BROWSER_MODULE || path.join(os.homedir(), '.local/lib/node_modules/playwright'))
+const chromium = loadChromium()
 
 const output = process.argv[2] || process.env.CUAN_TASK_ARTIFACTS_DIR || '/tmp/cuan-task-agent-2304699457/artifacts/ui'
 await fs.mkdir(output, { recursive: true, mode: 0o700 })
@@ -161,11 +159,7 @@ const origin = server.resolvedUrls.local[0]
 let browser
 
 try {
-  browser = await chromium.launch({
-    headless: true,
-    executablePath: process.env.CUAN_CHROMIUM_EXECUTABLE,
-    args: ['--no-sandbox'],
-  })
+  browser = await chromium.launch(chromiumLaunchOptions())
 
   // 1. Mobile 390px Viewport
   {

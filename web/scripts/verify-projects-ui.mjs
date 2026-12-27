@@ -1,12 +1,10 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import os from 'node:os'
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { createServer } from 'vite'
+import { chromiumLaunchOptions, loadChromium } from './lib/playwright.mjs'
 
-const require = createRequire(import.meta.url)
-const { chromium } = require(process.env.CUAN_BROWSER_MODULE || path.join(os.homedir(), '.local/lib/node_modules/playwright'))
+const chromium = loadChromium()
 const output = process.argv[2] || process.env.CUAN_TASK_ARTIFACTS_DIR
 if (!output) throw Error('Supply an output directory')
 await fs.mkdir(output, { recursive: true, mode: 0o700 })
@@ -217,11 +215,7 @@ let browser
 
 try {
   for (const width of [390, 1440]) {
-    browser = await chromium.launch({
-      headless: true,
-      executablePath: process.env.CUAN_CHROMIUM_EXECUTABLE,
-      args: process.env.CUAN_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : []
-    })
+    browser = await chromium.launch(chromiumLaunchOptions())
     const context = await browser.newContext({
       viewport: { width, height: width === 390 ? 844 : 900 },
       hasTouch: width === 390,
