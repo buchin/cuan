@@ -62,7 +62,8 @@ read_go_mod_version() {
 extract_go_version() {
   local bin=$1
   local out
-  out=$("$bin" version 2>/dev/null || true)
+  # Probe the binary itself without reading repo go.mod or downloading a toolchain.
+  out=$(cd / && GOTOOLCHAIN=local "$bin" version 2>/dev/null || true)
   if [[ "$out" =~ go([0-9]+\.[0-9]+(\.[0-9]+)?) ]]; then
     printf '%s' "${BASH_REMATCH[1]}"
   fi
