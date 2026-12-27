@@ -759,7 +759,7 @@
 @media (min-width: 500px) {
   .message-actions .wa-message-bubble,
   .message-actions .calm-message-bubble {
-    max-width: min(80%, 68ch);
+    max-width: min(100%, 68ch);
   }
 }
 
@@ -779,6 +779,12 @@
 
 .wa-message-row.items-end .message-actions .item-action-row {
   flex-direction: row-reverse;
+}
+
+.wa-message-row.items-end .message-actions .item-action-row > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
 }
 
 @media (hover: hover) and (pointer: fine) {
