@@ -158,6 +158,42 @@ func fingerprintGit(ctx context.Context, root string, args ...string) ([]byte, e
 	}
 	return out.data, nil
 }
+func scopedLocalRefs(ctx context.Context, root string) ([]byte, error) {
+	gitDir, err1 := fingerprintGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-dir")
+	commonDir, err2 := fingerprintGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	linked := err1 == nil && err2 == nil && strings.TrimSpace(string(gitDir)) != strings.TrimSpace(string(commonDir))
+	currentRef := ""
+	if linked {
+		if out, err := fingerprintGit(ctx, root, "symbolic-ref", "--quiet", "HEAD"); err == nil {
+			currentRef = strings.TrimSpace(string(out))
+		}
+	}
+	// Hash only local refs (refs/heads and refs/tags). Background fetches update
+	// refs/remotes/* in the shared .git dir, and sibling linked worktrees write
+	// their own refs/heads/cuan/task-* branches — neither is a mutation of the
+	// audited workspace.
+	raw, err := fingerprintGit(ctx, root, "for-each-ref", "--format=%(refname)%00%(objectname)", "refs/heads", "refs/tags")
+	if err != nil {
+		return nil, err
+	}
+	if !linked {
+		return raw, nil
+	}
+	var b strings.Builder
+	for _, line := range strings.Split(string(raw), "\n") {
+		if line == "" {
+			continue
+		}
+		refName, _, _ := strings.Cut(line, "\x00")
+		if strings.HasPrefix(refName, "refs/heads/cuan/task-") && refName != currentRef {
+			continue
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return []byte(b.String()), nil
+}
+
 func repositoryFingerprint(parent context.Context, root string) (string, error) {
 	if root == "" {
 		return "", fmt.Errorf("repository workspace required")
@@ -173,18 +209,22 @@ func repositoryFingerprint(parent context.Context, root string) (string, error) 
 	if hasHead {
 		commandList = [][]string{
 			{"rev-parse", "--verify", "HEAD"},
-			{"for-each-ref", "--format=%(refname)%00%(objectname)"},
 			{"config", "--local", "--null", "--list"},
 			{"diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--"},
 			{"status", "--porcelain=v1", "-z", "--untracked-files=no"},
 		}
 	} else {
 		commandList = [][]string{
-			{"for-each-ref", "--format=%(refname)%00%(objectname)"},
 			{"config", "--local", "--null", "--list"},
 			{"status", "--porcelain=v1", "-z", "--untracked-files=no"},
 		}
 	}
+	refs, err := scopedLocalRefs(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintf(digest, "%d:", len(refs))
+	digest.Write(refs)
 	for _, args := range commandList {
 		data, err := fingerprintGit(ctx, root, args...)
 		if err != nil {

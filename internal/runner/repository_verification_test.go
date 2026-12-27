@@ -222,3 +222,37 @@ func TestImplementationStillRequiresItsProjectVerifier(t *testing.T) {
 		t.Fatalf("implementation verifier was bypassed: %+v", result)
 	}
 }
+
+func TestObserveRepositoryScopeIgnoresSharedRemoteAndSiblingTaskRefs(t *testing.T) {
+	ctx := context.Background()
+	base := documentationFixture(t)
+	wt := filepath.Join(t.TempDir(), "wt-task-a")
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	head := run(base, "rev-parse", "HEAD")
+	run(base, "worktree", "add", "-b", "cuan/task-a", wt, head)
+
+	before, err := ObserveRepositoryScope(ctx, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Updating shared refs/remotes/* or a sibling task branch must not invalidate a linked worktree audit.
+	run(base, "update-ref", "refs/remotes/origin/dev", head)
+	run(base, "branch", "cuan/task-b", head)
+	afterShared, err := ObserveRepositoryScope(ctx, wt)
+	if err != nil || afterShared != before {
+		t.Fatalf("shared ref update changed audited worktree scope (err=%v)", err)
+	}
+	// Mutating the audited worktree's own local ref/HEAD must still fail verification.
+	run(wt, "tag", "audit-tag", head)
+	afterTag, err := ObserveRepositoryScope(ctx, wt)
+	if err != nil || afterTag == before {
+		t.Fatalf("local tag mutation inside audited worktree was ignored (err=%v)", err)
+	}
+}
