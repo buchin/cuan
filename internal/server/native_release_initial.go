@@ -66,6 +66,24 @@ func (s *Server) ensureNativeReleasePreparation(ctx context.Context, taskID, att
 		return nil, err
 	}
 	sourcePath := filepath.Join(base, taskID)
+	sourceMissing := false
+	if _, statErr := os.Lstat(sourcePath); errors.Is(statErr, os.ErrNotExist) {
+		sourceMissing = true
+	}
+	stage = "project_context"
+	projectContext, projectErr := s.projectSvc.TaskContext(ctx, d.ProjectID, d.Instructions)
+	if projectErr != nil || projectContext == nil {
+		return nil, errors.New("saved source project unavailable")
+	}
+	if sourceMissing {
+		stage = "source_workspace"
+		existing, existingErr := s.projectSvc.ExistingTaskExecutionWorkspace(ctx, taskID, d.Instructions, projectContext)
+		if existingErr != nil || existing == "" {
+			return nil, errors.New("native developer source must be a private checkout")
+		}
+		sourcePath = existing
+	}
+	stage = "source_workspace"
 	real, err := filepath.EvalSymlinks(sourcePath)
 	if err != nil || real != sourcePath {
 		return nil, errors.New("native developer source must be a private checkout")
@@ -75,10 +93,6 @@ func (s *Server) ensureNativeReleasePreparation(ctx context.Context, taskID, att
 		return nil, errors.New("native developer checkout unavailable")
 	}
 	stage = "project_context"
-	projectContext, projectErr := s.projectSvc.TaskContext(ctx, d.ProjectID, d.Instructions)
-	if projectErr != nil || projectContext == nil {
-		return nil, errors.New("saved source project unavailable")
-	}
 	cache, cacheErr := filepath.EvalSymlinks(projectContext.LocalPath)
 	if cacheErr != nil || cache == sourcePath {
 		return nil, errors.New("native developer checkout must be separate from project cache")

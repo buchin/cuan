@@ -179,4 +179,9 @@ func TestVerifySnapshotCommitAcceptsLinkedWorktree(t *testing.T) {
 	if err := NewClient().VerifySnapshotCommit(context.Background(), wt, head, head); err != nil {
 		t.Fatalf("VerifySnapshotCommit rejected linked git worktree: %v", err)
 	}
+	lease, err := AcquireVerificationLease(context.Background(), wt)
+	if err != nil {
+		t.Fatalf("AcquireVerificationLease rejected linked git worktree: %v", err)
+	}
+	lease.Close()
 }
