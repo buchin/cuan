@@ -123,14 +123,14 @@ func TestPMReviewCapacityWaitPreservesTaskAndRetriesSameReview(t *testing.T) {
 	s.drainInboxRoom(room.RoomID)
 }
 
-func TestPMReviewMarkdownResultIsAppliedAndAcceptedResultStaysFinal(t *testing.T) {
+func TestPMReviewStructuredResultIsAppliedAndAcceptedResultStaysFinal(t *testing.T) {
 	s, _, _, _ := inboxFixture(t)
 	ctx := context.Background()
 	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
-	// Native provider emits a valid plain review rather than schema JSON.
+	// Native provider emits a structured JSON review verdict.
 	bin := strings.Split(os.Getenv("PATH"), ":")[0]
 	script := `#!/bin/sh
-printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"### Evaluasi Kriteria Selesai (Definition of Done)\n**Status:** LULUS\n\n**Bukti yang Terverifikasi:**\n- [x] CSV fixture matched.\n\n**Tindakan:** Menyatakan selesai."}}'
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"{\"decision\":\"pass\",\"source_review\":\"not_checked\",\"visual_inspection\":\"\",\"finding\":\"CSV fixture matched.\",\"remaining_work\":\"none\",\"requested_outcome\":\"completed\",\"explanation\":\"CSV output verified.\",\"revision\":\"\"}"}}'
 `
 	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0700); err != nil {
 		t.Fatal(err)

@@ -21,7 +21,7 @@ func TestAcceptedCustomerAuditDoesNotInventRepairOrReplyDraft(t *testing.T) {
 }
 
 func TestAcceptedCustomerResultUsesSavedDraftOnce(t *testing.T) {
-	d := &task.TaskDetailResponse{Task: task.Task{ID: "audit", Summary: "Audit complete", CompleteNote: "Verified provider response.\n\n**Draf Balasan:**\n> Gangguan provider masih berlangsung.\n> Kami akan menyampaikan pembaruannya.\n\n[View work](/tasks/private)"}}
+	d := &task.TaskDetailResponse{Task: task.Task{ID: "audit", Summary: "Audit complete", CompleteNote: "Verified provider response.\n\n**Customer reply draft:**\n> Gangguan provider masih berlangsung.\n> Kami akan menyampaikan pembaruannya.\n\n[View work](/tasks/private)"}}
 	result := acceptedCustomerTaskResult(d, "Audit selesai.")
 	report, draft := splitCustomerReplyDraft(result)
 	if strings.Count(result, "Gangguan provider masih berlangsung.") != 1 || draft != "Gangguan provider masih berlangsung.\nKami akan menyampaikan pembaruannya." {

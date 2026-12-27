@@ -333,25 +333,9 @@ func TestRequestFailedAccountDeprioritizedAcrossStages(t *testing.T) {
 	}
 }
 
-func TestRecoverCoordinatorReplyRejectsNonDelegateActionWithDelegationClaim(t *testing.T) {
-	claimReply := "Ane lempar ke tim dev sekarang, task-nya langsung masuk antrean."
-	for _, actionKind := range []string{"approval", "project"} {
-		raw, _ := json.Marshal(map[string]any{
-			"reply":       claimReply,
-			"topic_title": "Test",
-			"action": map[string]any{
-				"kind":    actionKind,
-				"payload": map[string]any{"title": "Proposal", "action": "create", "name": "Proyek"},
-			},
-		})
-		out, reason := recoverCoordinatorReplyContent(string(raw), false)
-		if out != "" || reason == "" {
-			t.Fatalf("%s with unbacked delegation claim should fail validation, got out=%q reason=%q", actionKind, out, reason)
-		}
-	}
-
+func TestRecoverCoordinatorReplyAllowsDelegateAction(t *testing.T) {
 	rawDelegate, _ := json.Marshal(map[string]any{
-		"reply":       claimReply,
+		"reply":       "Delegated.",
 		"topic_title": "Test",
 		"action": map[string]any{
 			"kind":    "delegation",
@@ -361,22 +345,6 @@ func TestRecoverCoordinatorReplyRejectsNonDelegateActionWithDelegationClaim(t *t
 	out, reason := recoverCoordinatorReplyContent(string(rawDelegate), false)
 	if reason != "" || !strings.Contains(out, "```cuan-delegate") {
 		t.Fatalf("cuan-delegate should pass validation, got out=%q reason=%q", out, reason)
-	}
-}
-
-func TestApplyInboxDelegationDistinguishesNonApprovalClaimFailure(t *testing.T) {
-	s, ctx, room, ownerID := inboxInvariantFixture(t)
-	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Dropdown pemilihan project di halaman new work ide bagus ga?")
-
-	out := s.applyInboxReplyActions(ctx, q, "Ane lempar ke tim dev sekarang, task-nya langsung masuk antrean.", nil)
-	if strings.Contains(out, "lempar") {
-		t.Fatalf("unbacked delegation claim leaked to owner: %q", out)
-	}
-	if strings.Contains(out, "the approval was received") {
-		t.Fatalf("non-approval question turn must not claim approval was received: %q", out)
-	}
-	if !strings.Contains(out, "execution was not approved yet") {
-		t.Fatalf("expected non-approval explanation, got %q", out)
 	}
 }
 

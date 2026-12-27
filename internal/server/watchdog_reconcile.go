@@ -475,12 +475,8 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 				}
 				hasReport := strings.TrimSpace(detail.Summary) != "" && strings.TrimSpace(detail.CompleteNote) != ""
 				delivered := allDoDMet && (len(detail.DoDChecklist) > 0 || hasReport)
-				hasConclusiveVerification := strings.Contains(strings.ToLower(detail.CompleteNote), "verifikasi independen pass") ||
-					strings.Contains(strings.ToLower(detail.CompleteNote), "verifikasi independen berhasil") ||
-					strings.Contains(strings.ToLower(detail.Summary), "verifikasi independen berhasil") ||
-					strings.Contains(strings.ToLower(detail.Summary), "verifikasi independen pass")
 
-				if delivered || hasConclusiveVerification {
+				if delivered {
 					if detail.CommitSHA != "" {
 						isVerified = true
 						verifiedCommit = detail.CommitSHA
@@ -557,11 +553,7 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 		// check required the note to literally contain "berhasil", "lulus" or
 		// "100%", so a finished audit with a clean Indonesian report stayed
 		// blocked forever (production: msg_28fd0469 met 5/5 DoD, never done).
-		isExplicitCodeTask := detail.ExecutionCategory == task.ExecutionCategoryCode
-		isNonPublishing := (!isExplicitCodeTask && (isInvestigationOrNonCodeText(detail.Title) ||
-			strings.Contains(strings.ToLower(detail.Title), "pemeliharaan") ||
-			strings.Contains(strings.ToLower(detail.Title), "audit"))) ||
-			detail.ExecutionCategory == task.ExecutionCategoryOps ||
+		isNonPublishing := detail.ExecutionCategory == task.ExecutionCategoryOps ||
 			detail.ExecutionCategory == task.ExecutionCategoryReadOnly
 		// A task with no DoD checklist at all cannot be judged by "every item
 		// complete"; 42 tasks already reached done that way. Treat an empty

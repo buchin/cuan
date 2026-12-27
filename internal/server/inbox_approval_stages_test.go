@@ -93,10 +93,10 @@ func TestApprovalParserAcceptsExecutionCategoryAndDerivesFromStages(t *testing.T
 	}
 
 	content3 := "Plan.\n\n```cuan-approval\n" +
-		`{"title":"Daily Ship Log approval","description":"Prepare an Inbox approval proposal to post the Daily Ship Log to dev-null.sh; do not post until the Owner approves.","project_id":"p1","required_stages":["verify","publish"]}` +
+		`{"title":"Daily Ship Log approval","description":"Prepare an Inbox approval proposal to post the Daily Ship Log to dev-null.sh; do not post until the Owner approves.","project_id":"p1","execution_category":"ops","required_stages":["verify","publish"]}` +
 		"\n```"
 	plan3 := parseInboxApprovalPlan(content3)
 	if plan3 == nil || plan3.ExecutionCategory != task.ExecutionCategoryOps {
-		t.Fatalf("expected non-code publishing to use ops lane, got %+v", plan3)
+		t.Fatalf("expected explicit ops execution category to be preserved, got %+v", plan3)
 	}
 }

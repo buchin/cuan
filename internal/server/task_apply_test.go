@@ -369,9 +369,6 @@ func TestAutoApplyDoesNotSkipCodeTaskWithRCAInInstructions(t *testing.T) {
 	if detail.ExecutionCategory == task.ExecutionCategoryReadOnly {
 		t.Fatal("expected execution category code")
 	}
-	if detail.ExecutionCategory != task.ExecutionCategoryCode && isInvestigationOrNonCodeText(detail.Title) {
-		t.Fatal("code task should not be classified as non-code investigation")
-	}
 }
 
 func TestAutoApplyDoesNotDuplicateAppliedNote(t *testing.T) {

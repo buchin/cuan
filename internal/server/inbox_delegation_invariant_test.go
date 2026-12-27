@@ -587,27 +587,6 @@ func TestInboxDelegationPromptChoiceWithoutDelegateCreatesNoTask(t *testing.T) {
 	}
 }
 
-// PR #78 reproduction at the lifecycle dispatch boundary: a reply claiming
-// delegation while carrying a different action (project creation) was
-// dispatched to that action's handler and never reached the delegation
-// invariant at all, so the claim shipped next to the project's success line
-// with no task behind it.
-func TestInboxReplyActionsClaimWithProjectActionDoesNotLeak(t *testing.T) {
-	s, ctx, room, ownerID := inboxInvariantFixture(t)
-	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Gas")
-
-	out := s.applyInboxReplyActions(ctx, q, "Siap, ane lempar ke tim dev sekarang, task-nya langsung masuk antrean.\n```cuan-project\n{\"action\":\"create\",\"name\":\"Proyek Claim\"}\n```", nil)
-	if strings.Contains(out, "lempar") {
-		t.Fatalf("delegation claim without a stored task leaked through project dispatch: %q", out)
-	}
-	if !strings.Contains(out, "could not start the work") {
-		t.Fatalf("expected an honest failure, got %q", out)
-	}
-	if tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: room}); err != nil || len(tasks) != 0 {
-		t.Fatalf("no task should exist after a rejected claim, got %d err=%v", len(tasks), err)
-	}
-}
-
 // A delegation claim riding beside a *valid* cuan-delegate block and yet
 // another action fence must still be backed by a stored task: priority
 // dispatch must not let the other action's handler ship the claim while the

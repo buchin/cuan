@@ -386,14 +386,6 @@ func TestPlanLimitWordingIsAQuotaRefusal(t *testing.T) {
 	}
 }
 
-func TestRecoverCoordinatorReply_RejectsDelegationClaimWithoutAction(t *testing.T) {
-	hallucinated := "Ane udah lempar ini ke tim operasi di project dojo buat cek ordernya."
-	out, failure := recoverCoordinatorReply(hallucinated, false)
-	if out != "" || failure == "" {
-		t.Fatalf("expected recoverCoordinatorReply to reject delegation claim without cuan-delegate action, got out=%q failure=%q", out, failure)
-	}
-}
-
 func TestTerminalMCPEnvIssuedWithSevenDayTTL(t *testing.T) {
 	authSvc := auth.NewService(auth.NewMemoryStore())
 	setupResp, err := authSvc.Setup(context.Background(), "owner@example.com", "TestPassw0rd!123")

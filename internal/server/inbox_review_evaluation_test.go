@@ -534,7 +534,7 @@ func TestApplyInboxReviewEvaluation_CodePassNeedsVerifierAndAppendsLink(t *testi
 	evalJSON := `{"decision":"pass","explanation":"### Evaluasi Kriteria Selesai (DoD)\n**Status:** LULUS\n\n- [x] Input validation diverifikasi.\n- [x] Submit button diverifikasi.","revision":""}`
 	result := s.applyInboxReviewEvaluation(ctx, q, evalJSON)
 
-	if !strings.Contains(result, "sesi pemeriksaan terpisah") {
+	if !strings.Contains(result, "verifikasi terpisah") {
 		t.Fatalf("expected missing verifier explanation, got: %s", result)
 	}
 	if !strings.Contains(result, "/tasks/"+task1.ID) {
@@ -667,7 +667,7 @@ func TestApplyInboxReviewEvaluation_FallbackTextReview(t *testing.T) {
 	plainText := "### Evaluasi Kriteria Selesai (Definition of Done)\n**Status:** LULUS\n\n**Bukti yang Terverifikasi:**\n- [x] Footer links telah diuji.\n\n**Tindakan:** Menyatakan selesai."
 	result := s.applyInboxReviewEvaluation(ctx, q, plainText)
 
-	if !strings.Contains(result, "sesi pemeriksaan terpisah") {
+	if !strings.Contains(result, "verifikasi terpisah") {
 		t.Fatalf("fallback pass bypassed verifier gate: %s", result)
 	}
 	if !strings.Contains(result, "/tasks/"+task1.ID) {

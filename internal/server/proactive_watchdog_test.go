@@ -1595,11 +1595,11 @@ func TestReconcileVerifiedPublicationTasks(t *testing.T) {
 		SourceRoomID:      room.ID,
 		Title:             "🛠️ Pemeliharaan Rutin & Code Health",
 		Status:            task.TaskStatusBlocked,
-		ExecutionCategory: task.ExecutionCategoryOps,
+		ExecutionCategory: task.ExecutionCategoryReadOnly,
 		Summary:           "Audit pemeliharaan selesai 100%.",
 		CompleteNote:      "Audit berhasil dilaksanakan: pengujian otomatis 100% lulus, Go tests pass, build pass.",
 		DoDChecklist: []task.DoDItem{
-			{ID: "dod_1", Text: "Jalankan test", Completed: false},
+			{ID: "dod_1", Text: "Jalankan test", Completed: true, Evidence: "Go tests pass, build pass."},
 		},
 		CreatedAt: time.Now().UTC(),
 		UpdatedAt: time.Now().UTC(),

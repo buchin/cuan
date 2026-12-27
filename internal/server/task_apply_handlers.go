@@ -452,10 +452,6 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for non-code task %s (category: %s)", taskID, taskDetail.ExecutionCategory)
 		return false
 	}
-	if taskDetail.ExecutionCategory != task.ExecutionCategoryCode && isInvestigationOrNonCodeText(taskDetail.Title) {
-		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for non-code investigation task %s", taskID)
-		return false
-	}
 	if !releaseObjectID.MatchString(taskDetail.CommitSHA) {
 		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s without valid commit SHA", taskID)
 		return false
@@ -534,17 +530,4 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 	_, _ = s.taskSvc.UpdateTask(ctx, taskID, "system", autoUpdateReq)
 	s.triggerAutoDeployWithCommit(ctx, projectID, taskID, appliedSHA)
 	return true
-}
-
-func isInvestigationOrNonCodeText(texts ...string) bool {
-	combined := strings.ToLower(strings.Join(texts, " "))
-	for _, term := range []string{
-		"investigasi", "investigation", "root cause",
-		"analisis", "analysis", "klarifikasi", "audit", "pemadaman", "outage",
-	} {
-		if strings.Contains(combined, term) {
-			return true
-		}
-	}
-	return false
 }
