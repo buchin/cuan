@@ -297,6 +297,23 @@ export async function runSessionChecks({
   assert.equal(await qrInput.inputValue(), expectedAfterQr, 'Selecting a quick reply must insert its text without auto-sending')
   const isFocused = await qrInput.evaluate((el) => document.activeElement === el)
   assert.equal(isFocused, true, 'Selecting a quick reply must focus the terminal input')
+  // Verify creating a quick reply persists via the server API so other devices see it
+  if(width===1440){
+    const title=`Cek build ${width}`
+    await qrTrigger.click()
+    await qrPopover.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await page.locator('[data-testid="terminal-quick-reply-manage"]').click()
+    const manageDialog=page.getByRole('dialog',{name:/Quick replies/i})
+    await manageDialog.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await manageDialog.getByRole('button',{name:/New template/i}).click()
+    await manageDialog.getByPlaceholder(/Jalankan test/i).fill(title)
+    await manageDialog.getByPlaceholder(/Tulis perintah/i).fill('Cek build dan laporkan error.')
+    const createReq=page.waitForResponse(res=>res.url().includes('/api/v1/terminal/quick-replies')&&res.request().method()==='POST')
+    await manageDialog.getByRole('button',{name:/Save/i}).click()
+    assert.equal((await createReq).status(),201,'Creating a quick reply must persist via POST /api/v1/terminal/quick-replies')
+    await manageDialog.getByText(title).waitFor({state:'visible',timeout:setupTimeoutMs})
+    await page.keyboard.press('Escape')
+  }
   // Verify `/` slash commands still open without conflict, then restore
   await qrInput.fill('/')
   await page.getByText('Slash Commands', {exact:true}).waitFor({state:'visible',timeout:setupTimeoutMs})

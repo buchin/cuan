@@ -88,6 +88,11 @@ func (s *Server) registerTasksRootRoutes(r chi.Router) {
 	r.Get("/api/terminal/sessions", s.handleGetTerminalSessionsStatus)
 	r.Get("/api/terminal/active", s.handleGetActiveTerminalStatus)
 	r.Delete("/api/terminal/active", s.handleResetActiveTerminalStatus)
+	r.Get("/api/terminal/quick-replies", s.handleListTerminalQuickReplies)
+	r.Post("/api/terminal/quick-replies", s.handleCreateTerminalQuickReply)
+	r.Put("/api/terminal/quick-replies/{id}", s.handleUpdateTerminalQuickReply)
+	r.Patch("/api/terminal/quick-replies/{id}", s.handleUpdateTerminalQuickReply)
+	r.Delete("/api/terminal/quick-replies/{id}", s.handleDeleteTerminalQuickReply)
 
 	// Project Terminal Engine
 	r.Get("/api/projects/{id}/terminal", s.handleProjectTerminalWebSocket)
@@ -131,6 +136,11 @@ func (s *Server) registerTasksV1Routes(r chi.Router) {
 	r.Get("/terminal/sessions", s.handleGetTerminalSessionsStatus)
 	r.Get("/terminal/active", s.handleGetActiveTerminalStatus)
 	r.Delete("/terminal/active", s.handleResetActiveTerminalStatus)
+	r.Get("/terminal/quick-replies", s.handleListTerminalQuickReplies)
+	r.Post("/terminal/quick-replies", s.handleCreateTerminalQuickReply)
+	r.Put("/terminal/quick-replies/{id}", s.handleUpdateTerminalQuickReply)
+	r.Patch("/terminal/quick-replies/{id}", s.handleUpdateTerminalQuickReply)
+	r.Delete("/terminal/quick-replies/{id}", s.handleDeleteTerminalQuickReply)
 
 	// Project Terminal Engine in v1
 	r.Get("/projects/{id}/terminal", s.handleProjectTerminalWebSocket)

@@ -66,6 +66,7 @@ type Server struct {
 	crm                           *crmStore
 	broadcastHistory              *broadcastHistoryStore
 	canned                        *cannedStore
+	terminalQuickReplies          *terminalQuickReplyStore
 	taste                         *tasteStore
 	cfg                           *config.Config
 	db                            *sql.DB
@@ -594,6 +595,7 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		crm:                    &crmStore{contacts: make(map[string]CRMContact)},
 		broadcastHistory:       newBroadcastHistoryStore(),
 		canned:                 newCannedStore(),
+		terminalQuickReplies:   newTerminalQuickReplyStore(),
 		taste:                  newTasteStore(),
 		cfg:                    cfg,
 		db:                     db,

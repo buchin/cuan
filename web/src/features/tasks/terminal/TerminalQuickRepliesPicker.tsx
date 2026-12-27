@@ -1,13 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Edit2, Plus, Search, Settings2, Trash2, Zap } from 'lucide-react'
 import { ActionDialog } from '../../../components/dialogs/ActionDialog'
 import { Button } from '../../../components/ui/button'
 import { FormField, FormGrid, Input, Textarea } from '../../../components/ui/forms'
 import { useLanguage } from '../../../context/LanguageContext'
 import {
+  createTerminalQuickReply,
+  deleteTerminalQuickReply,
   filterTerminalQuickReplies,
   loadTerminalQuickReplies,
+  notifyTerminalQuickRepliesChanged,
   saveTerminalQuickReplies,
+  syncTerminalQuickRepliesWithServer,
+  TERMINAL_QUICK_REPLIES_CHANGED_EVENT,
+  updateTerminalQuickReply,
   type TerminalQuickReply,
 } from './terminalQuickReplies'
 
@@ -32,11 +38,49 @@ export function TerminalQuickRepliesPicker({
   const [formShortcut, setFormShortcut] = useState('')
   const [formContent, setFormContent] = useState('')
   const [formError, setFormError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const refreshFromServer = useCallback(async () => {
+    try {
+      const synced = await syncTerminalQuickRepliesWithServer()
+      if (mountedRef.current) {
+        setItems(synced)
+      }
+    } catch {
+      // Keep cached quick replies visible when offline or temporarily unreachable.
+    }
+  }, [])
+
+  // Load from server on mount and keep synced across devices/tabs on focus, visibility, and local mutations
+  useEffect(() => {
+    void refreshFromServer()
+    const handleRefresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void refreshFromServer()
+    }
+    window.addEventListener('focus', handleRefresh)
+    document.addEventListener('visibilitychange', handleRefresh)
+    window.addEventListener(TERMINAL_QUICK_REPLIES_CHANGED_EVENT, handleRefresh)
+    return () => {
+      window.removeEventListener('focus', handleRefresh)
+      document.removeEventListener('visibilitychange', handleRefresh)
+      window.removeEventListener(TERMINAL_QUICK_REPLIES_CHANGED_EVENT, handleRefresh)
+    }
+  }, [refreshFromServer])
 
   useEffect(() => {
     if (!isOpen) return
-    setItems(loadTerminalQuickReplies())
+    void refreshFromServer()
     const handleClickOutside = (e: MouseEvent) => {
       if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
         setIsOpen(false)
@@ -53,7 +97,13 @@ export function TerminalQuickRepliesPicker({
       document.removeEventListener('mousedown', handleClickOutside)
       document.removeEventListener('keydown', handleEscape)
     }
-  }, [isOpen])
+  }, [isOpen, refreshFromServer])
+
+  useEffect(() => {
+    if (manageOpen) {
+      void refreshFromServer()
+    }
+  }, [manageOpen, refreshFromServer])
 
   const filteredItems = filterTerminalQuickReplies(items, search)
   const filteredManageItems = filterTerminalQuickReplies(items, manageSearch)
@@ -98,8 +148,9 @@ export function TerminalQuickRepliesPicker({
     setEditingItem(item)
   }
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (saving) return
     const cleanTitle = formTitle.trim()
     const cleanShortcut = formShortcut.trim().replace(/^\/+/, '')
     const cleanContent = formContent.trim()
@@ -113,45 +164,68 @@ export function TerminalQuickRepliesPicker({
       return
     }
 
-    let next: TerminalQuickReply[]
-    if (editingItem) {
-      next = items.map((it) =>
-        it.id === editingItem.id
-          ? {
-              ...it,
-              title: cleanTitle,
-              content: cleanContent,
-              ...(cleanShortcut ? { shortcut: cleanShortcut } : { shortcut: undefined }),
-            }
-          : it,
-      )
-    } else {
-      const id =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? `term-qr-${crypto.randomUUID()}`
-          : `term-qr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-      next = [
-        {
-          id,
+    setSaving(true)
+    setFormError('')
+    try {
+      let next: TerminalQuickReply[]
+      if (editingItem) {
+        const updated = await updateTerminalQuickReply(editingItem.id, {
           title: cleanTitle,
           content: cleanContent,
-          ...(cleanShortcut ? { shortcut: cleanShortcut } : {}),
-        },
-        ...items,
-      ]
-    }
+          shortcut: cleanShortcut,
+        })
+        next = items.map((it) => (it.id === editingItem.id ? updated : it))
+      } else {
+        const created = await createTerminalQuickReply({
+          title: cleanTitle,
+          content: cleanContent,
+          shortcut: cleanShortcut,
+        })
+        next = [created, ...items.filter((it) => it.id !== created.id)]
+      }
 
-    saveTerminalQuickReplies(next)
-    setItems(next)
-    setIsCreating(false)
-    setEditingItem(null)
-    setFormError('')
+      saveTerminalQuickReplies(next)
+      if (mountedRef.current) {
+        setItems(next)
+        setIsCreating(false)
+        setEditingItem(null)
+        setFormError('')
+      }
+      notifyTerminalQuickRepliesChanged()
+    } catch (err: unknown) {
+      if (mountedRef.current) {
+        const message = err instanceof Error ? err.message : ''
+        setFormError(message || t('Could not save template. Please try again.'))
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSaving(false)
+      }
+    }
   }
 
-  const handleDelete = (id: string) => {
-    const next = items.filter((it) => it.id !== id)
-    saveTerminalQuickReplies(next)
-    setItems(next)
+  const handleDelete = async (id: string) => {
+    if (deletingId) return
+    setDeletingId(id)
+    setFormError('')
+    try {
+      await deleteTerminalQuickReply(id)
+      const next = items.filter((it) => it.id !== id)
+      saveTerminalQuickReplies(next)
+      if (mountedRef.current) {
+        setItems(next)
+      }
+      notifyTerminalQuickRepliesChanged()
+    } catch (err: unknown) {
+      if (mountedRef.current) {
+        const message = err instanceof Error ? err.message : ''
+        setFormError(message || t('Could not delete template. Please try again.'))
+      }
+    } finally {
+      if (mountedRef.current) {
+        setDeletingId(null)
+      }
+    }
   }
 
   return (
@@ -328,6 +402,7 @@ export function TerminalQuickRepliesPicker({
                   type="button"
                   variant="outline"
                   size="sm"
+                  disabled={saving}
                   onClick={() => {
                     setIsCreating(false)
                     setEditingItem(null)
@@ -336,8 +411,8 @@ export function TerminalQuickRepliesPicker({
                 >
                   {t('Cancel')}
                 </Button>
-                <Button type="submit" size="sm">
-                  {t('Save')}
+                <Button type="submit" size="sm" disabled={saving}>
+                  {saving ? t('Saving...') : t('Save')}
                 </Button>
               </div>
             </form>
@@ -405,8 +480,9 @@ export function TerminalQuickRepliesPicker({
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDelete(item.id)}
-                          className="p-1.5 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+                          disabled={deletingId === item.id}
+                          onClick={() => void handleDelete(item.id)}
+                          className="p-1.5 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer disabled:opacity-40"
                           title={t('Delete')}
                           aria-label={t('Delete')}
                         >

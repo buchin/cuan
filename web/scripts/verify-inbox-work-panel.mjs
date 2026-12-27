@@ -565,6 +565,10 @@ try{
   const fixtureCannedResponses=[
    {id:'canned-halo',shortcut:'halo',title:'Salam Pembuka',content:'Halo! Ada yang bisa kami bantu?',category:'greeting',created_at:now,updated_at:now}
   ]
+  const fixtureTerminalQuickReplies=[
+   {id:'term-qr-continue',shortcut:'lanjut',title:'Lanjutkan',content:'Lanjutkan langkah berikutnya dan verifikasi hasilnya.',created_at:now,updated_at:now},
+   {id:'term-qr-test',shortcut:'test',title:'Jalankan test',content:'Jalankan test terkait dan tampilkan hasilnya.',created_at:now,updated_at:now}
+  ]
   page.on('pageerror',error=>errors.push(error.stack || error.message))
   page.on('console',message=>{if(message.type()==='error')console.log(message.text())})
   const conversationSnapshotFor=(reqId,activeRequests=[])=>{
@@ -1157,6 +1161,32 @@ try{
     const q=(new URL(route.request().url()).searchParams.get('q')||'').trim().toLowerCase()
     const filtered=q?fixtureCannedResponses.filter(c=>c.shortcut.toLowerCase().includes(q)||c.title.toLowerCase().includes(q)||c.content.toLowerCase().includes(q)):fixtureCannedResponses
     return route.fulfill({status:200,contentType:'application/json',headers:{'Cache-Control':'no-store'},body:JSON.stringify({canned_responses:filtered,total:filtered.length})})
+   }
+   else if(/^\/api\/(v1\/)?terminal\/quick-replies$/.test(pathname)){
+    if(route.request().method()==='POST'){
+     const body=route.request().postDataJSON()||{}
+     const id=(body.id&&String(body.id).trim())||`term-qr-${Date.now()}`
+     const existing=fixtureTerminalQuickReplies.find(x=>x.id===id)
+     if(existing)return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(existing)})
+     const created={id,title:String(body.title||'').trim(),content:String(body.content||'').trim(),shortcut:String(body.shortcut||'').trim().replace(/^\/+/,''),created_at:now,updated_at:now}
+     fixtureTerminalQuickReplies.unshift(created)
+     return route.fulfill({status:201,contentType:'application/json',body:JSON.stringify(created)})
+    }
+    return route.fulfill({status:200,contentType:'application/json',headers:{'Cache-Control':'no-store'},body:JSON.stringify({quick_replies:fixtureTerminalQuickReplies,total:fixtureTerminalQuickReplies.length})})
+   }
+   else if(/^\/api\/(v1\/)?terminal\/quick-replies\/[^/]+$/.test(pathname)){
+    const qrId=decodeURIComponent(pathname.split('/').pop()||'')
+    const idx=fixtureTerminalQuickReplies.findIndex(x=>x.id===qrId)
+    if(route.request().method()==='DELETE'){
+     if(idx===-1)return route.fulfill({status:404,contentType:'application/json',body:JSON.stringify({error:'Quick reply not found'})})
+     fixtureTerminalQuickReplies.splice(idx,1)
+     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true})})
+    }
+    if(idx===-1)return route.fulfill({status:404,contentType:'application/json',body:JSON.stringify({error:'Quick reply not found'})})
+    const body=route.request().postDataJSON()||{}
+    const updated={...fixtureTerminalQuickReplies[idx],title:String(body.title||'').trim(),content:String(body.content||'').trim(),shortcut:String(body.shortcut||'').trim().replace(/^\/+/,''),updated_at:now}
+    fixtureTerminalQuickReplies[idx]=updated
+    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(updated)})
    }
    else if(pathname.includes('/email')&&route.request().method()==='POST')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({status:'success',email_id:'re_mock_fixture_123',delivery_status:'sent',recipient:'customer@example.test',message:'Email balasan berhasil dikirim'})})
    else if(pathname.endsWith('/cancel')&&route.request().method()==='POST')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({status:'cancelled'})})
