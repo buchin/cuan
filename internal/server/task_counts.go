@@ -277,6 +277,17 @@ WITH latest_attempts AS (
  FROM task_attempts
  ORDER BY task_id, created_at DESC, id DESC
 ),
+active_verification_attempts AS (
+ SELECT DISTINCT ON (a.id) a.id AS attempt_id,
+  (g.line LIKE '%"stage":"` + task.ExecutionStageProjectVerification + `"%' AND g.line LIKE '%"state":"` + task.ExecutionStageStarted + `"%') AS in_project_verification
+ FROM latest_attempts a
+ JOIN agent_logs g
+   ON g.attempt_id = a.id
+  AND g.stream = 'system'
+  AND g.line LIKE '{"event":"` + task.ExecutionStageEvent + `"%'
+ WHERE a.status = 'running'
+ ORDER BY a.id, g.id DESC
+),
 latest_launches AS (
  SELECT DISTINCT ON (l.task_id) l.task_id, l.state, COALESCE(l.revision, '') AS revision
  FROM task_launches l
@@ -289,13 +300,14 @@ canonical AS (
  t.updated_at,
  CASE
   WHEN ` + task.EffectiveStatusSQL + ` IN ('doing','in_progress','running','working') AND POSITION('` + task.NativeReleaseIntentMarker + `' IN COALESCE(l.revision,'')) > 0 THEN 'Deploying'
-  WHEN ` + task.EffectiveStatusSQL + ` IN ('doing','in_progress','running','working') AND (POSITION('` + task.VerificationIntentMarker + `' IN COALESCE(l.revision,'')) > 0 OR POSITION('` + task.LiveInspectionMarker + `' IN COALESCE(l.revision,'')) > 0) THEN 'Checking result'
+  WHEN ` + task.EffectiveStatusSQL + ` IN ('doing','in_progress','running','working') AND (POSITION('` + task.VerificationIntentMarker + `' IN COALESCE(l.revision,'')) > 0 OR POSITION('` + task.LiveInspectionMarker + `' IN COALESCE(l.revision,'')) > 0 OR COALESCE(v.in_project_verification, false)) THEN 'Checking result'
   WHEN ` + task.EffectiveStatusSQL + ` IN ('queued','pending') AND POSITION('` + task.NativeReleaseIntentMarker + `' IN COALESCE(l.revision,'')) > 0 THEN 'Waiting to deploy'
   WHEN ` + task.EffectiveStatusSQL + ` IN ('queued','pending') AND (POSITION('` + task.VerificationIntentMarker + `' IN COALESCE(l.revision,'')) > 0 OR POSITION('` + task.LiveInspectionMarker + `' IN COALESCE(l.revision,'')) > 0) THEN 'Waiting for checks'
   ELSE ''
  END AS active_substage
  FROM tasks t
  LEFT JOIN latest_attempts a ON a.task_id = t.id
+ LEFT JOIN active_verification_attempts v ON v.attempt_id = a.id
  LEFT JOIN latest_launches l ON l.task_id = t.id
  UNION ALL
  SELECT p.id::text, p.project_id, p.room_id::text, lower(btrim(p.status)), p.updated_at, '' FROM project_tasks p
@@ -413,6 +425,13 @@ func (s *Server) queryTaskCounts(ctx context.Context) (scopedTaskCounts, error) 
 				attemptKind = launchKind
 			}
 			eff := taskCountStatus(t.Status, attemptStatus, launchState)
+			if attempt != nil && attempt.Status == task.AttemptStatusRunning && attemptKind != "native_release" && attemptKind != "verification" && attemptKind != "inspection" {
+				if reader, ok := s.taskSvc.Store().(task.ActiveProjectVerificationReader); ok {
+					if active, err := reader.ActiveProjectVerificationAttempts(ctx, []string{attempt.ID}); err == nil && active[attempt.ID] {
+						attemptKind = "verification"
+					}
+				}
+			}
 			items[t.ID] = item{t.SourceRoomID, eff, taskActiveSubstage(eff, attemptKind, launchKind), append(append([]string{}, t.ProjectIDs...), t.ProjectID), t.UpdatedAt}
 		}
 	}

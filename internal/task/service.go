@@ -444,6 +444,13 @@ func (s *Service) GetTaskDetail(ctx context.Context, id string) (*TaskDetailResp
 	}
 
 	executionReview := s.executionReviewState(ctx, t, latestAttempt)
+	if executionReview == "" && latestAttempt != nil && latestAttempt.Status == AttemptStatusRunning && t.Status != TaskStatusDone && t.Status != "cancelled" && t.Status != "canceled" && !latestAttempt.CancelRequested && latestAttempt.CanceledAt == nil {
+		if reader, ok := s.store.(ActiveProjectVerificationReader); ok {
+			if active, err := reader.ActiveProjectVerificationAttempts(ctx, []string{latestAttempt.ID}); err == nil && active[latestAttempt.ID] {
+				executionReview = AttemptStatusRunning
+			}
+		}
+	}
 	resp := &TaskDetailResponse{
 		CompletedAt:          completionTime(t, activities),
 		ExecutionReviewState: executionReview,
@@ -534,6 +541,20 @@ func (s *Service) ListTasks(ctx context.Context, filter TaskFilter) ([]*TaskItem
 			return nil, fmt.Errorf("list execution review states: %w", err)
 		}
 	}
+	activeProjectVerifications := map[string]bool{}
+	if reader, ok := s.store.(ActiveProjectVerificationReader); ok {
+		var runningIDs []string
+		for _, a := range latestAttempts {
+			if a != nil && a.Status == AttemptStatusRunning && !a.CancelRequested && a.CanceledAt == nil {
+				runningIDs = append(runningIDs, a.ID)
+			}
+		}
+		if len(runningIDs) > 0 {
+			if active, activeErr := reader.ActiveProjectVerificationAttempts(ctx, runningIDs); activeErr == nil {
+				activeProjectVerifications = active
+			}
+		}
+	}
 	projectNames := make(map[string]string)
 
 	var items []*TaskItemResponse
@@ -571,6 +592,9 @@ func (s *Service) ListTasks(ctx context.Context, filter TaskFilter) ([]*TaskItem
 		if latestAttempt != nil {
 			boundLaunch := boundLaunches[latestAttempt.ID]
 			executionReview = executionReviewState(t, latestAttempt, boundLaunch)
+			if executionReview == "" && latestAttempt.Status == AttemptStatusRunning && t.Status != TaskStatusDone && t.Status != "cancelled" && t.Status != "canceled" && !latestAttempt.CancelRequested && latestAttempt.CanceledAt == nil && activeProjectVerifications[latestAttempt.ID] {
+				executionReview = AttemptStatusRunning
+			}
 			if boundLaunch != nil {
 				if kind := launchPresentationKind(boundLaunch.Revision); kind != "" {
 					latestAttempt.Kind = kind

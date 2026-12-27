@@ -7,24 +7,18 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/task"
 )
 
-type executionStageRecord struct {
-	Event     string    `json:"event"`
-	Stage     string    `json:"stage"`
-	State     string    `json:"state"`
-	Outcome   string    `json:"outcome,omitempty"`
-	Deadline  time.Time `json:"deadline"`
-	ElapsedMS int64     `json:"elapsed_ms"`
-}
+type executionStageRecord = task.ExecutionStageRecord
 
 func agentStageRecord(ctx context.Context, started time.Time, finished bool, result *agent.ExecutionResult, runErr error) executionStageRecord {
 	deadline, _ := ctx.Deadline()
-	record := executionStageRecord{Event: "execution_stage", Stage: "agent", State: "started", Deadline: deadline}
+	record := executionStageRecord{Event: task.ExecutionStageEvent, Stage: task.ExecutionStageAgent, State: task.ExecutionStageStarted, Deadline: deadline}
 	if !finished {
 		return record
 	}
-	record.State = "finished"
+	record.State = task.ExecutionStageFinished
 	record.ElapsedMS = max(0, time.Since(started).Milliseconds())
 	record.Outcome = "returned"
 	switch {
@@ -43,8 +37,7 @@ func agentStageRecord(ctx context.Context, started time.Time, finished bool, res
 	}
 	return record
 }
-func (r *Runner) logAgentStage(ctx context.Context, attempt string, started time.Time, finished bool, result *agent.ExecutionResult, runErr error) executionStageRecord {
-	record := agentStageRecord(ctx, started, finished, result, runErr)
+func (r *Runner) logExecutionStage(ctx context.Context, attempt string, record executionStageRecord) executionStageRecord {
 	data, _ := json.Marshal(record)
 	// Observation may outlive a cancelled agent; it grants no more execution time
 	// and never copies provider text, prompts, shell commands or credentials.
@@ -52,4 +45,22 @@ func (r *Runner) logAgentStage(ctx context.Context, attempt string, started time
 	defer cancel()
 	r.streamLogLine(observation, attempt, "system", string(data))
 	return record
+}
+
+func (r *Runner) logAgentStage(ctx context.Context, attempt string, started time.Time, finished bool, result *agent.ExecutionResult, runErr error) executionStageRecord {
+	return r.logExecutionStage(ctx, attempt, agentStageRecord(ctx, started, finished, result, runErr))
+}
+
+func (r *Runner) logProjectVerificationStage(ctx context.Context, attempt string, started bool, elapsedMS int64, outcome string) executionStageRecord {
+	state := task.ExecutionStageFinished
+	if started {
+		state = task.ExecutionStageStarted
+	}
+	return r.logExecutionStage(ctx, attempt, executionStageRecord{
+		Event:     task.ExecutionStageEvent,
+		Stage:     task.ExecutionStageProjectVerification,
+		State:     state,
+		Outcome:   outcome,
+		ElapsedMS: max(0, elapsedMS),
+	})
 }

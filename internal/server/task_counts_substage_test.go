@@ -286,3 +286,43 @@ func TestHandleListInboxThreadsIncludesActiveSubstage(t *testing.T) {
 		t.Fatalf("ActiveSubstage = %q, want %q", got, "Deploying")
 	}
 }
+
+func TestQueryTaskCountsActiveProjectVerificationStageInMemory(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	store := task.NewMemoryStore()
+	s := &Server{taskSvc: task.NewService(store, nil)}
+
+	if err := store.CreateTask(ctx, &task.Task{ID: "t-code", ProjectID: "proj-1", SourceRoomID: "room-1", Status: task.TaskStatusDoing, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAttempt(ctx, &task.TaskAttempt{ID: "att-code", TaskID: "t-code", Status: task.AttemptStatusRunning, RunnerID: "runner-1", StartedAt: &now, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendLogs(ctx, "att-code", []task.LogRecord{{AttemptID: "att-code", Stream: "system", Line: `{"event":"execution_stage","stage":"project_verification","state":"started"}`, LoggedAt: now}}, 100); err != nil {
+		t.Fatal(err)
+	}
+
+	counts, err := s.queryTaskCounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := counts.Rooms["room-1"].ActiveSubstage; got != "Checking result" {
+		t.Fatalf("room ActiveSubstage=%q, want Checking result", got)
+	}
+	if got := counts.Projects["proj-1"].ActiveSubstage; got != "Checking result" {
+		t.Fatalf("project ActiveSubstage=%q, want Checking result", got)
+	}
+
+	// Repair round flips back to agent: ActiveSubstage clears.
+	if err := store.AppendLogs(ctx, "att-code", []task.LogRecord{{AttemptID: "att-code", Stream: "system", Line: `{"event":"execution_stage","stage":"agent","state":"started"}`, LoggedAt: now.Add(time.Second)}}, 100); err != nil {
+		t.Fatal(err)
+	}
+	counts, err = s.queryTaskCounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := counts.Rooms["room-1"].ActiveSubstage; got != "" {
+		t.Fatalf("after repair agent start: room ActiveSubstage=%q, want empty", got)
+	}
+}

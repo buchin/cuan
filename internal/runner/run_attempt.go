@@ -699,6 +699,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 				}
 				if !skipOpsTests {
 					verificationStarted := time.Now()
+					r.logProjectVerificationStage(ctx, att.ID, true, 0, "")
 					r.streamLogLine(ctx, att.ID, "system", "Project verification started; the runner is checking the reported result.")
 					verificationCtx := withProjectVerifierBuildEnvironment(ctx, env)
 					if phpRuntimeBin != "" {
@@ -755,6 +756,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 									compReq.PeakRSSBytes = repairResult.PeakRSSBytes
 								}
 								recheckStarted := time.Now()
+								r.logProjectVerificationStage(ctx, att.ID, true, 0, "")
 								verification, evidence = verifyTaskRepository(verificationCtx, workingDir, workspaceComparisonBase(ws, claim.DefaultBranch), policy, readOnlyBaseline, claim.PHPUnitTargets)
 								compReq.RepositoryVerification = evidence
 								compReq.TestSummary = verification.Summary
@@ -774,6 +776,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 						verificationState = "failed"
 					}
 					observation, stopObservation := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+					r.logProjectVerificationStage(observation, att.ID, false, checkElapsed, verificationState)
 					r.streamLogLine(observation, att.ID, "system", fmt.Sprintf("Project verification %s after %s.", verificationState, (time.Duration(checkElapsed)*time.Millisecond)))
 					stopObservation()
 					if !verification.Passed {
