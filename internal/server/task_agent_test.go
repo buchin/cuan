@@ -504,7 +504,7 @@ while :; do sleep 1; done
 				d, _ := s.taskSvc.GetTaskDetail(context.Background(), c.ID)
 				found := false
 				for _, a := range d.Activities {
-					if a.Message == "Following new instructions" {
+					if a.ActivityType == "agent_report" && a.NewStatus == "progress" && strings.Contains(a.Message, "Following new instructions") {
 						found = true
 					}
 				}
