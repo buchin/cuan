@@ -45,7 +45,9 @@ test('3. Alignment simulation: operator vs visitor vs internal agent in customer
   // Simulate the exact logic from InboxView.tsx
   function computeIsOutgoing(msg, activeContact) {
     const isUserInAgentRoom =
-      msg.author_type === 'user' && activeContact.type === 'agent'
+      msg.author_type === 'user' &&
+      msg.sender_type !== 'visitor' &&
+      activeContact.type === 'agent'
     const isOperatorInCustomerRoom =
       activeContact.type === 'customer' &&
       (msg.sender_type === 'operator' ||
@@ -140,6 +142,13 @@ test('3. Alignment simulation: operator vs visitor vs internal agent in customer
     computeIsOutgoing({ author_type: 'agent', content: 'Siap bos' }, agentContact),
     false,
     'Agent message in agent chat must be incoming'
+  )
+
+  // 6. Defensive deep-link race: visitor message must stay incoming even while activeContact is temporarily typed as agent
+  assert.equal(
+    computeIsOutgoing(visitorMsg, agentContact),
+    false,
+    'Visitor message must NEVER align right even before a deep-link contact hydrates from agent fallback to customer'
   )
 })
 

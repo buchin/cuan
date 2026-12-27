@@ -31,7 +31,9 @@ test('2. Behavior simulation: visitor GitHub confirmation vs operator whisper vs
   // InboxView logic simulation
   function computeMessageState(msg, activeContact) {
     const isUserInAgentRoom =
-      msg.author_type === 'user' && activeContact.type === 'agent'
+      msg.author_type === 'user' &&
+      msg.sender_type !== 'visitor' &&
+      activeContact.type === 'agent'
     const isOperatorInCustomerRoom =
       activeContact.type === 'customer' &&
       (msg.sender_type === 'operator' ||

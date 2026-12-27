@@ -189,7 +189,7 @@ export function InboxView({
   loading: contactsLoading = false,
   error: contactsError = '',
   onRetry,
-  activeContact,
+  activeContact: activeContactProp,
   onSelectContact,
   onContactUpdated,
   contactTab = 'discussion',
@@ -217,6 +217,13 @@ export function InboxView({
   const clock = useConnectionClock(agents)
   const now = suppliedNow ?? clock
   const location = useLocation()
+  const [hydratedContact, setHydratedContact] = useState<{ convId: string; contact: Partial<ChatContact> } | null>(null)
+  const activeContact = useMemo(() => {
+    if (!activeContactProp) return undefined
+    const convId = activeContactProp.conversation_id || activeContactProp.id
+    if (!hydratedContact || hydratedContact.convId !== convId) return activeContactProp
+    return { ...activeContactProp, ...hydratedContact.contact }
+  }, [activeContactProp, hydratedContact])
   const isChatRoute = location.pathname.startsWith('/chat')
   const [canvasMode, setCanvasMode] = useState<'chat' | 'studio'>(() => {
     if (initialMode === 'studio' || isChatRoute) return 'studio'
@@ -864,9 +871,10 @@ export function InboxView({
         })
         if (data.tasks) cacheTasks(data.tasks)
         if (data.contact && activeContact) {
+          const patch: Partial<ChatContact> = {}
           let updatedMeta = false
           if (data.contact.name && activeContact.name !== data.contact.name) {
-            activeContact.name = data.contact.name
+            patch.name = data.contact.name
             updatedMeta = true
             window.dispatchEvent(
               new CustomEvent('cuan-conversation-updated', {
@@ -875,30 +883,40 @@ export function InboxView({
             )
           }
           if (data.contact.type && activeContact.type !== data.contact.type) {
-            activeContact.type = data.contact.type
+            patch.type = data.contact.type
+            updatedMeta = true
+          }
+          if (data.contact.email && activeContact.email !== data.contact.email) {
+            patch.email = data.contact.email
             updatedMeta = true
           }
           if (data.contact.avatar && activeContact.avatar !== data.contact.avatar) {
-            activeContact.avatar = data.contact.avatar
+            patch.avatar = data.contact.avatar
             updatedMeta = true
           }
           if (activeContact.actor_type !== data.contact.actor_type) {
-            activeContact.actor_type = data.contact.actor_type
+            patch.actor_type = data.contact.actor_type
             updatedMeta = true
           }
           if (activeContact.actor_handle !== data.contact.actor_handle) {
-            activeContact.actor_handle = data.contact.actor_handle
+            patch.actor_handle = data.contact.actor_handle
             updatedMeta = true
           }
           if (activeContact.project_name !== data.contact.project_name) {
-            activeContact.project_name = data.contact.project_name
+            patch.project_name = data.contact.project_name
             updatedMeta = true
           }
           if (activeContact.created_by_task_id !== data.contact.created_by_task_id) {
-            activeContact.created_by_task_id = data.contact.created_by_task_id
+            patch.created_by_task_id = data.contact.created_by_task_id
             updatedMeta = true
           }
           if (updatedMeta) {
+            // Update React state instead of mutating props so deep-linked
+            // fallback contacts switch cleanly to their true type/name/tabs.
+            setHydratedContact((prev) => ({
+              convId,
+              contact: prev?.convId === convId ? { ...prev.contact, ...patch } : patch,
+            }))
             onContactUpdated?.()
           }
         }
@@ -928,18 +946,24 @@ export function InboxView({
             activeContact.canceled_tasks !== ct ||
             activeContact.failed_tasks !== ft ||
             activeContact.active_substage !== substage
-          activeContact.task_count = total
-          activeContact.active_tasks = at
-          activeContact.review_tasks = rt
-          activeContact.queued_tasks = qt
-          activeContact.done_tasks = dt
-          activeContact.canceled_tasks = ct
-          activeContact.failed_tasks = ft
-          activeContact.active_substage = substage
           if (convId) {
             setRoomActiveSubstage(convId, substage)
           }
           if (changed) {
+            const taskPatch: Partial<ChatContact> = {
+              task_count: total,
+              active_tasks: at,
+              review_tasks: rt,
+              queued_tasks: qt,
+              done_tasks: dt,
+              canceled_tasks: ct,
+              failed_tasks: ft,
+              active_substage: substage,
+            }
+            setHydratedContact((prev) => ({
+              convId,
+              contact: prev?.convId === convId ? { ...prev.contact, ...taskPatch } : taskPatch,
+            }))
             onContactUpdated?.()
             window.dispatchEvent(
               new CustomEvent('cuan:task-substage-changed', {
@@ -1848,9 +1872,12 @@ export function InboxView({
     let previousBubbleMessage: ChatMessage | undefined
     if (!activeContact) return null
     return messages.map((msg, index) => {
-                // In WhatsApp/Telegram: User/Operator is right-aligned, Contact (Agent/Customer) is left-aligned
+                // In WhatsApp/Telegram: User/Operator is right-aligned, Contact (Agent/Customer) is left-aligned.
+                // Never place a visitor message on the outgoing side, even before a fallback deep-link hydrates.
                 const isUserInAgentRoom =
-                  msg.author_type === 'user' && activeContact.type === 'agent'
+                  msg.author_type === 'user' &&
+                  msg.sender_type !== 'visitor' &&
+                  activeContact.type === 'agent'
                 const isOperatorInCustomerRoom =
                   activeContact.type === 'customer' &&
                   (msg.sender_type === 'operator' ||
@@ -2439,6 +2466,21 @@ export function InboxView({
                       />
                     )}
                     {(!msg.work_update ? requestsByMessage.get(msg.uuid || '') || [] : []).map((q) => {
+                      const isNoOpManualReply =
+                        q.state === 'completed' &&
+                        !msg.is_internal &&
+                        msg.sender_type === 'operator' &&
+                        !(q.steps || []).some((step) =>
+                          step.kind === 'provider' ||
+                          step.kind === 'brain_answered' ||
+                          step.kind === 'delegation' ||
+                          step.kind === 'approved_plan' ||
+                          step.kind === 'output',
+                        ) &&
+                        !streamingReplies[q.request_id]
+                      if (isNoOpManualReply) {
+                        return null
+                      }
                       const placeholder =
                         (q.agent_id || activeContact.type === 'agent') &&
                         q.reply_id !== msg.uuid
