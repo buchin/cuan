@@ -1,7 +1,7 @@
-import { LANGUAGE_STORAGE_KEY } from '../lib/storage-keys'
 // Unified Fetch Client with automatic Auth Bearer Injection
 
 export const TOKEN_KEY = 'cuan_token'
+export const LANGUAGE_STORAGE_KEY = 'cuan-language'
 
 export function getAuthToken(): string {
   if (typeof window !== 'undefined') {
