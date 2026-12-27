@@ -705,11 +705,18 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 					if phpRuntimeBin != "" {
 						verificationCtx = context.WithValue(verificationCtx, projectVerifierPHPBinKey{}, phpRuntimeBin)
 					}
-					verification, evidence := verifyTaskRepository(verificationCtx, workingDir, workspaceComparisonBase(ws, claim.DefaultBranch), policy, readOnlyBaseline, claim.PHPUnitTargets)
+					verifyReq := projectVerificationRequest{
+						Root:       workingDir,
+						BaseCommit: workspaceComparisonBase(ws, claim.DefaultBranch),
+						Targets:    claim.PHPUnitTargets,
+						Policy:     policy,
+						Baseline:   readOnlyBaseline,
+					}
+					verification, evidence := verifyReq.verify(verificationCtx)
 					compReq.RepositoryVerification = evidence
 					compReq.TestSummary = verification.Summary
 					if verification.Passed && claim.LiveInspection != nil {
-						verification, compReq.RepositoryVerification = verifyLiveInspectionChecks(verificationCtx, workingDir, claim.PHPUnitTargets, policy, readOnlyBaseline, workspaceComparisonBase(ws, claim.DefaultBranch))
+						verification, compReq.RepositoryVerification = verifyReq.verifyLiveInspection(verificationCtx)
 						compReq.TestSummary = verification.Summary
 					}
 					checkElapsed := time.Since(verificationStarted).Milliseconds()
@@ -757,11 +764,11 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 								}
 								recheckStarted := time.Now()
 								r.logProjectVerificationStage(ctx, att.ID, true, 0, "")
-								verification, evidence = verifyTaskRepository(verificationCtx, workingDir, workspaceComparisonBase(ws, claim.DefaultBranch), policy, readOnlyBaseline, claim.PHPUnitTargets)
+								verification, evidence = verifyReq.verify(verificationCtx)
 								compReq.RepositoryVerification = evidence
 								compReq.TestSummary = verification.Summary
 								if verification.Passed && claim.LiveInspection != nil {
-									verification, compReq.RepositoryVerification = verifyLiveInspectionChecks(verificationCtx, workingDir, claim.PHPUnitTargets, policy, readOnlyBaseline, workspaceComparisonBase(ws, claim.DefaultBranch))
+									verification, compReq.RepositoryVerification = verifyReq.verifyLiveInspection(verificationCtx)
 									compReq.TestSummary = verification.Summary
 								}
 								checkElapsed += time.Since(recheckStarted).Milliseconds()

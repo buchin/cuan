@@ -10,12 +10,16 @@ import (
 
 // A failed check may itself change files. Observe the repository after checks
 // on both paths; retaining a pre-check observation would misstate final scope.
-func verifyLiveInspectionChecks(ctx context.Context, root, targets string, policy executionpolicy.PublicationPolicy, baseline string, defaultBranch ...string) (verificationResult, *RepositoryVerification) {
-	if !policy.ReadOnlyRepository || baseline == "" {
+func (req projectVerificationRequest) verifyLiveInspection(ctx context.Context) (verificationResult, *RepositoryVerification) {
+	if !req.Policy.ReadOnlyRepository || req.Baseline == "" {
 		return verificationResult{Error: "Live inspection requires a bound read-only repository baseline"}, nil
 	}
-	checks := runRegisteredProjectVerification(ctx, root, targets, defaultBranch...)
-	boundary, evidence := verifyTaskRepository(ctx, root, "", policy, baseline)
+	checks := runRegisteredProjectVerification(ctx, req.Root, req.Targets, req.BaseCommit)
+	boundary, evidence := (projectVerificationRequest{
+		Root:     req.Root,
+		Policy:   req.Policy,
+		Baseline: req.Baseline,
+	}).verify(ctx)
 	result := checks
 	if !checks.Passed || !task.PassingProjectCheckSummary(checks.Summary) {
 		result.Passed = false
@@ -33,4 +37,18 @@ func verifyLiveInspectionChecks(ctx context.Context, root, targets string, polic
 		result.Error = task.InspectionProjectVerificationDeadline
 	}
 	return result, evidence
+}
+
+func verifyLiveInspectionChecks(ctx context.Context, root, targets string, policy executionpolicy.PublicationPolicy, baseline string, defaultBranch ...string) (verificationResult, *RepositoryVerification) {
+	base := ""
+	if len(defaultBranch) > 0 {
+		base = defaultBranch[0]
+	}
+	return (projectVerificationRequest{
+		Root:       root,
+		BaseCommit: base,
+		Targets:    targets,
+		Policy:     policy,
+		Baseline:   baseline,
+	}).verifyLiveInspection(ctx)
 }

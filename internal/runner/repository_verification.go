@@ -244,24 +244,35 @@ func repositoryFingerprint(parent context.Context, root string) (string, error) 
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
-func verifyTaskRepository(ctx context.Context, root, branch string, policy executionpolicy.PublicationPolicy, baseline string, configuredTargets ...string) (verificationResult, *RepositoryVerification) {
-	if err := git.ValidatePrivateBuildOutput(root); err != nil {
+// projectVerificationRequest carries all context needed to verify a repository
+// checkpoint or live read-only inspection without dropping base refs or scope
+// boundaries across intermediate helper calls.
+type projectVerificationRequest struct {
+	Root       string
+	BaseCommit string
+	Targets    string
+	Policy     executionpolicy.PublicationPolicy
+	Baseline   string
+}
+
+func (req projectVerificationRequest) verify(ctx context.Context) (verificationResult, *RepositoryVerification) {
+	if err := git.ValidatePrivateBuildOutput(req.Root); err != nil {
 		return verificationResult{Error: "Repository build output is shared or unavailable; existing files were preserved."}, nil
 	}
-	if !policy.ReadOnlyRepository {
+	if !req.Policy.ReadOnlyRepository {
 		var result verificationResult
-		if len(configuredTargets) > 0 && strings.TrimSpace(configuredTargets[0]) != "" {
-			result = runRegisteredProjectVerification(ctx, root, configuredTargets[0])
+		if strings.TrimSpace(req.Targets) != "" {
+			result = runRegisteredProjectVerification(ctx, req.Root, req.Targets, req.BaseCommit)
 		} else {
-			result = runProjectVerification(ctx, root, branch)
+			result = runProjectVerification(ctx, req.Root, req.BaseCommit)
 		}
-		if result.Passed && git.ValidatePrivateBuildOutput(root) != nil {
+		if result.Passed && git.ValidatePrivateBuildOutput(req.Root) != nil {
 			return verificationResult{Error: "Project verification left a shared build output; existing files were preserved."}, nil
 		}
 		return result, nil
 	}
-	final, err := ObserveRepositoryScope(ctx, root)
-	evidence := &RepositoryVerification{Baseline: baseline, Final: final, Policy: task.ScopeAuditPolicy}
+	final, err := ObserveRepositoryScope(ctx, req.Root)
+	evidence := &RepositoryVerification{Baseline: req.Baseline, Final: final, Policy: task.ScopeAuditPolicy}
 	if err != nil || !evidence.Unchanged() {
 		if err != nil {
 			return verificationResult{Error: fmt.Sprintf("Read-only scope verification failed (%v): repository state changed or could not be verified. Preserve existing work; do not repair unrelated tests or publish changes.", err)}, evidence
@@ -269,6 +280,20 @@ func verifyTaskRepository(ctx context.Context, root, branch string, policy execu
 		return verificationResult{Error: "Read-only scope verification failed: repository state changed or could not be verified. Preserve existing work; do not repair unrelated tests or publish changes."}, evidence
 	}
 	return verificationResult{Passed: true, Summary: "Read-only repository scope verified against the runner baseline: HEAD, tracked/index changes and nonignored untracked files unchanged. Project implementation tests are outside this audit; task report evidence still requires acceptance."}, evidence
+}
+
+func verifyTaskRepository(ctx context.Context, root, branch string, policy executionpolicy.PublicationPolicy, baseline string, configuredTargets ...string) (verificationResult, *RepositoryVerification) {
+	targets := ""
+	if len(configuredTargets) > 0 {
+		targets = configuredTargets[0]
+	}
+	return (projectVerificationRequest{
+		Root:       root,
+		BaseCommit: branch,
+		Targets:    targets,
+		Policy:     policy,
+		Baseline:   baseline,
+	}).verify(ctx)
 }
 
 // prepareVerificationSnapshot snapshots the exact source commit, preferring
