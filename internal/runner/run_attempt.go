@@ -135,6 +135,9 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		} else {
 			err = verifySourceRepository(ctx, workingDir, claim.Verification.SourceCommit)
 		}
+	} else if claim.PrebuiltTaskWorkspace && claim.WorkingDir != "" && lane == task.ExecutionCategoryCode {
+		workingDir = claim.WorkingDir
+		r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Melanjutkan workspace terisolasi dari server di '%s'.", workingDir))
 	} else if r.gitClient != nil && lane == task.ExecutionCategoryCode {
 		branchName := t.BranchName
 		if branchName == "" {

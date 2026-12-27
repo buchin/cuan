@@ -120,10 +120,32 @@ func InferExecutionCategoryWithStages(title, instructions string, requiredStages
 	return InferExecutionCategory(title, instructions)
 }
 
+// stripInferenceNonScope removes embedded conversation history and the managed
+// delegation boilerplate footer before lane inference so incidental words (for
+// example, "do not introduce unsolicited redesigns") never force an operational
+// or read-only task into the code lane.
+func stripInferenceNonScope(instructions string) string {
+	// Keep any explicit Active Phase section that follows the boilerplate footer.
+	activePhase := ""
+	if idx := strings.Index(instructions, "\n\nActive Phase:"); idx >= 0 {
+		activePhase = instructions[idx:]
+		instructions = instructions[:idx]
+	}
+	for _, marker := range []string{
+		"\n## Authoritative Conversation History",
+		"\nReport actual progress and verification evidence.",
+	} {
+		if idx := strings.Index(instructions, marker); idx >= 0 {
+			instructions = instructions[:idx]
+		}
+	}
+	return instructions + activePhase
+}
+
 // InferExecutionCategory determines the appropriate execution lane (code, ops, readonly)
 // based on task title and instructions.
 func InferExecutionCategory(title, instructions string) string {
-	instructions = project.TaskScopeInstructions(instructions)
+	instructions = stripInferenceNonScope(project.TaskScopeInstructions(instructions))
 	combined := strings.ToLower(strings.TrimSpace(title + " " + instructions))
 
 	// Database schema migrations always belong in code lane due to exclusive DDL locking requirements

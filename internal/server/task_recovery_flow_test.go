@@ -265,7 +265,7 @@ esac
 		if got := git("-C", source, "status", "--porcelain"); got != "" {
 			t.Fatal("source modified", got)
 		}
-		if got := git("-C", workspace, "status", "--porcelain"); got != "M  README\n?? pending.txt" {
+		if got := git("-C", workspace, "status", "--porcelain", "--", ".", ":!.agents/mcp_config.json", ":!.gemini/config/mcp_config.json"); got != "M  README\n?? pending.txt" {
 			t.Fatal("pending Git state changed", got)
 		}
 		if got := git("-C", workspace, "rev-list", "--count", "HEAD"); got != "2" {

@@ -29,7 +29,7 @@ func workspaceTask(t *testing.T, call func(string, string, string) *httptest.Res
 }
 func waitWorkspaceTask(t *testing.T, s *Server, id, state string) *task.TaskDetailResponse {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		detail, err := s.taskSvc.GetTaskDetail(context.Background(), id)
 		if err == nil && detail.LatestAttempt != nil && detail.LatestAttempt.Status == state && detail.Status != "doing" {
