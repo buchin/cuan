@@ -892,9 +892,6 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 		targetAgent = db.AgentIDCuan
 	}
 	runnerID := "cuan-runner"
-	if verification == nil && liveInspection == nil && (targetAgent == "agent_lifecycle" || targetAgent == "agent_queued" || job.AgentID == "agent_lifecycle" || job.AgentID == "agent_queued") {
-		runnerID = "local_terminal"
-	}
 	if verification != nil && verification.FinalizeAttemptID != "" {
 		if _, err := task.ValidateVerificationSource(ctx, s.taskSvc.Store(), &detail.Task, detail.LatestAttempt.ID); err != nil {
 			return finish("stopped", "The saved verification source could not be validated.")

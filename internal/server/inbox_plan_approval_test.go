@@ -435,7 +435,7 @@ printf '%s' '` + string(response) + `'
 		return got.Request
 	}
 
-	first := post(map[string]string{"request_id": db.GenerateUUID(), "message": "@lifecycle cek script deploy"})
+	first := post(map[string]string{"request_id": db.GenerateUUID(), "message": "@cuan cek script deploy"})
 	waitInboxState(t, s, first.RoomID, first.RequestID, "completed")
 
 	// Clicking Approve sends "Approve this plan" with approve_message_id and no @mention.
@@ -446,8 +446,8 @@ printf '%s' '` + string(response) + `'
 	if len(tasks) != 1 {
 		t.Fatalf("expected one task from customer room plan approval, got %d", len(tasks))
 	}
-	if tasks[0].AssignedAgent != "agent_lifecycle" {
-		t.Fatalf("expected assigned agent agent_lifecycle, got %q", tasks[0].AssignedAgent)
+	if tasks[0].AssignedAgent != db.AgentIDCuan {
+		t.Fatalf("expected assigned agent %s, got %q", db.AgentIDCuan, tasks[0].AssignedAgent)
 	}
 }
 
@@ -518,7 +518,7 @@ printf '%s' '` + string(response) + `'
 	// 1. User sends a message with an attachment and quote context.
 	code, bodyStr, first := post(map[string]any{
 		"request_id":     db.GenerateUUID(),
-		"message":        "> prior quote\n\n@lifecycle cek script deploy",
+		"message":        "> prior quote\n\n@cuan cek script deploy",
 		"attachment_ids": []string{att.ID},
 	})
 	if code != 200 && code != 202 {
