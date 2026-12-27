@@ -111,7 +111,7 @@ func (s *Server) recoverNativeReleaseHandoff(ctx context.Context, d *task.TaskDe
 			continue
 		}
 		proof := task.NativeReleaseIntent{SourceReviewAttemptID: reviewID, SourceAttemptID: source.ID, SourceCommit: handoff.SourceCommit, SourceVerificationHash: handoff.VerificationHash, InstructionsHash: handoff.InstructionsHash, OwnerID: origin.OwnerID, RoomID: d.SourceRoomID, SourceRequestID: origin.RequestID, Repository: handoff.Repository, TargetBranch: handoff.TargetBranch, ManifestHash: handoff.ManifestHash}
-		if reviewID == "" {
+		if reviewID == "" && task.RequiresVerify(d.RequiredStages) {
 			if task.ValidateNativeDeveloperHandoff(ctx, s.taskSvc.Store(), &d.Task, &proof) != nil {
 				return false
 			}

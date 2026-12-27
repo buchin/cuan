@@ -170,8 +170,10 @@ func validateNativeReleaseSource(ctx context.Context, store Store, t *Task, p *N
 	if !nativeReleaseShape(t, p) || t.CommitSHA != p.SourceCommit || (requireLatest && t.Status == TaskStatusDone) || t.Status == "cancelled" || t.Status == "canceled" || t.ExecutionCategory != ExecutionCategoryCode {
 		return ErrInvalidTaskInput
 	}
-	// Legacy records remain readable as history, never as fresh release grants.
-	if requireLatest && p.SourceReviewAttemptID == "" {
+	// Require a separate verifier review only when explicitly declared via StageVerify.
+	// Ordinary code tasks whose native checks and release handoff receipt match may
+	// proceed directly to the native release stage in one cycle.
+	if requireLatest && p.SourceReviewAttemptID == "" && RequiresVerify(t.RequiredStages) {
 		return ErrInvalidTaskInput
 	}
 	if p.PreparationRecoveryAttemptID != "" {
@@ -200,7 +202,7 @@ func validateNativeReleaseSource(ctx context.Context, store Store, t *Task, p *N
 	if latest == nil {
 		return ErrInvalidTaskInput
 	}
-	if requireLatest && latest.ID != p.SourceReviewAttemptID {
+	if requireLatest && latest.ID != p.SourceReviewAttemptID && !(p.SourceReviewAttemptID == "" && latest.ID == p.SourceAttemptID) {
 		preparationPredecessor := p.PreparationRecoveryAttemptID != "" && latest.ID == p.PreparationRecoveryAttemptID
 		if latest.CancelRequested || latest.CanceledAt != nil || (!preparationPredecessor && latest.Status != AttemptStatusQueued && latest.Status != AttemptStatusRunning) {
 			return ErrRequestConflict
