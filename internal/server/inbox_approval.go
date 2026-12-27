@@ -172,6 +172,10 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 	}
 	return &p
 }
+func approvalAgentMatches(candidate, expected string) bool {
+	return candidate == expected || expected == "" || candidate == "" || (isLegacyTurnAgent(candidate) && isLegacyTurnAgent(expected))
+}
+
 func (s *Server) persistedInboxPlan(ctx context.Context, room, owner, agent, id string) (*approvedInboxPlan, error) {
 	store, ok := s.projectStudioRepo.(db.InboxRequestRepository)
 	if !ok {
@@ -199,7 +203,7 @@ func (s *Server) persistedInboxPlan(ctx context.Context, room, owner, agent, id 
 				alreadyApproved = true
 			}
 		}
-		if m.ID == id && m.AuthorType == "agent" && (m.AuthorID == agent || agent == "" || m.AuthorID == "" || m.AuthorName == "Cuan Watchdog" || strings.HasPrefix(m.AuthorID, "system:")) {
+		if m.ID == id && m.AuthorType == "agent" && (approvalAgentMatches(m.AuthorID, agent) || m.AuthorName == "Cuan Watchdog" || strings.HasPrefix(m.AuthorID, "system:")) {
 			target = m
 		}
 	}
@@ -216,7 +220,7 @@ func (s *Server) persistedInboxPlan(ctx context.Context, room, owner, agent, id 
 	if p.Continuation == nil {
 		trusted := false
 		for _, q := range requests {
-			if q.ReplyID == id && q.OwnerID == owner && (q.AgentID == agent || agent == "" || q.AgentID == "" || (isLegacyInternalAgent(q.AgentID) && isLegacyInternalAgent(agent))) && q.State == "completed" {
+			if q.ReplyID == id && q.OwnerID == owner && approvalAgentMatches(q.AgentID, agent) && q.State == "completed" {
 				trusted = true
 				break
 			}
@@ -241,7 +245,7 @@ func (s *Server) persistedInboxPlan(ctx context.Context, room, owner, agent, id 
 	// AcceptInboxRequest still enforces its canonical payload hash.
 	accepted := false
 	for _, q := range requests {
-		if q.OwnerID != owner || (agent != "" && q.AgentID != "" && q.AgentID != agent) || q.RequestID != delegationMessageID("approve-plan:"+room+":"+id) {
+		if q.OwnerID != owner || !approvalAgentMatches(q.AgentID, agent) || q.RequestID != delegationMessageID("approve-plan:"+room+":"+id) {
 			continue
 		}
 		message, readErr := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
