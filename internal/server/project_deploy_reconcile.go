@@ -30,6 +30,25 @@ func (s *Server) cuanCurrentSymlinkPath() string {
 	return "/opt/cuan/current"
 }
 
+func (s *Server) cuanReleasesDirPath() string {
+	if s.cuanReleasesPath != "" {
+		return s.cuanReleasesPath
+	}
+	return "/opt/cuan/releases"
+}
+
+func findExistingDeploymentBySHA(deployments []*cuanDB.ProjectDeployment, sha string) *cuanDB.ProjectDeployment {
+	if strings.TrimSpace(sha) == "" {
+		return nil
+	}
+	for _, d := range deployments {
+		if d != nil && deploySHAMatches(sha, d.CommitSHA) {
+			return d
+		}
+	}
+	return nil
+}
+
 func (s *Server) resolveCuanActiveReleaseSHA() string {
 	currentPath := s.cuanCurrentSymlinkPath()
 	if target, err := filepath.EvalSymlinks(currentPath); err == nil {
@@ -191,12 +210,27 @@ func (s *Server) ReconcileActiveProjectDeployments(ctx context.Context) {
 }
 
 func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.ProjectResponse, repoDir string, deployments []*cuanDB.ProjectDeployment) []*cuanDB.ProjectDeployment {
-	existing := make(map[string]*cuanDB.ProjectDeployment, len(deployments))
+	// Load a wider deduplication snapshot from the repository so a caller's
+	// small ?limit= slice never causes reconcile to miss an existing webhook or
+	// manual deployment row and fabricate a duplicate dep_<sha> record.
+	known := deployments
+	if s.projectDeploymentRepo != nil {
+		if all, err := s.projectDeploymentRepo.ListByProjectID(ctx, proj.ID, 500); err == nil && len(all) > 0 {
+			known = all
+		}
+	}
 	isAnyBuilding := false
 	for _, d := range deployments {
-		existing[d.CommitSHA] = d
 		if d.Status == cuanDB.DeploymentStatusBuilding || d.Status == cuanDB.DeploymentStatusQueued {
 			isAnyBuilding = true
+		}
+	}
+	if !isAnyBuilding {
+		for _, d := range known {
+			if d.Status == cuanDB.DeploymentStatusBuilding || d.Status == cuanDB.DeploymentStatusQueued {
+				isAnyBuilding = true
+				break
+			}
 		}
 	}
 
@@ -214,7 +248,7 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 			now := time.Now().UTC()
 			foundActive := false
 			for _, d := range deployments {
-				if d.CommitSHA != activeSHA {
+				if !deploySHAMatches(activeSHA, d.CommitSHA) {
 					continue
 				}
 				foundActive = true
@@ -222,6 +256,17 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 				if reconcileDeploymentWithActiveSHA(d, activeSHA, now) && s.projectDeploymentRepo != nil {
 					if err := s.projectDeploymentRepo.Update(ctx, d); err == nil && !wasSuccess && d.Status == cuanDB.DeploymentStatusSuccess {
 						s.publishDeploymentExtensionEvent(ctx, proj.ID, d.ID, cuanDB.DeploymentStatusSuccess)
+					}
+				}
+			}
+			if !foundActive {
+				if existing := findExistingDeploymentBySHA(known, activeSHA); existing != nil {
+					foundActive = true
+					wasSuccess := existing.Status == cuanDB.DeploymentStatusSuccess
+					if reconcileDeploymentWithActiveSHA(existing, activeSHA, now) && s.projectDeploymentRepo != nil {
+						if err := s.projectDeploymentRepo.Update(ctx, existing); err == nil && !wasSuccess && existing.Status == cuanDB.DeploymentStatusSuccess {
+							s.publishDeploymentExtensionEvent(ctx, proj.ID, existing.ID, cuanDB.DeploymentStatusSuccess)
+						}
 					}
 				}
 			}
@@ -251,10 +296,10 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 					Status:          cuanDB.DeploymentStatusSuccess,
 					TriggerSource:   cuanDB.TriggerSourceCLI,
 					TriggerAuthor:   author,
-					DurationSeconds: 42,
-					StartedAt:       now.Add(-42 * time.Second),
+					DurationSeconds: 0,
+					StartedAt:       now,
 					CompletedAt:     &now,
-					CreatedAt:       now.Add(-42 * time.Second),
+					CreatedAt:       now,
 					UpdatedAt:       now,
 					Steps:           generateStandardDeploymentSteps(branch, activeSHA, msg, cuanDB.DeploymentStatusSuccess),
 				}
@@ -263,13 +308,13 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 						s.publishDeploymentExtensionEvent(ctx, proj.ID, newDep.ID, newDep.Status)
 					}
 				}
-				existing[activeSHA] = newDep
+				known = append(known, newDep)
 				deployments = append(deployments, newDep)
 			}
 		}
 
 		// B. Scan /opt/cuan/releases for recent historical releases
-		if entries, err := os.ReadDir("/opt/cuan/releases"); err == nil {
+		if entries, err := os.ReadDir(s.cuanReleasesDirPath()); err == nil {
 			type relEntry struct {
 				sha     string
 				modTime time.Time
@@ -288,7 +333,7 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 			})
 
 			for _, r := range relList {
-				if d, ok := existing[r.sha]; ok {
+				if d := findExistingDeploymentBySHA(known, r.sha); d != nil {
 					if d.Status == cuanDB.DeploymentStatusBuilding || d.Status == cuanDB.DeploymentStatusQueued {
 						now := time.Now().UTC()
 						d.Status = cuanDB.DeploymentStatusSuccess
@@ -326,7 +371,6 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 					}
 				}
 				cTime := r.modTime.UTC()
-				compTime := cTime.Add(42 * time.Second)
 				relDep := &cuanDB.ProjectDeployment{
 					ID:              fmt.Sprintf("dep_%s", r.sha[:16]),
 					ProjectID:       proj.ID,
@@ -337,17 +381,17 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 					Status:          cuanDB.DeploymentStatusSuccess,
 					TriggerSource:   cuanDB.TriggerSourceCLI,
 					TriggerAuthor:   author,
-					DurationSeconds: 42,
+					DurationSeconds: 0,
 					StartedAt:       cTime,
-					CompletedAt:     &compTime,
+					CompletedAt:     &cTime,
 					CreatedAt:       cTime,
-					UpdatedAt:       compTime,
+					UpdatedAt:       cTime,
 					Steps:           generateStandardDeploymentSteps(branch, r.sha, msg, cuanDB.DeploymentStatusSuccess),
 				}
 				if s.projectDeploymentRepo != nil {
 					_ = s.projectDeploymentRepo.Create(ctx, relDep)
 				}
-				existing[r.sha] = relDep
+				known = append(known, relDep)
 				deployments = append(deployments, relDep)
 			}
 		}

@@ -363,6 +363,9 @@ func (s *Server) handleGetProjectDeployments(w http.ResponseWriter, r *http.Requ
 
 	// Automatically reconcile deployments with active host releases, git log, or in-progress locks
 	deployments = s.reconcileProjectDeployments(r.Context(), proj, repoDir, deployments)
+	if limit > 0 && len(deployments) > limit {
+		deployments = deployments[:limit]
+	}
 
 	liveSHA := ""
 	var items []ProjectDeploymentItem

@@ -136,6 +136,7 @@ type Server struct {
 	projectTerminalLastReplace    map[string]time.Time
 	projectDeploymentRepo         cuanDB.ProjectDeploymentRepository
 	cuanCurrentPath               string
+	cuanReleasesPath              string
 	projectIntegrationRepo        cuanDB.ProjectIntegrationRepository
 	publisherEngine               *publisher.Engine
 	defaultAgentRoomsOnce         sync.Once
