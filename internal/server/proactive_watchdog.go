@@ -415,6 +415,16 @@ func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
 		if latest.Status == task.AttemptStatusRunning || latest.Status == task.AttemptStatusQueued || latest.CancelRequested || latest.CanceledAt != nil {
 			continue
 		}
+		// An owner-launched task whose native_release succeeded with healthy
+		// deployment receipt and complete DoD closes deterministically without
+		// an extra LLM review call or waiting for a nonexistent Inbox message.
+		if latest.Kind == "native_release" && latest.Status == task.AttemptStatusSucceeded && s.tryDeterministicNativeReleaseCompletion(ctx, detail) {
+			watchdogAlertMu.Lock()
+			delete(watchdogTaskCooldown, item.ID)
+			watchdogAlertMu.Unlock()
+			log.Printf("[Watchdog AI Orchestrator] Deterministically completed owner-launched native_release task %s", detail.ID)
+			continue
+		}
 		// An owner-launched task with a settled pending-publication verdict and
 		// a valid native release handoff must advance directly to publication
 		// instead of parking in review or blocked waiting for a nonexistent

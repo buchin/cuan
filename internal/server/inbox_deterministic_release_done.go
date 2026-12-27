@@ -112,11 +112,13 @@ func (s *Server) tryDeterministicNativeReleaseCompletion(ctx context.Context, de
 	if detail.LatestAttempt.Kind != "native_release" || detail.LatestAttempt.Status != task.AttemptStatusSucceeded {
 		return false
 	}
-	hasSourceApproval := false
-	for _, act := range detail.Activities {
-		if act != nil && act.ActivityType == "native_source_review_approved" {
-			hasSourceApproval = true
-			break
+	hasSourceApproval := !task.RequiresVerify(detail.RequiredStages)
+	if !hasSourceApproval {
+		for _, act := range detail.Activities {
+			if act != nil && act.ActivityType == "native_source_review_approved" {
+				hasSourceApproval = true
+				break
+			}
 		}
 	}
 	deploySHA, hasHealthyDeploy := healthyNativeDeployReceipt(detail, detail.LatestAttempt.ID)
