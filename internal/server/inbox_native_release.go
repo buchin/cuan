@@ -107,7 +107,10 @@ func (s *Server) recoverNativeReleaseHandoff(ctx context.Context, d *task.TaskDe
 		return false
 	}
 	for _, origin := range requests {
-		if origin.MessageID != d.SourceMessageID || origin.RoomID != d.SourceRoomID || origin.OwnerID == "" || origin.RequestID == "" {
+		if origin.RoomID != d.SourceRoomID || origin.OwnerID == "" || origin.RequestID == "" {
+			continue
+		}
+		if d.SourceMessageID != "" && origin.MessageID != d.SourceMessageID {
 			continue
 		}
 		proof := task.NativeReleaseIntent{SourceReviewAttemptID: reviewID, SourceAttemptID: source.ID, SourceCommit: handoff.SourceCommit, SourceVerificationHash: handoff.VerificationHash, InstructionsHash: handoff.InstructionsHash, OwnerID: origin.OwnerID, RoomID: d.SourceRoomID, SourceRequestID: origin.RequestID, Repository: handoff.Repository, TargetBranch: handoff.TargetBranch, ManifestHash: handoff.ManifestHash}
