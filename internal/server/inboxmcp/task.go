@@ -100,16 +100,29 @@ func OpenTaskCheckpoint(raw string) (TaskCheckpoint, error) {
 	return checkpoint, nil
 }
 
+// TaskCheckpointScope identifies the owning Inbox request and MCP tool call
+// shared by checkpoint lookups and appends so callers cannot transpose fields.
+type TaskCheckpointScope struct {
+	RoomID        string
+	RequestID     string
+	RootRequestID string
+	AgentID       string
+	ProjectID     string
+	ToolName      string
+	InvocationID  string
+	Arguments     map[string]any
+}
+
 // FindTaskCheckpoint finds the single resumable or exact-match checkpoint.
-func FindTaskCheckpoint(ctx context.Context, repository db.InboxRequestRepository, roomID, requestID, agentID, projectID, toolName, invocationID string, arguments map[string]any) (*TaskCandidate, error) {
+func FindTaskCheckpoint(ctx context.Context, repository db.InboxRequestRepository, scope TaskCheckpointScope) (*TaskCandidate, error) {
 	if repository == nil {
 		return nil, nil
 	}
-	hash, err := ArgumentsHash(agentID, projectID, toolName, arguments)
+	hash, err := ArgumentsHash(scope.AgentID, scope.ProjectID, scope.ToolName, scope.Arguments)
 	if err != nil {
 		return nil, err
 	}
-	requests, err := repository.ListInboxRequests(ctx, roomID)
+	requests, err := repository.ListInboxRequests(ctx, scope.RoomID)
 	if err != nil {
 		return nil, fmt.Errorf("read prior Inbox MCP task checkpoints: %w", err)
 	}
@@ -121,7 +134,7 @@ func FindTaskCheckpoint(ctx context.Context, repository db.InboxRequestRepositor
 				continue
 			}
 			checkpoint, openErr := OpenTaskCheckpoint(step.Text)
-			if openErr != nil || checkpoint.AgentID != strings.TrimSpace(agentID) || checkpoint.ProjectID != strings.TrimSpace(projectID) || checkpoint.ToolName != strings.TrimSpace(toolName) || checkpoint.ArgumentsHash != hash {
+			if openErr != nil || checkpoint.AgentID != strings.TrimSpace(scope.AgentID) || checkpoint.ProjectID != strings.TrimSpace(scope.ProjectID) || checkpoint.ToolName != strings.TrimSpace(scope.ToolName) || checkpoint.ArgumentsHash != hash {
 				continue
 			}
 			key := checkpoint.RootRequestID + "\x00" + checkpoint.InvocationID
@@ -131,8 +144,8 @@ func FindTaskCheckpoint(ctx context.Context, repository db.InboxRequestRepositor
 			latest[key] = TaskCandidate{RequestID: request.RequestID, State: request.State, Checkpoint: checkpoint}
 		}
 	}
-	if strings.TrimSpace(invocationID) != "" {
-		if exact, ok := latest[requestID+"\x00"+invocationID]; ok {
+	if strings.TrimSpace(scope.InvocationID) != "" {
+		if exact, ok := latest[scope.RequestID+"\x00"+scope.InvocationID]; ok {
 			exact.Exact = true
 			return &exact, nil
 		}
@@ -143,7 +156,7 @@ func FindTaskCheckpoint(ctx context.Context, repository db.InboxRequestRepositor
 		if candidate.Checkpoint.Complete && !(candidate.State == "interrupted" && candidate.Checkpoint.Response != nil) {
 			continue
 		}
-		if candidate.RequestID == requestID && candidate.State == "running" && candidate.Checkpoint.RootRequestID == requestID {
+		if candidate.RequestID == scope.RequestID && candidate.State == "running" && candidate.Checkpoint.RootRequestID == scope.RequestID {
 			continue
 		}
 		candidates = append(candidates, candidate)
@@ -158,18 +171,18 @@ func FindTaskCheckpoint(ctx context.Context, repository db.InboxRequestRepositor
 }
 
 // AppendTaskCheckpoint persists an encrypted MCP task checkpoint step.
-func AppendTaskCheckpoint(store db.InboxLifecycleRepository, roomID, requestID, rootRequestID, agentID, projectID, toolName, invocationID string, arguments map[string]any, update mcp.TaskCheckpoint) error {
-	hash, err := ArgumentsHash(agentID, projectID, toolName, arguments)
+func AppendTaskCheckpoint(store db.InboxLifecycleRepository, scope TaskCheckpointScope, update mcp.TaskCheckpoint) error {
+	hash, err := ArgumentsHash(scope.AgentID, scope.ProjectID, scope.ToolName, scope.Arguments)
 	if err != nil {
 		return fmt.Errorf("hash MCP task arguments: %w", err)
 	}
 	checkpoint := TaskCheckpoint{
-		RootRequestID:  strings.TrimSpace(rootRequestID),
-		AgentID:        strings.TrimSpace(agentID),
-		ProjectID:      strings.TrimSpace(projectID),
-		ToolName:       strings.TrimSpace(toolName),
+		RootRequestID:  strings.TrimSpace(scope.RootRequestID),
+		AgentID:        strings.TrimSpace(scope.AgentID),
+		ProjectID:      strings.TrimSpace(scope.ProjectID),
+		ToolName:       strings.TrimSpace(scope.ToolName),
 		ArgumentsHash:  hash,
-		InvocationID:   strings.TrimSpace(invocationID),
+		InvocationID:   strings.TrimSpace(scope.InvocationID),
 		RequestState:   update.RequestState,
 		InputResponses: update.InputResponses,
 		Response:       update.Response,
@@ -181,14 +194,14 @@ func AppendTaskCheckpoint(store db.InboxLifecycleRepository, roomID, requestID, 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	state, err := store.GetInboxRequestState(ctx, roomID, requestID)
+	state, err := store.GetInboxRequestState(ctx, scope.RoomID, scope.RequestID)
 	if err != nil {
 		return fmt.Errorf("verify owning Inbox request before saving MCP task: %w", err)
 	}
 	if state != "running" && state != "queued" {
 		return fmt.Errorf("owning Inbox request is %s; MCP task checkpoint was not saved", state)
 	}
-	if err := store.AppendInboxStep(ctx, roomID, requestID, TaskCheckpointKind, sealed); err != nil {
+	if err := store.AppendInboxStep(ctx, scope.RoomID, scope.RequestID, TaskCheckpointKind, sealed); err != nil {
 		return fmt.Errorf("save MCP task checkpoint: %w", err)
 	}
 	return nil

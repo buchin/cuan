@@ -14,17 +14,18 @@ const (
 )
 
 type inboxMCPTaskCheckpoint = inboxmcp.TaskCheckpoint
+type inboxMCPTaskCheckpointScope = inboxmcp.TaskCheckpointScope
 
 func inboxMCPTaskArgumentsHash(agentID, projectID, toolName string, arguments map[string]any) (string, error) {
 	return inboxmcp.ArgumentsHash(agentID, projectID, toolName, arguments)
 }
 
-func findInboxMCPTaskCheckpoint(ctx context.Context, repository db.InboxRequestRepository, roomID, requestID, agentID, projectID, toolName, invocationID string, arguments map[string]any) (*inboxmcp.TaskCandidate, error) {
-	return inboxmcp.FindTaskCheckpoint(ctx, repository, roomID, requestID, agentID, projectID, toolName, invocationID, arguments)
+func findInboxMCPTaskCheckpoint(ctx context.Context, repository db.InboxRequestRepository, scope inboxMCPTaskCheckpointScope) (*inboxmcp.TaskCandidate, error) {
+	return inboxmcp.FindTaskCheckpoint(ctx, repository, scope)
 }
 
-func appendInboxMCPTaskCheckpoint(store db.InboxLifecycleRepository, roomID, requestID, rootRequestID, agentID, projectID, toolName, invocationID string, arguments map[string]any, update mcp.TaskCheckpoint) error {
-	return inboxmcp.AppendTaskCheckpoint(store, roomID, requestID, rootRequestID, agentID, projectID, toolName, invocationID, arguments, update)
+func appendInboxMCPTaskCheckpoint(store db.InboxLifecycleRepository, scope inboxMCPTaskCheckpointScope, update mcp.TaskCheckpoint) error {
+	return inboxmcp.AppendTaskCheckpoint(store, scope, update)
 }
 
 func sameMCPInputResponses(left, right map[string]any) bool {

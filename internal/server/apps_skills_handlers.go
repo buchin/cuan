@@ -940,7 +940,17 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 			respondJSONError(w, http.StatusServiceUnavailable, "Inbox task storage is unavailable; the MCP action was not started")
 			return
 		}
-		checkpoint, findErr := findInboxMCPTaskCheckpoint(r.Context(), requests, roomID, requestID, agentID, projectID, toolName, req.InvocationID, req.Arguments)
+		scope := inboxMCPTaskCheckpointScope{
+			RoomID:        roomID,
+			RequestID:     requestID,
+			RootRequestID: rootRequestID,
+			AgentID:       agentID,
+			ProjectID:     projectID,
+			ToolName:      toolName,
+			InvocationID:  req.InvocationID,
+			Arguments:     req.Arguments,
+		}
+		checkpoint, findErr := findInboxMCPTaskCheckpoint(r.Context(), requests, scope)
 		if findErr != nil {
 			respondJSONError(w, http.StatusConflict, findErr.Error())
 			return
@@ -971,7 +981,9 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		ctx = mcp.WithTaskCheckpoint(ctx, func(_ context.Context, update mcp.TaskCheckpoint) error {
-			return appendInboxMCPTaskCheckpoint(lifecycle, roomID, requestID, rootRequestID, agentID, projectID, toolName, req.InvocationID, req.Arguments, update)
+			scope.RootRequestID = rootRequestID
+			scope.InvocationID = req.InvocationID
+			return appendInboxMCPTaskCheckpoint(lifecycle, scope, update)
 		})
 		ctx = mcp.WithTaskCancellationCheck(ctx, func(context.Context) bool {
 			checkCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
