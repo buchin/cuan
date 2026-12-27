@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createServer } from 'vite'
 import { chromiumLaunchOptions, loadChromium } from './lib/playwright.mjs'
+import { loadFixtureStyleTag, resolveWebRoot } from './lib/fixture-css.mjs'
 
 const output = path.resolve(process.argv[2] || '')
 if (!process.argv[2]) throw new Error('Provide a private output directory')
@@ -38,11 +39,8 @@ const candidates = [
   { id: 'candidate_brand_2', category: 'brand', topic: 'Gaya ringkas', text: 'Gunakan jawaban singkat.', status: 'pending', confidence: 0.8, created_at: '2026-12-04T00:00:00Z' },
 ]
 
-const webRoot = path.resolve('web')
-const distAssets = path.join(webRoot, 'dist/assets')
-const cssName = (await fs.readdir(distAssets)).find((name) => name.startsWith('style-') && name.endsWith('.css'))
-if (!cssName) throw new Error('Build the frontend before capturing AgentMemoryView screenshots')
-const compiledCss = await fs.readFile(path.join(distAssets, cssName), 'utf8')
+const webRoot = resolveWebRoot()
+const styleTag = await loadFixtureStyleTag(webRoot)
 const server = await createServer({
   root: webRoot,
   server: { host: '127.0.0.1', port: 0 },
@@ -66,7 +64,7 @@ const server = await createServer({
         if (req.url === '/api/v1/taste/config') return json({ auto_approve_enabled: false, auto_approve_threshold: 0.8 })
         if (req.url === '/') {
           res.setHeader('Content-Type', 'text/html')
-          res.end(await server.transformIndexHtml('/', `<html><head><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>${compiledCss}</style></head><body><div id="root"></div><script type="module" src="/__agent_memory_fixture.jsx"></script></body></html>`))
+          res.end(await server.transformIndexHtml('/', `<html><head><meta name="viewport" content="width=device-width, initial-scale=1.0">${styleTag}</head><body><div id="root"></div><script type="module" src="/__agent_memory_fixture.jsx"></script></body></html>`))
           return
         }
         next()

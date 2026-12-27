@@ -14,10 +14,10 @@
 // aimed at that same account and refresh it in place.
 // Exits non-zero if any assertion fails.
 import fs from 'node:fs/promises'
-import fsSync from 'node:fs'
 import path from 'node:path'
 import { createServer } from 'vite'
 import { chromiumLaunchOptions, loadChromium } from './lib/playwright.mjs'
+import { loadFixtureStyleTag, resolveWebRoot } from './lib/fixture-css.mjs'
 
 const chromium = loadChromium()
 
@@ -48,11 +48,8 @@ function Fixture() {
 createRoot(document.getElementById('root')).render(React.createElement(Fixture));
 `
 
-const webRoot = fsSync.existsSync(path.resolve('web')) ? path.resolve('web') : path.resolve('.')
-const distAssets = path.join(webRoot, 'dist/assets')
-const cssFiles = (await fs.readdir(distAssets)).filter((f) => f.endsWith('.css'))
-const mainCss = cssFiles.find((f) => f.startsWith('style-')) || cssFiles[0]
-const compiledCss = await fs.readFile(path.join(distAssets, mainCss), 'utf8')
+const webRoot = resolveWebRoot()
+const styleTag = await loadFixtureStyleTag(webRoot)
 
 const nowIso = () => new Date().toISOString()
 const agents = [
@@ -206,7 +203,7 @@ const server = await createServer({
             res.end(
               await server.transformIndexHtml(
                 url,
-                `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${compiledCss}</style></head><body class="bg-background text-foreground"><div id="root"></div><script type="module" src="/__team_reconnect_entry.jsx"></script></body></html>`
+                `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${styleTag}</head><body class="bg-background text-foreground"><div id="root"></div><script type="module" src="/__team_reconnect_entry.jsx"></script></body></html>`
               )
             )
             return

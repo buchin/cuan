@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises'
-import fsSync from 'node:fs'
 import path from 'node:path'
-import { build, createServer } from 'vite'
+import { createServer } from 'vite'
 import { chromiumLaunchOptions, loadChromium } from './lib/playwright.mjs'
+import { loadFixtureStyleTag, resolveWebRoot } from './lib/fixture-css.mjs'
 
 const chromium = loadChromium()
 const outputDir = path.resolve(process.argv[2] || '/tmp/agent-tool-permissions-ui')
@@ -45,17 +45,11 @@ let skills = [{
 }]
 const permissionCalls = []
 
-const webRoot = fsSync.existsSync(path.resolve('web')) ? path.resolve('web') : path.resolve('.')
-const buildDirectory = path.join(outputDir, '.agent-tool-permissions-build')
+const webRoot = resolveWebRoot()
 // Tailwind resolves the project's configured content globs relative to CWD.
-// The native verifier starts at the repository root, so build from web/ just
-// like the documented frontend build command does.
+// Run Vite from web/ so /src/index.css fallback resolves identically to builds.
 process.chdir(webRoot)
-await build({ root: webRoot, build: { outDir: buildDirectory, emptyOutDir: true }, logLevel: 'error' })
-const distAssets = path.join(buildDirectory, 'assets')
-const cssFiles = (await fs.readdir(distAssets)).filter((file) => file.endsWith('.css'))
-const mainCss = cssFiles.find((file) => file.startsWith('style-')) || cssFiles[0]
-const compiledCss = await fs.readFile(path.join(distAssets, mainCss), 'utf8')
+const styleTag = await loadFixtureStyleTag(webRoot)
 
 const server = await createServer({
   root: webRoot,
@@ -110,7 +104,7 @@ const server = await createServer({
         if (url === '/' || url.startsWith('/?')) {
           res.setHeader('Content-Type', 'text/html')
           res.end(await vite.transformIndexHtml(url,
-            `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${compiledCss}</style></head><body class="bg-background text-foreground"><div id="root"></div><script type="module" src="/__agent_tool_permissions_entry.jsx"></script></body></html>`))
+            `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${styleTag}</head><body class="bg-background text-foreground"><div id="root"></div><script type="module" src="/__agent_tool_permissions_entry.jsx"></script></body></html>`))
           return
         }
         next()
