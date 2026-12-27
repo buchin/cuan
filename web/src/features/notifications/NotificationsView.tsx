@@ -33,6 +33,7 @@ export function NotificationsView() {
   const relative = useMemo(() => new Intl.RelativeTimeFormat(language, {numeric:'auto', style:'short'}), [language])
   const absolute = useMemo(() => new Intl.DateTimeFormat(language, {dateStyle:'medium',timeStyle:'short'}), [language])
   const query = search.trim().toLocaleLowerCase(language)
+  const hasActiveFilter = Boolean(query || kind !== 'all' || filter === 'unread')
   const visible = items.filter((item) =>
     (filter === 'all' || (!item.read && !item.resolved)) &&
     (kind === 'all' || item.kind === kind) &&
@@ -83,7 +84,7 @@ export function NotificationsView() {
         </select>
       </div>
       {loading && !items.length ? <p role="status" className="text-sm">{t('Loading…')}</p> : !visible.length ? (
-        items.length > 0 && (search || kind !== 'all' || filter === 'unread') ? (
+        !error && hasActiveFilter ? (
           <div className="py-12 text-center">
             <p className="font-medium">{t('No notifications match')}</p>
             <button type="button" className="mt-3 min-h-11 rounded-md px-3 text-sm font-medium text-primary hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" onClick={() => navigate('/notifications', { replace: true, state: location.state })}>{t('Show all notifications')}</button>

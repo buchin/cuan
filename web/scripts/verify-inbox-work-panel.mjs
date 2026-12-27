@@ -673,6 +673,7 @@ try{
    {id:'csv-beta',name:'Beta Admin',email:'beta@example.test',type:'customer',product:'Added manually',is_manual:true,conversation_id:'csv-beta',tags:['prospect'],updated_at:now},
    {id:'csv-archived',name:'Archived Admin',email:'archived@example.test',type:'customer',product:'Website',conversation_id:'csv-archived',tags:['priority'],updated_at:now},
   ]
+  let notificationsEmpty=false
   const handleApiRoute=async route=>{
    const pathname=new URL(route.request().url()).pathname
    if(!pathname.startsWith('/api/'))return route.continue()
@@ -683,7 +684,7 @@ try{
     taskDetailRequests.set(taskId,(taskDetailRequests.get(taskId)||0)+1)
    }
    if(pathname==='/api/v1/notifications'&&route.request().method()==='GET'){
-    data={items:[
+    data=notificationsEmpty?{items:[],unread_count:0}:{items:[
       {id:'notif-approval',kind:'approval',title:'Review website proposal',context:'Website',summary:'Approval requested for the new navigation.',status:'Needs approval',href:'/tasks/task-review',created_at:now,read:false},
       {id:'notif-blocker',kind:'blocker',title:'Reply needs attention',context:'Customer support',summary:'A reply could not finish.',status:'Needs attention',href:'/inbox/work-fixture',created_at:now,read:true},
       {id:'notif-completed',kind:'completed',title:'Deploy completed',context:'Website',summary:'Release verification finished.',status:'Completed',href:'/tasks/task-1',created_at:now,read:true},
@@ -1200,6 +1201,24 @@ try{
    assert.equal(await search.inputValue(),'','reset clears the search field')
    assert.equal(await kind.inputValue(),'all','reset clears the kind filter')
    assert.equal(await rows.count(),4,'reset restores all notifications and the All status')
+   notificationsEmpty=true
+   try{
+    await page.goto(new URL('/notifications?filter=unread&kind=customer&q=invoice-73',origin).href,{waitUntil:'domcontentloaded'})
+    await search.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await page.getByText(/No notifications match|Tidak ada notifikasi yang cocok/).waitFor({state:'visible',timeout:setupTimeoutMs})
+    assert.equal(await page.getByText(/You’re all caught up|Semua sudah diperiksa/).count(),0,'empty API list with active filters shows no-match copy instead of caught-up state')
+    const emptyReset=page.getByRole('button',{name:/Show all notifications|Tampilkan semua notifikasi/})
+    await emptyReset.waitFor({state:'visible',timeout:setupTimeoutMs})
+    assert.equal(await emptyReset.count(),1,'empty API list with active filters offers exactly one reset button')
+    await emptyReset.click()
+    await page.waitForFunction(()=>location.pathname==='/notifications'&&!location.search,undefined,{timeout:setupTimeoutMs})
+    await page.waitForFunction(()=>document.querySelector('input[type="search"]')?.value===''&&document.querySelector('#notification-kind-filter')?.value==='all',undefined,{timeout:setupTimeoutMs})
+    assert.equal(await search.inputValue(),'','empty-source reset clears the search field')
+    assert.equal(await kind.inputValue(),'all','empty-source reset clears the kind filter')
+    await page.getByText(/You’re all caught up|Semua sudah diperiksa/).waitFor({state:'visible',timeout:setupTimeoutMs})
+   }finally{
+    notificationsEmpty=false
+   }
   }
   if(wantsArea('contacts')){
    page.setDefaultTimeout(10000)
