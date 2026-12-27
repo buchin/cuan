@@ -813,3 +813,56 @@ func TestAutoApplyPreservesSourceCommitForVerificationAttempt(t *testing.T) {
 		t.Fatalf("applied merge commit must stay recorded in the note, got: %q", after.CompleteNote)
 	}
 }
+
+func TestAutoApplyAndDeployTaskSkipsManagedReleaseClaim(t *testing.T) {
+	srv, taskSvc, taskID, merges := newNoDeployApplyFixture(t, true)
+	ctx := context.Background()
+
+	allowDeploy := "Cuan managed delegation v1.\nPublication policy contract: allow_push=true allow_deploy=true read_only_repository=false\nAdd CSV export."
+	sha := strings.Repeat("a", 40)
+	branch := "cuan/task-managed"
+	if _, err := taskSvc.UpdateTask(ctx, taskID, "owner", task.UpdateTaskRequest{
+		Instructions: &allowDeploy,
+		CommitSHA:    &sha,
+		BranchName:   &branch,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	attID := "att_managed_dev"
+	zero := 0
+	if err := taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{
+		ID:        attID,
+		TaskID:    taskID,
+		AgentName: "agent",
+		RunnerID:  "runner",
+		Status:    task.AttemptStatusSucceeded,
+		ExitCode:  &zero,
+		CreatedAt: time.Now().UTC().Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		ID:           "managed-release-claim:" + attID,
+		TaskID:       taskID,
+		AttemptID:    &attID,
+		Author:       "runner",
+		ActivityType: "managed_release_claim",
+		Message:      "{}",
+		CreatedAt:    time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if srv.autoApplyAndDeployTask(ctx, taskID, "project") {
+		t.Fatal("autoApplyAndDeployTask must skip tasks owned by managed_release_claim")
+	}
+	if merges.Load() != 0 {
+		t.Fatalf("expected 0 remote merges for managed_release_claim task, got %d", merges.Load())
+	}
+	after, err := taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(after.CompleteNote, "Auto-apply tidak dapat menggabungkan") {
+		t.Fatalf("must not stamp auto-apply failure note onto managed release task: %q", after.CompleteNote)
+	}
+}

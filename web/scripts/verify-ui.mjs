@@ -59,6 +59,7 @@ const COMPONENTS_BY_AREA = {
   account: ['web/src/features/settings/SettingsView.tsx'],
   navigation: ['web/src/components/layout/AppShell.tsx'],
   media: ['web/src/features/media/MediaView.tsx'],
+  contacts: ['web/src/features/contacts/ContactsView.tsx'],
   projects: ['web/src/features/projects/ProjectDeploymentsView.tsx'],
 }
 
@@ -223,8 +224,10 @@ try {
 
   if (captures.length === 0) throw new Error('No visual evidence was selected for this change')
   const components = componentsForAreas(areas)
-  await fs.writeFile(path.join(output, 'visual-evidence.json'),
-    JSON.stringify({ components, captures }), { flag: 'wx', mode: 0o600 })
+  const manifestPath = path.join(output, 'visual-evidence.json')
+  const manifestTemp = path.join(output, `.visual-evidence-${process.pid}-${Date.now()}.json.tmp`)
+  await fs.writeFile(manifestTemp, JSON.stringify({ components, captures }), { flag: 'wx', mode: 0o600 })
+  await fs.rename(manifestTemp, manifestPath)
 } finally {
   server?.httpServer?.closeAllConnections?.()
   await server?.close?.()

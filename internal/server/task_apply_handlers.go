@@ -379,6 +379,15 @@ func (s *Server) triggerAutoDeployWithCommit(ctx context.Context, projectID, tas
 	}
 }
 
+func hasManagedReleaseClaim(activities []*task.TaskActivity) bool {
+	for _, act := range activities {
+		if act != nil && act.ActivityType == "managed_release_claim" {
+			return true
+		}
+	}
+	return false
+}
+
 // autoApplyAndDeployTask is called when an agent completes a task on a project with auto_deploy enabled.
 // Returns true if auto-apply/deploy was attempted, or false if skipped by policy/preconditions.
 func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID string) bool {
@@ -389,6 +398,10 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 	if taskDetail.LatestAttempt == nil || taskDetail.LatestAttempt.Status != task.AttemptStatusSucceeded {
 		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s: latest attempt not succeeded", taskID)
 		return false // Never publish from an unverified agent report or failed attempt.
+	}
+	if hasManagedReleaseClaim(taskDetail.Activities) {
+		log.Printf("[AutoDeploy] Skipping legacy auto-apply for task %s: managed release owns publication after source review", taskID)
+		return false
 	}
 	if s.taskSvc != nil && s.taskSvc.Store() != nil {
 		if delivery, dErr := task.NativeReleaseDeliveryForAttempt(ctx, s.taskSvc.Store(), &taskDetail.Task, taskDetail.LatestAttempt.ID); dErr == nil && delivery != nil {
