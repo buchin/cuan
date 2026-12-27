@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -385,5 +387,103 @@ func TestVisualReviewRefreshOnlyForAffectedInputs(t *testing.T) {
 		if got := visualReviewNeedsRefresh(tt.previous, tt.count); got != tt.want {
 			t.Fatalf("previous=%q images=%d got=%v", tt.previous, tt.count, got)
 		}
+	}
+}
+
+func TestInboxReviewImages_PreservesSameCommitCapturesOnly(t *testing.T) {
+	s, d, _ := stalledReviewFixture(t, "completed")
+	t.Setenv("HOME", t.TempDir())
+	ctx := context.Background()
+	store := s.taskSvc.Store()
+
+	commitSame := strings.Repeat("a", 40)
+	commitOld := strings.Repeat("b", 40)
+	row, err := store.GetTask(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.CommitSHA = commitSame
+	if err := store.UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	writePNG := func(name string, fill color.RGBA) []preparedTaskArtifact {
+		p := filepath.Join(dir, name)
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img := image.NewRGBA(image.Rect(0, 0, 390, 844))
+		img.SetRGBA(0, 0, fill)
+		if err := png.Encode(f, img); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		arts, err := readTaskArtifacts(root, d.ID, d.LatestAttempt.ID, []string{name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return arts
+	}
+
+	// Older attempt with a DIFFERENT commit must NOT carry forward.
+	oldAtt := &task.TaskAttempt{ID: "att-old-commit", TaskID: d.ID, Status: task.AttemptStatusSucceeded, CreatedAt: d.LatestAttempt.CreatedAt.Add(-2 * time.Hour)}
+	if err := store.CreateAttempt(ctx, oldAtt); err != nil {
+		t.Fatal(err)
+	}
+	oldDetail := *d
+	oldDetail.LatestAttempt = oldAtt
+	if err := s.publishTaskArtifactsWithKey(ctx, &oldDetail, "owner", writePNG("stale-old.png", color.RGBA{R: 255, A: 255}), "task-delivery:"+oldAtt.ID); err != nil {
+		t.Fatal(err)
+	}
+	oldRec, _ := json.Marshal(task.RunnerVerificationRecord{Changes: &task.RunnerChangeRecord{ResultCommit: commitOld, Summary: "old"}})
+	if err := store.CreateActivity(ctx, &task.TaskActivity{ID: "rv-old", TaskID: d.ID, AttemptID: &oldAtt.ID, ActivityType: task.ActivityTypeRunnerVerification, Author: "runner", Message: string(oldRec), CreatedAt: oldAtt.CreatedAt}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prior attempt with the EXACT SAME commit MUST carry forward missing PNGs
+	// (including when publishTaskArtifactsWithKey deduplicates identical bytes).
+	sameAtt := &task.TaskAttempt{ID: "att-same-commit", TaskID: d.ID, Status: task.AttemptStatusSucceeded, CreatedAt: d.LatestAttempt.CreatedAt.Add(-time.Hour)}
+	if err := store.CreateAttempt(ctx, sameAtt); err != nil {
+		t.Fatal(err)
+	}
+	sameDetail := *d
+	sameDetail.LatestAttempt = sameAtt
+	sameFiles := append(writePNG("terminal-header.png", color.RGBA{G: 255, A: 255}), writePNG("inbox-status.png", color.RGBA{B: 255, A: 255})...)
+	if err := s.publishTaskArtifactsWithKey(ctx, &sameDetail, "owner", sameFiles, "task-delivery:"+sameAtt.ID); err != nil {
+		t.Fatal(err)
+	}
+	sameRec, _ := json.Marshal(task.RunnerVerificationRecord{Changes: &task.RunnerChangeRecord{ResultCommit: commitSame, Summary: "same"}})
+	if err := store.CreateActivity(ctx, &task.TaskActivity{ID: "rv-same", TaskID: d.ID, AttemptID: &sameAtt.ID, ActivityType: task.ActivityTypeRunnerVerification, Author: "runner", Message: string(sameRec), CreatedAt: sameAtt.CreatedAt}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Current attempt re-submits identical inbox-status.png bytes (folded by room dedup).
+	if err := s.publishTaskArtifactsWithKey(ctx, d, "owner", writePNG("inbox-status.png", color.RGBA{B: 255, A: 255}), "task-delivery:"+d.LatestAttempt.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	fresh, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := s.inboxReviewImages(ctx, fresh)
+	names := make([]string, 0, len(got))
+	for _, img := range got {
+		names = append(names, img.Name)
+	}
+	if len(got) != 2 {
+		owner, ownerErr := s.taskArtifactOwner(ctx, fresh)
+		t.Fatalf("expected 2 deduplicated images (current inbox-status.png + same-commit terminal-header.png), got %v (latest=%s orig=%s same=%s old=%s owner=%q ownerErr=%v acts=%d)", names, fresh.LatestAttempt.ID, d.LatestAttempt.ID, sameAtt.ID, oldAtt.ID, owner, ownerErr, len(fresh.Activities))
+	}
+	joined := strings.Join(names, ",")
+	if !strings.Contains(joined, "inbox-status.png") || !strings.Contains(joined, "terminal-header.png") || strings.Contains(joined, "stale-old.png") {
+		t.Fatalf("unexpected carried-forward image set: %v", names)
 	}
 }

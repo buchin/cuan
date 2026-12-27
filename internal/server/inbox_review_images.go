@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -80,8 +81,34 @@ func (s *Server) inboxReviewImages(ctx context.Context, d *task.TaskDetailRespon
 			}
 		}
 	}
+	// Preserve screenshots from earlier attempts that verified the exact same
+	// CommitSHA so follow-up report/re-review attempts never lose already-captured
+	// (or cross-attempt deduplicated) visual evidence while still rejecting stale
+	// captures from other commits.
+	if sameCommitIDs := sameCommitPriorAttemptIDs(d); len(sameCommitIDs) > 0 {
+		for _, prevID := range sameCommitIDs {
+			for _, kind := range []string{"task-delivery:", "task-visual-delivery:"} {
+				if m, err := s.projectStudioRepo.GetMessageByID(ctx, delegationMessageID(kind+prevID)); err == nil && m != nil && m.AuthorType == "agent" && m.RoomID == d.SourceRoomID && matchesTaskSourceMessage(m.ReplyToID, d.SourceMessageID) {
+					_, attached := decodeAttachmentMessage(m.Content)
+					for _, id := range attached {
+						if !seen[id] {
+							ids = append(ids, id)
+							seen[id] = true
+						}
+					}
+				}
+				for _, id := range taskActivityDeliveryAttachmentIDs(d, prevID, kind) {
+					if !seen[id] {
+						ids = append(ids, id)
+						seen[id] = true
+					}
+				}
+			}
+		}
+	}
 	receipt := task.VisualVerificationForAttempt(d.Activities, d.ID, d.LatestAttempt.ID, d.LatestAttempt.RunnerID)
 	var images []reviewImage
+	seenNames := map[string]bool{}
 	for _, id := range ids {
 		// Native regression captures and supplemental feature evidence from the same attempt.
 		if len(images) >= 32 {
@@ -90,6 +117,13 @@ func (s *Server) inboxReviewImages(ctx context.Context, d *task.TaskDetailRespon
 		a, path, err := loadAttachment(owner, id)
 		if err != nil || !strings.HasPrefix(a.Type, "image/") {
 			continue
+		}
+		nameKey := strings.ToLower(strings.TrimSpace(a.Name))
+		if nameKey != "" && seenNames[nameKey] {
+			continue
+		}
+		if nameKey != "" {
+			seenNames[nameKey] = true
 		}
 		file := reviewImage{ID: a.ID, Name: a.Name, Path: path}
 		f, err := os.Open(path)
@@ -198,6 +232,27 @@ func (s *Server) reconcileVisualAcceptances(ctx context.Context) {
 		}
 		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: "visual-audit:" + d.LatestAttempt.ID, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: task.ActivityVisualAcceptanceAudit, Author: "coordinator", NewStatus: state, Message: "Supplemental verification image evidence requires independent visual review before acceptance.", CreatedAt: time.Now().UTC()})
 	}
+}
+
+func sameCommitPriorAttemptIDs(d *task.TaskDetailResponse) []string {
+	if d == nil || d.LatestAttempt == nil || strings.TrimSpace(d.CommitSHA) == "" {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{d.LatestAttempt.ID: true}
+	for i := len(d.Activities) - 1; i >= 0; i-- {
+		act := d.Activities[i]
+		if act == nil || act.TaskID != d.ID || act.AttemptID == nil || seen[*act.AttemptID] || act.ActivityType != task.ActivityTypeRunnerVerification {
+			continue
+		}
+		var rec task.RunnerVerificationRecord
+		if json.Unmarshal([]byte(act.Message), &rec) != nil || rec.Changes == nil || rec.Changes.ResultCommit != d.CommitSHA {
+			continue
+		}
+		seen[*act.AttemptID] = true
+		out = append(out, *act.AttemptID)
+	}
+	return out
 }
 
 func nativeImageMatches(d *task.TaskDetailResponse, receipt *task.VisualVerification, picture reviewImage) bool {
