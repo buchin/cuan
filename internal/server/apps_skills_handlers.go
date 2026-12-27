@@ -90,7 +90,7 @@ func (s *Server) handleConnectApp(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Account string `json:"account"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
 
 	app, err := reg.ConnectApp(id, req.Account)
 	if err != nil {
@@ -153,7 +153,7 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 		AllowPrivateNetwork *bool             `json:"allow_private_network"`
 		ClearAPIKey         bool              `json:"clear_api_key"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -838,7 +838,7 @@ func (s *Server) handleReadRemoteMCPResource(w http.ResponseWriter, r *http.Requ
 	var req struct {
 		URI string `json:"uri"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -861,7 +861,7 @@ func (s *Server) handleGetRemoteMCPPrompt(w http.ResponseWriter, r *http.Request
 		Name      string         `json:"name"`
 		Arguments map[string]any `json:"arguments"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -903,7 +903,7 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 		ProjectID      string         `json:"project_id,omitempty"`
 		InvocationID   string         `json:"invocation_id,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -1077,7 +1077,7 @@ func (s *Server) handleUpdateAgentSkills(w http.ResponseWriter, r *http.Request)
 	var payload struct {
 		Skills []mcp.AgentSkillInput `json:"skills"`
 	}
-	decoder := json.NewDecoder(r.Body)
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err := decoder.Decode(&payload); err == nil && len(payload.Skills) > 0 {
 		inputs = payload.Skills
 	}
@@ -1147,7 +1147,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		MCPConnector *installMCPConnectorRequest `json:"mcp_connector"`
 		Connector    *installMCPConnectorRequest `json:"connector"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}

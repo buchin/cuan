@@ -35,11 +35,15 @@ func preparePHPVerificationRuntime(ctx context.Context, workspaces, owner, versi
 		return "", fmt.Errorf("resolve managed PHP runtime installer: %w", err)
 	}
 	installer := filepath.Join(filepath.Dir(filepath.Dir(binary)), "runtime-tools", "setup-verification-php-runtime.py")
+	pythonBin, err := exec.LookPath("python3")
+	if err != nil {
+		return "", fmt.Errorf("locate python3 for managed PHP runtime installer: %w", err)
+	}
 	setupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(setupCtx, "/usr/bin/python3", installer, cache)
+	cmd := exec.CommandContext(setupCtx, pythonBin, installer, cache)
 	cmd.Dir = cache
-	cmd.Env = []string{"HOME=" + cache, "PATH=/usr/bin:/bin"}
+	cmd.Env = []string{"HOME=" + cache, "PATH=/usr/local/bin:/usr/bin:/bin"}
 	cmd.SysProcAttr = taskprocess.SysProcAttr()
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {

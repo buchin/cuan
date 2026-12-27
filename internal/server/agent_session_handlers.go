@@ -39,7 +39,7 @@ func (s *Server) handlePairAgentDevice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload pairAgentPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&payload); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}

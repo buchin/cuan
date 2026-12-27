@@ -35,6 +35,20 @@ func initTestGitRepo(t *testing.T, dir string) {
 	run("commit", "-m", "initial commit")
 }
 
+func installGitFetchStub(t *testing.T) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("locate git binary: %v", err)
+	}
+	stubBin := t.TempDir()
+	gitStub := "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"fetch\" ]; then exit 0; fi\ndone\nexec \"" + realGit + "\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(stubBin, "git"), []byte(gitStub), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stubBin+":"+os.Getenv("PATH"))
+}
+
 func TestTaskRepoReadiness_HealsStaleLocalPath(t *testing.T) {
 	s, _, call, _ := inboxFixture(t)
 	prepareTaskReporter(t, s)
@@ -44,12 +58,7 @@ func TestTaskRepoReadiness_HealsStaleLocalPath(t *testing.T) {
 	realDir := filepath.Join(t.TempDir(), "projects", projectID)
 	initTestGitRepo(t, realDir)
 
-	stubBin := t.TempDir()
-	gitStub := "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"fetch\" ]; then exit 0; fi\ndone\nexec /usr/bin/git \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(stubBin, "git"), []byte(gitStub), 0755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", stubBin+":"+os.Getenv("PATH"))
+	installGitFetchStub(t)
 
 	now := time.Now().UTC()
 	proj := &project.Project{
@@ -108,12 +117,7 @@ func TestTaskRepoReadiness_AutoSyncWhenNotSynced(t *testing.T) {
 	initTestGitRepo(t, realDir)
 
 	// Create fake git wrapper in a temporary bin to stub out remote fetch during unit test
-	stubBin := t.TempDir()
-	gitStub := "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"fetch\" ]; then exit 0; fi\ndone\nexec /usr/bin/git \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(stubBin, "git"), []byte(gitStub), 0755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", stubBin+":"+os.Getenv("PATH"))
+	installGitFetchStub(t)
 
 	s.projectSvc = project.NewService(s.projectSvc.Store(), nil, s.cfg.AuthSecret, baseDir)
 

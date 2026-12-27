@@ -783,7 +783,7 @@ func (s *Server) handleUpdateInboxMessage(w http.ResponseWriter, r *http.Request
 		Content string `json:"content"`
 		Message string `json:"message"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&payload); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}

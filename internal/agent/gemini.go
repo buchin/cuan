@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +21,19 @@ const (
 	GeminiProviderName   = "Google Gemini Pro"
 	DefaultGeminiModel   = "gemini-4-neon"
 )
+
+func isGeminiNetworkError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var opErr *net.OpError
+	var dnsErr *net.DNSError
+	if errors.As(err, &opErr) || errors.As(err, &dnsErr) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "dial tcp") || strings.Contains(msg, "no such host")
+}
 
 // GeminiProvider implements Provider for Google Gemini Pro / Flash LLMs.
 type GeminiProvider struct {
@@ -382,7 +396,7 @@ func (p *GeminiProvider) VerifyConnection(ctx context.Context, apiKey string) (*
 
 	if err != nil {
 		// If network error occurred and fallback is allowed (e.g. offline unit testing)
-		if p.fallbackOnNetErr && (strings.Contains(err.Error(), "dial tcp") || strings.Contains(err.Error(), "no such host")) {
+		if p.fallbackOnNetErr && isGeminiNetworkError(err) {
 			return &ConnectionProbeResult{
 				Valid:           true,
 				Provider:        GeminiProviderType,
@@ -596,7 +610,7 @@ func (p *GeminiProvider) GenerateContent(ctx context.Context, apiKey string, mod
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		if p.fallbackOnNetErr && (strings.Contains(err.Error(), "dial tcp") || strings.Contains(err.Error(), "no such host")) {
+		if p.fallbackOnNetErr && isGeminiNetworkError(err) {
 			return generateOfflineMockContent(model, systemInstruction, userPrompt), nil
 		}
 		return "", fmt.Errorf("gemini api call failed: %w", err)
