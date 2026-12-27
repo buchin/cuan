@@ -459,12 +459,12 @@ func TestCoordinatorInstructionKeepsOwnerInboxDeliveryOutOfBoundWorkers(t *testi
 
 func TestCoordinatorInstructionDoesNotDelegateOwnerCopiedSecrets(t *testing.T) {
 	for _, required := range []string{
-		"Never delegate generating, rotating, or retrieving a production secret/token/API key",
-		"agents cannot print secret values into chat or task logs",
-		"Answer directly in plain language with the exact env key name",
+		"Never print, echo, or leak production secrets/tokens/API keys",
+		"POST /api/v1/task-agent/{id}/apps/provision-remote",
+		"Only ask the Owner to configure a secret directly",
 	} {
 		if !strings.Contains(inboxScrumMasterDirectives, required) {
-			t.Fatalf("coordinator is missing secret-delegation waste guard %q", required)
+			t.Fatalf("coordinator is missing sealed-provisioning directive %q", required)
 		}
 	}
 }
