@@ -18,16 +18,76 @@ if [[ -z "$go_binary" ]]; then
 fi
 
 global_flags=()
+target_dir=$PWD
 case "${1:-}" in
   -C)
     if (( $# > 1 )); then
       global_flags=("$1" "$2")
+      target_dir=$2
       shift 2
     fi
     ;;
   -C=*)
     global_flags=("$1")
+    target_dir=${1#-C=}
     shift
+    ;;
+esac
+
+# Prefer a pre-installed host/service Go binary matching go.mod before falling
+# back to an older distro /usr/bin/go (which triggers per-owner toolchain downloads).
+go_version_ge() {
+  local have=$1 want=$2
+  local hm hn hp wm wn wp
+  IFS=. read -r hm hn hp <<< "$have"
+  IFS=. read -r wm wn wp <<< "$want"
+  hm=${hm:-0}; hn=${hn:-0}; hp=${hp:-0}
+  wm=${wm:-0}; wn=${wn:-0}; wp=${wp:-0}
+  (( hm != wm )) && { (( hm > wm )); return; }
+  (( hn != wn )) && { (( hn > wn )); return; }
+  (( hp >= wp ))
+}
+
+read_go_mod_version() {
+  local dir=$1
+  while [[ -n "$dir" && "$dir" != "/" ]]; do
+    if [[ -r "$dir/go.mod" ]]; then
+      awk '/^go[[:space:]]+[0-9]+\.[0-9]+(\.[0-9]+)?/{print $2; exit}' "$dir/go.mod" 2>/dev/null || true
+      return
+    fi
+    dir=$(dirname -- "$dir")
+  done
+}
+
+extract_go_version() {
+  local bin=$1
+  local out
+  out=$("$bin" version 2>/dev/null || true)
+  if [[ "$out" =~ go([0-9]+\.[0-9]+(\.[0-9]+)?) ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  fi
+}
+
+case "${1:-}" in
+  build|test|run|vet|install|env|list|generate|mod)
+    required_go=$(read_go_mod_version "$target_dir")
+    if [[ -n "$required_go" ]]; then
+      current_go=$(extract_go_version "$go_binary")
+      if [[ -n "$current_go" ]] && ! go_version_ge "$current_go" "$required_go"; then
+        IFS=: read -ra preferred_dirs <<< "${CUAN_PREFERRED_GO_DIRS:-/usr/local/go/bin}"
+        for dir in "${preferred_dirs[@]}" "${search_dirs[@]}"; do
+          [[ -z "$dir" ]] && continue
+          candidate="$dir/go"
+          if [[ -x "$candidate" && ! -d "$candidate" && ! "$candidate" -ef "$gate_dir/go" && ! "$candidate" -ef "$go_binary" ]]; then
+            cand_go=$(extract_go_version "$candidate")
+            if [[ -n "$cand_go" ]] && go_version_ge "$cand_go" "$required_go"; then
+              go_binary=$candidate
+              break
+            fi
+          fi
+        done
+      fi
+    fi
     ;;
 esac
 

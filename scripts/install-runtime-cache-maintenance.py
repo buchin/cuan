@@ -97,11 +97,12 @@ def install(base, service_home, unit_dir, source, backup_keep=None):
     finally:
         os.close(fd)
     atomic_write(gate / 'go', payload['cuan-go-build-gate.sh'], 0o755)
+    preferred_go_dirs = f'/usr/local/go/bin:{service_home}/.local/go/bin'
     for name in ('cuan', 'cuan-runner', 'cuan-chat@'):
         drop_in = unit_dir / (name + '.service.d')
         drop_in.mkdir(parents=True, exist_ok=True)
         atomic_write(drop_in / '95-go-build-gate.conf',
-                     f'[Service]\nEnvironment=CUAN_GO_BUILD_GATE_DIR={gate}\n'.encode(), 0o644)
+                     f'[Service]\nEnvironment=CUAN_GO_BUILD_GATE_DIR={gate}\nEnvironment=CUAN_PREFERRED_GO_DIRS={preferred_go_dirs}\n'.encode(), 0o644)
 
     unit_dir.mkdir(parents=True, exist_ok=True)
     retention = base / 'maintenance/native-backup-keep'

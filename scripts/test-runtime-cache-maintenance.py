@@ -94,6 +94,35 @@ class MaintenanceInstall(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines(), list(module.TOOLS))
             self.assertEqual(list(root.iterdir()), [])
 
+    def test_go_build_gate_prefers_matching_preinstalled_toolchain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            gate, old_bin, new_bin, repo = root / 'gate', root / 'old', root / 'new', root / 'repo'
+            for d in (gate, old_bin, new_bin, repo):
+                d.mkdir()
+            shutil.copyfile(Path(__file__).with_name('cuan-go-build-gate.sh'), gate / 'go')
+            (gate / 'go').chmod(0o755)
+            (gate / 'build.lock').touch()
+            (repo / 'go.mod').write_text('module example.test/app\n\ngo 1.27.0\n')
+            (old_bin / 'go').write_text('#!/usr/bin/env bash\nif [[ "${1:-}" == version ]]; then echo "go version go1.22.5 linux/amd64"; else echo "OLD:$*"; fi\n')
+            (new_bin / 'go').write_text('#!/usr/bin/env bash\nif [[ "${1:-}" == version ]]; then echo "go version go1.27.0 linux/amd64"; else echo "NEW:$*"; fi\n')
+            (old_bin / 'go').chmod(0o755)
+            (new_bin / 'go').chmod(0o755)
+            env = {**os.environ, 'CUAN_GO_BUILD_PARALLEL': '1', 'CUAN_PREFERRED_GO_DIRS': str(new_bin),
+                   'PATH': f'{gate}:{old_bin}:' + os.environ['PATH']}
+            out = subprocess.check_output(['go', '-C', str(repo), 'env', 'GOVERSION'], env=env, text=True, timeout=5)
+            self.assertEqual(out.strip(), f'NEW:-C {repo} env GOVERSION')
+            # Also finds a matching Go binary later in PATH when CUAN_PREFERRED_GO_DIRS is empty.
+            env_later = {**env, 'CUAN_PREFERRED_GO_DIRS': str(root / 'missing'),
+                         'PATH': f'{gate}:{old_bin}:{new_bin}:/usr/bin:/bin'}
+            out_later = subprocess.check_output(['go', '-C', str(repo), 'env', 'GOVERSION'], env=env_later, text=True, timeout=5)
+            self.assertEqual(out_later.strip(), f'NEW:-C {repo} env GOVERSION')
+            # Without a newer toolchain available anywhere, falls back cleanly to the first Go on PATH.
+            env_fallback = {**env, 'CUAN_PREFERRED_GO_DIRS': str(root / 'missing'),
+                            'PATH': f'{gate}:{old_bin}:/usr/bin:/bin'}
+            out_fb = subprocess.check_output(['go', '-C', str(repo), 'env', 'GOVERSION'], env=env_fallback, text=True, timeout=5)
+            self.assertEqual(out_fb.strip(), f'OLD:-C {repo} env GOVERSION')
+
     def test_installed_units_keep_original_tools_after_legacy_overwrite(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
