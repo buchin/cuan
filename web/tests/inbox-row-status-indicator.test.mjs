@@ -23,10 +23,11 @@ test('every conversation row renders a status indicator', () => {
   assert.ok(!before.includes('{isComplete && ('), 'the indicator must not be conditionally mounted')
 })
 
-test('a conversation without tasks gets a quiet empty dot', () => {
-  assert.ok(subPanel.includes('data-task-empty'), 'the empty state needs its own marker for tests and styling')
-  assert.ok(subPanel.includes("data-status-dot=\"empty\""), 'the empty dot must use the shared status-dot contract')
-  assert.ok(!subPanel.includes('rounded-full border-[1.5px]'), 'must not rely on a radius class this product squares')
+test('idle and failed conversations get solid non-pulsing status dots', () => {
+  assert.ok(subPanel.includes('status="idle"'), 'the idle state must use the shared solid status-dot contract')
+  assert.ok(subPanel.includes('status="exception"'), 'the failed state must use the shared exception status-dot contract')
+  assert.ok(subPanel.includes('hasTasks && fraction > 0'), 'task pie progress must only render after progress starts')
+  assert.ok(!subPanel.includes('data-task-empty'), 'the old hollow empty indicator must be removed')
 })
 
 // The product deliberately squares every radius except an allowlist, so a new

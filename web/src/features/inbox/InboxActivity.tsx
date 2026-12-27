@@ -553,19 +553,17 @@ export function InboxActivity({
         : q.state === 'completed'
           ? CheckCircle2
           : CircleAlert
+  if (isEmptyCompletedDispatch) return null
   return (
     <div
-      data-bubble-tail={bubble ? 'incoming' : undefined}
-      className={
-        bubble
-          ? 'wa-message-bubble wa-incoming relative min-w-[min(100%,272px)] rounded-2xl text-xs break-words'
-          : compact
-            ? 'max-w-full min-w-0 text-xs break-words'
-            : 'mt-2 max-w-full min-w-0 text-xs break-words'
-      }
-      aria-label={t('Response status')}
-      data-response-state={q.state}
+      className={bubble ? 'flex max-w-full min-w-0 flex-col items-start' : compact ? 'max-w-full min-w-0 text-xs break-words' : 'mt-2 max-w-full min-w-0 text-xs break-words'}
     >
+      <div
+        data-bubble-tail={bubble ? 'incoming' : undefined}
+        className={bubble ? 'wa-message-bubble wa-incoming relative min-w-[min(100%,272px)] rounded-2xl text-xs break-words' : ''}
+        aria-label={t('Response status')}
+        data-response-state={q.state}
+      >
       {bubble && (displayedText || streamingText) ? (
         <div className="wa-plain-text break-words font-sans mb-1.5">
           <ChatMarkdown content={displayedText || streamingText || ''} />
@@ -625,14 +623,15 @@ export function InboxActivity({
           )}
         </div>
       )}
-      <div className={bubble ? 'flex min-w-0 items-center justify-between gap-2' : 'flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2'}>
+      </div>
+      <div data-testid={bubble ? 'inbox-activity-controls' : undefined} className={bubble ? 'flex min-w-0 items-center gap-1 -ml-1' : 'flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2'}>
         <div className="min-w-0 flex-1">
           <button type="button" aria-expanded={expanded} onClick={() => setExpanded(true)}
             className={
               compact
                 ? 'inline-flex min-h-11 cursor-pointer list-none items-center gap-1 px-1 text-xs text-muted-foreground hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
                 : bubble
-                  ? '-ml-1.5 inline-flex min-h-10 cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-muted/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
+                  ? 'inline-flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-md px-2 text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
                   : 'flex min-h-11 w-full cursor-pointer list-none items-center gap-2 rounded-md px-2 text-muted-foreground hover:bg-muted/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
             }
           >
@@ -669,22 +668,12 @@ export function InboxActivity({
                 {seconds}s{!active && ' recorded'}
               </span>
             )}
-            {bubble && (displayedText || streamingText) && (
-              isRunning ? (
-                <TypingDots size="sm" />
-              ) : (
-                <Icon
-                  className="h-3.5 w-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-              )
-            )}
             {!compact && (
               <>
                 <span className={bubble ? 'text-xs' : 'ml-auto shrink-0 whitespace-nowrap text-xs'}>
                   {t('Detail')}
                 </span>
-                {bubble && (displayedText || streamingText) && seconds !== null && (
+                {bubble && seconds !== null && (
                   <span className="tabular-nums text-xs">
                     · {seconds}s
                   </span>
@@ -887,11 +876,7 @@ export function InboxActivity({
               disabled={cancelling}
               aria-label={bubble ? stopLabel : undefined}
               title={bubble ? stopLabel : undefined}
-              className={
-                bubble
-                  ? '-mr-1.5 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted/50 hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50'
-                  : 'inline-flex min-h-11 shrink-0 items-center gap-1 self-end px-2 text-muted-foreground hover:text-foreground disabled:opacity-50 sm:self-auto'
-              }
+              className={bubble ? 'inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50' : 'inline-flex min-h-11 shrink-0 items-center gap-1 self-end px-2 text-muted-foreground hover:text-foreground disabled:opacity-50 sm:self-auto'}
               onClick={async () => {
                 setCancelling(true)
                 setError('')

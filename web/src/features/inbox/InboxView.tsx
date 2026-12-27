@@ -112,6 +112,7 @@ import { cacheTasks } from './TaskCard'
 import { notifyTaskCompleted } from './task-notifications'
 import { isComposerWhisper, extractMentionHandle } from './mention-whisper'
 import { isInternalNoteMessage, isOutgoingMessage } from './message-alignment'
+import { isNoOpManualReply } from './noop-manual-reply'
 import { cn } from '../../lib/utils'
 import { InboxSubPanel, ContactFilterTab } from './InboxSubPanel'
 
@@ -2452,19 +2453,9 @@ export function InboxView({
                       />
                     )}
                     {(!msg.work_update ? requestsByMessage.get(msg.uuid || '') || [] : []).map((q) => {
-                      const isNoOpManualReply =
-                        q.state === 'completed' &&
-                        !msg.is_internal &&
-                        msg.sender_type === 'operator' &&
-                        !(q.steps || []).some((step) =>
-                          step.kind === 'provider' ||
-                          step.kind === 'brain_answered' ||
-                          step.kind === 'delegation' ||
-                          step.kind === 'approved_plan' ||
-                          step.kind === 'output',
-                        ) &&
-                        !streamingReplies[q.request_id]
-                      if (isNoOpManualReply) {
+                      // Provider selection and brain attribution only identify
+                      // the route used; they do not prove a reply was produced.
+                      if (isNoOpManualReply(q, msg, streamingReplies[q.request_id])) {
                         return null
                       }
                       const placeholder =

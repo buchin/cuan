@@ -440,7 +440,9 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                 />
               ) : convStatus === 'review' ? (
                 <StatusDot status={activePhaseDotStatus(contact.active_substage ?? getRoomActiveSubstage(id) ?? 'Checking result')} pulse size="md" className="m-0.5" label={t(contact.active_substage ?? getRoomActiveSubstage(id) ?? 'Ready for review')} />
-              ) : hasTasks ? (
+              ) : convStatus === 'failed' ? (
+                <StatusDot status="exception" size="md" className="m-0.5 ring-2 ring-background" label={t('Action required / paused')} />
+              ) : hasTasks && fraction > 0 ? (
                 <svg
                   viewBox="0 0 16 16"
                   className="h-4 w-4"
@@ -455,12 +457,10 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                     strokeWidth="1.5"
                     opacity={hasFailed || hasReview ? "0.9" : "0.65"}
                   />
-                  {fraction > 0 && (
-                    <path
-                      d={`M 8 8 L 8 3.5 A 4.5 4.5 0 ${fraction > 0.5 ? 1 : 0} 1 ${pieX} ${pieY} Z`}
-                      fill="currentColor"
-                    />
-                  )}
+                  <path
+                    d={`M 8 8 L 8 3.5 A 4.5 4.5 0 ${fraction > 0.5 ? 1 : 0} 1 ${pieX} ${pieY} Z`}
+                    fill="currentColor"
+                  />
                 </svg>
               ) : contact.type === 'customer' && contact.is_online === true ? (
                 <span
@@ -469,17 +469,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                   title="Online"
                 />
               ) : (
-                // Open conversation with no task yet: an empty dot reads as
-                // "not started" instead of leaving a blank corner. It uses the
-                // shared status-dot contract because this product deliberately
-                // squares every other radius (see index.css rounded-full rule).
-                <span
-                  className="status-dot m-0.5 h-2.5 w-2.5 border border-current bg-transparent opacity-45"
-                  data-status-dot="empty"
-                  data-task-empty=""
-                  aria-label={t('Unresolved')}
-                  title={statusTitle}
-                />
+                <StatusDot status="idle" size="md" className="m-0.5 ring-2 ring-background" label={t('Unresolved')} title={statusTitle} />
               )}
             </span>
 

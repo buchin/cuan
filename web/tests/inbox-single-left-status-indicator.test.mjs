@@ -58,7 +58,7 @@ test('DoD 3: Percakapan dengan task menampilkan pie progress proporsional dan ce
     'Conversation with tasks must render task-pie-progress'
   )
   assert.ok(
-    subPanelSource.includes('fraction > 0 && (') &&
+    subPanelSource.includes('hasTasks && fraction > 0') &&
       subPanelSource.includes('M 8 8 L 8 3.5 A 4.5 4.5 0'),
     'Pie progress SVG must render proportional pie sector arc for done tasks fraction'
   )

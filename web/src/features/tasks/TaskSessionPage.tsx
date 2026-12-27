@@ -395,7 +395,7 @@ export function TaskSessionPage({
   if (!detail) {
     return (
       <div className="flex h-full min-h-0 flex-col bg-background">
-        <header className="flex h-11 sm:h-12 shrink-0 items-center justify-between border-b bg-background px-2 sm:px-3 gap-1.5 sm:gap-2">
+        <header className="dark flex h-11 sm:h-12 shrink-0 items-center justify-between border-b border-[#303136] bg-[#17181c] px-2 sm:px-3 gap-1.5 sm:gap-2 text-[#e8e8ea]">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
             <Link
               to={backURL}
@@ -461,7 +461,7 @@ export function TaskSessionPage({
     const isCompleted = detail.status === 'done'
     return (
       <div className="flex h-full min-h-0 flex-col bg-background">
-        <header className="flex h-11 sm:h-12 shrink-0 items-center justify-between border-b bg-background px-2 sm:px-3 gap-1.5 sm:gap-2">
+        <header className="dark flex h-11 sm:h-12 shrink-0 items-center justify-between border-b border-[#303136] bg-[#17181c] px-2 sm:px-3 gap-1.5 sm:gap-2 text-[#e8e8ea]">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
             <Link
               to={backURL}

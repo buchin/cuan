@@ -24,7 +24,8 @@ export async function runInboxActivityChecks({
   await activityBubble.scrollIntoViewIfNeeded()
   const typingDots = activityBubble.getByTestId('inbox-activity-typing-dots')
   await typingDots.waitFor({ state: 'visible', timeout:setupTimeoutMs })
-  const stopReplyBtn = activityBubble.getByRole('button', { name: /Hentikan respons|Stop reply/i })
+  const activityControls = page.locator('[data-testid="inbox-activity-controls"]')
+  const stopReplyBtn = activityControls.getByRole('button', { name: /Hentikan respons|Stop reply/i })
   await stopReplyBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const stopReplyVisibleText = (await stopReplyBtn.innerText()).trim()
   assert.equal(stopReplyVisibleText, '', `Stop button in progress bubble must be icon-only, got text "${stopReplyVisibleText}"`)
@@ -36,16 +37,18 @@ export async function runInboxActivityChecks({
   assert.ok(stopReplyBox && stopReplyBox.width >= 44 && stopReplyBox.height >= 44, `Stop button touch target must be >= 44x44px, got ${stopReplyBox?.width}x${stopReplyBox?.height}`)
   const stopIconFill = await stopReplyBtn.locator('svg').first().evaluate(el => getComputedStyle(el).fill)
   assert.ok(stopIconFill && stopIconFill !== 'none' && stopIconFill !== 'rgba(0, 0, 0, 0)', `Stop icon must be filled (fill-current), got fill="${stopIconFill}"`)
-  const detailBtn = activityBubble.getByRole('button', { name: /Detail/i })
+  const detailBtn = activityControls.getByRole('button', { name: /Detail/i })
   await detailBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const activityTextEl = activityBubble.getByTestId('inbox-activity-text')
   await activityTextEl.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const bubbleBox = await activityBubble.boundingBox()
+  const controlsBox = await activityControls.boundingBox()
+  assert.ok(controlsBox && bubbleBox && controlsBox.y >= bubbleBox.y + bubbleBox.height - 1, 'Detail and Stop controls must be a separate row below the reply bubble')
   assert.ok(bubbleBox && bubbleBox.width >= 270, `Assistant progress bubble width must be >= 270px, got ${bubbleBox?.width}`)
   if (width >= 1200) {
     assert.ok(bubbleBox.width < width * 0.85, `Assistant progress bubble on desktop must not span full width, got ${bubbleBox.width}px`)
   }
-  for (const [name, loc] of [['typingDots', typingDots], ['activityText', activityTextEl], ['detailBtn', detailBtn], ['stopReplyBtn', stopReplyBtn]]) {
+  for (const [name, loc] of [['typingDots', typingDots], ['activityText', activityTextEl]]) {
     const elBox = await loc.boundingBox()
     assert.ok(
       elBox &&

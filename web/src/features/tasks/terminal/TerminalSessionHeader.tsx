@@ -179,7 +179,7 @@ export function TerminalSessionHeader({
   }, [brainOpen])
 
   return (
-    <header className="relative flex h-10 shrink-0 items-center justify-between border-b bg-background px-2 sm:px-3 gap-1 select-none">
+    <header className="dark relative flex h-10 shrink-0 items-center justify-between border-b border-[#303136] bg-[#17181c] px-2 sm:px-3 gap-1 text-[#e8e8ea] select-none">
       {/* Navigation & Task Title */}
       <div className="flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1">
         {leading}
