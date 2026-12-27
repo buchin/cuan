@@ -1091,6 +1091,11 @@ try{
       {email:'prospek@example.test',name:'Prospek',source:'custom'},
     ]}
    }
+   else if(pathname==='/api/v1/contacts/search'){
+    const q=new URL(route.request().url()).searchParams.get('q')
+    if(q==='fixture-error')return route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:'Fixture search failed'})})
+    data={contacts:[],has_more:false}
+   }
    else if(pathname==='/api/v1/contacts'&&route.request().method()==='GET'){
     data={contacts:contactsList.map(c=>({id:c.id,name:c.name,email:c.email,type:c.type,product:c.project_name||'Website',conversation_id:c.conversation_id||c.id,tags:[],created_at:now,updated_at:now,last_message:c.last_message}))}
    }
@@ -1141,6 +1146,36 @@ try{
    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)})
   }
   await page.route('**/api/**',handleApiRoute)
+  if(wantsArea('contacts')){
+   await page.goto(new URL('/contacts',origin).href,{waitUntil:'domcontentloaded'})
+   const exportButton=page.getByRole('button',{name:'Unduh kontak sebagai CSV'})
+   await exportButton.waitFor({state:'visible',timeout:setupTimeoutMs})
+   await page.getByRole('heading',{name:/Kontak|Contacts/}).waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.equal(await exportButton.isEnabled(),true,'CSV download is enabled when contacts are visible')
+   const header=page.locator('aside[aria-label="Daftar kontak"] header').first()
+   assert.equal(await header.count(),1,'Contacts header must be present')
+   const controls=await header.locator('button').evaluateAll((buttons)=>buttons.map((button)=>{
+    const rect=button.getBoundingClientRect();return {left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom}
+   }))
+   assert.ok(controls.every((box)=>box.left>=0&&box.right<=width&&box.bottom>box.top),'Contacts header controls must fit the viewport without clipping')
+   await page.screenshot({path:path.join(output,`contacts-list-${width}.png`)})
+   const downloadPromise=page.waitForEvent('download')
+   await exportButton.click()
+   const download=await downloadPromise
+   assert.match(download.suggestedFilename(),/^kontak-\d{4}-\d{2}-\d{2}\.csv$/)
+   const csvPath=await download.path()
+   const csv=await fs.readFile(csvPath,'utf8')
+   assert.ok(csv.startsWith('\uFEFF'),'Downloaded CSV must include a UTF-8 BOM')
+   assert.ok(csv.includes('Website pelanggan'),'Downloaded CSV must contain visible contact data')
+   await page.getByRole('button',{name:'Cari kontak'}).click()
+   const searchInput=page.getByRole('searchbox',{name:'Cari kontak dan catatan'})
+   await searchInput.fill('no-results')
+   await page.getByText('Tidak ada kontak yang cocok.',{exact:true}).waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.equal(await exportButton.isDisabled(),true,'CSV download must disable when search returns no contacts')
+   await searchInput.fill('fixture-error')
+   await page.getByRole('alert').waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.equal(await exportButton.isDisabled(),true,'CSV download must disable when contact search fails')
+  }
   async function verifyProjectTerminalFirstOpen(){
    await page.goto(new URL('/projects/project/deployments',origin).href,{waitUntil:'domcontentloaded'})
    const projectTerminalTrigger=page.getByRole('button',{name:/Open terminal for this project|Buka terminal untuk proyek ini/i}).last()

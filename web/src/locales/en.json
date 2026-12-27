@@ -1200,5 +1200,9 @@
   "Reveal to view signing secret": "Reveal to view signing secret",
   "Reveal": "Reveal",
   "Hide": "Hide",
-  "Could not load webhook secret.": "Could not load webhook secret."
+  "Could not load webhook secret.": "Could not load webhook secret.",
+  "Download contacts as CSV": "Download contacts as CSV",
+  "Contact label": "Label",
+  "Last updated": "Last updated",
+  "Archived contact status": "Archived"
 }

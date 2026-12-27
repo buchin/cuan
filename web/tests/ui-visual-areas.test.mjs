@@ -36,12 +36,14 @@ test('frontend feature paths map to their own visual area', () => {
     ['web/src/features/projects/ProjectDeploymentsView.tsx', ['projects']],
     ['web/src/api/projects.ts', ['projects']],
     ['web/src/features/settings/SettingsView.tsx', ['settings', 'account']],
+    ['web/src/features/contacts/ContactsView.tsx', ['contacts']],
   ])
   for (const [file, expected] of cases) {
     const { areas, full } = selectVisualAreas({ changedFiles: [file] })
     assert.deepEqual(areas, expected, `${file} must select ${expected.join(', ')}`)
     assert.equal(full, false, `${file} must not select the full package`)
   }
+  assert.deepEqual(workflowCaptureNamesForAreas(['contacts']), ['contacts-list-390.png', 'contacts-list-1440.png'])
 })
 
 test('Apps & Skills keeps its localized OAuth screen captures in the settings area', () => {
