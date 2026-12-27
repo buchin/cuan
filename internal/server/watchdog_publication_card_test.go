@@ -61,3 +61,59 @@ func TestPostContinuationActionCardSkipsRedundantApprovalOnAutoApplyFailure(t *t
 		t.Fatalf("expected clear non-reapproval message, got: %s", body)
 	}
 }
+
+func TestAutoApplyFailureReasonPreservesNestedParentheses(t *testing.T) {
+	note := "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis (remote merge failed (repository observation unavailable (status 404)); local fallback failed: dirty). Hasil pekerjaan tetap tersimpan."
+	want := "remote merge failed (repository observation unavailable (status 404)); local fallback failed: dirty"
+	if got := autoApplyFailureReason(note); got != want {
+		t.Fatalf("autoApplyFailureReason() = %q, want %q", got, want)
+	}
+}
+
+func TestPostContinuationActionCardIgnoresLegacyAutoApplyNoteForManagedRelease(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	room := &db.ProjectRoom{
+		ID:        db.GenerateUUID(),
+		ProjectID: "proj_managed",
+		Title:     "Contacts CSV",
+	}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{projectStudioRepo: repo}
+	attID := "att_managed_1"
+	detail := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:            "msg_managed_1",
+			ProjectID:     "proj_managed",
+			SourceRoomID:  room.ID,
+			AssignedAgent: "agent_cuan",
+			Status:        task.TaskStatusBlocked,
+			Instructions:  "Cuan managed delegation v1.\nPublication policy contract: allow_push=true allow_deploy=true read_only_repository=false\nAdd CSV export.",
+			CompleteNote:  "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis (remote merge failed (repository observation unavailable (status 404))).",
+		},
+		LatestAttempt: &task.TaskAttempt{ID: attID},
+		Activities: []*task.TaskActivity{
+			{ID: "managed-release-claim:" + attID, TaskID: "msg_managed_1", AttemptID: &attID, ActivityType: "managed_release_claim"},
+		},
+	}
+	assessment := inboxReviewEvaluation{
+		Decision:      "revise",
+		RemainingWork: "publication",
+		Finding:       "Perlu verifikasi tambahan.",
+		Explanation:   "Perlu verifikasi tambahan.",
+		Revision:      "Complete filter CSV assertions.",
+	}
+	srv.postContinuationActionCard(ctx, detail, "req_pub", assessment)
+	msgs, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(msgs))
+	}
+	if strings.Contains(msgs[0].Content, "penggabungan otomatis ke sistem live tertahan") {
+		t.Fatalf("managed release task must not emit legacy auto-apply blocker card: %s", msgs[0].Content)
+	}
+}

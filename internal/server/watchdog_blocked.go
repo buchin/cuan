@@ -563,8 +563,20 @@ func autoApplyFailureReason(completeNote string) string {
 		rest = rest[:lineEnd]
 	}
 	if strings.HasPrefix(rest, "(") {
-		if closeIdx := strings.Index(rest, ")"); closeIdx > 1 {
-			return strings.TrimSpace(rest[1:closeIdx])
+		depth := 0
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					if inner := strings.TrimSpace(rest[1:i]); inner != "" {
+						return inner
+					}
+					return "penggabungan otomatis gagal"
+				}
+			}
 		}
 	}
 	rest = strings.TrimSuffix(strings.TrimSpace(rest), ".")
@@ -735,7 +747,7 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	// misleading "Perlu persetujuan — Lanjutkan publikasi" card asking the
 	// Owner to re-approve what they already approved. Surface the actual
 	// auto-apply blocker honestly instead.
-	if pol := executionpolicy.FromInstructions(detail.Instructions); assessment.RemainingWork == "publication" && isAutoApplyFailureNote(detail.CompleteNote) && !pol.DenyPush && !pol.DenyDeploy {
+	if pol := executionpolicy.FromInstructions(detail.Instructions); assessment.RemainingWork == "publication" && isAutoApplyFailureNote(detail.CompleteNote) && !hasManagedReleaseClaim(detail.Activities) && !pol.DenyPush && !pol.DenyDeploy {
 		reason := autoApplyFailureReason(detail.CompleteNote)
 		content := fmt.Sprintf("Perubahan sudah selesai dan lulus pemeriksaan, tetapi penggabungan otomatis ke sistem live tertahan: %s.\n\nHasil pekerjaan tetap tersimpan aman. Anda tidak perlu menyetujui ulang — periksa status repositori lalu coba terapkan kembali.", reason)
 		if detail.ProjectID != "" {
