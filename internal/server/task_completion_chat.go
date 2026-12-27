@@ -308,82 +308,19 @@ func isInvestigationTask(d *task.TaskDetailResponse) bool {
 	if d == nil {
 		return false
 	}
-	if d.ExecutionCategory == task.ExecutionCategoryReadOnly || task.ScopePublicationPolicy(&d.Task).ReadOnlyRepository {
-		return true
-	}
-	// Trust explicit AI Coordinator classification instead of guessing from
-	// language-specific title keywords.
-	if d.ExecutionCategory == task.ExecutionCategoryCode || d.ExecutionCategory == task.ExecutionCategoryOps {
-		return false
-	}
-	lowerTitle := strings.ToLower(strings.TrimSpace(d.Title))
-	return strings.Contains(lowerTitle, "analisis mandiri") ||
-		strings.Contains(lowerTitle, "sesi analisis") ||
-		strings.Contains(lowerTitle, "investigasi") ||
-		strings.Contains(lowerTitle, "audit") ||
-		strings.Contains(lowerTitle, "pemeriksaan") ||
-		strings.Contains(lowerTitle, "diagnostic") ||
-		strings.Contains(lowerTitle, "evaluasi") ||
-		strings.Contains(lowerTitle, "penelusuran") ||
-		strings.Contains(lowerTitle, "code review") ||
-		strings.Contains(lowerTitle, "ui review") ||
-		strings.HasPrefix(lowerTitle, "review:") ||
-		strings.HasPrefix(lowerTitle, "review ") ||
-		strings.HasPrefix(lowerTitle, "cek:") ||
-		strings.HasPrefix(lowerTitle, "cek ")
-}
-
-func hasActionableFindingsOrGaps(d *task.TaskDetailResponse) bool {
-	if d == nil {
-		return false
-	}
-	combined := strings.ToLower(strings.TrimSpace(d.Summary + "\n" + d.CompleteNote))
-	if combined == "" {
-		return false
-	}
-	// Strip explicit negative-only clauses before scanning positive indicators so a
-	// partial negative ("Di modul A tidak ada celah, namun di modul B ditemukan celah")
-	// does not suppress real findings, while a purely clean report ("tidak ada celah")
-	// does not trigger a false positive on the substring "celah".
-	negativeIndicators := []string{
-		"tidak ditemukan celah", "tidak ada celah",
-		"tidak ditemukan temuan", "tidak ada temuan",
-		"tidak ditemukan kendala", "tidak ada kendala", "tanpa kendala",
-		"tidak ditemukan masalah", "tidak ada masalah", "tanpa masalah",
-		"tidak ada perbaikan yang diperlukan", "tidak perlu perbaikan",
-		"semua berfungsi normal", "seluruh fungsi normal",
-		"berjalan dengan baik tanpa kendala", "berjalan normal tanpa kendala",
-		"no issues found", "no gaps found", "no defects found",
-	}
-	cleaned := combined
-	for _, neg := range negativeIndicators {
-		cleaned = strings.ReplaceAll(cleaned, neg, " ")
-	}
-
-	positiveIndicators := []string{
-		"celah", "temuan", "rekomendasi perbaikan", "daftar perbaikan",
-		"perbaikan konkret", "langkah perbaikan", "langkah lanjutan",
-		"tindak lanjut", "belum terpasang", "belum memiliki", "kendala",
-		"masalah", "gap", "gaps", "issues found", "defects found",
-		"recommended fix", "action item", "next step", "rencana perbaikan",
-		"usulan perbaikan", "perlu diperbaiki", "harus diperbaiki",
-	}
-	for _, pos := range positiveIndicators {
-		if strings.Contains(cleaned, pos) {
-			return true
-		}
-	}
-	return false
+	return d.ExecutionCategory == task.ExecutionCategoryReadOnly || task.ScopePublicationPolicy(&d.Task).ReadOnlyRepository
 }
 
 func isPostInvestigationTaskWithGaps(d *task.TaskDetailResponse) bool {
 	if d == nil || !isInvestigationTask(d) || parseInboxApprovalPlan(d.Summary) != nil {
 		return false
 	}
+	// Rely exclusively on the structured coordinator assessment rather than
+	// language-specific prose wordlists.
 	if assessment, found := reviewAssessment(d, ""); found && assessment.HasActionableGaps != nil {
 		return *assessment.HasActionableGaps
 	}
-	return hasActionableFindingsOrGaps(d)
+	return false
 }
 
 func hasExistingFollowupProposalInMessages(msgs []db.ProjectMessage, d *task.TaskDetailResponse) bool {

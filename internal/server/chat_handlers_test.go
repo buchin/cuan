@@ -324,29 +324,6 @@ func TestChatHandlers_DynamicRoles(t *testing.T) {
 		t.Fatalf("failed to create agent: %v", err)
 	}
 
-	// 1. Test Context Classifier directly
-	tests := []struct {
-		input string
-		want  ChatContextRole
-	}{
-		{"Halo apa kabar @dev?", RoleFriendly},
-		{"Selamat pagi tim!", RoleFriendly},
-		{"Terima kasih atas bantuannya", RoleFriendly},
-		{"Tolong evaluasi sprint 23 dan review backlog", RoleScrumMaster},
-		{"Bagaimana DoD untuk user story ini?", RoleScrumMaster},
-		{"Mari jadwalkan sprint planning dan koordinasi tim", RoleScrumMaster},
-		{"Tolong fix bug crash di endpoint api pembayaran", RoleDeveloper},
-		{"Bisa tolong buatkan unit test dan refactor query database?", RoleDeveloper},
-		{"Siapkan script migration untuk tabel baru", RoleDeveloper},
-	}
-
-	for _, tt := range tests {
-		got := ClassifyMessageContext(tt.input)
-		if got != tt.want {
-			t.Errorf("ClassifyMessageContext(%q) = %v; want %v", tt.input, got, tt.want)
-		}
-	}
-
 	// An unavailable provider must not produce canned persona text.
 	for _, message := range []string{"@dev evaluasi sprint dan review", "Tolong fix bug database", "Halo @dev"} {
 		body, _ := json.Marshal(map[string]string{"message": message})

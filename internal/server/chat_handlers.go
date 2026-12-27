@@ -591,54 +591,6 @@ const (
 	RoleFriendly    ChatContextRole = "friendly"
 )
 
-// ClassifyMessageContext analyzes message text and returns the dynamic persona role:
-// - RoleScrumMaster: sprint planning, review, evaluation, DoD, backlog, standup, coordination
-// - RoleDeveloper: technical instructions, coding, bug fixing, endpoints, refactoring, unit tests
-// - RoleFriendly: greetings, status inquiries, casual conversational phrases
-func ClassifyMessageContext(msg string) ChatContextRole {
-	raw := strings.ToLower(strings.TrimSpace(msg))
-	cleaned := strings.TrimRight(raw, "?!.,;: \t\n\r")
-	if cleaned == "" {
-		return RoleFriendly
-	}
-
-	// 1. Check for Sprint / Scrum / Planning / Review / Evaluation / DoD keywords
-	scrumKeywords := []string{
-		"sprint", "planning", "review", "evaluasi", "eval", "retrospektif", "retro",
-		"backlog", "dod", "definition of done", "standup", "daily standup",
-		"scrum master", "scrum", "burndown", "velocity", "scope",
-		"koordinasi tim", "koordinasi sprint", "prioritas backlog",
-		"user story", "acceptance criteria",
-	}
-	for _, kw := range scrumKeywords {
-		if strings.Contains(cleaned, kw) {
-			return RoleScrumMaster
-		}
-	}
-
-	// 2. Check for Technical / Developer / Coding / Fix keywords
-	devKeywords := []string{
-		"ngoding", "coding", "code", "koding", "fix", "perbaiki", "repair", "patch",
-		"bug", "error", "issue", "crash", "hotfix", "atasi",
-		"endpoint", "api", "route", "handler",
-		"database", "sql", "migration", "migrasi", "tabel", "query", "foreign key",
-		"refactor", "unit test", "test suite", "testing",
-		"build", "compile", "deploy", "deployment", "ship", "rilis",
-		"pty", "terminal", "git", "commit", "push",
-		"buatkan fungsi", "buat fungsi", "bikin script", "script",
-		"backend", "frontend", "react", "golang",
-		"buatkan fitur", "buat fitur", "bikin fitur", "tambah fitur", "implementasi",
-	}
-	for _, kw := range devKeywords {
-		if strings.Contains(cleaned, kw) {
-			return RoleDeveloper
-		}
-	}
-
-	// 3. Fallback / Casual Greeting & General Inquiry
-	return RoleFriendly
-}
-
 // extractMentionHandle finds the first public or legacy assistant mention in
 // the message (e.g. "@cuan", "@sm"), e.g. "@dev" -> "@dev". Any other @handle
 // is a plain word, never an agent mention.

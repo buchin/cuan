@@ -582,12 +582,52 @@ func TestPostInvestigationCompletion_EmitsApprovalProposalWhenGapsFound(t *testi
 	reviewStatus := task.TaskStatusReview
 	summary := "Audit read-only selesai: ditemukan 7 celah nyata (transport SSE belum diimplementasikan, error modal tertutup backdrop, dll) beserta daftar perbaikan konkret."
 	completeNote := "Investigasi read-only selesai tanpa mengubah repository."
+	att, err := tSvc.CreateAttempt(ctx, created.ID, "runner", task.CreateAttemptRequest{RunnerID: "runner-01", AgentName: "agent_cuan"})
+	if err != nil {
+		t.Fatalf("failed to create attempt: %v", err)
+	}
+	att.Status = task.AttemptStatusSucceeded
+	if err := tSvc.Store().UpdateAttempt(ctx, att); err != nil {
+		t.Fatalf("failed to complete attempt: %v", err)
+	}
 	if _, err := tSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{
 		Status:       &reviewStatus,
 		Summary:      &summary,
 		CompleteNote: &completeNote,
 	}); err != nil {
 		t.Fatalf("failed to update task to review: %v", err)
+	}
+	hasGaps := true
+	detail, err := tSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("failed to load task detail: %v", err)
+	}
+	assessmentBytes, err := json.Marshal(reviewAssessmentRecord{
+		RequestID:        "req_review_gaps",
+		InstructionsHash: task.LaunchInstructionsHash(detail.Instructions),
+		EvidenceDigest:   inboxReviewEvidenceDigest(detail),
+		Assessment: inboxReviewEvaluation{
+			Decision:          "pass",
+			SourceReview:      "pass",
+			RequestedOutcome:  "completed",
+			RemainingWork:     "none",
+			Finding:           "7 celah nyata terverifikasi.",
+			Explanation:       "Investigasi selesai dengan temuan celah yang perlu ditindaklanjuti.",
+			HasActionableGaps: &hasGaps,
+		},
+	})
+	if err != nil {
+		t.Fatalf("failed to marshal review assessment: %v", err)
+	}
+	if err := tSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		ID:           "act_review_gaps",
+		TaskID:       created.ID,
+		AttemptID:    &att.ID,
+		ActivityType: reviewAssessmentActivity,
+		Author:       "coordinator",
+		Message:      string(assessmentBytes),
+	}); err != nil {
+		t.Fatalf("failed to record review assessment: %v", err)
 	}
 	doneStatus := task.TaskStatusDone
 	if _, err := tSvc.UpdateTask(ctx, created.ID, "coordinator", task.UpdateTaskRequest{
@@ -1037,57 +1077,34 @@ func TestProjectTaskPublicationStatus_AutoDeployHeldAndPending(t *testing.T) {
 	}
 }
 
-func TestHasActionableFindingsOrGaps_PartialNegativeAndExpandedInvestigation(t *testing.T) {
-	// Partial negative ("tidak ada celah" in module A) + real finding in module B must return true.
-	partial := &task.TaskDetailResponse{
+func TestHasActionableFindingsOrGaps_UsesStructuredAssessmentOnly(t *testing.T) {
+	// Only explicit readonly execution category / policy marks an investigation task
+	// (no fragile Indonesian/English title keyword matching).
+	readonlyTask := &task.TaskDetailResponse{
 		Task: task.Task{
-			Title:        "Evaluasi sikap proaktif Cuan",
-			Summary:      "Di modul A tidak ada celah, namun di modul B ditemukan celah dan perlu diperbaiki.",
-			CompleteNote: "Rekomendasi perbaikan tersedia.",
+			Title:             "Review checkout",
+			ExecutionCategory: task.ExecutionCategoryReadOnly,
 		},
 	}
-	if !isInvestigationTask(partial) {
-		t.Fatalf("expected 'Evaluasi ...' to be recognized as investigation task")
-	}
-	if !hasActionableFindingsOrGaps(partial) {
-		t.Fatalf("expected partial negative + real gap to return true")
+	if !isInvestigationTask(readonlyTask) {
+		t.Fatalf("expected readonly task to be recognized as investigation task")
 	}
 
-	// Purely clean report must still return false.
-	clean := &task.TaskDetailResponse{
+	codeWithAuditTitle := &task.TaskDetailResponse{
 		Task: task.Task{
-			Title:        "Audit keamanan modul A",
-			Summary:      "Tidak ditemukan celah dan semua berfungsi normal.",
-			CompleteNote: "Tidak perlu perbaikan.",
+			Title:             "Evaluasi sikap proaktif Cuan",
+			ExecutionCategory: task.ExecutionCategoryCode,
+			Summary:           "Ditemukan celah dan perlu diperbaiki.",
 		},
 	}
-	if hasActionableFindingsOrGaps(clean) {
-		t.Fatalf("expected clean report without findings to return false")
+	if isInvestigationTask(codeWithAuditTitle) {
+		t.Fatalf("expected code task with 'Evaluasi' title not to be misclassified as investigation")
+	}
+	if isPostInvestigationTaskWithGaps(readonlyTask) {
+		t.Fatalf("expected missing structured HasActionableGaps not to guess from prose wordlists")
 	}
 
-	cleanTemuan := &task.TaskDetailResponse{
-		Task: task.Task{
-			Title:        "Evaluasi alur checkout",
-			Summary:      "Tidak ada temuan dan proses berjalan tanpa kendala.",
-			CompleteNote: "Tidak perlu perbaikan.",
-		},
-	}
-	if hasActionableFindingsOrGaps(cleanTemuan) {
-		t.Fatalf("expected clean report saying 'Tidak ada temuan' and 'tanpa kendala' to return false")
-	}
-
-	partialTemuan := &task.TaskDetailResponse{
-		Task: task.Task{
-			Title:        "Evaluasi alur checkout",
-			Summary:      "Di modul A tidak ada temuan, namun di modul B ditemukan temuan bug validasi.",
-			CompleteNote: "Perlu diperbaiki.",
-		},
-	}
-	if !hasActionableFindingsOrGaps(partialTemuan) {
-		t.Fatalf("expected partial negative with real temuan in module B to return true")
-	}
-
-	// Non-investigation code task with "review" substring in object name must not be misclassified.
+	// Non-investigation code task with "review" substring stays out of investigation lane.
 	nonInv := &task.TaskDetailResponse{
 		Task: task.Task{
 			Title:             "Fix review card alignment",
@@ -1098,7 +1115,7 @@ func TestHasActionableFindingsOrGaps_PartialNegativeAndExpandedInvestigation(t *
 		t.Fatalf("expected 'Fix review card alignment' not to be classified as investigation task")
 	}
 
-	// Ops investigation preserves ExecutionCategoryOps in generated proposal.
+	// Ops plan generation still preserves ExecutionCategoryOps.
 	opsInv := &task.TaskDetailResponse{
 		Task: task.Task{
 			Title:             "Penelusuran konfigurasi webhook",
@@ -1106,9 +1123,6 @@ func TestHasActionableFindingsOrGaps_PartialNegativeAndExpandedInvestigation(t *
 			ProjectID:         "default",
 			Summary:           "Ditemukan celah konfigurasi webhook.",
 		},
-	}
-	if !isInvestigationTask(opsInv) {
-		t.Fatalf("expected 'Penelusuran ...' to be recognized as investigation task")
 	}
 	plan := generatePostInvestigationApprovalPlan(opsInv)
 	if plan.ExecutionCategory != task.ExecutionCategoryOps {
