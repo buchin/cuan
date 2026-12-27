@@ -374,7 +374,7 @@ func taskInfrastructureAttemptCount(d *task.TaskDetailResponse) int {
 			if a.ExitCode != nil {
 				exit = *a.ExitCode
 			}
-			if runner.IsInfraFault(a.Status, a.ErrorMessage, exit) || diagnosedStorageInterruption(d, a) {
+			if runner.IsInfraFault(a.Status, a.ErrorMessage, exit) || diagnosedStorageInterruption(d, a) || strings.HasPrefix(a.ErrorMessage, "read-only audit snapshot could not be prepared:") {
 				count++
 			}
 		}

@@ -207,7 +207,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		// failed three times in a row. Give the audit its own private snapshot of
 		// the exact commit so the baseline it reports is about its own workspace.
 		readOnlyPolicy := executionpolicy.FromInstructions(t.Instructions).Restrict(claim.PublicationLimits)
-		if readOnlyPolicy.ReadOnlyRepository && r.gitClient != nil && workingDir != "" && git.HasGitDir(workingDir) {
+		if lane != task.ExecutionCategoryOps && readOnlyPolicy.ReadOnlyRepository && r.gitClient != nil && workingDir != "" && git.HasGitDir(workingDir) {
 			if head, headErr := r.gitClient.SnapshotRefOrHead(ctx, workingDir, claim.DefaultBranch); headErr == nil && head != "" {
 				snapshotDir := git.VerificationWorkspacePath(r.cfg.WorkspacesDir, t.ID, head)
 				if prepared, prepErr := r.gitClient.PrepareVerificationSnapshot(ctx, workingDir, snapshotDir, head, head); prepErr == nil && prepared != "" {

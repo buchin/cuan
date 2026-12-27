@@ -286,6 +286,26 @@ func TestStallResumeBackoffCountsConsecutiveSilenceDeaths(t *testing.T) {
 	}
 }
 
+func TestTaskInfrastructureAttemptCountIncludesSnapshotPrepFailures(t *testing.T) {
+	exitOne := 1
+	msg := "read-only audit snapshot could not be prepared: saved verification snapshot changed or could not be verified; existing files were preserved"
+	var attempts []*task.TaskAttempt
+	for i := 1; i <= 5; i++ {
+		attempts = append(attempts, &task.TaskAttempt{
+			ID:            fmt.Sprintf("att_%d", i),
+			TaskID:        "msg_ops_loop",
+			AttemptNumber: i,
+			Status:        task.AttemptStatusFailed,
+			ExitCode:      &exitOne,
+			ErrorMessage:  msg,
+		})
+	}
+	d := &task.TaskDetailResponse{Attempts: attempts, LatestAttempt: attempts[len(attempts)-1]}
+	if got := taskInfrastructureAttemptCount(d); got != 5 {
+		t.Fatalf("taskInfrastructureAttemptCount=%d, want 5", got)
+	}
+}
+
 // A pinned task waits out its own brain's recorded cooldown even while
 // another brain on the account is healthy: the any-brain earliest-retry
 // would report ready now and relaunch into the cooling route every cycle.

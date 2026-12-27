@@ -1009,8 +1009,9 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			return strings.TrimSpace(decision.Finding) + "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 		}
 		// Infrastructure interruptions and canceled runs do not spend the business
-		// correction budget. A process ordinal is not a count of failed reviews.
-		if taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, d)) >= 3 && !s.managerContinuationAllowed(ctx, q, d, decision.Revision) {
+		// correction budget, but still stop at their own 5-attempt infra cap so a
+		// deterministic snapshot/infra failure can never spin indefinitely.
+		if taskInfrastructureAttemptCount(d) >= 5 || (taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, d)) >= 3 && !s.managerContinuationAllowed(ctx, q, d, decision.Revision)) {
 			if outcome, scheduled := s.startVerificationFinalization(ctx, q, d, decision); scheduled {
 				return outcome
 			}
