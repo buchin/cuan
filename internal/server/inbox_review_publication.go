@@ -396,7 +396,8 @@ func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetai
 			}
 			decision.Decision = "revise"
 			autoDeployReady := false
-			if d != nil && d.ProjectID != "" && s.projectSvc != nil && nativeProjectCheckFailure(d) == "" && !s.independentCodeReviewMissing(ctx, d) && len(s.executionAcceptanceGaps(ctx, d)) == 0 && (d.ExecutionCategory == "" || d.ExecutionCategory == task.ExecutionCategoryCode) {
+			hasActionableGap := decision.HasActionableGaps != nil && *decision.HasActionableGaps
+			if !hasActionableGap && d != nil && d.ProjectID != "" && s.projectSvc != nil && nativeProjectCheckFailure(d) == "" && !s.independentCodeReviewMissing(ctx, d) && len(s.executionAcceptanceGaps(ctx, d)) == 0 && (d.ExecutionCategory == "" || d.ExecutionCategory == task.ExecutionCategoryCode) {
 				if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil && project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
 					autoDeployReady = true
 				}
