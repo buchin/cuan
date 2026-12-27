@@ -97,8 +97,13 @@ func TestManagedReleaseCompletionAtomicallyHandsOffWithoutAcceptingTask(t *testi
 			}
 			intent := &task.NativeReleaseIntent{SourceAttemptID: att.ID, SourceCommit: req.CommitSHA, SourceVerificationHash: req.ManagedReleaseSource.VerificationHash, InstructionsHash: task.LaunchInstructionsHash(item.Instructions), OwnerID: "owner", RoomID: item.SourceRoomID, SourceRequestID: "approved-request", Repository: "owner/repo", TargetBranch: "dev", ManifestHash: req.ManagedReleaseSource.ManifestHash}
 			must(task.ValidateNativeDeveloperHandoff(ctx, store, saved, intent))
-			if task.ValidateNativeReleaseSource(ctx, store, saved, intent) == nil {
-				t.Fatal("developer handoff bypassed independent source review")
+			if err := task.ValidateNativeReleaseSource(ctx, store, saved, intent); err != nil {
+				t.Fatalf("expected direct 1-cycle release source validation when StageVerify is not required, got: %v", err)
+			}
+			withVerify := *saved
+			withVerify.RequiredStages = []string{task.StageImplement, task.StageVerify}
+			if task.ValidateNativeReleaseSource(ctx, store, &withVerify, intent) == nil {
+				t.Fatal("developer handoff bypassed independent source review when StageVerify is required")
 			}
 			if task.VerifiedDeployment(activities, completed, req.CommitSHA, time.Now()) {
 				t.Fatal("source handoff manufactured deployment proof")
