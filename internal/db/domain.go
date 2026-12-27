@@ -222,9 +222,7 @@ func (r *SQLDomainRepository) CreateCustomDomain(ctx context.Context, domain *Cu
 		domain.UpdatedAt,
 	)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "duplicate") ||
-			strings.Contains(strings.ToLower(err.Error()), "unique") ||
-			strings.Contains(err.Error(), "23505") {
+		if isUniqueConstraintError(err) {
 			return ErrDuplicateDomain
 		}
 		return fmt.Errorf("create custom domain: %w", err)

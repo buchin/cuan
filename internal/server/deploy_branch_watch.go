@@ -389,11 +389,13 @@ func (s *Server) StartDeployBranchWatch(ctx context.Context) {
 		return
 	}
 	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(interval):
+			case <-ticker.C:
 				s.reconcileDeployBranches(ctx)
 			}
 		}

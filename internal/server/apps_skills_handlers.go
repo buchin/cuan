@@ -997,15 +997,7 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 	reg := s.MCPRegistry()
 	resp, err := reg.ExecuteRemoteMCPToolWithInputForAgentInProject(ctx, agentID, projectID, toolName, req.Arguments, req.RequestState, req.InputResponses)
 	if err != nil {
-		if errors.Is(err, mcp.ErrPermissionDenied) {
-			respondJSONError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		if strings.Contains(err.Error(), "not found") {
-			respondJSONError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		respondJSONError(w, http.StatusBadGateway, err.Error())
+		writeRemoteMCPContextError(w, err)
 		return
 	}
 	respondJSON(w, http.StatusOK, resp)

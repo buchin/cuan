@@ -846,13 +846,7 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 	projectID := detail.ProjectID
 	s.syncMCPRegistryState(r.Context())
 	if err := s.MCPRegistry().ValidateRemoteMCPToolForAgentInProject(agentID, projectID, toolName); err != nil {
-		if errors.Is(err, mcp.ErrPermissionDenied) {
-			respondJSONError(w, http.StatusForbidden, err.Error())
-		} else if strings.Contains(err.Error(), "not found") {
-			respondJSONError(w, http.StatusNotFound, err.Error())
-		} else {
-			respondJSONError(w, http.StatusBadGateway, err.Error())
-		}
+		writeRemoteMCPContextError(w, err)
 		return
 	}
 	argumentsHash, err := taskAgentMCPArgumentsHash(agentID, projectID, toolName, req.Arguments)
@@ -918,15 +912,7 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 	})
 	resp, err := s.MCPRegistry().ExecuteRemoteMCPToolWithInputForAgentInProject(ctx, agentID, projectID, toolName, req.Arguments, req.RequestState, nil)
 	if err != nil {
-		if errors.Is(err, mcp.ErrPermissionDenied) {
-			respondJSONError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		if strings.Contains(err.Error(), "not found") {
-			respondJSONError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		respondJSONError(w, http.StatusBadGateway, err.Error())
+		writeRemoteMCPContextError(w, err)
 		return
 	}
 	if resp != nil {

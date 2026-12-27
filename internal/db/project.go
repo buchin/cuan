@@ -242,9 +242,7 @@ func (r *SQLProjectRepository) CreateProject(ctx context.Context, p *Project) er
 		p.UpdatedAt,
 	)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "unique") ||
-			strings.Contains(strings.ToLower(err.Error()), "duplicate") ||
-			strings.Contains(err.Error(), "23505") {
+		if isUniqueConstraintError(err) {
 			return ErrProjectAlreadyExists
 		}
 		return fmt.Errorf("create project: %w", err)

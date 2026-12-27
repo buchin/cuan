@@ -351,9 +351,7 @@ func (r *SQLBatchCampaignRepository) Create(ctx context.Context, campaign *Batch
 		campaign.UpdatedAt,
 	)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "unique") ||
-			strings.Contains(strings.ToLower(err.Error()), "duplicate") ||
-			strings.Contains(err.Error(), "23505") {
+		if isUniqueConstraintError(err) {
 			return ErrDuplicateCampaign
 		}
 		return fmt.Errorf("create batch campaign: %w", err)

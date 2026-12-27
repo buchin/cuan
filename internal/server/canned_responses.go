@@ -34,6 +34,8 @@ type cannedStore struct {
 
 const cannedColumns = `id, shortcut, title, content, category, created_at, updated_at`
 
+var errCannedShortcutExists = errors.New("Shortcut already exists")
+
 func scanCannedResponse(row interface{ Scan(...any) error }) (CannedResponse, error) {
 	var c CannedResponse
 	err := row.Scan(&c.ID, &c.Shortcut, &c.Title, &c.Content, &c.Category, &c.CreatedAt, &c.UpdatedAt)
@@ -236,7 +238,7 @@ func (s *Server) cannedCreate(ctx context.Context, item CannedResponse) (CannedR
 		var existingID string
 		err := s.db.QueryRowContext(ctx, `SELECT id::text FROM canned_responses WHERE lower(shortcut) = lower($1)`, item.Shortcut).Scan(&existingID)
 		if err == nil {
-			return CannedResponse{}, errors.New("Shortcut already exists")
+			return CannedResponse{}, errCannedShortcutExists
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return CannedResponse{}, err
 		}
@@ -258,7 +260,7 @@ func (s *Server) cannedCreate(ctx context.Context, item CannedResponse) (CannedR
 	normShortcut := normalizeShortcut(item.Shortcut)
 	for _, existing := range s.canned.items {
 		if normalizeShortcut(existing.Shortcut) == normShortcut {
-			return CannedResponse{}, errors.New("Shortcut already exists")
+			return CannedResponse{}, errCannedShortcutExists
 		}
 	}
 
@@ -279,7 +281,7 @@ func (s *Server) cannedUpdate(ctx context.Context, id string, item CannedRespons
 		var existingID string
 		err := s.db.QueryRowContext(ctx, `SELECT id::text FROM canned_responses WHERE lower(shortcut) = lower($1) AND id::text != $2`, item.Shortcut, id).Scan(&existingID)
 		if err == nil {
-			return CannedResponse{}, errors.New("Shortcut already exists")
+			return CannedResponse{}, errCannedShortcutExists
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return CannedResponse{}, err
 		}
@@ -306,7 +308,7 @@ func (s *Server) cannedUpdate(ctx context.Context, id string, item CannedRespons
 	normShortcut := normalizeShortcut(item.Shortcut)
 	for exID, other := range s.canned.items {
 		if exID != id && normalizeShortcut(other.Shortcut) == normShortcut {
-			return CannedResponse{}, errors.New("Shortcut already exists")
+			return CannedResponse{}, errCannedShortcutExists
 		}
 	}
 
@@ -421,7 +423,7 @@ func (s *Server) handleCreateCannedResponse(w http.ResponseWriter, r *http.Reque
 
 	created, err := s.cannedCreate(r.Context(), item)
 	if err != nil {
-		if strings.Contains(err.Error(), "already exists") {
+		if errors.Is(err, errCannedShortcutExists) {
 			respondJSONError(w, http.StatusConflict, err.Error())
 			return
 		}
@@ -469,7 +471,7 @@ func (s *Server) handleUpdateCannedResponse(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err != nil {
-		if strings.Contains(err.Error(), "already exists") {
+		if errors.Is(err, errCannedShortcutExists) {
 			respondJSONError(w, http.StatusConflict, err.Error())
 			return
 		}

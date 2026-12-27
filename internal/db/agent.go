@@ -758,7 +758,7 @@ func (r *SQLAgentRepository) CreateAgent(ctx context.Context, agent *Agent) erro
 		agent.UpdatedAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique constraint") {
+		if isUniqueConstraintError(err) {
 			return ErrDuplicateAgent
 		}
 		return fmt.Errorf("create agent: %w", err)
@@ -1156,7 +1156,7 @@ func (r *SQLAgentRepository) CreateConnection(ctx context.Context, conn *AgentCo
 		conn.UpdatedAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique constraint") {
+		if isUniqueConstraintError(err) {
 			return ErrDuplicateConnection
 		}
 		return fmt.Errorf("create agent connection: %w", err)

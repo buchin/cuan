@@ -294,7 +294,7 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
         icon = <CheckCircle2 className={`${dim} text-[color:var(--status-success)] shrink-0`} />
         break
       case 'building':
-        icon = <StatusDot size={dotSize} status="working" pulse aria-label={t('Sedang berjalan')} />
+        icon = <StatusDot size={dotSize} status="deploying" pulse aria-label={t('Sedang berjalan')} />
         break
       case 'failed':
         icon = <StatusDot size={dotSize} status="danger" aria-label={t('Gagal')} />
@@ -324,7 +324,7 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
       if (step.status === 'success') {
         indicatorIcon = <CheckCircle2 className="h-4 w-4 text-[color:var(--status-success)]" aria-hidden />
       } else if (step.status === 'building') {
-        indicatorIcon = <StatusDot size="md" status="working" pulse aria-hidden />
+        indicatorIcon = <StatusDot size="md" status="deploying" pulse aria-hidden />
       } else if (step.status === 'failed') {
         indicatorIcon = <StatusDot size="md" status="danger" aria-hidden />
       } else if (step.status === 'pending') {
