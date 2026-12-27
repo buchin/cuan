@@ -6,6 +6,7 @@ import { Project, Task } from '../../api/types'
 import { workStatus } from '../tasks/task-ui'
 import { openProjectTerminal } from './open-project-terminal'
 import { useLanguage } from '../../context/LanguageContext'
+import { sortProjects, type ProjectSort } from './project-sorting'
 import { HairlineList, HairlineListItem } from '../../components/layout/HairlineList'
 import { StatusDot } from '../../components/ui/StatusDot'
 import { SlideDrawer } from '../../components/layout/SlideDrawer'
@@ -37,6 +38,7 @@ export function ProjectsView({
 }: ProjectsViewProps) {
   const [activeTab, setActiveTab] = useState<'active' | 'archived'>('active')
   const [search, setSearch] = useState('')
+  const [sort, setSort] = useState<ProjectSort>('active')
   const [busy, setBusy] = useState('')
   const [openingTerminalId, setOpeningTerminalId] = useState('')
   const [error, setError] = useState('')
@@ -93,7 +95,7 @@ export function ProjectsView({
   const activeProjects = projects.filter((p) => !p.is_archived)
   const archivedProjects = projects.filter((p) => p.is_archived)
 
-  const displayedProjects = (
+  const filteredProjects = (
     activeTab === 'active' ? activeProjects : archivedProjects
   )
     .filter(
@@ -101,21 +103,7 @@ export function ProjectsView({
         (p.name || '').toLowerCase().includes(search.toLowerCase()) ||
         (p.repo_url && p.repo_url.toLowerCase().includes(search.toLowerCase())),
     )
-    .sort((a, b) => {
-      // 1. Projects with active / queued tasks first
-      const aActive = (a.task_progress?.active || 0) + (a.task_progress?.queued || 0)
-      const bActive = (b.task_progress?.active || 0) + (b.task_progress?.queued || 0)
-      if (aActive > 0 && bActive === 0) return -1
-      if (bActive > 0 && aActive === 0) return 1
-
-      // 2. Latest updated_at (or created_at)
-      const aTime = Date.parse(a.updated_at || a.created_at || '') || 0
-      const bTime = Date.parse(b.updated_at || b.created_at || '') || 0
-      if (bTime !== aTime) return bTime - aTime
-
-      // 3. Alphabetical tie-breaker
-      return (a.name || '').localeCompare(b.name || '')
-    })
+  const displayedProjects = sortProjects(filteredProjects, sort)
 
   const getTaskCountForProject = (projectId: string) => {
     return tasks.filter(
@@ -163,22 +151,36 @@ export function ProjectsView({
         <ListSearch aria-label={t('Search projects')} placeholder={t('Search projects…')} value={search} onChange={event=>setSearch(event.target.value)} />
       </div>
 
-      {search.trim() && displayedProjects.length > 0 && (
-        <div className="flex items-center justify-between gap-3 text-sm">
-          <span className="text-muted-foreground">
-            {displayedProjects.length} {t('projects')}
-          </span>
-          <button className="action-secondary" onClick={() => setSearch('')}>
-            {t('Clear search')}
-          </button>
-        </div>
-      )}
-
       {/* Category Filter Chips */}
       <ListTabs aria-label={t('Project filters')}>
         <ListTab selected={activeTab==='active'} count={activeProjects.length} onClick={()=>setActiveTab('active')}>{t('Active Projects')}</ListTab>
         <ListTab selected={activeTab==='archived'} count={archivedProjects.length} onClick={()=>setActiveTab('archived')}>{t('Archived')}</ListTab>
       </ListTabs>
+      <div className="flex min-h-10 items-center justify-between gap-3 text-sm">
+        <span data-testid="visible-project-count" className="text-xs tabular-nums text-muted-foreground">
+          {displayedProjects.length} {t('projects')}
+        </span>
+        <div className="flex items-center gap-3">
+          {search.trim() && (
+            <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setSearch('')}>
+              {t('Clear search')}
+            </button>
+          )}
+          <label>
+            <span className="sr-only">{t('Sort projects')}</span>
+            <select
+              aria-label={t('Sort projects')}
+              value={sort}
+              onChange={(event) => setSort(event.target.value as ProjectSort)}
+              className="max-w-[11rem] min-h-8 bg-transparent py-1 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <option value="active">{t('Most active')}</option>
+              <option value="updated">{t('Recently updated')}</option>
+              <option value="name">{t('Name A–Z')}</option>
+            </select>
+          </label>
+        </div>
+      </div>
 
       {/* Projects Display: HairlineList Canvas (Zero nested cards) */}
       {displayedProjects.length === 0 ? (

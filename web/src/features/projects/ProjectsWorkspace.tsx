@@ -14,6 +14,7 @@ import { ProjectIcon } from './ProjectIcon'
 import { ProjectWorkView } from './ProjectWorkView'
 import { ProjectActivityView } from './ProjectActivityView'
 import { ProjectDeploymentsView } from './ProjectDeploymentsView'
+import { sortProjects, type ProjectSort } from './project-sorting'
 
 function formatProjectActivity(item: Project, language: string): string {
   const timestamp = item.updated_at || item.created_at
@@ -68,6 +69,7 @@ export function ProjectsWorkspace({
   const deploymentsView = pathSegments[2] === 'deployments'
   const activityView = pathSegments[2] === 'tasks' || pathSegments[2] === 'activity'
   const [query, setQuery] = useState('')
+  const [sort, setSort] = useState<ProjectSort>('active')
   const [searchOpen, setSearchOpen] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const hasActiveSearch = Boolean(query.trim())
@@ -96,28 +98,14 @@ export function ProjectsWorkspace({
 
   const visible = useMemo(() => {
     const q = query.toLowerCase().trim()
-    return projects
+    const filtered = projects
       .filter(
         (item) =>
           !!item.is_archived === archived &&
           (!q || item.name.toLowerCase().includes(q)),
       )
-      .sort((a, b) => {
-        // 1. Projects with active / queued tasks first
-        const aActive = (a.task_progress?.active || 0) + (a.task_progress?.queued || 0)
-        const bActive = (b.task_progress?.active || 0) + (b.task_progress?.queued || 0)
-        if (aActive > 0 && bActive === 0) return -1
-        if (bActive > 0 && aActive === 0) return 1
-
-        // 2. Latest updated_at (or created_at)
-        const aTime = Date.parse(a.updated_at || a.created_at || '') || 0
-        const bTime = Date.parse(b.updated_at || b.created_at || '') || 0
-        if (bTime !== aTime) return bTime - aTime
-
-        // 3. Alphabetical tie-breaker
-        return (a.name || '').localeCompare(b.name || '')
-      })
-  }, [projects, archived, query])
+    return sortProjects(filtered, sort)
+  }, [projects, archived, query, sort])
   async function archive() {
     if (!project || !onArchiveProject || busy) return
     if (
@@ -285,6 +273,24 @@ export function ProjectsWorkspace({
               </ListTab>
             ))}
           </ListTabs>
+          <div className="flex min-h-10 items-center justify-between gap-2 border-t border-border/30 py-1.5">
+            <span data-testid="visible-project-count" className="text-xs tabular-nums text-muted-foreground">
+              {visible.length} {t('projects')}
+            </span>
+            <label className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <span className="sr-only">{t('Sort projects')}</span>
+              <select
+                aria-label={t('Sort projects')}
+                value={sort}
+                onChange={(event) => setSort(event.target.value as ProjectSort)}
+                className="max-w-[10.5rem] min-h-8 truncate bg-transparent py-1 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <option value="active">{t('Most active')}</option>
+                <option value="updated">{t('Recently updated')}</option>
+                <option value="name">{t('Name A–Z')}</option>
+              </select>
+            </label>
+          </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {visible.map((item) => {

@@ -284,6 +284,8 @@ const AREA_CAPTURES = {
     'media-empty-1920.png',
   ],
   projects: [
+    'project-list-sort-count-mobile-390.png',
+    'project-list-sort-count-desktop-1440.png',
     'project-deployments-secret-hidden-mobile-390.png',
     'project-deployments-secret-hidden-desktop-1440.png',
     'project-deployments-secret-shown-mobile-390.png',
