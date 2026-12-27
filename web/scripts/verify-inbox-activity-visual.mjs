@@ -108,6 +108,16 @@ try {
     assert.equal(await outgoingTrigger.evaluate((el) => getComputedStyle(el).pointerEvents), 'auto', 'Outgoing menu button must be interactive when its row is hovered')
     const outgoingTime = outgoingAction.locator('.wa-message-meta time')
     assert.equal((await outgoingTime.innerText()).trim(), '10:59', 'Outgoing timestamp must remain visible inside the bubble')
+    const outgoingBubbleBox = await outgoingAction.boundingBox()
+    const outgoingMetaBox = await outgoingAction.locator('.wa-message-meta').boundingBox()
+    assert.ok(outgoingBubbleBox && outgoingMetaBox, 'Outgoing bubble and timestamp/check metadata must both render')
+    assert.ok(
+      outgoingMetaBox.x >= outgoingBubbleBox.x - 1 &&
+        outgoingMetaBox.x + outgoingMetaBox.width <= outgoingBubbleBox.x + outgoingBubbleBox.width + 1 &&
+        outgoingMetaBox.y >= outgoingBubbleBox.y - 1 &&
+        outgoingMetaBox.y + outgoingMetaBox.height <= outgoingBubbleBox.y + outgoingBubbleBox.height + 1,
+      `Outgoing timestamp and check must stay inside the bubble at ${width}px (bubble=${JSON.stringify(outgoingBubbleBox)}, meta=${JSON.stringify(outgoingMetaBox)})`,
+    )
     await page.screenshot({ path: path.join(output, `message-actions-${width}-dark.png`), fullPage: true })
 
     // Initial phrase must be Exploring workspace…

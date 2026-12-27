@@ -143,8 +143,10 @@ export function Fixture() {
             <div className="wa-message-row items-end flex flex-col">
               <ItemActions subtle label="Outgoing message" actions={[{ label: 'Copy message', run: () => {} }]}>
                 <div data-testid="outgoing-action-bubble" className="wa-message-bubble wa-outgoing">
-                  {'Outgoing text with delivery status and room for the action control. '.repeat(4)}
-                  <span className="wa-message-meta"><time>10:59</time><span aria-label="Message saved">✓</span></span>
+                  <div className="wa-plain-text whitespace-pre-wrap break-words font-sans">
+                    <span>{'Outgoing text with delivery status and room for the action control. '.repeat(4)}</span>
+                    <span className="wa-message-meta"><time>10:59</time><span aria-label="Message saved">✓</span></span>
+                  </div>
                 </div>
               </ItemActions>
             </div>
