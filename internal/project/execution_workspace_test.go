@@ -181,3 +181,52 @@ func TestExecutionWorkspaceCustomDeployBranch(t *testing.T) {
 		t.Fatalf("expected cuan.deployBranch %q, got %q (err: %v)", "production", strings.TrimSpace(string(deployOut)), err)
 	}
 }
+
+func TestExecutionWorkspacePreservesHeadWhenBaseAdvances(t *testing.T) {
+	ctx := context.Background()
+	source := filepath.Join(t.TempDir(), "source")
+	os.MkdirAll(source, 0700)
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", args...).CombinedOutput()
+		if err != nil {
+			t.Fatal(string(out), err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "--initial-branch=dev", source)
+	run("-C", source, "config", "user.name", "Fixture")
+	run("-C", source, "config", "user.email", "fixture@example.invalid")
+	os.WriteFile(filepath.Join(source, "README"), []byte("initial"), 0600)
+	run("-C", source, "add", "README")
+	run("-C", source, "commit", "-m", "initial")
+	run("-C", source, "update-ref", "refs/remotes/origin/dev", "HEAD")
+
+	s := NewService(NewMemoryStore(), nil, "fixture-secret", t.TempDir())
+	p := &ProjectResponse{RepoURL: "https://github.com/fixture/repo", LocalPath: source, DefaultBranch: "dev"}
+	ws, err := s.TaskExecutionWorkspace(ctx, "task-pin-head", SnapshotProjectGuidance("Work", p), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Commit verified work in the task worktree.
+	os.WriteFile(filepath.Join(ws, "feature.txt"), []byte("done"), 0600)
+	run("-C", ws, "add", "feature.txt")
+	run("-C", ws, "commit", "-m", "feature")
+	before := run("-C", ws, "rev-parse", "HEAD")
+
+	// Advance origin/dev while the task commit is retained.
+	os.WriteFile(filepath.Join(source, "upstream.txt"), []byte("new"), 0600)
+	run("-C", source, "add", "upstream.txt")
+	run("-C", source, "commit", "-m", "upstream advance")
+	run("-C", source, "update-ref", "refs/remotes/origin/dev", "HEAD")
+
+	// Reopening the workspace must NOT silently rebase and rewrite HEAD.
+	resumed, err := s.TaskExecutionWorkspace(ctx, "task-pin-head", SnapshotProjectGuidance("Work", p), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := run("-C", resumed, "rev-parse", "HEAD")
+	if after != before {
+		t.Fatalf("ExecutionWorkspace rewrote HEAD from %s to %s when origin/dev advanced", before, after)
+	}
+}
