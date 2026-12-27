@@ -99,7 +99,7 @@ func runInboxDelegation(t *testing.T, topic, managed bool, promptOverride ...str
 	api := httptest.NewServer(s.Router())
 	defer api.Close()
 	s.taskAgentURL = api.URL
-	content := "```cuan-delegate\n{\"title\":\"Audit security\",\"description\":\"Read-only security audit. Report findings and evidence; do not modify or deploy.\",\"project_id\":\"delegate-project\",\"authorization_message_id\":\"AUTH\"}\n```"
+	content := "```cuan-delegate\n{\"title\":\"Audit security\",\"description\":\"Read-only security audit. Report findings and evidence; do not modify or deploy.\",\"project_id\":\"delegate-project\",\"execution_category\":\"readonly\",\"authorization_message_id\":\"AUTH\"}\n```"
 	if managed {
 		content = strings.Replace(content, `"project_id":"delegate-project"`, `"project_name":"Managed audit"`, 1)
 	}

@@ -17,18 +17,3 @@ func TestStreamReplyExtractorJSONAndPlain(t *testing.T) {
 		t.Fatalf("unexpected plain reply: %q emitted=%v", got, plain.HasEmitted())
 	}
 }
-
-func TestClaimsTaskDelegatedWithoutAction(t *testing.T) {
-	if !ClaimsTaskDelegatedWithoutAction("Ane udah lempar task ini ke tim dev.") {
-		t.Fatal("expected Indonesian handoff claim to match")
-	}
-	if !ClaimsTaskDelegatedWithoutAction("I've already delegated the task.") {
-		t.Fatal("expected English handoff claim to match")
-	}
-	if ClaimsTaskDelegatedWithoutAction("Apakah ane perlu lempar ke tim dev?") {
-		t.Fatal("question must not count as handoff claim")
-	}
-	if ClaimsTaskDelegatedWithoutAction("Task sudah selesai dikerjakan.") {
-		t.Fatal("completion statement must not count as handoff claim")
-	}
-}

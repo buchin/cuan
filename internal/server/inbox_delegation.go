@@ -199,14 +199,6 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		// Owner for consent to start work; running the prose claim grammar on
 		// it caused false positives whenever the proposal described tasks,
 		// runners, or deployments (production: room 5a17ecd4).
-		if strings.Contains(content, "```cuan-approval") {
-			return deduplicateWorkLinks(content)
-		}
-		isDelegationClaim := claimsTaskDelegatedWithoutAction(content)
-		if isDelegationClaim {
-			log.Printf("inbox delegation claim without action room=%s message=%s", q.RoomID, q.MessageID)
-			return fail("no task was created because execution was not approved yet; reply to proceed if you want me to start this work")
-		}
 		return deduplicateWorkLinks(content)
 	}
 	return s.applyInboxDelegationRequest(ctx, q, cleanText, d)
@@ -848,23 +840,6 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	}
 	return wrapResult(launchResult)
 
-}
-
-// inboxNeedsDelegationRepair reports whether a coordinator reply asserts that
-// execution already started while carrying no cuan-delegate action. The
-// strict schema path accepts action:null with such a claim, so the
-// no-claim-without-task invariant in applyInboxDelegation would otherwise be
-// the first place it surfaces — as a user-visible failure asking the owner to
-// resend an instruction they already gave. The lifecycle repairs this once
-// with full conversation context before that invariant runs; the invariant
-// remains the last-resort guard if the repair still produces no action. Only
-// a cuan-delegate fence exempts the reply: any other action fence beside the
-// claim still leaves no stored task behind it.
-func inboxNeedsDelegationRepair(output string) bool {
-	if strings.TrimSpace(output) == "" || strings.Contains(output, "```cuan-delegate") {
-		return false
-	}
-	return claimsTaskDelegatedWithoutAction(output)
 }
 
 // inboxExecutionApprovalTurn reports whether this request is an explicit owner

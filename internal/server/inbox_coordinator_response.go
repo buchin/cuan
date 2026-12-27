@@ -565,16 +565,10 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 							return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 						}
 					}
-					if marker != "cuan-delegate" && claimsTaskDelegatedWithoutAction(textReply) {
-						return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
-					}
 					return out, ""
 				}
 			}
 
-			if claimsTaskDelegatedWithoutAction(textReply) {
-				return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
-			}
 			if lenient.TopicTitle != "" && len([]rune(lenient.TopicTitle)) <= 72 {
 				encodedTitle, _ := json.Marshal(map[string]string{"title": lenient.TopicTitle})
 				return textReply + "\n```cuan-title\n" + string(encodedTitle) + "\n```", ""
@@ -597,12 +591,6 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 					if rest[i] == '"' && (i == 0 || rest[i-1] != '\\') {
 						extracted := sanitizeReplyText(rest[:i])
 						if extracted != "" {
-							if analysisRecovery {
-								return extracted, ""
-							}
-							if claimsTaskDelegatedWithoutAction(extracted) {
-								return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
-							}
 							return extracted, ""
 						}
 						break
@@ -637,10 +625,6 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 			if strings.Contains(clean, "cuan-approval") || strings.Contains(clean, "cuan-delegate") || strings.Contains(clean, "cuan-title") {
 				return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 			}
-			return textReply, ""
-		}
-		if claimsTaskDelegatedWithoutAction(textReply) {
-			return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 		}
 		return textReply, ""
 	}

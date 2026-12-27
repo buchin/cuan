@@ -97,9 +97,9 @@ func runInboxProcessLossRecovery(t *testing.T, structured, repository bool, reco
 		b, _ := json.Marshal(map[string]any{"event": "result", "result": map[string]string{"status": "SUCCESS", "response": coordinatorFixtureResponse(v)}})
 		return string(b)
 	}
-	first := response("```cuan-delegate\n{\"title\":\"Verify saved artifact\",\"description\":\"Create an artifact once and verify it. Do not deploy.\",\"project_id\":\"recovery-project\",\"authorization_message_id\":\"AUTH\"}\n```")
+	first := response("```cuan-delegate\n{\"title\":\"Verify saved artifact\",\"description\":\"Create an artifact once and verify it. Do not deploy.\",\"project_id\":\"recovery-project\",\"execution_category\":\"ops\",\"authorization_message_id\":\"AUTH\"}\n```")
 	if structured {
-		first = response("```cuan-approval\n{\"title\":\"Verify saved artifact\",\"description\":\"Create an artifact once and verify it. Do not deploy.\",\"project_id\":\"recovery-project\"}\n```")
+		first = response("```cuan-approval\n{\"title\":\"Verify saved artifact\",\"description\":\"Create an artifact once and verify it. Do not deploy.\",\"project_id\":\"recovery-project\",\"execution_category\":\"ops\"}\n```")
 	}
 	scope := "Create an artifact once and verify it. Do not deploy."
 	if !repository {
