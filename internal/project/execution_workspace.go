@@ -97,7 +97,6 @@ func (s *Service) ExecutionWorkspace(ctx context.Context, taskID string, p *Proj
 		if e != nil || current != branch {
 			return "", errors.New("Task workspace branch changed; retained work needs review")
 		}
-		preflightWorkspaceRebase(ctx, destination, source, p.DefaultBranch)
 		settings := SettingsFromMetadata(p.Metadata)
 		s.configureWorkspaceDeployBranch(ctx, destination, p)
 		_ = syncWorkspaceEnvironment(destination, settings.Environment)
@@ -366,22 +365,6 @@ func (s *Service) projectTerminalWorkspace(ctx context.Context, projectID string
 	s.configureWorkspaceDeployBranch(ctx, destination, p)
 	_ = syncWorkspaceEnvironment(destination, settings.Environment)
 	return destination, nil
-}
-
-func preflightWorkspaceRebase(ctx context.Context, destination, source, defaultBranch string) {
-	if defaultBranch == "" {
-		defaultBranch = "main"
-	}
-	out, err := exec.CommandContext(ctx, "git", "-C", destination, "status", "--porcelain").Output()
-	if err != nil || len(strings.TrimSpace(string(out))) > 0 {
-		return
-	}
-	base := "refs/remotes/origin/" + defaultBranch
-	if _, err := exec.CommandContext(ctx, "git", "-C", source, "rev-parse", "--verify", base+"^{commit}").Output(); err == nil {
-		_ = exec.CommandContext(ctx, "git", "-C", destination, "rebase", base).Run()
-	} else if _, err := exec.CommandContext(ctx, "git", "-C", source, "rev-parse", "--verify", "refs/heads/"+defaultBranch+"^{commit}").Output(); err == nil {
-		_ = exec.CommandContext(ctx, "git", "-C", destination, "rebase", "refs/heads/"+defaultBranch).Run()
-	}
 }
 
 func (s *Service) configureWorkspaceDeployBranch(ctx context.Context, destination string, p *ProjectResponse) {
