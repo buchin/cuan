@@ -14,25 +14,54 @@ import (
 // succeeded with a verified healthy deployment receipt, and no acceptance gap
 // remains. This avoids a redundant coordinator LLM evaluation call (~19s) on
 // clean releases while keeping every safety gate intact.
-func hasHealthyNativeDeployReceipt(detail *task.TaskDetailResponse, attemptID string) bool {
+func healthyNativeDeployReceipt(detail *task.TaskDetailResponse, attemptID string) (string, bool) {
 	if detail == nil || attemptID == "" {
-		return false
+		return "", false
 	}
 	for _, act := range detail.Activities {
 		if act == nil || act.ActivityType != "deployment_verified" || act.Author != "cuan-deploy" || act.AttemptID == nil || *act.AttemptID != attemptID {
 			continue
 		}
 		var payload struct {
-			Health string `json:"health"`
-			Status string `json:"status"`
+			Health     string `json:"health"`
+			Status     string `json:"status"`
+			ReleaseSHA string `json:"release_sha"`
+			CommitSHA  string `json:"commit_sha"`
 		}
 		if err := json.Unmarshal([]byte(act.Message), &payload); err == nil {
 			if strings.EqualFold(payload.Health, "healthy") || strings.EqualFold(payload.Status, "success") {
-				return true
+				sha := strings.TrimSpace(payload.ReleaseSHA)
+				if sha == "" {
+					sha = strings.TrimSpace(payload.CommitSHA)
+				}
+				return sha, true
 			}
 		}
 	}
-	return false
+	return "", false
+}
+
+func hasHealthyNativeDeployReceipt(detail *task.TaskDetailResponse, attemptID string) bool {
+	_, ok := healthyNativeDeployReceipt(detail, attemptID)
+	return ok
+}
+
+// canClosePublicationDoDFromNativeRelease reports whether the only remaining
+// incomplete DoD items are publication/live-health checks already satisfied by
+// the native release receipt, on a commit that touches no UI, migration, deploy,
+// or HTTP route/handler surface.
+func (s *Server) canClosePublicationDoDFromNativeRelease(ctx context.Context, detail *task.TaskDetailResponse) bool {
+	if s.projectSvc == nil || detail == nil || detail.ProjectID == "" || detail.CommitSHA == "" {
+		return false
+	}
+	if !allIncompleteDoDArePublicationOrHealth(detail.DoDChecklist) {
+		return false
+	}
+	files, err := s.projectSvc.ChangedFilesForCommit(ctx, detail.ProjectID, detail.CommitSHA)
+	if err != nil {
+		return false
+	}
+	return isNonRuntimeChangedFiles(files) || !requiresPostDeployLiveInspectionFiles(files)
 }
 
 func (s *Server) tryDeterministicNativeReleaseCompletion(ctx context.Context, detail *task.TaskDetailResponse) bool {
@@ -45,24 +74,6 @@ func (s *Server) tryDeterministicNativeReleaseCompletion(ctx context.Context, de
 	if detail.LatestAttempt.Kind != "native_release" || detail.LatestAttempt.Status != task.AttemptStatusSucceeded {
 		return false
 	}
-	if !allDoDItemsCompleted(detail.DoDChecklist) {
-		if len(detail.DoDChecklist) == 0 {
-			log.Printf("[DeterministicReleaseDone] task=%s skipped: empty dod_checklist", detail.ID)
-		} else {
-			for _, item := range detail.DoDChecklist {
-				if !item.Completed {
-					log.Printf("[DeterministicReleaseDone] task=%s skipped: incomplete DoD item %q", detail.ID, item.Text)
-					break
-				}
-			}
-		}
-		return false
-	}
-	gaps := s.executionAcceptanceGaps(ctx, detail)
-	if len(gaps) > 0 {
-		log.Printf("[DeterministicReleaseDone] task=%s skipped: %d acceptance gap(s): %v", detail.ID, len(gaps), gaps)
-		return false
-	}
 	hasSourceApproval := false
 	for _, act := range detail.Activities {
 		if act != nil && act.ActivityType == "native_source_review_approved" {
@@ -70,7 +81,50 @@ func (s *Server) tryDeterministicNativeReleaseCompletion(ctx context.Context, de
 			break
 		}
 	}
-	hasHealthyDeploy := hasHealthyNativeDeployReceipt(detail, detail.LatestAttempt.ID)
+	deploySHA, hasHealthyDeploy := healthyNativeDeployReceipt(detail, detail.LatestAttempt.ID)
+
+	evalDetail := detail
+	var updatedChecklist *[]task.DoDItem
+	if !allDoDItemsCompleted(detail.DoDChecklist) {
+		if hasSourceApproval && hasHealthyDeploy && s.canClosePublicationDoDFromNativeRelease(ctx, detail) {
+			evidence := "Verified by native release delivery & healthy deployment receipt (attempt " + detail.LatestAttempt.ID + ")."
+			if deploySHA != "" {
+				evidence = "Verified by native release delivery & healthy deployment receipt (" + deploySHA + ", attempt " + detail.LatestAttempt.ID + ")."
+			}
+			closed := make([]task.DoDItem, len(detail.DoDChecklist))
+			copy(closed, detail.DoDChecklist)
+			for i := range closed {
+				if !closed[i].Completed {
+					closed[i].Completed = true
+					if strings.TrimSpace(closed[i].Evidence) == "" {
+						closed[i].Evidence = evidence
+					}
+				}
+			}
+			cloned := *detail
+			cloned.Task = detail.Task
+			cloned.DoDChecklist = closed
+			evalDetail = &cloned
+			updatedChecklist = &closed
+		} else {
+			if len(detail.DoDChecklist) == 0 {
+				log.Printf("[DeterministicReleaseDone] task=%s skipped: empty dod_checklist", detail.ID)
+			} else {
+				for _, item := range detail.DoDChecklist {
+					if !item.Completed {
+						log.Printf("[DeterministicReleaseDone] task=%s skipped: incomplete DoD item %q", detail.ID, item.Text)
+						break
+					}
+				}
+			}
+			return false
+		}
+	}
+	gaps := s.executionAcceptanceGaps(ctx, evalDetail)
+	if len(gaps) > 0 {
+		log.Printf("[DeterministicReleaseDone] task=%s skipped: %d acceptance gap(s): %v", detail.ID, len(gaps), gaps)
+		return false
+	}
 	stage := resolveTaskCompletionStage(taskStageInput{
 		TaskStatus:          detail.Status,
 		LatestAttemptKind:   detail.LatestAttempt.Kind,
@@ -92,9 +146,11 @@ func (s *Server) tryDeterministicNativeReleaseCompletion(ctx context.Context, de
 			return false
 		}
 	}
-	updated, err := s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", task.UpdateTaskRequest{
-		Status: &done,
-	})
+	req := task.UpdateTaskRequest{Status: &done}
+	if updatedChecklist != nil {
+		req.DoDChecklist = updatedChecklist
+	}
+	updated, err := s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", req)
 	if err != nil || updated == nil {
 		log.Printf("[DeterministicReleaseDone] task=%s skipped: done transition failed: %v", detail.ID, err)
 		return false
