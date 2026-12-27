@@ -114,6 +114,10 @@ func (p *DatabaseProvisioner) Provision(ctx context.Context, req ProvisionReques
 		dbName = fmt.Sprintf("cuan_%s_%s", safeProject, randomSuffix)
 	}
 
+	if !validIdentifierRegex.MatchString(dbName) {
+		return nil, fmt.Errorf("%w: db_name %q", ErrInvalidSQLIdentifier, dbName)
+	}
+
 	dbUser := strings.TrimSpace(req.DBUser)
 	dbPassword := strings.TrimSpace(req.DBPassword)
 
@@ -137,9 +141,6 @@ func (p *DatabaseProvisioner) Provision(ctx context.Context, req ProvisionReques
 			dbPassword = generatedPass
 		}
 
-		if !validIdentifierRegex.MatchString(dbName) {
-			return nil, fmt.Errorf("%w: db_name %q", ErrInvalidSQLIdentifier, dbName)
-		}
 		if !validIdentifierRegex.MatchString(dbUser) {
 			return nil, fmt.Errorf("%w: db_user %q", ErrInvalidSQLIdentifier, dbUser)
 		}

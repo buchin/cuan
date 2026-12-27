@@ -3,6 +3,7 @@ package deployer
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -324,14 +325,13 @@ CREATE TABLE ` + "`" + `items` + "`" + ` (id INT AUTO_INCREMENT PRIMARY KEY, cat
 		t.Errorf("expected 2 tables, got: %d", myRes.TablesCount)
 	}
 
-	// 3. Identifier validation: SQL Injection protection
-	maliciousReq := ProvisionRequest{
-		ProjectID: "proj_hacker",
-		Engine:    "postgres",
-		DBName:    "db; DROP DATABASE master; --",
-	}
-	_, err = prov.Provision(ctx, maliciousReq)
-	if err == nil {
-		t.Fatalf("expected error on malicious identifier, got nil")
+	// 3. Identifier validation: SQL Injection & SQLite path traversal protection
+	for _, tc := range []ProvisionRequest{
+		{ProjectID: "proj_hacker", Engine: "postgres", DBName: "db; DROP DATABASE master; --"},
+		{ProjectID: "proj_hacker", Engine: "sqlite", DBName: "../../escape"},
+	} {
+		if _, err = prov.Provision(ctx, tc); !errors.Is(err, ErrInvalidSQLIdentifier) {
+			t.Fatalf("expected ErrInvalidSQLIdentifier for engine=%s db_name=%q, got %v", tc.Engine, tc.DBName, err)
+		}
 	}
 }
