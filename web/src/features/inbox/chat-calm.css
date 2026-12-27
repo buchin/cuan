@@ -812,10 +812,10 @@ svg.task-pulse-subtle {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .task-pulse-subtle {
-    animation: none;
-  }
-  .status-dot.animate-ping {
+  .task-pulse-subtle,
+  .status-dot.animate-ping,
+  .animate-pulse,
+  .animate-ping {
     animation: none;
   }
 }
