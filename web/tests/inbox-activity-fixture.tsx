@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { LanguageProvider } from '../src/context/LanguageContext'
 import { InboxActivity, InboxAnsweredBy } from '../src/features/inbox/InboxActivity'
+import { ItemActions } from '../src/components/ui/ItemActions'
 import '../src/index.css'
 import '../src/features/inbox/chat-calm.css'
 
@@ -37,6 +38,24 @@ export function Fixture() {
     queue_reason: 'waiting_previous_message',
     created_at: new Date(Date.now() - 5000).toISOString(),
     steps: [],
+  }
+  const emptyCompletedRequest = {
+    ...queuedRequest,
+    request_id: 'req-empty-completed-1',
+    state: 'completed' as const,
+    reply_id: undefined,
+    steps: [{ seq: 1, kind: 'finished', text: 'Completed.', at: now }],
+  }
+  const failedRequest = {
+    ...queuedRequest,
+    request_id: 'req-failed-1',
+    state: 'failed' as const,
+    safe_error: 'The reply could not be completed.',
+  }
+  const interruptedRequest = {
+    ...queuedRequest,
+    request_id: 'req-interrupted-1',
+    state: 'interrupted' as const,
   }
 
   // A finished reply keeps one quiet line naming the brain that produced it. The
@@ -101,6 +120,34 @@ export function Fixture() {
               bubble={true}
               onCancel={async () => {}}
             />
+          </div>
+          <div data-testid="empty-completed-activity-wrapper">
+            <InboxActivity request={emptyCompletedRequest} bubble onCancel={async () => {}} />
+          </div>
+          <div data-testid="failed-activity-wrapper">
+            <InboxActivity request={failedRequest} bubble onCancel={async () => {}} onRetry={async () => {}} />
+          </div>
+          <div data-testid="interrupted-activity-wrapper">
+            <InboxActivity request={interruptedRequest} bubble onCancel={async () => {}} onRetry={async () => {}} onCheckStatus={async () => {}} />
+          </div>
+
+          <div className="wa-chat w-full" data-testid="message-actions-fixture">
+            <div className="wa-message-row items-start flex flex-col">
+              <ItemActions subtle label="Incoming message" actions={[{ label: 'Copy message', run: () => {} }]}>
+                <div data-testid="incoming-action-bubble" className="wa-message-bubble wa-incoming">
+                  {'Incoming text with its own message time and room for the action control. '.repeat(4)}
+                  <span className="wa-message-meta"><time>10:59</time></span>
+                </div>
+              </ItemActions>
+            </div>
+            <div className="wa-message-row items-end flex flex-col">
+              <ItemActions subtle label="Outgoing message" actions={[{ label: 'Copy message', run: () => {} }]}>
+                <div data-testid="outgoing-action-bubble" className="wa-message-bubble wa-outgoing">
+                  {'Outgoing text with delivery status and room for the action control. '.repeat(4)}
+                  <span className="wa-message-meta"><time>10:59</time><span aria-label="Message saved">✓</span></span>
+                </div>
+              </ItemActions>
+            </div>
           </div>
 
           {/* Completed reply attribution inside the reply bubble footer,

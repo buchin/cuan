@@ -62,6 +62,16 @@ try {
 
     // Bubble stop button must be icon-only, filled square, >= 44x44px touch target, with localized aria-label & title
     const activityWrapper = page.locator('[data-testid="inbox-activity-wrapper"]')
+    assert.equal(await page.locator('[data-testid="empty-completed-activity-wrapper"] [data-response-state]').count(), 0, 'Empty completed placeholder bubble must not render')
+    assert.equal(await page.locator('[data-testid="inbox-activity-queued-wrapper"] [data-response-state="queued"]').count(), 1, 'Queued reply status must remain visible')
+    assert.equal(await page.locator('[data-testid="failed-activity-wrapper"] [data-response-state="failed"]').count(), 1, 'Failed reply status must remain visible')
+    assert.equal(await page.locator('[data-testid="interrupted-activity-wrapper"] [data-response-state="interrupted"]').count(), 1, 'Interrupted reply status must remain visible')
+    const activityBubble = activityWrapper.locator('[data-response-state="running"]')
+    const activityControls = activityWrapper.getByTestId('inbox-activity-controls')
+    const activityBubbleBox = await activityBubble.boundingBox()
+    const activityControlsBox = await activityControls.boundingBox()
+    assert.ok(activityBubbleBox && activityControlsBox, 'Reply bubble and separate controls row must both render')
+    assert.ok(activityControlsBox.y >= activityBubbleBox.y + activityBubbleBox.height - 1, 'Detail and Stop controls must sit below the reply bubble')
     const bubbleStopBtn = activityWrapper.getByRole('button', { name: /Hentikan respons|Stop reply/i })
     await bubbleStopBtn.waitFor({ state: 'visible', timeout: 5000 })
     const stopVisibleText = (await bubbleStopBtn.innerText()).trim()
@@ -74,6 +84,29 @@ try {
     assert.ok(stopBox && stopBox.width >= 44 && stopBox.height >= 44, `Stop button must be >= 44x44px, got ${stopBox?.width}x${stopBox?.height}`)
     const stopFill = await bubbleStopBtn.locator('svg').first().evaluate(el => getComputedStyle(el).fill)
     assert.ok(stopFill && stopFill !== 'none' && stopFill !== 'rgba(0, 0, 0, 0)', `Stop icon must be filled, got "${stopFill}"`)
+
+    const incomingAction = page.getByTestId('incoming-action-bubble')
+    const outgoingAction = page.getByTestId('outgoing-action-bubble')
+    const incomingTrigger = incomingAction.locator('xpath=../..').locator('[data-item-menu]')
+    const outgoingTrigger = outgoingAction.locator('xpath=../..').locator('[data-item-menu]')
+    const incomingBox = await incomingAction.boundingBox()
+    const outgoingBox = await outgoingAction.boundingBox()
+    const incomingMenuBox = await incomingTrigger.boundingBox()
+    const outgoingMenuBox = await outgoingTrigger.boundingBox()
+    assert.ok(incomingBox && outgoingBox && incomingMenuBox && outgoingMenuBox, 'Both message bubbles and action buttons must be visible in the real ItemActions fixture')
+    assert.ok(incomingMenuBox.x >= incomingBox.x + incomingBox.width - 1, `Incoming action menu must sit outside right edge: bubble=${JSON.stringify(incomingBox)} menu=${JSON.stringify(incomingMenuBox)}`)
+    assert.ok(outgoingMenuBox.x + outgoingMenuBox.width <= outgoingBox.x + 1, `Outgoing action menu must sit outside left edge: bubble=${JSON.stringify(outgoingBox)} menu=${JSON.stringify(outgoingMenuBox)}`)
+    if (width >= 500) {
+      const paneBox = await incomingAction.locator('xpath=../../..').boundingBox()
+      assert.ok(paneBox && incomingBox.width <= paneBox.width * 0.82 && outgoingBox.width <= paneBox.width * 0.82, `Bubbles must leave clear opposite-lane space in the 576px desktop pane: pane=${JSON.stringify(paneBox)} incoming=${JSON.stringify(incomingBox)} outgoing=${JSON.stringify(outgoingBox)}`)
+    }
+    await incomingAction.locator('xpath=../../..').hover()
+    await incomingTrigger.waitFor({ state: 'visible' })
+    assert.equal(await incomingTrigger.evaluate((el) => getComputedStyle(el).pointerEvents), 'auto', 'Incoming menu button must be interactive when its row is hovered')
+    await page.screenshot({ path: path.join(output, `message-actions-${width}-dark.png`) })
+    await outgoingAction.locator('xpath=../../..').hover()
+    await outgoingTrigger.waitFor({ state: 'visible' })
+    assert.equal(await outgoingTrigger.evaluate((el) => getComputedStyle(el).pointerEvents), 'auto', 'Outgoing menu button must be interactive when its row is hovered')
 
     // Initial phrase must be Exploring workspace…
     const initialText = await activityTextEl.innerText()
@@ -242,6 +275,8 @@ try {
     await page.waitForTimeout(100)
     const lightCaptureName = `inbox-activity-${width}-light.png`
     await page.screenshot({ path: path.join(output, lightCaptureName) })
+    await outgoingAction.locator('xpath=../../..').hover()
+    await page.screenshot({ path: path.join(output, `message-actions-${width}-light.png`) })
     console.log(`Saved: ${lightCaptureName}`)
 
     // 3. Trigger Real Tool Step

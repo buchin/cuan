@@ -179,10 +179,14 @@ test('6. Mobile-Safe Top Navbar Layout (< 360px): Single clean row and no button
     content.includes('<TerminalSessionHeader'),
     'TaskSessionPage must render shared TerminalSessionHeader'
   )
-  assert.match(
-    headerContent,
-    /<header className="relative flex h-10 shrink-0 items-center justify-between border-b bg-background px-2 sm:px-3/,
-    'Header must be single unified compact row (h-10)'
+  assert.ok(
+    headerContent.includes('dark relative flex h-10 shrink-0 items-center justify-between border-b border-[#303136] bg-[#17181c]') &&
+      headerContent.includes('text-[#e8e8ea]'),
+    'Terminal header must stay a compact row on the dark terminal surface'
+  )
+  assert.ok(
+    (content.match(/border-b border-\[#303136\] bg-\[#17181c\]/g) || []).length >= 2,
+    'Both TaskSessionPage headers must use the dark terminal surface'
   )
 
   // Secondary Row on Mobile must be eliminated to prevent vertical waste and collision

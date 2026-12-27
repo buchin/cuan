@@ -2452,13 +2452,13 @@ export function InboxView({
                       />
                     )}
                     {(!msg.work_update ? requestsByMessage.get(msg.uuid || '') || [] : []).map((q) => {
+                      // Provider selection and brain attribution only identify
+                      // the route used; they do not prove a reply was produced.
                       const isNoOpManualReply =
                         q.state === 'completed' &&
                         !msg.is_internal &&
                         msg.sender_type === 'operator' &&
                         !(q.steps || []).some((step) =>
-                          step.kind === 'provider' ||
-                          step.kind === 'brain_answered' ||
                           step.kind === 'delegation' ||
                           step.kind === 'approved_plan' ||
                           step.kind === 'output',
