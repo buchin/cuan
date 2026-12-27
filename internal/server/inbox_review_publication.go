@@ -450,18 +450,6 @@ func publicationGapFinding(observed *reviewPublication) string {
 	return publicationGapIncomplete
 }
 
-var publicationJargonTerms = []string{
-	"branch tugas",
-	"belum masuk ke branch",
-	"rilis aktif",
-	"auto-apply",
-	"merge conflict",
-}
-
-// isPublicationGapText is deliberately broader than isPublicationGapFinding: it
-// also catches reviewer prose that talks about unpublished work, so the reply
-// gets sanitized instead of leaking release jargon. The two saved findings still
-// come from their canonical constants so a wording change cannot drift.
 // isPublicationGapText checks only the canonical server-generated publication
 // gap finding rather than scanning free-form prose for language-specific words.
 func isPublicationGapText(text string) bool {
@@ -470,37 +458,6 @@ func isPublicationGapText(text string) bool {
 		return false
 	}
 	return isPublicationGapFinding(lower)
-}
-
-// sanitizePublicationJargon removes internal git/release jargon (such as "branch tugas"
-// or "rilis aktif") from user-facing publication status messages in Inbox.
-func sanitizePublicationJargon(text string) string {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return ""
-	}
-	lower := strings.ToLower(trimmed)
-	hasJargon := false
-	for _, term := range publicationJargonTerms {
-		if strings.Contains(lower, term) {
-			hasJargon = true
-			break
-		}
-	}
-	if !hasJargon {
-		return trimmed
-	}
-	for _, sep := range []string{", tetapi ", ", namun ", ". Tetapi ", ". Namun "} {
-		if idx := strings.Index(lower, sep); idx > 0 {
-			tail := lower[idx:]
-			for _, term := range publicationJargonTerms {
-				if strings.Contains(tail, term) {
-					return strings.TrimSpace(trimmed[:idx]) + ", tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi."
-				}
-			}
-		}
-	}
-	return "Perubahan sudah lolos pemeriksaan, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi."
 }
 
 func missingManagedSourceCorrection(decision inboxReviewEvaluation, observed *reviewPublication) bool {

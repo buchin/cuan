@@ -1004,17 +1004,6 @@ func TestTaskDeliveredImageAttachmentIDs_ExcludesVisualCaptures(t *testing.T) {
 	}
 }
 
-func TestSanitizePublicationJargon(t *testing.T) {
-	input := "Perbaikan akses skema MCP cuan-inspect pada mode sandbox serta pencatatan diagnostik sesi inbox chat sudah lolos pemeriksaan kode dan pengujian, tetapi perubahannya belum masuk ke branch tugas dan rilis aktif sehingga belum berjalan di produksi."
-	got := sanitizePublicationJargon(input)
-	if strings.Contains(strings.ToLower(got), "branch tugas") || strings.Contains(strings.ToLower(got), "rilis aktif") {
-		t.Fatalf("expected jargon to be removed, got: %s", got)
-	}
-	if !strings.Contains(got, "Perbaikan akses skema MCP cuan-inspect") || !strings.Contains(got, "belum berjalan di produksi") {
-		t.Fatalf("expected preserved summary and plain production status, got: %s", got)
-	}
-}
-
 func TestProjectTaskPublicationStatus_AutoDeployHeldAndPending(t *testing.T) {
 	ctx := context.Background()
 	projects := project.NewMemoryStore()
