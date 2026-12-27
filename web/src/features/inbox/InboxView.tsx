@@ -93,6 +93,10 @@ import { ApprovalCard } from './ApprovalCard'
 import { isApprovalCardStale } from './ApprovalCard'
 import { PromptChoiceChips } from './PromptChoiceChips'
 import { ReceiptPreviewCard, parseReceiptExtraction } from './ReceiptPreviewCard'
+import {
+  readCachedConversationFromSession,
+  writeCachedConversationToSession,
+} from './contacts-cache'
 import { InboxWorkPanel } from './InboxWorkPanel'
 import { InboxTerminalShortcut } from './InboxTerminalShortcut'
 import { useActiveTerminals } from '../tasks/terminal/useActiveTerminals'
@@ -132,30 +136,18 @@ function getCachedConversation(convId: string): CachedConversation | undefined {
   if (!convId) return undefined
   const memory = conversationCache.get(convId)
   if (memory && memory.messages?.length > 0) return memory
-  try {
-    const raw = sessionStorage.getItem('cuan_chat_cache:' + convId)
-    if (raw) {
-      const parsed = JSON.parse(raw) as CachedConversation
-      if (parsed && Array.isArray(parsed.messages) && parsed.messages.length > 0) {
-        conversationCache.set(convId, parsed)
-        return parsed
-      }
-    }
-  } catch {}
+  const parsed = readCachedConversationFromSession<CachedConversation>(convId)
+  if (parsed) {
+    conversationCache.set(convId, parsed)
+    return parsed
+  }
   return undefined
 }
 
 function setCachedConversation(convId: string, data: CachedConversation) {
   if (!convId) return
   conversationCache.set(convId, data)
-  try {
-    const trimmed: CachedConversation = {
-      ...data,
-      messages: (data.messages || []).slice(-30),
-      requests: (data.requests || []).slice(-5),
-    }
-    sessionStorage.setItem('cuan_chat_cache:' + convId, JSON.stringify(trimmed))
-  } catch {}
+  writeCachedConversationToSession(convId, data)
 }
 
 interface InboxViewProps {

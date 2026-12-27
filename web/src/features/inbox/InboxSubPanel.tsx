@@ -25,6 +25,10 @@ import { getRoomActiveSubstage, setRoomActiveSubstage } from './task-substage'
 import { resolveConversationStatus, resolveScopedSubstage, pickPriorityTask } from './conversation-status'
 import { conversationWorkflowTab, type InboxWorkflowTab } from './conversation-workflow'
 import { InboxTerminalShortcut } from './InboxTerminalShortcut'
+import {
+  hasCachedConversationInSession,
+  writeCachedConversationToSession,
+} from './contacts-cache'
 import './chat-calm.css'
 
 export function conversationPreview(message?: string, counts?: ChatContact, t: (value: string) => string = value => value) {
@@ -279,33 +283,23 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
   }
 
   const prefetchConversation = () => {
-    if (!id) return
-    try {
-      if (sessionStorage.getItem('cuan_chat_cache:' + id)) return
-    } catch {}
+    if (!id || hasCachedConversationInSession(id)) return
     chatApi.getConversation(id, { limit: 50 }).then((data) => {
       if (data && data.messages) {
-        try {
-          if (data.tasks?.length) {
-            const activeTask = pickPriorityTask(data.tasks)
-            const live = !!activeTask && ['Working', 'Ready for review', 'Answered', 'Queued'].includes(workStatus(activeTask))
-            if (live) {
-              setRoomActiveSubstage(id, workDisplayStatus(activeTask))
-            } else {
-              setRoomActiveSubstage(id, undefined)
-            }
-          } else {
-            setRoomActiveSubstage(id, undefined)
-          }
-          const trimmed = {
-            messages: (data.messages || []).slice(-30),
-            requests: (data.requests || []).slice(-5),
-            tasks: data.tasks || [],
-            hasMore: Boolean(data.has_more),
-            cachedAt: Date.now(),
-          }
-          sessionStorage.setItem('cuan_chat_cache:' + id, JSON.stringify(trimmed))
-        } catch {}
+        if (data.tasks?.length) {
+          const activeTask = pickPriorityTask(data.tasks)
+          const live = !!activeTask && ['Working', 'Ready for review', 'Answered', 'Queued'].includes(workStatus(activeTask))
+          setRoomActiveSubstage(id, live ? workDisplayStatus(activeTask) : undefined)
+        } else {
+          setRoomActiveSubstage(id, undefined)
+        }
+        writeCachedConversationToSession(id, {
+          messages: data.messages || [],
+          requests: data.requests || [],
+          tasks: data.tasks || [],
+          hasMore: Boolean(data.has_more),
+          cachedAt: Date.now(),
+        })
       }
     }).catch(() => {})
   }

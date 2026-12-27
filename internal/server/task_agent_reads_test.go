@@ -82,6 +82,15 @@ func TestTaskAgentScopedReadsStayInsideBoundProject(t *testing.T) {
 	defer cleanup()
 	liveSHA := "0123456789abcdef0123456789abcdef01234567"
 	s.cfg.CommitSHA = liveSHA
+	s.cfg.SourceRepository = "buchin/cuan"
+	if storedProjA, err := s.projectSvc.Store().GetProject(ctx, projA.ID); err != nil {
+		t.Fatal(err)
+	} else {
+		storedProjA.RepoURL = "https://github.com/buchin/cuan"
+		if err := s.projectSvc.Store().UpdateProject(ctx, storedProjA); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	get := func(path, credential string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)

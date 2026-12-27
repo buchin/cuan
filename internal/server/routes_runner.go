@@ -485,7 +485,7 @@ func (s *Server) handleRunnerSteer(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := s.runnerSvc.Steer(r.Context(), attemptID, req)
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
+		if errors.Is(err, task.ErrAttemptNotFound) {
 			respondJSONError(w, http.StatusNotFound, err.Error())
 			return
 		}

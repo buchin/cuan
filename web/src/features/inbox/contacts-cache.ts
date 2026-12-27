@@ -1,8 +1,11 @@
 import type { ChatContact } from '../../api/chat'
 
 export const INBOX_CONTACTS_CACHE_KEY = 'cuan_inbox_contacts_cache'
+export const CHAT_CACHE_PREFIX = 'cuan_chat_cache:'
 const MAX_CACHED_CONTACTS = 200
 const MAX_LAST_MESSAGE_LENGTH = 240
+const MAX_CACHED_CHAT_MESSAGES = 30
+const MAX_CACHED_CHAT_REQUESTS = 5
 // Bump to invalidate stale snapshots (e.g. pre-pagination full-list caches that
 // carried zeroed task counts and mis-classified finished rooms as discussions).
 const CACHE_VERSION = 2
@@ -146,12 +149,60 @@ export function clearInboxContactsCache(): void {
     if (typeof sessionStorage !== 'undefined') {
       for (let i = sessionStorage.length - 1; i >= 0; i--) {
         const key = sessionStorage.key(i)
-        if (key && key.startsWith('cuan_chat_cache:')) {
+        if (key && key.startsWith(CHAT_CACHE_PREFIX)) {
           sessionStorage.removeItem(key)
         }
       }
     }
   } catch {
     // Ignore storage errors
+  }
+}
+
+export interface SessionCachedConversation {
+  messages: any[]
+  requests: any[]
+  tasks: any[]
+  hasMore?: boolean
+  cachedAt: number
+}
+
+export function hasCachedConversationInSession(convId: string): boolean {
+  if (!convId) return false
+  try {
+    return typeof sessionStorage !== 'undefined' && Boolean(sessionStorage.getItem(CHAT_CACHE_PREFIX + convId))
+  } catch {
+    return false
+  }
+}
+
+export function readCachedConversationFromSession<T extends SessionCachedConversation>(convId: string): T | undefined {
+  if (!convId) return undefined
+  try {
+    if (typeof sessionStorage === 'undefined') return undefined
+    const raw = sessionStorage.getItem(CHAT_CACHE_PREFIX + convId)
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw) as T
+    if (parsed && Array.isArray(parsed.messages) && parsed.messages.length > 0) {
+      return parsed
+    }
+  } catch {
+    // Ignore storage or parse errors
+  }
+  return undefined
+}
+
+export function writeCachedConversationToSession<T extends SessionCachedConversation>(convId: string, data: T): void {
+  if (!convId) return
+  try {
+    if (typeof sessionStorage === 'undefined') return
+    const trimmed = {
+      ...data,
+      messages: (data.messages || []).slice(-MAX_CACHED_CHAT_MESSAGES),
+      requests: (data.requests || []).slice(-MAX_CACHED_CHAT_REQUESTS),
+    }
+    sessionStorage.setItem(CHAT_CACHE_PREFIX + convId, JSON.stringify(trimmed))
+  } catch {
+    // Ignore storage quota or private-browsing write errors
   }
 }

@@ -253,7 +253,7 @@ func (s *RunnerService) Steer(ctx context.Context, attemptID string, req SteerAt
 		return nil, fmt.Errorf("attempt %s: %w", attemptID, err)
 	}
 	if att == nil {
-		return nil, fmt.Errorf("attempt not found: %s", attemptID)
+		return nil, fmt.Errorf("%w: %s", task.ErrAttemptNotFound, attemptID)
 	}
 
 	author := req.Author

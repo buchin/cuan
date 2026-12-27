@@ -3710,7 +3710,21 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		}
 		close(launchSettled)
 		if isOwnerInteractiveTerminal && projID != "" && repositoryBaseline == "" && len(attachmentPaths) == 0 {
-			if sessionKey, pid, ok := s.launchDetachedDedicatedTerminal(projID, taskID, ownerID, expectedBinary, selectedAccountID, selectedModel, reasoningEffort, codexProfile, workDir, taskPrompt, payload.Cols, payload.Rows, runCfg.Env); ok {
+			if sessionKey, pid, ok := s.launchDetachedDedicatedTerminal(detachedDedicatedTerminalRequest{
+				ProjectID:         projID,
+				TaskID:            taskID,
+				OwnerID:           ownerID,
+				ExpectedBinary:    expectedBinary,
+				SelectedAccountID: selectedAccountID,
+				SelectedModel:     selectedModel,
+				ReasoningEffort:   reasoningEffort,
+				CodexProfile:      codexProfile,
+				WorkDir:           workDir,
+				TaskPrompt:        taskPrompt,
+				Cols:              payload.Cols,
+				Rows:              payload.Rows,
+				BaseEnv:           runCfg.Env,
+			}); ok {
 				if output != nil {
 					output.Eventf("spawned detached harness=%s model=%s session=%s pid=%d dedicated=true", expectedBinary, selectedModel, sessionKey, pid)
 				}
@@ -3857,14 +3871,39 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 	respondJSON(w, 409, map[string]string{"error": "All available agents reached usage limits. Your message is saved. Try again after the limit resets.", "code": "provider_quota_exhausted"})
 }
 
+type detachedDedicatedTerminalRequest struct {
+	ProjectID         string
+	TaskID            string
+	OwnerID           string
+	ExpectedBinary    string
+	SelectedAccountID string
+	SelectedModel     string
+	ReasoningEffort   string
+	CodexProfile      string
+	WorkDir           string
+	TaskPrompt        string
+	Cols              uint16
+	Rows              uint16
+	BaseEnv           []string
+}
+
 // launchDetachedDedicatedTerminal spawns a dedicated Owner interactive terminal
 // inside a detached project worker (SocketBridge + cgroup scope) so it survives
 // cuan-server restarts during deploys.
-func (s *Server) launchDetachedDedicatedTerminal(
-	projID, taskID, ownerID, expectedBinary, selectedAccountID, selectedModel, reasoningEffort, codexProfile, workDir, taskPrompt string,
-	cols, rows uint16,
-	baseEnv []string,
-) (string, int, bool) {
+func (s *Server) launchDetachedDedicatedTerminal(req detachedDedicatedTerminalRequest) (string, int, bool) {
+	projID := req.ProjectID
+	taskID := req.TaskID
+	ownerID := req.OwnerID
+	expectedBinary := req.ExpectedBinary
+	selectedAccountID := req.SelectedAccountID
+	selectedModel := req.SelectedModel
+	reasoningEffort := req.ReasoningEffort
+	codexProfile := req.CodexProfile
+	workDir := req.WorkDir
+	taskPrompt := req.TaskPrompt
+	cols := req.Cols
+	rows := req.Rows
+	baseEnv := req.BaseEnv
 	sessionKey := terminal.ProjectSessionKey(projID, taskID)
 	workerEnv := append([]string{}, baseEnv...)
 	workerShell := ""
