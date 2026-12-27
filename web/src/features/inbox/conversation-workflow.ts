@@ -50,6 +50,6 @@ export function conversationWorkflowTab(contact: ChatContact): InboxWorkflowTab 
   // stays in "working" so the owner can see it.
   if (status.isComplete) return 'done'
   if (RELEASE_STAGES.has(stage)) return 'working'
-  if (status.isWorking || status.isQueued || status.hasReview) return 'working'
+  if (status.status === 'review' || status.isWorking || status.isQueued || status.hasReview) return 'working'
   return 'discussion'
 }

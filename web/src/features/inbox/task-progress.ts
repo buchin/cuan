@@ -6,8 +6,14 @@ export function isTaskActive(task?: Task | null): boolean {
   const attemptStatus = (task.latest_attempt?.status || '').toLowerCase().trim()
   const launchState = (task.launch?.state || '').toLowerCase().trim()
 
-  // Terminal or review states are not in-flight
-  if (s === 'done' || s === 'blocked' || s === 'failed' || s === 'review') {
+  // An active review/verification pass outranks an earlier blocked/failed status.
+  if (s === 'done' || s === 'canceled' || s === 'cancelled') {
+    return false
+  }
+  if (task.review_state === 'running') return true
+
+  // Terminal or idle review states are not in-flight
+  if (s === 'blocked' || s === 'failed' || s === 'review') {
     return false
   }
 

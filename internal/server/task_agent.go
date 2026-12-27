@@ -195,7 +195,11 @@ raw tokens, then commit and call push_current_task ("$CUAN_TASK_EXECUTABLE" task
 These bound tools return server-verified repository metadata, branch, remote_ref,
 and remote_head_sha from the Owner's saved GitHub connection; treat their receipt
 as authoritative remote verification rather than marking blocked when unauthenticated
-sandbox gh or git ls-remote fails. Other Owner/account-wide writes remain Coordinator operations.
+sandbox gh or git ls-remote fails. For writable non-read-only tasks that need to
+register or update a project-scoped custom HTTPS MCP connector without exposing
+tokens, pipe the JSON payload into "$CUAN_TASK_EXECUTABLE" task provision-remote
+(stdin only; write-only) or call provision_current_project_remote_mcp. Other
+Owner/account-wide writes remain Coordinator operations.
 
 ## Task reporting
 The built-in command is "$CUAN_TASK_EXECUTABLE" task.

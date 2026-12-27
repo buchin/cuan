@@ -214,8 +214,8 @@ export function workDisplayStatus(task: Task) {
 }
 
 export function activePhaseDotStatus(displayStatus: string): 'working' | 'review' | 'deploying' {
-  if (displayStatus === 'Deploying' || displayStatus === 'Waiting to deploy') return 'deploying'
-  if (displayStatus === 'Checking result') return 'review'
+  if (displayStatus === 'Deploying' || displayStatus === 'Waiting to deploy' || displayStatus === 'Merilis' || displayStatus === 'Menunggu rilis') return 'deploying'
+  if (displayStatus === 'Checking result' || displayStatus === 'Memeriksa hasil') return 'review'
   return 'working'
 }
 
