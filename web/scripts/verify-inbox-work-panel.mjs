@@ -2799,6 +2799,14 @@ try{
   await browser.close()
   browser=null
  }
- await fs.writeFile(path.join(output,'verification.json'),JSON.stringify({source:'Actual application React components; isolated API fixtures, not live task evidence',checks},null,2))
+ await fs.writeFile(path.join(output,'verification.json'),JSON.stringify({
+  source:'Actual application React components; isolated API fixtures, not live task evidence',
+  mode:{
+   selected_areas:selectedAreaSet?[...selectedAreaSet]:'all',
+   inbox_terminal_only:inboxTerminalOnly,
+   inbox_tabs_only:inboxTabsOnly,
+  },
+  checks,
+ },null,2))
  console.log(JSON.stringify(checks))
 }finally{await browser?.close();await server.close()}
