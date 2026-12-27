@@ -303,3 +303,13 @@ func TestPTYRepairSessionIgnoresStaleFinalReportUntilFreshReportFiled(t *testing
 		t.Fatalf("PTY session terminated prematurely on stale baseline report before fresh work ran; stdout=%q", res.Stdout)
 	}
 }
+
+func TestNativeVerificationRepairPromptPrefersTargetedShortChecks(t *testing.T) {
+	prompt := nativeVerificationRepairPrompt("orig", verificationResult{Error: "boom", Summary: "FAIL TestX"})
+	if strings.Contains(prompt, "Re-run the same registered verification") {
+		t.Fatalf("repair prompt must not ask agent to duplicate full registered verification: %q", prompt)
+	}
+	if !strings.Contains(prompt, "go test -short ./pkg -run") || !strings.Contains(prompt, "do not re-run the full registered verification suite") {
+		t.Fatalf("repair prompt should steer agent to targeted -short checks: %q", prompt)
+	}
+}
