@@ -2,12 +2,15 @@ package deploycheckout
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -69,6 +72,37 @@ func TestLockProjectContextAllowsDifferentProjectsAndCancels(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected DeadlineExceeded waiting on projA, got %v", err)
 	}
+}
+
+func TestLockProjectContextRespectsExternalFlock(t *testing.T) {
+	projectID := "test-flock-" + t.Name()
+	digest := sha256.Sum256([]byte("cuan-deploy-checkout\x00" + projectID))
+	lockPath := filepath.Join(os.TempDir(), fmt.Sprintf("cuan-deploy-lock-%x.lock", digest[:16]))
+	t.Cleanup(func() { _ = os.Remove(lockPath) })
+
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open lock file: %v", err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("flock: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	if _, err := LockProjectContext(ctx, projectID); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded while external flock is held, got %v", err)
+	}
+
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatalf("unlock flock: %v", err)
+	}
+	unlock, err := LockProjectContext(context.Background(), projectID)
+	if err != nil {
+		t.Fatalf("expected LockProjectContext to succeed after flock released, got %v", err)
+	}
+	unlock()
 }
 
 func TestPackageCacheEnvRespectsExistingAndCreatesDirs(t *testing.T) {

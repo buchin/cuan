@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/buchin/cuan/internal/git"
 )
@@ -19,8 +22,9 @@ var projectCheckoutLocks sync.Map // map[string]chan struct{}
 
 // LockProjectContext serializes isolated checkout preparation and deploy script
 // execution for a given project across all deployment callers (DeployCoordinator
-// and the webhook/manual deployment pipeline). It returns an unlock function or
-// ctx.Err() if ctx is canceled while waiting for an in-flight deployment.
+// and the webhook/manual deployment pipeline), both across goroutines in the
+// same process and across overlapping server processes via an OS flock. It
+// returns an unlock function or ctx.Err() if ctx is canceled while waiting.
 func LockProjectContext(ctx context.Context, projectID string) (func(), error) {
 	key := strings.TrimSpace(projectID)
 	ch := make(chan struct{}, 1)
@@ -28,11 +32,45 @@ func LockProjectContext(ctx context.Context, projectID string) (func(), error) {
 	sem := actual.(chan struct{})
 	select {
 	case sem <- struct{}{}:
-		var once sync.Once
-		return func() { once.Do(func() { <-sem }) }, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	releaseSem := func() { <-sem }
+
+	digest := sha256.Sum256([]byte("cuan-deploy-checkout\x00" + key))
+	lockPath := filepath.Join(os.TempDir(), fmt.Sprintf("cuan-deploy-lock-%x.lock", digest[:16]))
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		// Fall back cleanly to the in-process semaphore if temp dir is unwritable.
+		var once sync.Once
+		return func() { once.Do(releaseSem) }, nil
+	}
+	for {
+		flockErr := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if flockErr == nil {
+			break
+		}
+		if !errors.Is(flockErr, syscall.EWOULDBLOCK) && !errors.Is(flockErr, syscall.EAGAIN) {
+			_ = lockFile.Close()
+			var once sync.Once
+			return func() { once.Do(releaseSem) }, nil
+		}
+		select {
+		case <-ctx.Done():
+			_ = lockFile.Close()
+			releaseSem()
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+			_ = lockFile.Close()
+			releaseSem()
+		})
+	}, nil
 }
 
 // PackageCacheEnv returns persistent npm and Composer download cache env vars

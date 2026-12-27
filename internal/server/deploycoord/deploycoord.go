@@ -42,6 +42,7 @@ type Coordinator struct {
 	mu              sync.Mutex
 	projects        map[string]*projectState
 	execute         func(ctx context.Context, job Job) error
+	shouldSkip      func(ctx context.Context, job Job) (bool, string)
 	onDeploySuccess func(ctx context.Context, job Job)
 	onDeployFailure func(ctx context.Context, job Job, err error)
 }
@@ -58,6 +59,15 @@ func (c *Coordinator) SetExecutor(fn func(ctx context.Context, job Job) error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.execute = fn
+}
+
+// SetShouldSkip registers an optional predicate evaluated after acquiring the
+// per-project checkout lock to skip duplicate deploys (e.g., when a webhook
+// deployment already succeeded for the exact same commit).
+func (c *Coordinator) SetShouldSkip(fn func(ctx context.Context, job Job) (bool, string)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.shouldSkip = fn
 }
 
 // SetOnDeploySuccess sets an asynchronous callback invoked on success.
@@ -196,6 +206,15 @@ func (c *Coordinator) defaultExecute(ctx context.Context, job Job) error {
 			return fmt.Errorf("waiting for active project checkout canceled: %w", err)
 		}
 		defer unlockCheckout()
+	}
+	c.mu.Lock()
+	skipFn := c.shouldSkip
+	c.mu.Unlock()
+	if skipFn != nil {
+		if skip, reason := skipFn(ctx, job); skip {
+			log.Printf("[DeployCoordinator] Skipping duplicate deploy for project %s (task %s, commit %s): %s", job.ProjectID, job.TaskID, job.CommitSHA, reason)
+			return nil
+		}
 	}
 	workDir := job.LocalPath
 	actualSHA := job.CommitSHA

@@ -1140,6 +1140,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 	}
 	persistDep(dep)
 	s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusSuccess)
+	s.reconcileVerifiedPublicationTasks(ctx)
 
 	// Process next queued deployment in this project's lane
 	s.processNextQueuedDeployment(projectID, sourceDir, proj)
