@@ -11,6 +11,12 @@ import (
 )
 
 var brainCursor atomic.Uint64
+
+func init() {
+	// Avoid always restarting at alphabetical account index 0 after a runner
+	// restart or deploy.
+	brainCursor.Store(uint64(time.Now().UnixNano()))
+}
 var ErrBrainCapacity = errors.New("AI capacity is temporarily full. Your work is saved and waiting for capacity.")
 
 // LeaseHealthyBrain selects only explicitly connected profiles owned by this user.
@@ -337,7 +343,7 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, seed 
 	// (production 2026-12-15). Explicit pins never reach this function, and
 	// explicit user picks inside terminal handlers lease through
 	// LeaseSpecificBrain instead.
-	lowQuota := lowSubscriptionQuotaAccounts(owner, profiles, excluded)
+	lowQuota, remainingQuota := subscriptionQuotaSnapshot(owner, profiles, excluded)
 	type routePass struct {
 		tier, priority int
 		// includeLow marks the second round of passes, reached only when
@@ -375,6 +381,13 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, seed 
 			rotated := make([]*ProviderAccount, len(group))
 			for i := range group {
 				rotated[i] = group[(int(seed%uint64(len(group)))+i)%len(group)]
+			}
+			// Prefer healthier 20% quota bands while preserving round-robin
+			// order among accounts in the same band (or with unknown quota).
+			if len(remainingQuota) > 0 && len(rotated) > 1 {
+				sort.SliceStable(rotated, func(i, j int) bool {
+					return subscriptionQuotaBucket(remainingQuota, rotated[i].ID) > subscriptionQuotaBucket(remainingQuota, rotated[j].ID)
+				})
 			}
 			group = rotated
 		}

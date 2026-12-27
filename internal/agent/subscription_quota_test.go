@@ -538,3 +538,65 @@ func TestSubscriptionRemainingForAntigravityAutoAndFamily(t *testing.T) {
 		t.Fatalf("catalog-balanced lookup: got %v,%v want 17,true", got, ok)
 	}
 }
+
+func TestSubscriptionQuotaBucketAndBandPreference(t *testing.T) {
+	t.Run("buckets", func(t *testing.T) {
+		rem := map[string]float64{
+			"full":    100,
+			"high":    82,
+			"mid":     55,
+			"lowish":  25,
+			"near":    12,
+			"zero":    0,
+		}
+		cases := []struct {
+			id   string
+			want int
+		}{
+			{"full", 4},
+			{"high", 4},
+			{"unknown", 4},
+			{"mid", 2},
+			{"lowish", 1},
+			{"near", 0},
+			{"zero", 0},
+		}
+		for _, tc := range cases {
+			if got := subscriptionQuotaBucket(rem, tc.id); got != tc.want {
+				t.Fatalf("bucket(%s) = %d, want %d", tc.id, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("lease prefers healthier band over lower band and round-robins within band", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("CUAN_ACCOUNT_MAX_SESSIONS", "1")
+		a := makeSubscriptionQuotaBrain(t, "owner")
+		b := makeSubscriptionQuotaBrain(t, "owner")
+		c := makeSubscriptionQuotaBrain(t, "owner")
+		profiles := sortedOwnerProfiles(t, "owner")
+		stubSubscriptionRemaining(t, map[string]struct {
+			value float64
+			known bool
+		}{
+			a.ID: {value: 35, known: true}, // band 1
+			b.ID: {value: 92, known: true}, // band 4
+			c.ID: {value: 85, known: true}, // band 4
+		})
+		seen := map[string]int{}
+		for seed := uint64(0); seed < 6; seed++ {
+			_, picked, release, err := leaseHealthyBrainWithStart("owner", profiles, seed, nil, TryLeaseProviderAccountForTask, true)
+			if err != nil {
+				t.Fatalf("seed %d: %v", seed, err)
+			}
+			seen[picked.ID]++
+			release()
+		}
+		if seen[a.ID] != 0 {
+			t.Fatalf("35%% account should not be picked while 85%%/92%% accounts are free: seen=%v", seen)
+		}
+		if seen[b.ID] == 0 || seen[c.ID] == 0 {
+			t.Fatalf("both band-4 accounts should share load via round-robin: seen=%v", seen)
+		}
+	})
+}

@@ -242,6 +242,15 @@ func subscriptionQuotaGroup(p *ProviderAccount) (string, bool) {
 // Explicit pins never reach this check (LeaseSpecificBrain does not call
 // it), so an owner-named brain leases exactly as before.
 func lowSubscriptionQuotaAccounts(owner string, profiles []*ProviderAccount, excluded map[string]bool) map[string]bool {
+	low, _ := subscriptionQuotaSnapshot(owner, profiles, excluded)
+	return low
+}
+
+// subscriptionQuotaSnapshot fetches (with cache) remaining quota percentages
+// for eligible subscription accounts in parallel, returning both the set of
+// nearly-exhausted accounts and the known remaining percentages for healthy
+// load-balancing inside brain_pool.go without issuing duplicate quota calls.
+func subscriptionQuotaSnapshot(owner string, profiles []*ProviderAccount, excluded map[string]bool) (map[string]bool, map[string]float64) {
 	members := make([]*ProviderAccount, 0, len(profiles))
 	candidates := 0
 	for _, p := range profiles {
@@ -266,12 +275,12 @@ func lowSubscriptionQuotaAccounts(owner string, profiles []*ProviderAccount, exc
 		}
 	}
 	low := map[string]bool{}
+	remaining := make(map[string]float64, len(members))
 	// With no other candidate to defer behind, the low set would change
 	// nothing — skip the quota reads entirely and lease as before.
 	if len(members) == 0 || candidates < 2 {
-		return low
+		return low, remaining
 	}
-	remaining := make(map[string]float64, len(members))
 	known := make(map[string]bool, len(members))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -283,7 +292,10 @@ func lowSubscriptionQuotaAccounts(owner string, profiles []*ProviderAccount, exc
 			defer cancel()
 			value, ok := subscriptionRemainingCached(ctx, owner, p)
 			mu.Lock()
-			remaining[p.ID], known[p.ID] = value, ok
+			if ok {
+				remaining[p.ID] = value
+				known[p.ID] = true
+			}
 			mu.Unlock()
 		}(p)
 	}
@@ -295,5 +307,23 @@ func lowSubscriptionQuotaAccounts(owner string, profiles []*ProviderAccount, exc
 			log.Printf("[brain-pool] deferring subscription account %s (%s, %.0f%% remaining) behind non-low candidates; it leases only if nothing else can serve", p.ID, p.Provider, remaining[p.ID])
 		}
 	}
-	return low
+	return low, remaining
+}
+
+// subscriptionQuotaBucket maps a known remaining percentage into coarse 20%
+// bands (0..4, with 80..100% sharing band 4) so healthy accounts with similar
+// headroom still round-robin evenly instead of pinning to the single highest
+// account. Unknown quota fails open to band 4.
+func subscriptionQuotaBucket(remaining map[string]float64, accountID string) int {
+	pct, ok := remaining[accountID]
+	if !ok {
+		return 4
+	}
+	if pct >= 80 {
+		return 4
+	}
+	if pct <= 0 {
+		return 0
+	}
+	return int(pct / 20)
 }
