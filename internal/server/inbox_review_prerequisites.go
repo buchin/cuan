@@ -58,11 +58,11 @@ func nativeProjectCheckFailure(d *task.TaskDetailResponse) string {
 }
 
 func attemptResultCommit(d *task.TaskDetailResponse, attempt *task.TaskAttempt) string {
-	if d == nil || attempt == nil {
+	if d == nil || attempt == nil || attempt.RunnerID == "" {
 		return ""
 	}
 	for _, e := range d.Activities {
-		if e == nil || e.TaskID != d.ID || e.AttemptID == nil || *e.AttemptID != attempt.ID || e.Author != attempt.RunnerID || e.ActivityType != task.ActivityTypeRunnerVerification {
+		if e == nil || e.ID != "verification:"+attempt.ID || e.TaskID != d.ID || e.AttemptID == nil || *e.AttemptID != attempt.ID || e.Author != attempt.RunnerID || e.ActivityType != task.ActivityTypeRunnerVerification {
 			continue
 		}
 		var record task.RunnerVerificationRecord

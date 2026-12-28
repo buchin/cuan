@@ -100,28 +100,16 @@ func inboxReviewEvidenceDigests(d *task.TaskDetailResponse) []string {
 // the reviewed work, not new evidence, so the pre-apply digest variants are
 // legitimate candidates exactly like the applied-footer variants above.
 func appliedCommitRestoredDetail(d *task.TaskDetailResponse) *task.TaskDetailResponse {
-	if d == nil || d.LatestAttempt == nil || d.LatestAttempt.RunnerID == "" {
+	if d == nil || d.LatestAttempt == nil {
 		return nil
 	}
-	a := d.LatestAttempt
-	for _, event := range d.Activities {
-		if event == nil || event.TaskID != d.ID || event.AttemptID == nil || *event.AttemptID != a.ID || event.ID != "verification:"+a.ID || event.ActivityType != task.ActivityTypeRunnerVerification || event.Author != a.RunnerID {
-			continue
-		}
-		var record struct {
-			Changes *task.RunnerChangeRecord `json:"changes"`
-		}
-		if json.Unmarshal([]byte(event.Message), &record) != nil || record.Changes == nil || record.Changes.ResultCommit == "" {
-			continue
-		}
-		if record.Changes.ResultCommit == d.CommitSHA || !releaseObjectID.MatchString(record.Changes.ResultCommit) {
-			return nil
-		}
-		restored := *d
-		restored.CommitSHA = record.Changes.ResultCommit
-		return &restored
+	commit := attemptResultCommit(d, d.LatestAttempt)
+	if commit == "" || commit == d.CommitSHA {
+		return nil
 	}
-	return nil
+	restored := *d
+	restored.CommitSHA = commit
+	return &restored
 }
 
 func inboxReviewEvidenceDigestMatches(d *task.TaskDetailResponse, digest string) bool {
