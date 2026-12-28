@@ -51,16 +51,16 @@ test('DoD 2: Percakapan biasa tanpa task bersih tanpa visual noise saat idle dan
   )
 })
 
-test('DoD 3: Percakapan dengan task menampilkan pie progress proporsional dan centang (✓) saat semua task selesai', () => {
-  // Multi-tasks pie progress
+test('DoD 3: Percakapan dengan task menampilkan dot status tenang tanpa ring dan centang (✓) saat semua task selesai', () => {
+  // Task progress uses a plain solid StatusDot without an outer pie ring
   assert.ok(
-    subPanelSource.includes('data-testid="task-pie-progress"'),
-    'Conversation with tasks must render task-pie-progress'
+    !subPanelSource.includes('data-testid="task-pie-progress"'),
+    'Conversation with tasks must render a calm StatusDot instead of an outer pie ring'
   )
   assert.ok(
-    subPanelSource.includes('hasTasks && fraction > 0') &&
-      subPanelSource.includes('M 8 8 L 8 3.5 A 4.5 4.5 0'),
-    'Pie progress SVG must render proportional pie sector arc for done tasks fraction'
+    subPanelSource.includes("hasTasks && fraction > 0") &&
+      subPanelSource.includes("status={fraction >= 1 ? 'success' : 'neutral'}"),
+    'Progress indicator must render a solid StatusDot (success at 100%, neutral otherwise)'
   )
   assert.ok(
     subPanelSource.includes('resolveConversationStatus(contact)') &&

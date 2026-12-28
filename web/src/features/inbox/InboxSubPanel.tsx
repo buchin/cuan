@@ -235,14 +235,11 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
     isResolved,
     isWorking,
     isQueued,
-    hasReview,
     hasFailed,
     fraction,
   } = resolvedStatus
   const allTasksDone = resolvedStatus.allTasksDone
   const isComplete = resolvedStatus.isComplete
-  const pieX = 8 + 4.5 * Math.sin(fraction * Math.PI * 2)
-  const pieY = 8 - 4.5 * Math.cos(fraction * Math.PI * 2)
 
   const statusTitle = isResolved
     ? t('Resolved (click to reopen)')
@@ -441,31 +438,14 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                   aria-label={t('Menunggu antrean')}
                 />
               ) : convStatus === 'failed' ? (
-                <StatusDot status="exception" size="md" className="m-0.5 ring-2 ring-background" label={t('Action required / paused')} />
+                <StatusDot status="exception" size="md" className="m-0.5" label={t('Action required / paused')} />
               ) : hasTasks && fraction > 0 ? (
-                <svg
-                  viewBox="0 0 16 16"
-                  className="h-4 w-4"
-                  data-testid="task-pie-progress"
-                >
-                  <circle
-                    cx="8"
-                    cy="8"
-                    r="6.5"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    opacity={hasFailed || hasReview ? "0.9" : "0.65"}
-                  />
-                  {fraction >= 1 ? (
-                    <circle cx="8" cy="8" r="4.5" fill="currentColor" />
-                  ) : (
-                    <path
-                      d={`M 8 8 L 8 3.5 A 4.5 4.5 0 ${fraction > 0.5 ? 1 : 0} 1 ${pieX} ${pieY} Z`}
-                      fill="currentColor"
-                    />
-                  )}
-                </svg>
+                <StatusDot
+                  status={fraction >= 1 ? 'success' : 'neutral'}
+                  size="md"
+                  className="m-0.5"
+                  label={statusTitle}
+                />
               ) : contact.type === 'customer' && contact.is_online === true ? (
                 <span
                   className="h-2.5 w-2.5 bg-emerald-500 rounded-full status-dot m-0.5"
@@ -473,7 +453,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                   title="Online"
                 />
               ) : (
-                <StatusDot status="idle" size="md" className="m-0.5 ring-2 ring-background" label={t('Unresolved')} title={statusTitle} />
+                <StatusDot status="idle" size="md" className="m-0.5" label={t('Unresolved')} title={statusTitle} />
               )}
             </span>
 
