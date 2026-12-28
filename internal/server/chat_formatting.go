@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"regexp"
 	"strconv"
@@ -454,102 +453,6 @@ func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, pr
 	}
 
 	return dtos, hasMore, nil
-}
-
-// SMTriageResult holds distilled problem analysis and DoD.
-type SMTriageResult struct {
-	ProblemTitle string
-	WorkerAgent  string
-	DoDItems     []db.DoDItem
-	Text         string
-}
-
-func generateSMTriageResponse(userMessage string) SMTriageResult {
-	raw := strings.TrimSpace(userMessage)
-	title := raw
-	lower := strings.ToLower(raw)
-	for _, prefix := range []string{
-		"halo scrum master, tolong siapkan sprint backlog untuk ",
-		"halo scrum master, tolong buatkan ",
-		"halo scrum master, tolong perbaiki ",
-		"halo scrum master, ",
-		"scrum master, tolong ",
-		"tolong siapkan sprint backlog untuk ",
-		"tolong buatkan ",
-		"tolong perbaiki ",
-		"tolong ",
-		"buatkan ",
-		"perbaiki ",
-	} {
-		if strings.HasPrefix(lower, prefix) {
-			title = strings.TrimSpace(raw[len(prefix):])
-			break
-		}
-	}
-
-	if len(title) > 60 {
-		title = title[:57] + "..."
-	}
-	if title == "" {
-		title = raw
-		if len(title) > 60 {
-			title = title[:57] + "..."
-		}
-	}
-
-	worker := "antigravity-flash"
-
-	// Dynamic DoD based on user prompt topic
-	lowerPrompt := strings.ToLower(raw)
-	var dodList []db.DoDItem
-
-	if strings.Contains(lowerPrompt, "bug") || strings.Contains(lowerPrompt, "error") || strings.Contains(lowerPrompt, "perbaiki") || strings.Contains(lowerPrompt, "fix") {
-		dodList = []db.DoDItem{
-			{Text: "Investigate the root cause and isolate the affected module", Completed: false},
-			{Text: "Implement the bug fix in the repository", Completed: false},
-			{Text: "Targeted automated tests pass with no regressions", Completed: false},
-		}
-	} else if strings.Contains(lowerPrompt, "deploy") || strings.Contains(lowerPrompt, "vps") || strings.Contains(lowerPrompt, "rilis") || strings.Contains(lowerPrompt, "release") {
-		dodList = []db.DoDItem{
-			{Text: "Build the frontend bundle and production binary", Completed: false},
-			{Text: "Sync the release to the target server and restart the service", Completed: false},
-			{Text: "Public smoke test returns HTTP 200 and live verification passes", Completed: false},
-		}
-	} else {
-		dodList = []db.DoDItem{
-			{Text: "Write technical specifications and break down the repository tasks", Completed: false},
-			{Text: "Implement the feature using the project architecture", Completed: false},
-			{Text: "Targeted automated unit test PASS & audit evidence", Completed: false},
-		}
-	}
-
-	draftReply := "Halo Kak, terima kasih sudah menghubungi kami. Tim kami sedang menindaklanjuti kendala ini dan segera memperbaikinya. Mohon ditunggu ya! 🙏"
-	if strings.Contains(lowerPrompt, "fix") || strings.Contains(lowerPrompt, "perbaiki") || strings.Contains(lowerPrompt, "bug") || strings.Contains(lowerPrompt, "error") {
-		draftReply = "Halo Kak, terima kasih laporannya. Tim kami sedang memeriksa dan memperbaiki kendala tersebut. Kami kabari segera setelah selesai ya!"
-	}
-
-	respText := fmt.Sprintf(`Here is a proposed plan for your request:
-
-**Problem Statement:**
-%s
-
-**Execution plan & definition of done:**
-1. %s
-2. %s
-3. %s
-
-**Draf Balasan untuk Pengunjung:**
-> "%s"
-
-**Recommended worker agent:** %s (check quota before starting).
-Select **Approve and start task** below to begin execution.`, title, dodList[0].Text, dodList[1].Text, dodList[2].Text, draftReply, worker)
-
-	return SMTriageResult{
-		ProblemTitle: title,
-		WorkerAgent:  worker,
-		DoDItems:     dodList,
-		Text:         respText,
-	}
 }
 
 // Only executing work belongs in the working count.
