@@ -17,6 +17,7 @@ import (
 // DoDValidationRequest specifies input for autonomous DoD evaluation.
 type DoDValidationRequest struct {
 	RepositoryReadOnlyVerified bool `json:"repository_read_only_verified,omitempty"`
+	ProjectVerificationPassed  bool `json:"project_verification_passed,omitempty"`
 	// CoordinatorOwnsPublication marks a publication criterion the exact attempt
 	// is contractually forbidden to satisfy (read-only verifier, live inspection,
 	// native release, managed-release developer). Such a criterion is graded by
@@ -130,8 +131,8 @@ func (e *DoDEvaluator) EvaluateDoD(ctx context.Context, req DoDValidationRequest
 		res.Gaps = append(res.Gaps, fmt.Sprintf("Working tree tidak bersih: %s", cleanMsg))
 	}
 
-	// 2. Check Targeted Tests Pass (Go test & Vitest frontend)
-	testsPass, testMsg, testDur, err := e.checkTargetedTestsPass(ctx, workingDir)
+	// 2. Check Targeted Tests Pass (skip duplicate full-suite run when project verification already passed)
+	testsPass, testMsg, testDur, err := e.checkTargetedTestsPass(ctx, workingDir, req.ProjectVerificationPassed)
 	res.TargetedTestsPass = testsPass
 	if err != nil || !testsPass {
 		res.Gaps = append(res.Gaps, fmt.Sprintf("Targeted automated tests gagal: %s", testMsg))
@@ -268,7 +269,10 @@ func (e *DoDEvaluator) checkWorkingTreeClean(ctx context.Context, workingDir str
 	return false, fmt.Sprintf("%d file uncommitted/untracked (%s)", len(dirtyLines), strings.Join(dirtyLines, ", ")), nil
 }
 
-func (e *DoDEvaluator) checkTargetedTestsPass(ctx context.Context, workingDir string) (bool, string, time.Duration, error) {
+func (e *DoDEvaluator) checkTargetedTestsPass(ctx context.Context, workingDir string, projectVerificationPassed bool) (bool, string, time.Duration, error) {
+	if projectVerificationPassed && e.CustomCommandRunner == nil {
+		return true, "Project verification already passed", 0, nil
+	}
 	start := time.Now()
 
 	// Tiered Verification (Tier 1: Targeted Fast Gate):

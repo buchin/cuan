@@ -160,6 +160,25 @@ func TestDoDEvaluator_TestFailure_AutoRequeueWithAdaptiveTimeout(t *testing.T) {
 	}
 }
 
+func TestDoDEvaluator_SkipsDuplicateTestsWhenProjectVerificationPassed(t *testing.T) {
+	dir := t.TempDir()
+	// Create an executable scripts/test.sh that would fail if invoked a second time.
+	if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "scripts", "test.sh"), []byte("#!/bin/sh\necho SHOULD_NOT_RUN\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/test\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	evaluator := NewDoDEvaluator()
+	testsPass, msg, _, err := evaluator.checkTargetedTestsPass(context.Background(), dir, true)
+	if err != nil || !testsPass || msg != "Project verification already passed" {
+		t.Fatalf("expected duplicate tests to be skipped, got pass=%v msg=%q err=%v", testsPass, msg, err)
+	}
+}
+
 func TestDoDEvaluator_MaxAttemptsReached_MoveToReview(t *testing.T) {
 	evaluator := NewDoDEvaluator()
 	evaluator.CustomCommandRunner = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
@@ -296,7 +315,7 @@ func TestDoDEvaluatorTieredVerificationSkipsRedundantFrontendSuite(t *testing.T)
 		t.Fatal(err)
 	}
 
-	pass, msg, dur, err := evaluator.checkTargetedTestsPass(context.Background(), dir)
+	pass, msg, dur, err := evaluator.checkTargetedTestsPass(context.Background(), dir, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

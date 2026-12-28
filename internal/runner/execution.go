@@ -472,7 +472,7 @@ func (r *Runner) publishCleanTaskBranch(ctx context.Context, att *task.TaskAttem
 	}
 }
 
-func (r *Runner) processCompletionEventAndDoD(ctx context.Context, ws *git.TaskWorkspace, t *task.Task, att *task.TaskAttempt, claim ClaimTaskResponse, compReq *CompleteAttemptRequest, lane, workingDir string) {
+func (r *Runner) processCompletionEventAndDoD(ctx context.Context, ws *git.TaskWorkspace, t *task.Task, att *task.TaskAttempt, claim ClaimTaskResponse, compReq *CompleteAttemptRequest, lane, workingDir string, projectVerificationPassed bool) {
 	// 1. Emisi internal event task:attempt_succeeded beserta metadata attempt & status
 	evt := AttemptSucceededEvent{
 		EventID:       fmt.Sprintf("evt_%d", time.Now().UnixNano()),
@@ -537,6 +537,7 @@ func (r *Runner) processCompletionEventAndDoD(ctx context.Context, ws *git.TaskW
 		policy := executionpolicy.FromInstructions(t.Instructions).Restrict(claim.PublicationLimits)
 		evalReq := DoDValidationRequest{
 			RepositoryReadOnlyVerified: compReq.RepositoryVerification.Unchanged() && policy.ReadOnlyRepository,
+			ProjectVerificationPassed:  projectVerificationPassed,
 			CoordinatorOwnsPublication: claim.ManagedRelease != nil || task.PublicationOwnedByCoordinator(t, policy),
 			Checklist:                  t.DoDChecklist, TaskID: t.ID,
 			AttemptID:     att.ID,

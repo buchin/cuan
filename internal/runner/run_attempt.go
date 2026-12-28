@@ -597,6 +597,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		executionTiming.AgentElapsedMS = &record.ElapsedMS
 	}
 	var compReq CompleteAttemptRequest
+	projectVerificationPassed := false
 	compReq.ExecutionTiming = &executionTiming
 	compReq.RunnerID = r.cfg.RunnerID
 	if claim.LiveInspection != nil && err == nil {
@@ -833,6 +834,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 					if !verification.Passed {
 						verificationState = "failed"
 					}
+					projectVerificationPassed = verification.Passed
 					observation, stopObservation := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 					r.logProjectVerificationStage(observation, att.ID, false, checkElapsed, verificationState)
 					r.streamLogLine(observation, att.ID, "system", fmt.Sprintf("Project verification %s after %s.", verificationState, (time.Duration(checkElapsed)*time.Millisecond)))
@@ -951,7 +953,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 
 	// Emisi event task:attempt_succeeded & evaluasi DoD otonom pada worker
 	if compReq.Status == task.AttemptStatusSucceeded {
-		r.processCompletionEventAndDoD(ctx, ws, t, att, claim, &compReq, lane, workingDir)
+		r.processCompletionEventAndDoD(ctx, ws, t, att, claim, &compReq, lane, workingDir, projectVerificationPassed)
 	}
 
 	// Execution cancellation must not discard its final diagnostic. Bound this
