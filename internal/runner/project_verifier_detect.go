@@ -54,12 +54,15 @@ func detectProjectVerifier(workingDir string) (ProjectVerifierSpec, bool) {
 			}, true
 		}
 		artisanPath := filepath.Join(workingDir, "artisan")
+		vendorAutoload := filepath.Join(workingDir, "vendor", "autoload.php")
 		if info, err := os.Stat(artisanPath); err == nil && !info.IsDir() {
-			return ProjectVerifierSpec{
-				Command: "php",
-				Args:    []string{"artisan", "test"},
-				Kind:    "laravel-artisan",
-			}, true
+			if autoloadInfo, err := os.Stat(vendorAutoload); err == nil && !autoloadInfo.IsDir() {
+				return ProjectVerifierSpec{
+					Command: "php",
+					Args:    []string{"artisan", "test"},
+					Kind:    "laravel-artisan",
+				}, true
+			}
 		}
 	}
 

@@ -60,10 +60,24 @@ func TestDetectProjectVerifier(t *testing.T) {
 		dir := t.TempDir()
 		_ = os.WriteFile(filepath.Join(dir, "composer.json"), []byte("{}"), 0644)
 		_ = os.WriteFile(filepath.Join(dir, "artisan"), []byte("#!/usr/bin/env php\n"), 0755)
+		vendorDir := filepath.Join(dir, "vendor")
+		_ = os.MkdirAll(vendorDir, 0755)
+		_ = os.WriteFile(filepath.Join(vendorDir, "autoload.php"), []byte("<?php\n"), 0644)
 
 		spec, ok := detectProjectVerifier(dir)
 		if !ok || spec.Kind != "laravel-artisan" || spec.Command != "php" || !reflect.DeepEqual(spec.Args, []string{"artisan", "test"}) {
 			t.Fatalf("unexpected Laravel Artisan spec: %+v", spec)
+		}
+	})
+
+	t.Run("skips Laravel Artisan test when vendor/autoload.php is missing", func(t *testing.T) {
+		dir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dir, "composer.json"), []byte("{}"), 0644)
+		_ = os.WriteFile(filepath.Join(dir, "artisan"), []byte("#!/usr/bin/env php\n"), 0755)
+
+		spec, ok := detectProjectVerifier(dir)
+		if ok || spec.Command != "" {
+			t.Fatalf("expected no verifier when vendor/autoload.php is missing, got %+v", spec)
 		}
 	})
 
