@@ -89,11 +89,7 @@ func FormatBusinessFriendlyMessage(title, summary string, projectName ...string)
 		}
 	}
 	if cleanSummary == "" {
-		if isShop {
-			cleanSummary = "Pekerjaan telah selesai. Ringkasan hasil belum tersedia."
-		} else {
-			cleanSummary = "Pekerjaan telah selesai. Ringkasan hasil belum tersedia."
-		}
+		cleanSummary = "Pekerjaan telah selesai. Ringkasan hasil belum tersedia."
 	}
 
 	// Completion reports stay within the agreed work; no generated marketing advice.

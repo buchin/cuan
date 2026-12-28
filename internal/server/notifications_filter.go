@@ -10,10 +10,6 @@ func humanizeTaskTitle(raw string) string {
 	return notificationsfilter.HumanizeTaskTitle(raw)
 }
 
-func isIgnoredAgentPushContent(content string) bool {
-	return notificationsfilter.IsIgnoredAgentPushContent(content)
-}
-
 func isIntermediateRunnerMessage(authorName, content string) bool {
 	return notificationsfilter.IsIntermediateRunnerMessage(authorName, content)
 }
