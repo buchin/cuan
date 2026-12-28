@@ -56,13 +56,17 @@ func (r *Runner) RunTaskWorkspaceGC() {
 
 	taskMaxAge := 48 * time.Hour
 	reconstructedMaxAge := 7 * 24 * time.Hour
+	verificationMaxAge := 24 * time.Hour
 	batchLimit := 10
 	releaseKeep := 5
+	verificationKeep := 10
 	if usedPct, ok := DiskUsedPercent(base); ok && usedPct > 80.0 {
 		taskMaxAge = 6 * time.Hour
 		reconstructedMaxAge = 24 * time.Hour
+		verificationMaxAge = 6 * time.Hour
 		batchLimit = 25
 		releaseKeep = 3
+		verificationKeep = 5
 		log.Printf("[gc] disk usage %.1f%% > 80%%: activating aggressive workspace GC", usedPct)
 	}
 
@@ -81,7 +85,10 @@ func (r *Runner) RunTaskWorkspaceGC() {
 		log.Printf("[gc] reconstructed workspace GC: pruned %d stale workspace(s)", rPruned)
 	}
 
-	r.runReleaseWorkspaceGC(filepath.Join(base, "release-workspaces"), releaseKeep)
+	r.pruneRotatedWorkspaces(filepath.Join(base, "release-workspaces"), releaseKeep, time.Hour, "release-workspaces")
+	if r.Cfg.WorkspacesDir != "" {
+		r.pruneRotatedWorkspaces(filepath.Join(r.Cfg.WorkspacesDir, "verification"), verificationKeep, verificationMaxAge, "verification-workspaces")
+	}
 
 	r.RunAgentWorkspaceGC(taskMaxAge)
 
@@ -171,11 +178,11 @@ func (r *Runner) RunAgentWorkspaceGC(maxAge time.Duration) {
 	}
 }
 
-// runReleaseWorkspaceGC rotates old release-workspaces directories, keeping the
-// newest `keep` entries and skipping any workspace with an active verification lock
-// or modified within the last hour.
-func (r *Runner) runReleaseWorkspaceGC(releaseWorkspacesDir string, keep int) {
-	entries, err := os.ReadDir(releaseWorkspacesDir)
+// pruneRotatedWorkspaces removes old directories under dir beyond the newest
+// `keep` entries, skipping any directory modified within `maxAge` or holding
+// an active `.git/cuan-verification.lock`.
+func (r *Runner) pruneRotatedWorkspaces(dir string, keep int, maxAge time.Duration, label string) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
@@ -195,7 +202,7 @@ func (r *Runner) runReleaseWorkspaceGC(releaseWorkspacesDir string, keep int) {
 		}
 		dirs = append(dirs, rwEntry{
 			name:    e.Name(),
-			path:    filepath.Join(releaseWorkspacesDir, e.Name()),
+			path:    filepath.Join(dir, e.Name()),
 			modTime: info.ModTime(),
 		})
 	}
@@ -207,7 +214,7 @@ func (r *Runner) runReleaseWorkspaceGC(releaseWorkspacesDir string, keep int) {
 	})
 	pruned := 0
 	for _, d := range dirs[keep:] {
-		if time.Since(d.modTime) < time.Hour {
+		if time.Since(d.modTime) < maxAge {
 			continue
 		}
 		lockFile := filepath.Join(d.path, ".git", "cuan-verification.lock")
@@ -219,7 +226,7 @@ func (r *Runner) runReleaseWorkspaceGC(releaseWorkspacesDir string, keep int) {
 		}
 	}
 	if pruned > 0 {
-		log.Printf("[gc] release-workspaces GC: pruned %d old release workspace(s)", pruned)
+		log.Printf("[gc] %s GC: pruned %d old workspace(s)", label, pruned)
 	}
 }
 
