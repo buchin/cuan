@@ -642,8 +642,10 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		return
 	}
 	// attemptID scopes an executable card to the exact evidence it re-runs. A
-	// notification or question is scoped by taskPath + latest attempt/user cutoff
-	// so coordinator rewordings on the same blocked attempt do not spam the room.
+	// notification or question is scoped by taskPath + latest attempt cutoff so
+	// coordinator rewordings on the same blocked attempt do not spam the room,
+	// and later unrelated user messages (such as approving another task) never
+	// resurrect a stale blocker from an earlier task.
 	attemptID := ""
 	var cutoff time.Time
 	if detail.LatestAttempt != nil {
@@ -652,11 +654,6 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 			cutoff = *detail.LatestAttempt.FinishedAt
 		} else if !detail.LatestAttempt.CreatedAt.IsZero() {
 			cutoff = detail.LatestAttempt.CreatedAt
-		}
-	}
-	for _, m := range messages {
-		if m.AuthorType == "user" && m.CreatedAt.After(cutoff) {
-			cutoff = m.CreatedAt
 		}
 	}
 	taskPath := taskWebPath(detail.ProjectID, detail.ID)

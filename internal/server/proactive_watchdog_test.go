@@ -2144,6 +2144,80 @@ func TestPostContinuationActionCardExternalBlockedNoRepoReadyClaimAndDedupesRewo
 	}
 }
 
+func TestPostContinuationActionCard_LaterUserMessageDoesNotResurrectStaleBlocker(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	room := &db.ProjectRoom{
+		ID:        db.GenerateUUID(),
+		ProjectID: "ops",
+		Title:     "Peringatan Kapasitas Server",
+	}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	finishedAt := time.Date(2026, 12, 29, 0, 12, 45, 0, time.UTC)
+	taskID := "msg_stale_ops_blocked"
+	taskPath := taskWebPath("ops", taskID)
+
+	// Coordinator already posted the blocker explanation right after the attempt finished.
+	if err := repo.CreateMessage(ctx, &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     room.ID,
+		AuthorType: "agent",
+		AuthorID:   "agent_cuan",
+		AuthorName: "@cuan",
+		Content:    "Ane belum bisa jalanin pembersihan disk.\n\n[View work](" + taskPath + ")",
+		CreatedAt:  finishedAt.Add(25 * time.Second),
+		UpdatedAt:  finishedAt.Add(25 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Seven hours later, owner approves an unrelated task in the same room.
+	if err := repo.CreateMessage(ctx, &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     room.ID,
+		AuthorType: "user",
+		AuthorName: "Owner",
+		Content:    "Approved: Optimasi & Pembersihan Ruang Penyimpanan",
+		CreatedAt:  finishedAt.Add(7 * time.Hour),
+		UpdatedAt:  finishedAt.Add(7 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{projectStudioRepo: repo}
+	detail := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           taskID,
+			ProjectID:    "ops",
+			SourceRoomID: room.ID,
+			Status:       task.TaskStatusBlocked,
+		},
+		LatestAttempt: &task.TaskAttempt{
+			ID:         "att_stale_ops",
+			TaskID:     taskID,
+			Status:     task.AttemptStatusFailed,
+			FinishedAt: &finishedAt,
+		},
+	}
+	assessment := inboxReviewEvaluation{
+		Decision:      "blocked",
+		RemainingWork: "external",
+		Finding:       "Pembersihan ruang penyimpanan server belum terlaksana.",
+		Explanation:   "Ane belum bisa jalanin pembersihan disk.",
+	}
+
+	srv.postContinuationActionCard(ctx, detail, "req_stale", assessment)
+
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("expected stale blocker not to be re-posted after later user message, got %d messages: %+v", len(messages), messages)
+	}
+}
+
 func TestAutoApplyAndDeployTaskIdempotentFailure(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
