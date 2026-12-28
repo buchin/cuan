@@ -466,3 +466,45 @@ func TestAgentReportDeliverablesAreAttemptScopedAndValidated(t *testing.T) {
 		t.Fatalf("unexpected first deliverable: %q", detailAfter.Deliverables[0])
 	}
 }
+
+func TestReportAgent_ReadOnlyDefaultsResultKindToAnswer(t *testing.T) {
+	ctx := context.Background()
+	svc := NewService(NewMemoryStore(), nil)
+	created, err := svc.CreateTask(ctx, "owner", CreateTaskRequest{
+		Title:             "Audit",
+		Instructions:      "Read-only audit",
+		ExecutionCategory: ExecutionCategoryReadOnly,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := svc.CreateAttempt(ctx, created.ID, "owner", CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing := TaskStatusDoing
+	if _, err = svc.UpdateTask(ctx, created.ID, "owner", UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.UpdateAttemptStatus(ctx, a.ID, "runner", UpdateAttemptRequest{Status: AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.RequireAgentReport(ctx, created.ID, a.ID, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	summary, note := "Audit complete", "Read-only findings verified"
+	if _, err = svc.ReportAgent(ctx, created.ID, a.ID, "fixture", AgentReport{
+		State:        "review",
+		Summary:      &summary,
+		CompleteNote: &note,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := svc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.ResultKind != "answer" {
+		t.Fatalf("expected readonly default ResultKind=answer, got %q", detail.ResultKind)
+	}
+}

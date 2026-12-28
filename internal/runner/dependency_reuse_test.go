@@ -594,3 +594,37 @@ func TestPruneWarmNodeModuleSnapshotsBoundsDiskUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestSeedWarmViteBuildCopiesIgnoredManifest(t *testing.T) {
+	source := t.TempDir()
+	target := t.TempDir()
+	if out, err := exec.Command("git", "init", target).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	if err := os.WriteFile(filepath.Join(target, ".gitignore"), []byte("/public/build/\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(source, "public", "build", "assets"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "public", "build", "manifest.json"), []byte(`{"resources/css/app.css":{"file":"assets/app.css"}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "public", "build", "assets", "app.css"), []byte("body{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	seedWarmViteBuild(source, target)
+	got, err := os.ReadFile(filepath.Join(target, "public", "build", "manifest.json"))
+	if err != nil || !strings.Contains(string(got), "assets/app.css") {
+		t.Fatalf("expected manifest.json copied into target, got=%q err=%v", string(got), err)
+	}
+	// Non-gitignored target must stay untouched.
+	unignored := t.TempDir()
+	if out, err := exec.Command("git", "init", unignored).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	seedWarmViteBuild(source, unignored)
+	if _, err := os.Stat(filepath.Join(unignored, "public", "build", "manifest.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected unignored target to be skipped, err=%v", err)
+	}
+}

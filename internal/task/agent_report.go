@@ -323,7 +323,11 @@ func (s *Service) reportAgent(ctx context.Context, taskID, attemptID, author str
 	if r.State != "progress" {
 		kind := r.ResultKind
 		if kind == "" {
-			kind = "implementation"
+			if NormalizeExecutionCategory(t.ExecutionCategory) == ExecutionCategoryReadOnly {
+				kind = "answer"
+			} else {
+				kind = "implementation"
+			}
 		}
 		activities = append(activities, &TaskActivity{ID: generateID("act"), TaskID: taskID, AttemptID: &attemptID, ActivityType: "agent_result_kind", Author: author, NewStatus: kind, Message: "Result type reported by agent: " + kind, CreatedAt: stamp})
 	}

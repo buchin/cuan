@@ -118,6 +118,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 					err = fmt.Errorf("verification snapshot lease unavailable: %w", leaseErr)
 				} else {
 					defer lease.Close()
+					seedWarmViteBuild(sourceDir, workingDir)
 					if verificationFrontendDependenciesRequired(&claim, workingDir) {
 						seedWarmDependencies(sourceDir, workingDir)
 						var verifCache []string

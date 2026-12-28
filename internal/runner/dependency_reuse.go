@@ -113,6 +113,42 @@ func seedWarmDependencies(source, target string) {
 	}
 }
 
+// seedWarmViteBuild copies a gitignored Vite build output (public/build containing
+// manifest.json) from the source workspace into a verification snapshot so
+// server-side template/view tests (e.g. Laravel/Blade) do not fail with
+// ViteManifestNotFoundException. Skips when not gitignored or already present.
+func seedWarmViteBuild(source, target string) {
+	if source == "" || target == "" || source == target {
+		return
+	}
+	targetBuild := filepath.Join(target, "public", "build")
+	if _, err := os.Lstat(filepath.Join(targetBuild, "manifest.json")); err == nil {
+		return
+	}
+	if exec.Command("git", "-C", target, "check-ignore", "--quiet", "--", "public/build/").Run() != nil {
+		return
+	}
+	sourceBuild := filepath.Join(source, "public", "build")
+	manifestInfo, err := os.Lstat(filepath.Join(sourceBuild, "manifest.json"))
+	if err != nil || !manifestInfo.Mode().IsRegular() {
+		return
+	}
+	parent := filepath.Dir(targetBuild)
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return
+	}
+	tmpDst := filepath.Join(parent, fmt.Sprintf(".cuan-warm-build-%d", time.Now().UnixNano()))
+	_ = os.RemoveAll(tmpDst)
+	if err := copyDirectoryIndependent(sourceBuild, tmpDst); err != nil {
+		_ = os.RemoveAll(tmpDst)
+		return
+	}
+	_ = os.RemoveAll(targetBuild)
+	if err := os.Rename(tmpDst, targetBuild); err != nil {
+		_ = os.RemoveAll(tmpDst)
+	}
+}
+
 // seedWarmDirectory copies a warm dependency tree into target atomically.
 func seedWarmDirectory(src, dst, fingerprint string) error {
 	parent := filepath.Dir(dst)
