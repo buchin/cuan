@@ -49,7 +49,12 @@ func (s *Server) handleTaskAgentProvisionRemoteApp(w http.ResponseWriter, r *htt
 		return
 	}
 	policy := executionpolicy.FromInstructions(detail.Instructions)
-	if policy.ReadOnlyRepository || detail.ExecutionCategory == task.ExecutionCategoryReadOnly {
+	// Read-only tasks and read-only code audits cannot provision connectors.
+	// Operational (ops) tasks with read_only_repository=true only restrict git
+	// repository edits; they may still provision a project-scoped HTTPS MCP
+	// connector through this sealed write-only endpoint.
+	if detail.ExecutionCategory == task.ExecutionCategoryReadOnly ||
+		(policy.ReadOnlyRepository && detail.ExecutionCategory != task.ExecutionCategoryOps) {
 		respondJSONError(w, http.StatusForbidden, "read-only tasks cannot provision connectors")
 		return
 	}

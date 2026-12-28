@@ -127,4 +127,14 @@ func TestTaskAgentProvisionRemoteAppGuards(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "super-secret-value-never-echo") {
 		t.Fatalf("secret leaked in response body: %s", rec.Body.String())
 	}
+	// 10. Ops task with read_only_repository=true passes the policy check (only repo edits are restricted)
+	opsRoID, opsRoTok := makeTask("task_ops_ro_repo", "proj_a", task.ExecutionCategoryOps, "Publication policy contract: allow_push=false allow_deploy=false read_only_repository=true\nProvision connector without touching repo.")
+	if rec := call(opsRoID, opsRoTok, map[string]any{"name": "PlainHTTP", "base_url": "http://example.com/mcp"}); rec.Code == http.StatusForbidden {
+		t.Fatalf("expected ops task with read_only_repository=true to pass policy gate (400 on http:// URL), got 403: %s", rec.Body.String())
+	}
+	// 11. Code task with read_only_repository=true remains forbidden
+	codeRoID, codeRoTok := makeTask("task_code_ro_repo", "proj_a", task.ExecutionCategoryCode, "Publication policy contract: allow_push=false allow_deploy=false read_only_repository=true\nRead-only code audit.")
+	if rec := call(codeRoID, codeRoTok, map[string]any{"name": "Audit", "base_url": "https://example.com/mcp"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for read-only code audit, got %d: %s", rec.Code, rec.Body.String())
+	}
 }
