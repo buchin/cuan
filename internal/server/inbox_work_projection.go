@@ -78,7 +78,10 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 	launchMessages := map[string]string{}
 	// Inline launch responses are saved as ordinary Inbox request replies, so
 	// retain their durable request identity for the same stale-failure projection.
+	// Active launches only suppress canonical busy/concurrent launch boilerplate;
+	// ordinary conversational replies written by the coordinator stay visible.
 	launchReplies := map[string]string{}
+	activeLaunchReplies := map[string]string{}
 	if launches, ok := s.taskSvc.Store().(task.InboxLaunchRefStore); ok {
 		if refs, err := launches.InboxLaunchRefs(ctx, room); err == nil {
 			current := map[string]task.InboxLaunchRef{}
@@ -103,11 +106,20 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 				active := currentLaunch && (l.State == "queued" || l.State == "claimed" || l.State == "started")
 				if active || l.State == "stopped" && superseded {
 					launchMessages[delegationMessageID("launch-outcome:"+l.ID+":"+l.State)] = l.TaskID
-					if l.RequestID != "" {
-						launchReplies[l.RequestID] = l.TaskID
-					}
-					if l.SourceRequestID != "" {
-						launchReplies[l.SourceRequestID] = l.TaskID
+					if l.State == "stopped" && superseded {
+						if l.RequestID != "" {
+							launchReplies[l.RequestID] = l.TaskID
+						}
+						if l.SourceRequestID != "" {
+							launchReplies[l.SourceRequestID] = l.TaskID
+						}
+					} else {
+						if l.RequestID != "" {
+							activeLaunchReplies[l.RequestID] = l.TaskID
+						}
+						if l.SourceRequestID != "" {
+							activeLaunchReplies[l.SourceRequestID] = l.TaskID
+						}
 					}
 				}
 			}
@@ -144,6 +156,8 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 			}
 			if reply, exists := byID[q.ReplyID]; exists && reply.RoomID == room && reply.AuthorType == "agent" {
 				if taskID, ok := launchReplies[q.RequestID]; ok {
+					result[q.ReplyID] = &inboxWorkUpdate{TaskID: taskID, Kind: "progress"}
+				} else if taskID, ok := activeLaunchReplies[q.RequestID]; ok && isConcurrentTaskLaunchResponse("", strings.TrimSpace(reply.Content)) {
 					result[q.ReplyID] = &inboxWorkUpdate{TaskID: taskID, Kind: "progress"}
 				}
 				// A newly created task uses a deterministic task-run request ID,

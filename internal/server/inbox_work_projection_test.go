@@ -414,3 +414,45 @@ func TestOlderActiveLaunchDoesNotHideCurrentStoppedFailure(t *testing.T) {
 		t.Fatalf("older active launch hid the current stopped launch error: older=%s current=%s update=%+v", older.ID, current.ID, projected[reply.ID])
 	}
 }
+
+func TestInboxConversationalReplyForActiveLaunchStaysVisible(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	item, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		Title: "Cek Read-Only Ruang Disk & Log GC Terbaru", SourceRoomID: "room", SourceMessageID: "source", Instructions: "Inspect disk usage read-only.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := s.taskSvc.Store().(task.LaunchStore)
+	launch, err := store.SaveLaunch(ctx, task.TaskLaunch{
+		TaskID: item.ID, ProjectID: "ops", RequestID: "durable-run", OwnerID: "owner", RoomID: "room",
+		SourceRequestID: "owner-request", AgentID: "agent", InstructionsHash: task.LaunchInstructionsHash(item.Instructions),
+		CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.ClaimLaunch(ctx, now, "worker", launch.ID)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim active launch: launch=%+v err=%v", claimed, err)
+	}
+	if err := store.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "started", now, ""); err != nil {
+		t.Fatal(err)
+	}
+	input := db.ProjectMessage{ID: item.SourceMessageID, RoomID: "room", AuthorType: "user", Content: "Tolong cek kondisi disk.", CreatedAt: now}
+	reply := db.ProjectMessage{ID: "coord-reply", RoomID: "room", AuthorType: "agent", Content: "Siap, disk / saat ini di 85,6% terpakai (sisa 11,4 GiB).\n\n[View work](/projects/ops/tasks/" + item.ID + ")", CreatedAt: now}
+	request := db.InboxRequest{RequestID: "owner-request", OwnerID: "owner", AgentID: "agent", RoomID: "room", MessageID: input.ID, ReplyID: reply.ID, PayloadHash: "coord-reply-hash", State: "completed", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	repo := s.projectStudioRepo.(db.InboxRequestRepository)
+	if _, _, err := repo.AcceptInboxRequest(ctx, request, &input); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FinishInboxRequest(ctx, request, &reply); err != nil {
+		t.Fatal(err)
+	}
+	projected := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{input, reply})
+	if projected[reply.ID] != nil {
+		t.Fatalf("conversational reply for active launch was hidden as work_update: %+v", projected[reply.ID])
+	}
+}
