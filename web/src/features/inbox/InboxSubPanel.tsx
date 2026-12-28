@@ -457,10 +457,14 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                     strokeWidth="1.5"
                     opacity={hasFailed || hasReview ? "0.9" : "0.65"}
                   />
-                  <path
-                    d={`M 8 8 L 8 3.5 A 4.5 4.5 0 ${fraction > 0.5 ? 1 : 0} 1 ${pieX} ${pieY} Z`}
-                    fill="currentColor"
-                  />
+                  {fraction >= 1 ? (
+                    <circle cx="8" cy="8" r="4.5" fill="currentColor" />
+                  ) : (
+                    <path
+                      d={`M 8 8 L 8 3.5 A 4.5 4.5 0 ${fraction > 0.5 ? 1 : 0} 1 ${pieX} ${pieY} Z`}
+                      fill="currentColor"
+                    />
+                  )}
                 </svg>
               ) : contact.type === 'customer' && contact.is_online === true ? (
                 <span
