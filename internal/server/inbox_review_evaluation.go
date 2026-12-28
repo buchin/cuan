@@ -842,11 +842,22 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			acceptedSnapshot.Summary = summary
 			acceptedSnapshot.CompleteNote = completeNote
 			acceptedSnapshot.DoDChecklist = completedDoD
-			if err := s.savePhaseHandoffIntent(ctx, q, d, &acceptedSnapshot, decision); err != nil {
-				if retry, ok := ctx.Value(inboxHandoffPersistenceKey{}).(*bool); ok {
-					*retry = true
+			hasNextPhase := false
+			approval, approvalErr := s.phaseApproval(ctx, d, q.OwnerID, q.RoomID)
+			if approvalErr == nil {
+				approved := *d
+				approved.Title = fmt.Sprintf("Phase %d: current", approval.Phase)
+				approved.Instructions = approval.Plan.Plan.Description
+				approved.SourceMessageID = ""
+				_, hasNextPhase = s.detectNextMultiPhase(ctx, &approved)
+			}
+			if hasNextPhase {
+				if err := s.savePhaseHandoffIntent(ctx, q, d, &acceptedSnapshot, decision); err != nil {
+					if retry, ok := ctx.Value(inboxHandoffPersistenceKey{}).(*bool); ok {
+						*retry = true
+					}
+					return "Hasil dan bukti tersimpan. Penerimaan akan diperiksa kembali sebelum pekerjaan berikutnya dimulai.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 				}
-				return "Hasil dan bukti tersimpan. Penerimaan akan diperiksa kembali sebelum pekerjaan berikutnya dimulai.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			}
 			if d.Status != task.TaskStatusDone {
 				if s.projectSvc != nil && d.ProjectID != "" && (d.ExecutionCategory == "" || d.ExecutionCategory == task.ExecutionCategoryCode) && (d.BranchName != "" || d.PRNumber > 0) && releaseObjectID.MatchString(d.CommitSHA) {
@@ -915,16 +926,12 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				s.publishInbox(q.RoomID)
 			}
 
-			if approval, approvalErr := s.phaseApproval(ctx, d, q.OwnerID, q.RoomID); approvalErr == nil {
-				approved := *d
-				approved.Title = fmt.Sprintf("Phase %d: current", approval.Phase)
-				approved.Instructions = approval.Plan.Plan.Description
-				approved.SourceMessageID = ""
-				if _, ok := s.detectNextMultiPhase(ctx, &approved); ok {
-					return s.enqueueInboxAutoDelegation(ctx, q, d, decision.Explanation)
+			if hasNextPhase {
+				return s.enqueueInboxAutoDelegation(ctx, q, d, decision.Explanation)
+			} else if approvalErr != nil {
+				if _, hinted := s.detectNextMultiPhase(ctx, d); hinted {
+					return decision.Explanation + "\n\nApproval for the next phase could not be verified. No new phase was started.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 				}
-			} else if _, hinted := s.detectNextMultiPhase(ctx, d); hinted {
-				return decision.Explanation + "\n\nApproval for the next phase could not be verified. No new phase was started.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			}
 			if s.isCustomerRoom(ctx, q.RoomID) {
 				return acceptedCustomerTaskResult(d, decision.Explanation, decision.CustomerReplyDraft)
