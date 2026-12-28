@@ -7,8 +7,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-
-	"github.com/buchin/cuan/internal/task"
 )
 
 // BusinessChatNotifier defines the contract for sending proactive zero-jargon business messages.
@@ -262,69 +260,6 @@ func sanitizeJargon(text string) string {
 	cleaned = strings.ReplaceAll(cleaned, "  ", " ")
 	cleaned = strings.TrimSpace(cleaned)
 	return cleaned
-}
-
-func determineStrategicNextSteps(title, summary, projectName string) []string {
-	combined := strings.ToLower(title + " " + summary)
-	contextName, isShop := resolveContextName(projectName)
-
-	switch {
-	case strings.Contains(combined, "katalog") || strings.Contains(combined, "produk") || strings.Contains(combined, "catalog"):
-		if isShop {
-			return []string{
-				"Periksa tampilan foto dan rincian harga produk di etalase toko Anda agar siap dipromosikan.",
-				"Siapkan pesan siaran promosi singkat untuk menyapa pelanggan setia Anda melalui WhatsApp.",
-			}
-		}
-		return []string{
-			fmt.Sprintf("Periksa rincian katalog pada %s agar siap dipublikasikan.", contextName),
-			fmt.Sprintf("Siapkan pesan pemberitahuan singkat untuk menyapa pengguna setia %s.", contextName),
-		}
-	case strings.Contains(combined, "promo") || strings.Contains(combined, "diskon") || strings.Contains(combined, "voucher"):
-		if isShop {
-			return []string{
-				"Aktifkan kupon atau banner diskon di halaman depan toko agar langsung terlihat pengunjung.",
-				"Buat postingan pengumuman promo di media sosial (Instagram/TikTok/Facebook) untuk mengundang pembeli baru.",
-			}
-		}
-		return []string{
-			fmt.Sprintf("Aktifkan fitur diskon atau banner promo di halaman depan %s.", contextName),
-			fmt.Sprintf("Buat postingan pengumuman di media sosial untuk mengundang pengguna baru %s.", contextName),
-		}
-	case strings.Contains(combined, "pembayaran") || strings.Contains(combined, "payment") || strings.Contains(combined, "checkout"):
-		if isShop {
-			return []string{
-				"Lakukan uji coba transaksi pembelian kecil untuk memastikan alur checkout pelanggan berjalan mulus.",
-				"Pastikan nomor rekening atau instruksi QRIS toko sudah tertera dengan jelas di faktur pesanan.",
-			}
-		}
-		return []string{
-			fmt.Sprintf("Lakukan uji coba alur pembayaran pada %s untuk memastikan transaksi berjalan mulus.", contextName),
-			fmt.Sprintf("Pastikan instruksi pembayaran %s sudah tertera dengan jelas.", contextName),
-		}
-	case task.ReportFormOf(title) == task.ReportFormTaskReport || task.ReportFormOf(summary) == task.ReportFormTaskReport:
-		if isShop {
-			return []string{
-				"Tinjau tren produk paling diminati minggu ini untuk mempersiapkan stok barang lebih awal.",
-				"Catat pelanggan paling loyal untuk diberikan apresiasi atau penawaran khusus.",
-			}
-		}
-		return []string{
-			fmt.Sprintf("Tinjau tren penggunaan dan performa paling aktif minggu ini pada %s.", contextName),
-			fmt.Sprintf("Catat pengguna paling aktif pada %s untuk diberikan apresiasi atau peningkatan layanan.", contextName),
-		}
-	default:
-		if isShop {
-			return []string{
-				"Tinjau tampilan dan fungsionalitas terbaru toko Anda secara langsung melalui browser atau smartphone.",
-				"Bagikan kabar pembaruan layanan ini kepada pelanggan setia toko Anda untuk meningkatkan kepuasan belanja.",
-			}
-		}
-		return []string{
-			fmt.Sprintf("Tinjau tampilan dan fungsionalitas terbaru %s secara langsung melalui browser atau smartphone.", contextName),
-			fmt.Sprintf("Bagikan kabar pembaruan layanan ini kepada pengguna setia %s untuk meningkatkan kepuasan layanan.", contextName),
-		}
-	}
 }
 
 // businessTaskLink is the runner-local equivalent of the server task web
