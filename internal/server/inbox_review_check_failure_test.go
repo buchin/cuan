@@ -116,3 +116,52 @@ func TestNativeCheckHandoffUsesExistingCorrectionLaunch(t *testing.T) {
 		}
 	}
 }
+
+func TestRepeatedUnchangedNativeCheckFailureStopsRetryLoop(t *testing.T) {
+	s, d := prerequisiteReviewFixture(t)
+	sameSHA := strings.Repeat("a", 40)
+	d.ExecutionCategory = task.ExecutionCategoryCode
+	d.LatestAttempt.AttemptNumber = 2
+	d.LatestAttempt.ErrorMessage = "Project verification failed"
+	prevFinished := *d.LatestAttempt.FinishedAt
+	prevAttempt := &task.TaskAttempt{
+		ID:            "prev-attempt",
+		TaskID:        d.ID,
+		AttemptNumber: 1,
+		Status:        task.AttemptStatusFailed,
+		ErrorMessage:  "Project verification failed",
+		RunnerID:      d.LatestAttempt.RunnerID,
+		FinishedAt:    &prevFinished,
+	}
+	d.Attempts = append(d.Attempts, prevAttempt)
+	for _, attempt := range []*task.TaskAttempt{prevAttempt, d.LatestAttempt} {
+		raw, _ := json.Marshal(task.RunnerVerificationRecord{
+			Summary: "Project verification: php vendor/bin/pest (exit 2)",
+			Changes: &task.RunnerChangeRecord{ResultCommit: sameSHA},
+		})
+		id := "verification:" + attempt.ID
+		updated := false
+		for _, e := range d.Activities {
+			if e.ID == id {
+				e.Message = string(raw)
+				updated = true
+			}
+		}
+		if !updated {
+			aid := attempt.ID
+			d.Activities = append(d.Activities, &task.TaskActivity{
+				ID:           id,
+				TaskID:       d.ID,
+				AttemptID:    &aid,
+				Author:       attempt.RunnerID,
+				ActivityType: task.ActivityTypeRunnerVerification,
+				Message:      string(raw),
+				CreatedAt:    prevFinished,
+			})
+		}
+	}
+	got := s.requirePublicationReview(context.Background(), d, inboxReviewEvaluation{Decision: "revise", RemainingWork: "implementation"})
+	if got.Decision != "blocked" || got.RequestedOutcome != "needs_input" || got.RemainingWork != "external" || got.ManagerAction != "needs_owner" || got.Revision != "" {
+		t.Fatalf("expected repeated unchanged failure to stop retry loop as blocked/needs_owner, got %+v", got)
+	}
+}

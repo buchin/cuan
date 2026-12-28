@@ -57,6 +57,47 @@ func nativeProjectCheckFailure(d *task.TaskDetailResponse) string {
 	return failedRunnerCheckSummary(d)
 }
 
+func attemptResultCommit(d *task.TaskDetailResponse, attempt *task.TaskAttempt) string {
+	if d == nil || attempt == nil {
+		return ""
+	}
+	for _, e := range d.Activities {
+		if e == nil || e.TaskID != d.ID || e.AttemptID == nil || *e.AttemptID != attempt.ID || e.Author != attempt.RunnerID || e.ActivityType != task.ActivityTypeRunnerVerification {
+			continue
+		}
+		var record task.RunnerVerificationRecord
+		if json.Unmarshal([]byte(e.Message), &record) == nil && record.Changes != nil && releaseObjectID.MatchString(record.Changes.ResultCommit) {
+			return record.Changes.ResultCommit
+		}
+	}
+	return ""
+}
+
+// repeatedUnchangedNativeCheckFailure detects when two consecutive finished
+// developer attempts failed native project verification on the exact same
+// commit SHA. Re-running the developer agent blindly loops forever on
+// pre-existing baseline failures outside task scope.
+func repeatedUnchangedNativeCheckFailure(d *task.TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil || len(d.Attempts) < 2 {
+		return false
+	}
+	var prev *task.TaskAttempt
+	for _, a := range d.Attempts {
+		if a == nil || a.ID == d.LatestAttempt.ID || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil {
+			continue
+		}
+		if prev == nil || a.AttemptNumber > prev.AttemptNumber {
+			prev = a
+		}
+	}
+	if prev == nil || prev.Status != task.AttemptStatusFailed || prev.ErrorMessage != "Project verification failed" || prev.RunnerID == "" {
+		return false
+	}
+	latestCommit := attemptResultCommit(d, d.LatestAttempt)
+	prevCommit := attemptResultCommit(d, prev)
+	return latestCommit != "" && prevCommit != "" && latestCommit == prevCommit
+}
+
 func nativeInspectionCheckFailure(d *task.TaskDetailResponse) string {
 	if d == nil || d.LatestAttempt == nil || d.Status == task.TaskStatusDone || d.Status == "cancelled" || d.Status == "canceled" {
 		return ""

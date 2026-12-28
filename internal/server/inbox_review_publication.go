@@ -241,6 +241,15 @@ func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetai
 		}
 	}
 	if failure != "" && decision.RequestedOutcome != "needs_input" {
+		if repeatedUnchangedNativeCheckFailure(d) {
+			decision.Decision, decision.RequestedOutcome, decision.RemainingWork = "blocked", "needs_input", "external"
+			decision.SourceReview = "not_checked"
+			decision.ManagerAction, decision.ManagerReason = "needs_owner", "Native project verification failed twice on the exact same commit without code changes; stopping automatic retry loop."
+			decision.Finding = "Pengujian otomatis proyek gagal dua kali pada commit yang sama tanpa perubahan kode baru."
+			decision.Explanation = "Pengujian otomatis proyek gagal dua kali berturut-turut pada commit yang sama. Kemungkinan besar kegagalan berasal dari baseline/lingkungan proyek di luar cakupan tugas ini. Mohon konfirmasi apakah perlu memperbaiki baseline tersebut dulu atau menindaklanjuti hasil perubahan yang sudah ada."
+			decision.Revision = ""
+			return decision
+		}
 		decision.Decision, decision.RequestedOutcome, decision.RemainingWork = "revise", "unfinished", "implementation"
 		decision.SourceReview = "not_checked"
 		decision.ManagerAction, decision.ManagerReason = "replan", "Repair the recorded native project check failure before independent verification or publication."
