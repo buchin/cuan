@@ -230,7 +230,14 @@ func (s *Server) reconcileVisualAcceptances(ctx context.Context) {
 				state = "inspected"
 			}
 		}
-		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: "visual-audit:" + d.LatestAttempt.ID, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: task.ActivityVisualAcceptanceAudit, Author: "coordinator", NewStatus: state, Message: "Supplemental verification image evidence requires independent visual review before acceptance.", CreatedAt: time.Now().UTC()})
+		msg := "Supplemental verification image evidence requires independent visual review before acceptance."
+		switch state {
+		case "inspected":
+			msg = "Supplemental verification image evidence was independently reviewed."
+		case "not_required":
+			msg = "No supplemental visual review required."
+		}
+		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: "visual-audit:" + d.LatestAttempt.ID, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: task.ActivityVisualAcceptanceAudit, Author: "coordinator", NewStatus: state, Message: msg, CreatedAt: time.Now().UTC()})
 	}
 }
 
