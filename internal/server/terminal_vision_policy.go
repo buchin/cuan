@@ -20,7 +20,7 @@ func (s *Server) taskRequiresVision(ctx context.Context, ownerID string, detail 
 		// A ban on producing screenshots is not a request for image tools or
 		// frontend setup. Keep later positive requirements and attachments.
 		text = executionpolicy.WithoutVisualExclusions(text)
-		text = visualCaptureProhibited.ReplaceAllString(text, "")
+		text = executionpolicy.WithoutVisualCaptureProhibitions(text)
 		lower := strings.ToLower(text)
 		if strings.Contains(lower, "screenshot") || strings.Contains(lower, "tangkapan layar") {
 			return true
@@ -129,7 +129,7 @@ func (s *Server) taskExecutionRequiresVision(ctx context.Context, ownerID string
 			return true
 		}
 		text = executionpolicy.WithoutVisualExclusions(text)
-		text = visualCaptureProhibited.ReplaceAllString(text, "")
+		text = executionpolicy.WithoutVisualCaptureProhibitions(text)
 		if inputScreenshotReference.MatchString(text) || imageReadReference.MatchString(text) {
 			return true
 		}

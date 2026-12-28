@@ -95,18 +95,12 @@ func (s *Server) handleRunnerVisualVerification(w http.ResponseWriter, r *http.R
 
 // Called after the registered project's exact snapshot has been validated and
 // before the model capability is issued. The model cannot supply this binding.
-var visualCaptureProhibited = regexp.MustCompile(`(?i)\b(?:(?:(?:do not|don't|never|jangan|dilarang)\s+(?:take|capture|create|generate|use|buat|ambil|membuat|mengambil|gunakan|menggunakan|pakai)\s+|(?:no|without|tanpa)\s+)(?:(?:(?:browser\s+automation|(?:otomasi|otomatisasi)\s+browser)\s+(?:or|and|atau|dan)\s+))?(?:new\s+)?(?:screenshots?|tangkapan layar)|(?:jangan|dilarang|tanpa|without|no)\s+(?:(?:(?:modifikasi|perubahan)\s+(?:ui|frontend)|(?:ui|frontend)\s+changes?)\s*,\s*)?browser\s*[/ ]\s*screenshots?)\b`)
-
-// Reading an attached image remains allowed; an explicit browser prohibition
-// prevents the native recipe from launching browser automation on the owner's behalf.
-var browserAutomationProhibited = regexp.MustCompile(`(?i)\b(?:(?:do not|don't|never|jangan|dilarang)\s+(?:(?:use|run|launch|open|invoke|gunakan|menggunakan|pakai|memakai|jalankan|menjalankan|buka|membuka)\s+)?(?:(?:a|an|the|any|automated|headless|automation|otomasi|otomatisasi|alat|tool|tools)\s+)*(?:browser|playwright|puppeteer|chromium)|(?:no|without|tanpa)\s+(?:(?:otomasi|otomatisasi|headless)\s+)?(?:browser|playwright|puppeteer|chromium))\b`)
-
 func (s *Server) bindRunnerVisualRecipe(ctx context.Context, claim *runner.ClaimTaskResponse, snapshot string, revision ...string) error {
 	if claim == nil || claim.LiveInspection == nil || claim.Task == nil {
 		return nil
 	}
 	scope := project.TaskScopeInstructions(claim.Task.Instructions) + "\n" + strings.Join(revision, "\n")
-	if executionpolicy.ExcludesVisualCapture(scope) || visualCaptureProhibited.MatchString(scope) || browserAutomationProhibited.MatchString(scope) {
+	if executionpolicy.ProhibitsVisualCapture(scope) {
 		return nil
 	}
 	// A screenshot attachment / visual keyword means the model may need to READ
@@ -161,7 +155,6 @@ func (s *Server) inspectionChangedFiles(ctx context.Context, claim *runner.Claim
 	return nil, false
 }
 
-var originalVisualScope = regexp.MustCompile(`(?i)\b(?:ui|ux|frontend|front-end|layout|typography|styling|antarmuka|tampilan|desain|visual)\b|\.(?:tsx|jsx|css)\b`)
 var inputScreenshotReference = regexp.MustCompile(`(?i)\b(?:attached|supplied|uploaded|terlampir|dilampirkan|lampiran|existing|sebelumnya)\s+(?:[a-z0-9_-]+\s+){0,2}(?:screenshots?|tangkapan layar)\b|\b(?:screenshots?|tangkapan layar)\s+(?:terlampir|yang dilampirkan|lampiran|di atas|tersebut|ini)\b`)
 var explicitScreenshotCaptureRequest = regexp.MustCompile(`(?i)\b(?:screenshots?|tangkapan layar)\b`)
 
@@ -186,37 +179,10 @@ var imageAttachmentTypeRow = regexp.MustCompile(`"type"\s*:\s*"image/`)
 // removes these blocks before scanning.
 var projectGuidanceSnapshotBlock = regexp.MustCompile("(?s)Project guidance snapshot[^\\n]*\\n```cuan-project-context\\n.*?\\n```")
 
-// Remove only explicit mutation prohibitions, not visual inspection duties.
-// The bounded list vocabulary also covers "no push, deploy, or UI changes"
-// without swallowing a later request to inspect the UI.
-var visualMutationProhibition = regexp.MustCompile(`(?i)\b(?:no|without|tanpa|tidak ada|jangan|dilarang|do not|don't|never)\s+(?:(?:push|pr|deploy|deployment|perubahan konfigurasi|configuration changes?)(?:\s*,\s*|\s+(?:or|and|atau|dan)\s+))*(?:(?:perubahan|modifikasi|ubah|mengubah|menyentuh|change|changes? to|modify|edit|touch)\s+(?:(?:komponen|components?|elemen)\s+)?(?:ui|ux|frontend|front-end|layout|typography|styling|antarmuka|tampilan|desain|visual)\b|(?:ui|ux|frontend|front-end|layout|typography|styling|antarmuka|tampilan|desain|visual)\s+changes?\b)`)
-
-var commandOutputScope = regexp.MustCompile(`(?i)--help\b|\b(?:cli|command-line|terminal|stdout|stderr)\b`)
-var webOutputScope = regexp.MustCompile(`(?i)\b(?:halaman|page|browser|web|component|komponen|panel)\b`)
-var ambiguousDisplayScope = regexp.MustCompile(`(?i)\btampilan\b`)
-
-func hasOriginalVisualScope(text string) bool {
-	text = executionpolicy.WithoutUserAttachmentDirective(text)
-	text = executionpolicy.WithoutVisualExclusions(text)
-	text = visualMutationProhibition.ReplaceAllString(text, "")
-	text = visualCaptureProhibited.ReplaceAllString(text, "")
-	for _, line := range strings.Split(text, "\n") {
-		// "Tampilan output --help" describes terminal text, not a request for
-		// browser screenshots. Keep explicit UI/layout and web requirements.
-		if commandOutputScope.MatchString(line) && !webOutputScope.MatchString(line) {
-			line = ambiguousDisplayScope.ReplaceAllString(line, "")
-		}
-		if originalVisualScope.MatchString(line) {
-			return true
-		}
-	}
-	return false
-}
-
 func hasExplicitScreenshotCaptureRequest(text string) bool {
 	text = executionpolicy.WithoutUserAttachmentDirective(text)
 	text = executionpolicy.WithoutVisualExclusions(text)
-	text = visualCaptureProhibited.ReplaceAllString(text, "")
+	text = executionpolicy.WithoutVisualCaptureProhibitions(text)
 	text = inputScreenshotReference.ReplaceAllString(text, "")
 	return explicitScreenshotCaptureRequest.MatchString(text)
 }
@@ -226,11 +192,11 @@ func hasOriginalVisualCaptureScope(t *task.Task) bool {
 		return false
 	}
 	scope := project.TaskScopeInstructions(t.Instructions) + "\n" + t.Title
-	if hasOriginalVisualScope(scope) || hasExplicitScreenshotCaptureRequest(scope) {
+	if executionpolicy.HasVisualScope(scope) || hasExplicitScreenshotCaptureRequest(scope) {
 		return true
 	}
 	for _, criterion := range t.DoDChecklist {
-		if hasOriginalVisualScope(criterion.Text) || hasExplicitScreenshotCaptureRequest(criterion.Text) {
+		if executionpolicy.HasVisualScope(criterion.Text) || hasExplicitScreenshotCaptureRequest(criterion.Text) {
 			return true
 		}
 	}
@@ -248,11 +214,11 @@ func (s *Server) runnerClaimRequiresVision(ctx context.Context, claim *runner.Cl
 		// Keep visual work subject to the repository's visual quality gate
 		// even when the owner did not literally ask for a screenshot.
 		if detail != nil {
-			if hasOriginalVisualScope(project.TaskScopeInstructions(detail.Instructions) + "\n" + detail.Title) {
+			if executionpolicy.HasVisualScope(project.TaskScopeInstructions(detail.Instructions) + "\n" + detail.Title) {
 				return true
 			}
 			for _, criterion := range detail.DoDChecklist {
-				if hasOriginalVisualScope(criterion.Text) {
+				if executionpolicy.HasVisualScope(criterion.Text) {
 					return true
 				}
 			}
@@ -273,7 +239,7 @@ func (s *Server) verificationFollowupRequiresBrowserVisual(ctx context.Context, 
 		return false
 	}
 	scope := project.TaskScopeInstructions(d.Instructions) + "\n" + revision
-	if executionpolicy.ExcludesVisualCapture(scope) || visualCaptureProhibited.MatchString(scope) || browserAutomationProhibited.MatchString(scope) {
+	if executionpolicy.ProhibitsVisualCapture(scope) {
 		return false
 	}
 	if s.projectSvc != nil && d.ProjectID != "" && d.CommitSHA != "" {
@@ -281,5 +247,5 @@ func (s *Server) verificationFollowupRequiresBrowserVisual(ctx context.Context, 
 			return task.HasFrontendUIChanges(files)
 		}
 	}
-	return hasOriginalVisualCaptureScope(&d.Task) || hasOriginalVisualScope(revision) || hasExplicitScreenshotCaptureRequest(revision)
+	return hasOriginalVisualCaptureScope(&d.Task) || executionpolicy.HasVisualScope(revision) || hasExplicitScreenshotCaptureRequest(revision)
 }
