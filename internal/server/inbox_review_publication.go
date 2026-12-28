@@ -492,16 +492,6 @@ func publicationGapFinding(observed *reviewPublication) string {
 	return publicationGapIncomplete
 }
 
-// isPublicationGapText checks only the canonical server-generated publication
-// gap finding rather than scanning free-form prose for language-specific words.
-func isPublicationGapText(text string) bool {
-	lower := strings.ToLower(strings.TrimSpace(text))
-	if lower == "" {
-		return false
-	}
-	return isPublicationGapFinding(lower)
-}
-
 func missingManagedSourceCorrection(decision inboxReviewEvaluation, observed *reviewPublication) bool {
 	return decision.Decision == "revise" && decision.RequestedOutcome != "needs_input" &&
 		decision.ManagerAction != "wait" && decision.ManagerAction != "needs_owner" && decision.Revision != "" &&

@@ -303,7 +303,7 @@ func (s *Server) projectTaskPublicationStatus(ctx context.Context, items []*task
 			}
 		}
 		if strings.Contains(item.CompleteNote, "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis") ||
-			(item.Status != task.TaskStatusDone && isPublicationGapText(item.ReviewFinding)) {
+			(item.Status != task.TaskStatusDone && isPublicationGapFinding(item.ReviewFinding)) {
 			item.PublicationStatus = "held"
 			continue
 		}

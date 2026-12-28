@@ -455,29 +455,10 @@ func isApprovalAffirmation(text string) bool {
 		return true
 	}
 	// Prefix and compound phrase matches (e.g. "setuju, gas sesuai rekomendasi", "gas aja")
-	if strings.HasPrefix(clean, "setuju") {
-		if hasApprovalNegation(clean) {
-			return false
+	for _, prefix := range []string{"setuju", "gas ", "gass ", "gaskeun ", "oke gas", "ok gas", "lanjut ", "lanjutkan ", "jalankan "} {
+		if strings.HasPrefix(clean, prefix) {
+			return !hasApprovalNegation(clean)
 		}
-		return true
-	}
-	if strings.HasPrefix(clean, "gas ") || strings.HasPrefix(clean, "gass ") || strings.HasPrefix(clean, "gaskeun ") {
-		if hasApprovalNegation(clean) {
-			return false
-		}
-		return true
-	}
-	if strings.HasPrefix(clean, "oke gas") || strings.HasPrefix(clean, "ok gas") {
-		if hasApprovalNegation(clean) {
-			return false
-		}
-		return true
-	}
-	if strings.HasPrefix(clean, "lanjut ") || strings.HasPrefix(clean, "lanjutkan ") || strings.HasPrefix(clean, "jalankan ") {
-		if hasApprovalNegation(clean) {
-			return false
-		}
-		return true
 	}
 	return false
 }
