@@ -1114,8 +1114,26 @@ func TestHasActionableFindingsOrGaps_UsesStructuredAssessmentOnly(t *testing.T) 
 		},
 	}
 	plan := generatePostInvestigationApprovalPlan(opsInv)
-	if plan.ExecutionCategory != task.ExecutionCategoryOps {
-		t.Fatalf("expected ops execution category to be preserved, got %q", plan.ExecutionCategory)
+	if plan.ExecutionCategory != task.ExecutionCategoryOps || len(plan.RequiredStages) != 0 {
+		t.Fatalf("expected ops execution category without code stages, got category=%q stages=%v", plan.ExecutionCategory, plan.RequiredStages)
+	}
+
+	// Read-only audits on the Server Ops project must map to ops (never code)
+	// and must not auto-emit a blanket follow-up approval card.
+	opsAudit := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:             "Audit Read-Only Pemakaian Disk Terbesar",
+			ExecutionCategory: task.ExecutionCategoryReadOnly,
+			ProjectID:         project.ProjectIDOps,
+			Summary:           "Ditemukan akumulasi workspace 19G.",
+		},
+	}
+	opsAuditPlan := generatePostInvestigationApprovalPlan(opsAudit)
+	if opsAuditPlan.ExecutionCategory != task.ExecutionCategoryOps || len(opsAuditPlan.RequiredStages) != 0 {
+		t.Fatalf("expected ops category for Server Ops audit follow-up, got category=%q stages=%v", opsAuditPlan.ExecutionCategory, opsAuditPlan.RequiredStages)
+	}
+	if isPostInvestigationTaskWithGaps(opsAudit) {
+		t.Fatalf("expected Server Ops read-only audit not to auto-propose a blanket remediation card")
 	}
 
 	both := &task.TaskDetailResponse{

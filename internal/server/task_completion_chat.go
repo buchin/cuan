@@ -315,6 +315,12 @@ func isPostInvestigationTaskWithGaps(d *task.TaskDetailResponse) bool {
 	if d == nil || !isInvestigationTask(d) || parseInboxApprovalPlan(d.Summary) != nil {
 		return false
 	}
+	// Never auto-propose a blanket remediation card for Server Ops audits:
+	// host mutations require concrete targets chosen by the owner, not a
+	// generic "Eksekusi Perbaikan: Audit Read-Only ..." card.
+	if isOpsProjectName(d.ProjectID) || isOpsProjectName(d.ProjectName) {
+		return false
+	}
 	// Rely exclusively on the structured coordinator assessment rather than
 	// language-specific prose wordlists.
 	if assessment, found := reviewAssessment(d, ""); found && assessment.HasActionableGaps != nil {
@@ -413,8 +419,10 @@ func generatePostInvestigationApprovalPlan(d *task.TaskDetailResponse) inboxAppr
 	}
 
 	execCat := task.ExecutionCategoryCode
-	if d.ExecutionCategory == task.ExecutionCategoryOps {
+	requiredStages := []string{"implement", "verify"}
+	if d.ExecutionCategory == task.ExecutionCategoryOps || isOpsProjectName(d.ProjectID) || isOpsProjectName(d.ProjectName) {
 		execCat = task.ExecutionCategoryOps
+		requiredStages = nil
 	}
 
 	return inboxApprovalPlan{
@@ -423,7 +431,7 @@ func generatePostInvestigationApprovalPlan(d *task.TaskDetailResponse) inboxAppr
 		ProjectID:         projectID,
 		ProjectName:       projectName,
 		ExecutionCategory: execCat,
-		RequiredStages:    []string{"implement", "verify"},
+		RequiredStages:    requiredStages,
 	}
 }
 
