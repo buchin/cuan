@@ -119,7 +119,10 @@ func (s *Server) inboxDirectWorkContext(ctx context.Context, q db.InboxRequest) 
 func normalizeDirectWorkRequest(text string) string {
 	text = strings.ToLower(strings.Join(strings.Fields(text), " "))
 	for {
-		trimmed := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(text, "tolong "), "please "), "coba "), "gas "), "gas, "), "gas: ")
+		trimmed := text
+		for _, prefix := range []string{"tolong ", "please ", "coba ", "gas ", "gas, ", "gas: "} {
+			trimmed = strings.TrimPrefix(trimmed, prefix)
+		}
 		if trimmed != text {
 			text = trimmed
 			continue

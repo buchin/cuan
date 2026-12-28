@@ -42,7 +42,7 @@ try {
     if (await failedDot.getAttribute('data-status-dot') !== 'exception') throw new Error('Failed conversation must use the exception dot')
     if (await workingDot.getAttribute('data-status-dot') !== 'working' || !(await workingDot.evaluate((el) => el.classList.contains('animate-pulse')))) throw new Error('Working conversation must keep the pulsing blue dot')
     if (await checkingDot.getAttribute('data-status-dot') !== 'review') throw new Error('Active checking must outrank a failed task and display the purple review dot')
-    if (await checkingRow.locator('.task-pie-progress').count() !== 0) throw new Error('Active checking must not display the stale failed-task pie')
+    if (await checkingRow.locator('[data-testid="task-pie-progress"], .task-pie-progress').count() !== 0) throw new Error('Active checking must not display a task-pie ring')
     for (const dot of [idleDot, zeroDot, failedDot]) {
       if (await dot.evaluate((el) => el.classList.contains('animate-pulse'))) throw new Error('Idle and failed dots must not pulse')
     }

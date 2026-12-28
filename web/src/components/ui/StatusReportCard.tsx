@@ -418,9 +418,12 @@ export function parseTaskReportMessage(content: string, language: string = 'en')
   // progress text by runes, not lines, so the progress lines here are
   // unbounded, exactly as ReportFormOf scans them. The envelope state joins
   // the heading suffix when resolving the card status.
-  const headerMatch = trimmed.match(
-    /^(?:Agent\s+report\s*:\s*(progress|review|blocked|done)\s*\n+(?:(?!(?:###|##)\s)[^\n]*\n)*?)?(?:###|##)\s*(Task Report|Status Report|Laporan Tugas|Laporan Status|Rekap|Daftar|Ringkasan|Ikhtisar|Summary(?:\s+of\s+work)?)(?:(?:\s*[:\-\u2014]\s*|\s+)((?:(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)\s+){0,2}(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)))?\s*\n([\s\S]*)$/i
+  const reportStatusWord = '(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)'
+  const headerPattern = new RegExp(
+    `^(?:Agent\\s+report\\s*:\\s*(progress|review|blocked|done)\\s*\\n+(?:(?!(?:###|##)\\s)[^\\n]*\\n)*?)?(?:###|##)\\s*(Task Report|Status Report|Laporan Tugas|Laporan Status|Rekap|Daftar|Ringkasan|Ikhtisar|Summary(?:\\s+of\\s+work)?)(?:(?:\\s*[:\\-\\u2014]\\s*|\\s+)((?:${reportStatusWord}\\s+){0,2}${reportStatusWord}))?\\s*\\n([\\s\\S]*)$`,
+    'i'
   )
+  const headerMatch = trimmed.match(headerPattern)
   if (headerMatch) {
     const explicitStatus = `${headerMatch[1] || ''} ${headerMatch[3] || ''}`.trim().toLowerCase()
     let status: ReportStatus = 'info'

@@ -50,19 +50,17 @@ var reportHeadingWords = map[string]bool{
 }
 
 // reportHeadingSuffix strips an optional status tail after a base heading:
-// a ":" / "-" / em-dash separator plus a status phrase of one to three
-// words from the closed status vocabulary (the same set the TS parser
-// accepts). The base heading must still match reportHeadingWords exactly,
-// so free titles such as "Rekap Anggaran - Final" stay none on both sides.
-var reportHeadingSuffix = regexp.MustCompile(`(?i)\s*(?:[:\-\x{2014}])\s*(?:(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)\s+){0,2}(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)\s*$`)
-var reportHeadingBareSuffix = regexp.MustCompile(`(?i)\s+(?:(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)\s+){0,2}(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)\s*$`)
+// a ":" / "-" / em-dash separator (or bare space, as in "Task Report Done")
+// plus a status phrase of one to three words from the closed status vocabulary
+// (the same set the TS parser accepts). The base heading must still match
+// reportHeadingWords exactly, so free titles such as "Rekap Anggaran - Final"
+// stay none on both sides.
+const reportHeadingStatusWord = `(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)`
+
+var reportHeadingSuffix = regexp.MustCompile(`(?i)(?:\s*[:\-\x{2014}]\s*|\s+)(?:` + reportHeadingStatusWord + `\s+){0,2}` + reportHeadingStatusWord + `\s*$`)
 
 func stripReportHeadingSuffix(heading string) string {
-	cleaned := reportHeadingSuffix.ReplaceAllString(heading, "")
-	if cleaned == heading {
-		cleaned = reportHeadingBareSuffix.ReplaceAllString(heading, "")
-	}
-	return cleaned
+	return reportHeadingSuffix.ReplaceAllString(heading, "")
 }
 
 // dodSectionHeading matches the DoD evaluation headings the review producer

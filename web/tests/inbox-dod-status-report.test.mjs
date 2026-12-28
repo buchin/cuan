@@ -63,7 +63,7 @@ test('6. StatusReportCard heading vocabulary mirrors internal/task/report_form.g
   for (const heading of ['Task Report', 'Status Report', 'Laporan Tugas', 'Laporan Status', 'Rekap', 'Daftar', 'Ringkasan', 'Ikhtisar', 'Summary']) {
     assert.ok(src.includes(heading), `parseTaskReportMessage must accept heading: ${heading}`)
   }
-  assert.ok(src.includes('Summary(?:\\s+of\\s+work)?'), 'Summary of work archive form must be accepted')
+  assert.ok(src.includes('Summary(?:\\s+of\\s+work)?') || src.includes('Summary(?:\\\\s+of\\\\s+work)?'), 'Summary of work archive form must be accepted')
   // Cross-reference comment keeps Go and TS heading sets in sync.
   assert.ok(src.includes('internal/task.ReportFormOf'), 'Must cross-reference the Go classifier')
 })
