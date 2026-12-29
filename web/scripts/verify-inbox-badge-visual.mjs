@@ -184,28 +184,22 @@ try {
     await page.screenshot({ path: path.join(output, 'inbox-badge-zero-mobile-390.png') })
     console.log('✓ Captured: inbox-badge-zero-mobile-390.png (Clean zero state)')
 
-    // 1B. Unread state (2 unread messages arrive)
+    // 1B. Unread state (2 unread messages exist — numeric badge must stay ABSENT)
     await page.goto(`${origin}inbox?mode=unread`, { waitUntil: 'networkidle' })
-    await page.waitForSelector('[data-testid="inbox-unread-badge-bottom"]')
+    await page.waitForSelector('[data-testid="bottom-nav-inbox"]')
 
     const unreadBadgeBottom = await page.$('[data-testid="inbox-unread-badge-bottom"]')
-    assert.ok(unreadBadgeBottom, 'Bottom nav inbox badge must be rendered when unread count > 0')
-
-    const badgeText = (await unreadBadgeBottom.textContent()).trim()
-    assert.equal(badgeText, '2', 'Badge text must show "2"')
-
-    const ariaLabel = await unreadBadgeBottom.getAttribute('aria-label')
-    assert.equal(ariaLabel, '2 pesan belum dibaca', 'aria-label must accurately describe unread messages in Indonesian')
+    assert.equal(unreadBadgeBottom, null, 'Bottom nav inbox badge must NOT be rendered even when unread count > 0')
 
     await page.screenshot({ path: path.join(output, 'inbox-badge-unread-mobile-390.png') })
-    console.log('✓ Captured: inbox-badge-unread-mobile-390.png (Active badge: 2 pesan belum dibaca)')
+    console.log('✓ Captured: inbox-badge-unread-mobile-390.png (No numeric badge even with unread messages)')
 
-    // 1C. Reactive clearing when read
+    // 1C. Mark-all-read action still works without layout regressions
     await page.click('[data-testid="btn-mark-all-read"]')
     await page.waitForTimeout(100)
     const clearedBadgeBottom = await page.$('[data-testid="inbox-unread-badge-bottom"]')
-    assert.equal(clearedBadgeBottom, null, 'Bottom nav inbox badge must disappear reactively when read')
-    console.log('✓ Verified: Reactive clearing on mobile')
+    assert.equal(clearedBadgeBottom, null, 'Bottom nav inbox badge must remain absent after mark all read')
+    console.log('✓ Verified: Clean mobile nav after mark all read')
 
     await context.close()
   }
@@ -231,58 +225,36 @@ try {
     await page.screenshot({ path: path.join(output, 'inbox-badge-zero-desktop-1440.png') })
     console.log('✓ Captured: inbox-badge-zero-desktop-1440.png (Clean desktop zero state)')
 
-    // 2B. Unread state on desktop (2 unread messages)
+    // 2B. Unread state on desktop (2 unread messages — numeric badge must stay ABSENT)
     await page.goto(`${origin}inbox?mode=unread`, { waitUntil: 'networkidle' })
-    await page.waitForSelector('[data-testid="inbox-unread-badge-rail"]')
+    await page.waitForSelector('[data-nav-tone="inbox"]')
 
     const unreadBadgeRail = await page.$('[data-testid="inbox-unread-badge-rail"]')
-    assert.ok(unreadBadgeRail, 'Desktop rail inbox badge must be rendered when unread count > 0')
-
-    const badgeRailText = (await unreadBadgeRail.textContent()).trim()
-    assert.equal(badgeRailText, '2', 'Desktop badge text must show "2"')
-
-    const railAriaLabel = await unreadBadgeRail.getAttribute('aria-label')
-    assert.equal(railAriaLabel, '2 pesan belum dibaca', 'Desktop aria-label must accurately describe unread messages')
-
-    // Verify vertical alignment precision and flex styling
-    const navAction = await page.$('[data-nav-tone="inbox"]')
-    const navBox = await navAction.boundingBox()
-    const badgeBox = await unreadBadgeRail.boundingBox()
-    const navCenterY = navBox.y + navBox.height / 2
-    const badgeCenterY = badgeBox.y + badgeBox.height / 2
-    const diffY = Math.abs(navCenterY - badgeCenterY)
-    assert.ok(diffY <= 1, `Badge must be vertically centered in menu row (diff was ${diffY}px)`)
-
-    const computedStyle = await page.evaluate((el) => {
-      const s = window.getComputedStyle(el)
-      return { display: s.display, height: s.height, alignItems: s.alignItems, justifyContent: s.justifyContent }
-    }, unreadBadgeRail)
-    assert.ok(computedStyle.display === 'inline-flex' || computedStyle.display === 'flex', `Badge display must be flex/inline-flex (was ${computedStyle.display})`)
-    assert.equal(computedStyle.height, '16px', 'Badge must have height: 16px (h-4)')
+    assert.equal(unreadBadgeRail, null, 'Desktop rail inbox badge must NOT be rendered even when unread count > 0')
 
     await page.screenshot({ path: path.join(output, 'inbox-badge-unread-desktop-1440.png') })
-    console.log(`✓ Captured: inbox-badge-unread-desktop-1440.png (Vertical diff: ${diffY.toFixed(2)}px, display: ${computedStyle.display})`)
+    console.log('✓ Captured: inbox-badge-unread-desktop-1440.png (No numeric badge even with unread messages)')
 
     // 2C. Collapsed sidebar state
     await page.click('.sidebar-collapse')
     await page.waitForSelector('.nav-collapsed')
     const collapsedBadge = await page.$('[data-testid="inbox-unread-badge-rail"]')
-    assert.ok(collapsedBadge, 'Collapsed rail must show badge on icon')
+    assert.equal(collapsedBadge, null, 'Collapsed rail must NOT show numeric badge on icon')
     await page.screenshot({ path: path.join(output, 'inbox-badge-unread-desktop-collapsed.png') })
-    console.log('✓ Captured: inbox-badge-unread-desktop-collapsed.png (Rail icon badge)')
+    console.log('✓ Captured: inbox-badge-unread-desktop-collapsed.png (Clean collapsed rail icon)')
 
     // 2D. Expand sidebar again
     await page.click('.sidebar-collapse')
     await page.waitForSelector('.app-shell:not(.nav-collapsed)')
     const reExpandedBadge = await page.$('[data-testid="inbox-unread-badge-rail"]')
-    assert.ok(reExpandedBadge, 'Re-expanded sidebar must show badge in row')
+    assert.equal(reExpandedBadge, null, 'Re-expanded sidebar must NOT show numeric badge in row')
 
-    // 2E. Reactive clearing when read
+    // 2E. Mark-all-read action still works without layout regressions
     await page.click('[data-testid="btn-mark-all-read"]')
     await page.waitForTimeout(100)
     const clearedBadgeRail = await page.$('[data-testid="inbox-unread-badge-rail"]')
-    assert.equal(clearedBadgeRail, null, 'Desktop rail inbox badge must disappear reactively when read')
-    console.log('✓ Verified: Reactive clearing on desktop')
+    assert.equal(clearedBadgeRail, null, 'Desktop rail inbox badge must remain absent after mark all read')
+    console.log('✓ Verified: Clean desktop nav after mark all read')
 
     await context.close()
   }

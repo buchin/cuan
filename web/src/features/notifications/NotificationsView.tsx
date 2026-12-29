@@ -141,14 +141,12 @@ export function NotificationRow({item, timeLabel, absoluteLabel}: {item: AppNoti
 }
 
 export function NotificationsNavigation() {
-  const { items } = useNotifications(),
-    { t } = useLanguage(),
+  const { t } = useLanguage(),
     location = useLocation()
-  const unread = items.filter((item) => !item.read && !item.resolved).length,
-    filter =
-      new URLSearchParams(location.search).get('filter') === 'unread'
-        ? 'unread'
-        : 'all'
+  const filter =
+    new URLSearchParams(location.search).get('filter') === 'unread'
+      ? 'unread'
+      : 'all'
   const statusHref = (value: 'all' | 'unread') => {
     const params = new URLSearchParams(location.search)
     if (value === 'unread') params.set('filter', 'unread')
@@ -178,11 +176,6 @@ export function NotificationsNavigation() {
           }
         >
           {t(item.label)}
-          {item.id === 'unread' && (
-            <span className="rounded-full bg-muted px-1.5 text-xs tabular-nums">
-              {unread}
-            </span>
-          )}
         </Link>
       ))}
       <div className="ml-auto shrink-0"><MarkAllReadButton /></div>
