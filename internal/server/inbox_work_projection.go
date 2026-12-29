@@ -157,21 +157,24 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 			if reply, exists := byID[q.ReplyID]; exists && reply.RoomID == room && reply.AuthorType == "agent" {
 				if taskID, ok := launchReplies[q.RequestID]; ok {
 					result[q.ReplyID] = &inboxWorkUpdate{TaskID: taskID, Kind: "progress"}
-				} else if taskID, ok := activeLaunchReplies[q.RequestID]; ok && isConcurrentTaskLaunchResponse("", strings.TrimSpace(reply.Content)) {
+				} else if taskID, ok := activeLaunchReplies[q.RequestID]; ok && isSuppressedLaunchReplyContent(reply.Content) {
 					result[q.ReplyID] = &inboxWorkUpdate{TaskID: taskID, Kind: "progress"}
 				}
 				// A newly created task uses a deterministic task-run request ID,
 				// not q.RequestID. Its launch reply still points at the exact task
-				// sourced from q.MessageID; a later attempt makes that old reply
-				// historical progress rather than a current failure.
-				for _, match := range workLink.FindAllStringSubmatch(reply.Content, -1) {
-					if len(match) != 2 {
-						continue
-					}
-					ref, ok := latest[match[1]]
-					if ok && ref.SourceMessageID == q.MessageID && ref.AttemptCreatedAt.After(q.CreatedAt) {
-						result[q.ReplyID] = &inboxWorkUpdate{TaskID: ref.TaskID, Kind: "progress"}
-						break
+				// sourced from q.MessageID; a later attempt makes an earlier launch
+				// failure boilerplate historical progress, while keeping genuine
+				// conversational coordinator replies visible in the chat.
+				if isSuppressedLaunchReplyContent(reply.Content) {
+					for _, match := range workLink.FindAllStringSubmatch(reply.Content, -1) {
+						if len(match) != 2 {
+							continue
+						}
+						ref, ok := latest[match[1]]
+						if ok && ref.SourceMessageID == q.MessageID && ref.AttemptCreatedAt.After(q.CreatedAt) {
+							result[q.ReplyID] = &inboxWorkUpdate{TaskID: ref.TaskID, Kind: "progress"}
+							break
+						}
 					}
 				}
 			}
@@ -203,6 +206,13 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 		}
 	}
 	return result
+}
+
+func isSuppressedLaunchReplyContent(content string) bool {
+	trimmed := strings.TrimSpace(content)
+	return isConcurrentTaskLaunchResponse("", trimmed) ||
+		strings.HasPrefix(trimmed, unconfirmedLaunchResponseReason) ||
+		strings.HasPrefix(trimmed, "Execution could not be confirmed.")
 }
 
 // Native diagnostics are an API-only read projection. They do not become saved

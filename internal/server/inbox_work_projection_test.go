@@ -451,6 +451,13 @@ func TestInboxConversationalReplyForActiveLaunchStaysVisible(t *testing.T) {
 	if err := repo.FinishInboxRequest(ctx, request, &reply); err != nil {
 		t.Fatal(err)
 	}
+	// Production always creates the first attempt a second or two after q.CreatedAt.
+	if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{
+		ID: "att-after-reply", TaskID: item.ID, RunnerID: "runner", AgentName: "agent",
+		Status: task.AttemptStatusRunning, AttemptNumber: 1, CreatedAt: now.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	projected := s.inboxWorkUpdates(ctx, "room", []db.ProjectMessage{input, reply})
 	if projected[reply.ID] != nil {
 		t.Fatalf("conversational reply for active launch was hidden as work_update: %+v", projected[reply.ID])
