@@ -225,6 +225,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			(currentAssessment.SourceReview == "pass" || currentAssessment.Decision == "pass" || strings.HasPrefix(currentAssessment.Revision, "Native publication reconciliation:")) &&
 			!strings.Contains(detail.CompleteNote, "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis") &&
 			!strings.Contains(detail.CompleteNote, deployProductionFailMarker) &&
+			!s.taskHasFailedDeployment(ctx, detail) &&
 			s.projectSvc != nil && detail.ProjectID != "" {
 			if obs := s.inboxReviewPublication(ctx, detail); obs == nil || !obs.Verified {
 				if proj, err := s.projectSvc.Get(ctx, detail.ProjectID); err == nil && proj != nil {
@@ -557,6 +558,31 @@ func (s *Server) watchdogHasBoundObservation(ctx context.Context, detail *task.T
 
 func isAutoApplyFailureNote(completeNote string) bool {
 	return strings.Contains(completeNote, "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis")
+}
+
+// taskHasFailedDeployment reports whether the exact commit for this task
+// already has a recorded failed deployment row in projectDeploymentRepo.
+// It checks structured deployment state rather than relying solely on prose
+// markers in CompleteNote so watchdog auto-deploy never thrash-loops.
+func (s *Server) taskHasFailedDeployment(ctx context.Context, detail *task.TaskDetailResponse) bool {
+	if s == nil || s.projectDeploymentRepo == nil || detail == nil || detail.ProjectID == "" {
+		return false
+	}
+	candidates := []string{
+		strings.TrimSpace(detail.CommitSHA),
+		extractNativeReleaseHandoffCommit(detail.Activities),
+		extractAppliedCommitSHA(detail.CompleteNote),
+	}
+	for _, sha := range candidates {
+		if !releaseObjectID.MatchString(sha) {
+			continue
+		}
+		depID := fmt.Sprintf("dep_%s", sha[:16])
+		if dep, err := s.projectDeploymentRepo.GetByID(ctx, depID); err == nil && dep != nil && dep.ProjectID == detail.ProjectID && dep.Status == db.DeploymentStatusFailed {
+			return true
+		}
+	}
+	return false
 }
 
 func autoApplyFailureReason(completeNote string) string {

@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -75,5 +78,48 @@ func TestRecentlyRestoredToBlocked(t *testing.T) {
 				t.Fatalf("recentlyRestoredToBlocked() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTaskHasFailedDeployment(t *testing.T) {
+	ctx := context.Background()
+	depRepo := db.NewMemoryProjectDeploymentRepository()
+	failedSHA := strings.Repeat("a", 40)
+	okSHA := strings.Repeat("b", 40)
+	otherProjSHA := strings.Repeat("c", 40)
+	if err := depRepo.Create(ctx, &db.ProjectDeployment{
+		ID:        "dep_" + failedSHA[:16],
+		ProjectID: "proj_dojo",
+		CommitSHA: failedSHA,
+		Status:    db.DeploymentStatusFailed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := depRepo.Create(ctx, &db.ProjectDeployment{
+		ID:        "dep_" + okSHA[:16],
+		ProjectID: "proj_dojo",
+		CommitSHA: okSHA,
+		Status:    db.DeploymentStatusSuccess,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := depRepo.Create(ctx, &db.ProjectDeployment{
+		ID:        "dep_" + otherProjSHA[:16],
+		ProjectID: "proj_other",
+		CommitSHA: otherProjSHA,
+		Status:    db.DeploymentStatusFailed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{projectDeploymentRepo: depRepo}
+	if !srv.taskHasFailedDeployment(ctx, &task.TaskDetailResponse{Task: task.Task{ProjectID: "proj_dojo", CommitSHA: failedSHA}}) {
+		t.Fatal("expected failed deployment on matching project/commit to return true")
+	}
+	if srv.taskHasFailedDeployment(ctx, &task.TaskDetailResponse{Task: task.Task{ProjectID: "proj_dojo", CommitSHA: okSHA}}) {
+		t.Fatal("expected successful deployment to return false")
+	}
+	if srv.taskHasFailedDeployment(ctx, &task.TaskDetailResponse{Task: task.Task{ProjectID: "proj_dojo", CommitSHA: otherProjSHA}}) {
+		t.Fatal("expected failed deployment on different project to return false")
 	}
 }
