@@ -78,6 +78,20 @@ func normalizeInboxPromptInput(in *InboxPromptInput) *InboxPromptInput {
 	return in
 }
 
+// splitMessagePromptChoices prefers the structured DB prompt_choices column
+// when present and falls back to legacy ```cuan-prompt markdown fences for
+// older messages.
+func splitMessagePromptChoices(author, content string, stored []byte) (string, *InboxPromptChoices) {
+	if author == "agent" && len(stored) > 0 {
+		var p InboxPromptChoices
+		if json.Unmarshal(stored, &p) == nil && (len(p.Options) > 0 || p.Input != nil) {
+			clean, _ := splitInboxPromptChoices(author, content)
+			return clean, &p
+		}
+	}
+	return splitInboxPromptChoices(author, content)
+}
+
 func splitInboxPromptChoices(author, content string) (string, *InboxPromptChoices) {
 	if author != "agent" {
 		return content, nil
@@ -195,7 +209,7 @@ func (s *Server) inboxSelectedPromptChoiceOption(ctx context.Context, q db.Inbox
 		return InboxPromptOption{}, false
 	}
 	content, _ := decodeAttachmentMessage(preceding.Content)
-	_, choices := splitInboxPromptChoices(preceding.AuthorType, content)
+	_, choices := splitMessagePromptChoices(preceding.AuthorType, content, preceding.PromptChoices)
 	if choices == nil {
 		return InboxPromptOption{}, false
 	}

@@ -178,45 +178,62 @@ type ProjectMessage struct {
 	AuthorName   string    `json:"author_name"`
 	ActorType    string    `json:"actor_type,omitempty"`
 	ActorHandle  string    `json:"actor_handle,omitempty"`
-	SourceTaskID string    `json:"source_task_id,omitempty"`
-	Content      string    `json:"content"`
-	ReplyToID    *string   `json:"reply_to_id,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	SourceTaskID  string          `json:"source_task_id,omitempty"`
+	Content       string          `json:"content"`
+	PromptChoices json.RawMessage `json:"prompt_choices,omitempty"`
+	ReplyToID     *string         `json:"reply_to_id,omitempty"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
 }
 
 // ProjectMessageDTO is the public Data Transfer Object for ProjectMessage.
 type ProjectMessageDTO struct {
-	ID           string    `json:"id"`
-	RoomID       string    `json:"room_id"`
-	AuthorType   string    `json:"author_type"`
-	AuthorID     string    `json:"author_id"`
-	AuthorName   string    `json:"author_name"`
-	ActorType    string    `json:"actor_type,omitempty"`
-	ActorHandle  string    `json:"actor_handle,omitempty"`
-	SourceTaskID string    `json:"source_task_id,omitempty"`
-	Content      string    `json:"content"`
-	ReplyToID    *string   `json:"reply_to_id,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID            string          `json:"id"`
+	RoomID        string          `json:"room_id"`
+	AuthorType    string          `json:"author_type"`
+	AuthorID      string          `json:"author_id"`
+	AuthorName    string          `json:"author_name"`
+	ActorType     string          `json:"actor_type,omitempty"`
+	ActorHandle   string          `json:"actor_handle,omitempty"`
+	SourceTaskID  string          `json:"source_task_id,omitempty"`
+	Content       string          `json:"content"`
+	PromptChoices json.RawMessage `json:"prompt_choices,omitempty"`
+	ReplyToID     *string         `json:"reply_to_id,omitempty"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
 }
 
 // ToDTO converts a ProjectMessage to its public DTO.
 func (m *ProjectMessage) ToDTO() ProjectMessageDTO {
 	return ProjectMessageDTO{
-		ID:           m.ID,
-		RoomID:       m.RoomID,
-		AuthorType:   m.AuthorType,
-		AuthorID:     m.AuthorID,
-		AuthorName:   m.AuthorName,
-		ActorType:    m.ActorType,
-		ActorHandle:  m.ActorHandle,
-		SourceTaskID: m.SourceTaskID,
-		Content:      m.Content,
-		ReplyToID:    m.ReplyToID,
-		CreatedAt:    m.CreatedAt,
-		UpdatedAt:    m.UpdatedAt,
+		ID:            m.ID,
+		RoomID:        m.RoomID,
+		AuthorType:    m.AuthorType,
+		AuthorID:      m.AuthorID,
+		AuthorName:    m.AuthorName,
+		ActorType:     m.ActorType,
+		ActorHandle:   m.ActorHandle,
+		SourceTaskID:  m.SourceTaskID,
+		Content:       m.Content,
+		PromptChoices: m.PromptChoices,
+		ReplyToID:     m.ReplyToID,
+		CreatedAt:     m.CreatedAt,
+		UpdatedAt:     m.UpdatedAt,
 	}
+}
+
+func nullableJSONParam(raw json.RawMessage) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	return string(raw)
+}
+
+func scanRawJSONBytes(raw sql.NullString) json.RawMessage {
+	if !raw.Valid || strings.TrimSpace(raw.String) == "" {
+		return nil
+	}
+	return json.RawMessage(raw.String)
 }
 
 // DoDItem represents a single checklist item in a task's Definition of Done.
@@ -665,8 +682,8 @@ func (r *SQLProjectStudioRepository) CreateMessage(ctx context.Context, msg *Pro
 
 	query := `
 		INSERT INTO project_messages (
-			id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, prompt_choices, reply_to_id, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 	`
 	_, err = r.db.ExecContext(ctx, query,
 		msg.ID,
@@ -678,6 +695,7 @@ func (r *SQLProjectStudioRepository) CreateMessage(ctx context.Context, msg *Pro
 		msg.ActorHandle,
 		msg.SourceTaskID,
 		msg.Content,
+		nullableJSONParam(msg.PromptChoices),
 		msg.ReplyToID,
 		msg.CreatedAt,
 		msg.UpdatedAt,
@@ -699,11 +717,12 @@ func (r *SQLProjectStudioRepository) GetMessageByID(ctx context.Context, id stri
 	}
 
 	query := `
-		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
+		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, prompt_choices, reply_to_id, created_at, updated_at
 		FROM project_messages
 		WHERE id = $1
 	`
 	var msg ProjectMessage
+	var rawPromptChoices sql.NullString
 	row := r.db.QueryRowContext(ctx, query, id)
 	err := row.Scan(
 		&msg.ID,
@@ -715,10 +734,12 @@ func (r *SQLProjectStudioRepository) GetMessageByID(ctx context.Context, id stri
 		&msg.ActorHandle,
 		&msg.SourceTaskID,
 		&msg.Content,
+		&rawPromptChoices,
 		&msg.ReplyToID,
 		&msg.CreatedAt,
 		&msg.UpdatedAt,
 	)
+	msg.PromptChoices = scanRawJSONBytes(rawPromptChoices)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrMessageNotFound
@@ -735,7 +756,7 @@ func (r *SQLProjectStudioRepository) ListMessagesByRoomID(ctx context.Context, r
 	}
 
 	query := `
-		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
+		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, prompt_choices, reply_to_id, created_at, updated_at
 		FROM project_messages
 		WHERE room_id = $1
 		ORDER BY created_at ASC
@@ -749,6 +770,7 @@ func (r *SQLProjectStudioRepository) ListMessagesByRoomID(ctx context.Context, r
 	var list []ProjectMessage
 	for rows.Next() {
 		var msg ProjectMessage
+		var rawPromptChoices sql.NullString
 		if err := rows.Scan(
 			&msg.ID,
 			&msg.RoomID,
@@ -759,12 +781,14 @@ func (r *SQLProjectStudioRepository) ListMessagesByRoomID(ctx context.Context, r
 			&msg.ActorHandle,
 			&msg.SourceTaskID,
 			&msg.Content,
+			&rawPromptChoices,
 			&msg.ReplyToID,
 			&msg.CreatedAt,
 			&msg.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan project message: %w", err)
 		}
+		msg.PromptChoices = scanRawJSONBytes(rawPromptChoices)
 		list = append(list, msg)
 	}
 	if err := rows.Err(); err != nil {
@@ -787,7 +811,7 @@ func (r *SQLProjectStudioRepository) ListRecentMessagesByRoomID(ctx context.Cont
 	}
 
 	query := `
-		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
+		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, prompt_choices, reply_to_id, created_at, updated_at
 		FROM project_messages
 		WHERE room_id = $1
 		ORDER BY created_at DESC, id DESC
@@ -802,6 +826,7 @@ func (r *SQLProjectStudioRepository) ListRecentMessagesByRoomID(ctx context.Cont
 	list := make([]ProjectMessage, 0, limit)
 	for rows.Next() {
 		var msg ProjectMessage
+		var rawPromptChoices sql.NullString
 		if err := rows.Scan(
 			&msg.ID,
 			&msg.RoomID,
@@ -812,12 +837,14 @@ func (r *SQLProjectStudioRepository) ListRecentMessagesByRoomID(ctx context.Cont
 			&msg.ActorHandle,
 			&msg.SourceTaskID,
 			&msg.Content,
+			&rawPromptChoices,
 			&msg.ReplyToID,
 			&msg.CreatedAt,
 			&msg.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan recent project message: %w", err)
 		}
+		msg.PromptChoices = scanRawJSONBytes(rawPromptChoices)
 		list = append(list, msg)
 	}
 	if err := rows.Err(); err != nil {
@@ -832,7 +859,7 @@ func (r *SQLProjectStudioRepository) ListRecentMessagesByRoomID(ctx context.Cont
 // ListAllMessages lists all messages grouped by room_id chronologically in a single query.
 func (r *SQLProjectStudioRepository) ListAllMessages(ctx context.Context) (map[string][]ProjectMessage, error) {
 	query := `
-		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
+		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, prompt_choices, reply_to_id, created_at, updated_at
 		FROM project_messages
 		ORDER BY created_at ASC
 	`
@@ -845,6 +872,7 @@ func (r *SQLProjectStudioRepository) ListAllMessages(ctx context.Context) (map[s
 	list := make(map[string][]ProjectMessage)
 	for rows.Next() {
 		var msg ProjectMessage
+		var rawPromptChoices sql.NullString
 		if err := rows.Scan(
 			&msg.ID,
 			&msg.RoomID,
@@ -855,12 +883,14 @@ func (r *SQLProjectStudioRepository) ListAllMessages(ctx context.Context) (map[s
 			&msg.ActorHandle,
 			&msg.SourceTaskID,
 			&msg.Content,
+			&rawPromptChoices,
 			&msg.ReplyToID,
 			&msg.CreatedAt,
 			&msg.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan project message: %w", err)
 		}
+		msg.PromptChoices = scanRawJSONBytes(rawPromptChoices)
 		list[msg.RoomID] = append(list[msg.RoomID], msg)
 	}
 	if err := rows.Err(); err != nil {
@@ -876,10 +906,10 @@ func (r *SQLProjectStudioRepository) ListRecentMessages(ctx context.Context, lim
 		return r.ListAllMessages(ctx)
 	}
 	query := `
-		SELECT m.id, m.room_id, m.author_type, m.author_id, m.author_name, m.actor_type, m.actor_handle, m.source_task_id, m.content, m.reply_to_id, m.created_at, m.updated_at
+		SELECT m.id, m.room_id, m.author_type, m.author_id, m.author_name, m.actor_type, m.actor_handle, m.source_task_id, m.content, m.prompt_choices, m.reply_to_id, m.created_at, m.updated_at
 		FROM project_rooms r
 		CROSS JOIN LATERAL (
-			SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
+			SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, prompt_choices, reply_to_id, created_at, updated_at
 			FROM project_messages
 			WHERE room_id = r.id
 			ORDER BY created_at DESC
@@ -896,6 +926,7 @@ func (r *SQLProjectStudioRepository) ListRecentMessages(ctx context.Context, lim
 	list := make(map[string][]ProjectMessage)
 	for rows.Next() {
 		var msg ProjectMessage
+		var rawPromptChoices sql.NullString
 		if err := rows.Scan(
 			&msg.ID,
 			&msg.RoomID,
@@ -906,12 +937,14 @@ func (r *SQLProjectStudioRepository) ListRecentMessages(ctx context.Context, lim
 			&msg.ActorHandle,
 			&msg.SourceTaskID,
 			&msg.Content,
+			&rawPromptChoices,
 			&msg.ReplyToID,
 			&msg.CreatedAt,
 			&msg.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan project message: %w", err)
 		}
+		msg.PromptChoices = scanRawJSONBytes(rawPromptChoices)
 		list[msg.RoomID] = append(list[msg.RoomID], msg)
 	}
 	if err := rows.Err(); err != nil {
@@ -943,9 +976,9 @@ func (r *SQLProjectStudioRepository) SearchMessagesByContent(ctx context.Context
 	args = append(args, visibleArgs...)
 	args = append(args, limitPerRoom)
 	searchQuery := `
-		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
+		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, prompt_choices, reply_to_id, created_at, updated_at
 		FROM (
-			SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at,
+			SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, prompt_choices, reply_to_id, created_at, updated_at,
 				ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC, id DESC) AS room_rank
 			FROM project_messages
 			WHERE strpos(lower(content), lower($1)) > 0 AND ` + visibleCondition + `
@@ -961,9 +994,11 @@ func (r *SQLProjectStudioRepository) SearchMessagesByContent(ctx context.Context
 	list := []ProjectMessage{}
 	for rows.Next() {
 		var msg ProjectMessage
-		if err := rows.Scan(&msg.ID, &msg.RoomID, &msg.AuthorType, &msg.AuthorID, &msg.AuthorName, &msg.ActorType, &msg.ActorHandle, &msg.SourceTaskID, &msg.Content, &msg.ReplyToID, &msg.CreatedAt, &msg.UpdatedAt); err != nil {
+		var rawPromptChoices sql.NullString
+		if err := rows.Scan(&msg.ID, &msg.RoomID, &msg.AuthorType, &msg.AuthorID, &msg.AuthorName, &msg.ActorType, &msg.ActorHandle, &msg.SourceTaskID, &msg.Content, &rawPromptChoices, &msg.ReplyToID, &msg.CreatedAt, &msg.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan searched project message: %w", err)
 		}
+		msg.PromptChoices = scanRawJSONBytes(rawPromptChoices)
 		list = append(list, msg)
 	}
 	if err := rows.Err(); err != nil {

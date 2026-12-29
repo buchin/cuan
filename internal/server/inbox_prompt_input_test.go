@@ -276,3 +276,21 @@ func TestEscalateRecoveryBreaker_EmitsInteractiveChoices(t *testing.T) {
 		t.Fatalf("expected clean body without raw fence, got %q", clean)
 	}
 }
+
+func TestSplitMessagePromptChoices_PrefersStructuredColumn(t *testing.T) {
+	stored := []byte(`{"options":[{"id":"from_db","label":"Dari kolom JSONB","variant":"primary"}]}`)
+	legacy := "Pesan selesai.\n```cuan-prompt\n{\"options\":[{\"id\":\"from_fence\",\"label\":\"Dari fence lama\",\"variant\":\"outline\"}]}\n```"
+	clean, parsed := splitMessagePromptChoices("agent", legacy, stored)
+	if parsed == nil || len(parsed.Options) != 1 || parsed.Options[0].ID != "from_db" {
+		t.Fatalf("expected structured DB column to take precedence, got parsed=%+v", parsed)
+	}
+	if strings.Contains(clean, "cuan-prompt") {
+		t.Fatalf("expected clean body without raw fence, got %q", clean)
+	}
+
+	// Empty stored column falls back cleanly to legacy fence.
+	_, fallback := splitMessagePromptChoices("agent", legacy, nil)
+	if fallback == nil || len(fallback.Options) != 1 || fallback.Options[0].ID != "from_fence" {
+		t.Fatalf("expected legacy fence fallback when DB column empty, got %+v", fallback)
+	}
+}

@@ -169,7 +169,7 @@ func acceptInboxRequestTx(ctx context.Context, tx *sql.Tx, q InboxRequest, m *Pr
 		}
 		return old, false, nil
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO project_messages(id,room_id,author_type,author_id,author_name,actor_type,actor_handle,source_task_id,content,created_at,updated_at,reply_to_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11)`, m.ID, m.RoomID, m.AuthorType, m.AuthorID, m.AuthorName, m.ActorType, m.ActorHandle, m.SourceTaskID, m.Content, m.CreatedAt, m.ReplyToID)
+	_, err = tx.ExecContext(ctx, `INSERT INTO project_messages(id,room_id,author_type,author_id,author_name,actor_type,actor_handle,source_task_id,content,prompt_choices,created_at,updated_at,reply_to_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12)`, m.ID, m.RoomID, m.AuthorType, m.AuthorID, m.AuthorName, m.ActorType, m.ActorHandle, m.SourceTaskID, m.Content, nullableJSONParam(m.PromptChoices), m.CreatedAt, m.ReplyToID)
 	if err != nil {
 		return q, false, err
 	}
@@ -247,7 +247,7 @@ func (r *SQLProjectStudioRepository) finishInboxRequest(ctx context.Context, q I
 		m = nil
 	}
 	if n > 0 && m != nil {
-		_, err = tx.ExecContext(ctx, `INSERT INTO project_messages(id,room_id,author_type,author_id,author_name,content,reply_to_id,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8)`, m.ID, m.RoomID, m.AuthorType, m.AuthorID, m.AuthorName, m.Content, q.MessageID, m.CreatedAt)
+		_, err = tx.ExecContext(ctx, `INSERT INTO project_messages(id,room_id,author_type,author_id,author_name,content,prompt_choices,reply_to_id,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)`, m.ID, m.RoomID, m.AuthorType, m.AuthorID, m.AuthorName, m.Content, nullableJSONParam(m.PromptChoices), q.MessageID, m.CreatedAt)
 		if err != nil {
 			return err
 		}

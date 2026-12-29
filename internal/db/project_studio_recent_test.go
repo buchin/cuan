@@ -27,6 +27,7 @@ func TestSQLProjectStudioRecentMessagesByRoomID(t *testing.T) {
 		actor_handle TEXT NOT NULL DEFAULT '',
 		source_task_id TEXT NOT NULL DEFAULT '',
 		content TEXT NOT NULL,
+		prompt_choices TEXT,
 		reply_to_id TEXT,
 		created_at DATETIME NOT NULL,
 		updated_at DATETIME NOT NULL

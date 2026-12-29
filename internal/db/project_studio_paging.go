@@ -2,12 +2,13 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
 )
 
-const projectMessagePageColumns = `id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at`
+const projectMessagePageColumns = `id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, prompt_choices, reply_to_id, created_at, updated_at`
 
 // ListVisibleMessagesByRoomIDPage returns at most limit visible messages
 // immediately before beforeID, in chronological order. An empty cursor selects
@@ -75,6 +76,7 @@ func (r *SQLProjectStudioRepository) ListVisibleMessagesByRoomIDPage(ctx context
 	var visibleBefore int64
 	for rows.Next() {
 		var message ProjectMessage
+		var rawPromptChoices sql.NullString
 		if err := rows.Scan(
 			&message.ID,
 			&message.RoomID,
@@ -85,6 +87,7 @@ func (r *SQLProjectStudioRepository) ListVisibleMessagesByRoomIDPage(ctx context
 			&message.ActorHandle,
 			&message.SourceTaskID,
 			&message.Content,
+			&rawPromptChoices,
 			&message.ReplyToID,
 			&message.CreatedAt,
 			&message.UpdatedAt,
@@ -92,6 +95,7 @@ func (r *SQLProjectStudioRepository) ListVisibleMessagesByRoomIDPage(ctx context
 		); err != nil {
 			return nil, 0, false, fmt.Errorf("scan visible project message page: %w", err)
 		}
+		message.PromptChoices = scanRawJSONBytes(rawPromptChoices)
 		newestFirst = append(newestFirst, message)
 	}
 	if err := rows.Err(); err != nil {
@@ -149,6 +153,7 @@ func (r *SQLProjectStudioRepository) ListInboxMessageStateCandidates(ctx context
 	messages := []ProjectMessage{}
 	for rows.Next() {
 		var message ProjectMessage
+		var rawPromptChoices sql.NullString
 		if err := rows.Scan(
 			&message.ID,
 			&message.RoomID,
@@ -159,12 +164,14 @@ func (r *SQLProjectStudioRepository) ListInboxMessageStateCandidates(ctx context
 			&message.ActorHandle,
 			&message.SourceTaskID,
 			&message.Content,
+			&rawPromptChoices,
 			&message.ReplyToID,
 			&message.CreatedAt,
 			&message.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan Inbox message state candidate: %w", err)
 		}
+		message.PromptChoices = scanRawJSONBytes(rawPromptChoices)
 		messages = append(messages, message)
 	}
 	if err := rows.Err(); err != nil {

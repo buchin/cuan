@@ -310,7 +310,7 @@ func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, pr
 		var actionCard *AgentActionCard
 		content, draft := splitInboxTaskDraft(m.AuthorType, messageContent)
 		content, approvalTitle := splitInboxApproval(m.AuthorType, content)
-		content, promptChoices := splitInboxPromptChoices(m.AuthorType, content)
+		content, promptChoices := splitMessagePromptChoices(m.AuthorType, content, m.PromptChoices)
 		content, secretInput := splitInboxSecretInput(m.AuthorType, content)
 		content, mcpInput, _ := splitInboxMCPInput(m.AuthorType, content)
 		if secretInput != nil && secretSubmitted[m.ID] {
