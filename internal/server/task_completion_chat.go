@@ -312,20 +312,10 @@ func isInvestigationTask(d *task.TaskDetailResponse) bool {
 }
 
 func isPostInvestigationTaskWithGaps(d *task.TaskDetailResponse) bool {
-	if d == nil || !isInvestigationTask(d) || parseInboxApprovalPlan(d.Summary) != nil {
-		return false
-	}
-	// Never auto-propose a blanket remediation card for Server Ops audits:
-	// host mutations require concrete targets chosen by the owner, not a
-	// generic "Eksekusi Perbaikan: Audit Read-Only ..." card.
-	if isOpsProjectName(d.ProjectID) || isOpsProjectName(d.ProjectName) {
-		return false
-	}
-	// Rely exclusively on the structured coordinator assessment rather than
-	// language-specific prose wordlists.
-	if assessment, found := reviewAssessment(d, ""); found && assessment.HasActionableGaps != nil {
-		return *assessment.HasActionableGaps
-	}
+	// Blanket post-investigation "Eksekusi Perbaikan: Audit ... (read-only)"
+	// approval cards were bureaucratic, hid priority choices, and suppressed
+	// structured next_options chips across all projects (previously patched only
+	// for Server Ops). Let completed audits fall through to next_options instead.
 	return false
 }
 
@@ -771,9 +761,6 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 			out += fmt.Sprintf("\n\n[Lihat rincian](%s)", taskWebPath(d.ProjectID, d.ID))
 		}
 		return strings.TrimSpace(out)
-	}
-	if allowPostInvestigationProposal && isPostInvestigationTaskWithGaps(d) {
-		return formatPostInvestigationProposalForInbox(d)
 	}
 
 	var sb strings.Builder

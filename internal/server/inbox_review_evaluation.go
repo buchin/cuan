@@ -939,9 +939,6 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				return acceptedCustomerTaskResult(d, decision.Explanation, decision.CustomerReplyDraft)
 			}
 
-			if d != nil && isPostInvestigationTaskWithGaps(d) && s.hasExistingFollowupProposal(ctx, q.RoomID, d) {
-				return formatTaskCompletionForInboxWithOptions(d, false, false)
-			}
 			return formatUnifiedTaskCompletionMessage(d, decision)
 		}
 	}
@@ -1172,7 +1169,7 @@ func (s *Server) persistCoordinatorDeliverables(ctx context.Context, d *task.Tas
 }
 
 func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inboxReviewEvaluation) string {
-	if d != nil && (isDevNullShipLogTask(d.Title, d.Summary) || isPostInvestigationTaskWithGaps(d) || parseInboxApprovalPlan(d.Summary) != nil) {
+	if d != nil && (isDevNullShipLogTask(d.Title, d.Summary) || parseInboxApprovalPlan(d.Summary) != nil) {
 		return formatTaskCompletionForInbox(d, false)
 	}
 	var sb strings.Builder

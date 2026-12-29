@@ -673,8 +673,8 @@ func TestEnsureTaskCompletionDelivered_PostInvestigationEmitsProposalOnce(t *tes
 	if len(msgs) != 1 {
 		t.Fatalf("expected 1 message, got %d", len(msgs))
 	}
-	if plan := parseInboxApprovalPlan(msgs[0].Content); plan == nil {
-		t.Fatalf("expected cuan-approval card in delivered completion message, got: %s", msgs[0].Content)
+	if plan := parseInboxApprovalPlan(msgs[0].Content); plan != nil {
+		t.Fatalf("expected no blanket cuan-approval card in delivered completion message, got: %s", msgs[0].Content)
 	}
 }
 

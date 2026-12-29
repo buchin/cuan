@@ -644,18 +644,11 @@ func TestPostInvestigationCompletion_EmitsApprovalProposalWhenGapsFound(t *testi
 		t.Fatalf("expected 2 messages in room, got %d", len(msgs))
 	}
 	closing := msgs[1]
-	plan := parseInboxApprovalPlan(closing.Content)
-	if plan == nil {
-		t.Fatalf("expected cuan-approval proposal in closing message, got: %s", closing.Content)
+	if plan := parseInboxApprovalPlan(closing.Content); plan != nil {
+		t.Fatalf("expected no blanket cuan-approval proposal in closing message, got: %s", closing.Content)
 	}
-	if plan.Title != "Eksekusi Perbaikan: Cek Status & Alur Pasang MCP Tebar di Cuan" {
-		t.Fatalf("unexpected plan title: %q", plan.Title)
-	}
-	if plan.ExecutionCategory != task.ExecutionCategoryCode {
-		t.Fatalf("expected ExecutionCategory=code for follow-up plan, got %q", plan.ExecutionCategory)
-	}
-	if plan.ProjectID != "cuan" {
-		t.Fatalf("expected ProjectID=cuan, got %q", plan.ProjectID)
+	if !strings.Contains(closing.Content, "ditemukan 7 celah nyata") {
+		t.Fatalf("expected concise audit summary in closing message, got: %s", closing.Content)
 	}
 }
 
