@@ -77,11 +77,10 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 	// failures move to Detail only when a current continuation is recorded.
 	launchMessages := map[string]string{}
 	// Inline launch responses are saved as ordinary Inbox request replies, so
-	// retain their durable request identity for the same stale-failure projection.
-	// Active launches only suppress canonical busy/concurrent launch boilerplate;
+	// retain their durable request identity for stale-failure projection.
+	// Only canonical busy/unconfirmed launch boilerplate is suppressed;
 	// ordinary conversational replies written by the coordinator stay visible.
 	launchReplies := map[string]string{}
-	activeLaunchReplies := map[string]string{}
 	if launches, ok := s.taskSvc.Store().(task.InboxLaunchRefStore); ok {
 		if refs, err := launches.InboxLaunchRefs(ctx, room); err == nil {
 			current := map[string]task.InboxLaunchRef{}
@@ -106,20 +105,11 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 				active := currentLaunch && (l.State == "queued" || l.State == "claimed" || l.State == "started")
 				if active || l.State == "stopped" && superseded {
 					launchMessages[delegationMessageID("launch-outcome:"+l.ID+":"+l.State)] = l.TaskID
-					if l.State == "stopped" && superseded {
-						if l.RequestID != "" {
-							launchReplies[l.RequestID] = l.TaskID
-						}
-						if l.SourceRequestID != "" {
-							launchReplies[l.SourceRequestID] = l.TaskID
-						}
-					} else {
-						if l.RequestID != "" {
-							activeLaunchReplies[l.RequestID] = l.TaskID
-						}
-						if l.SourceRequestID != "" {
-							activeLaunchReplies[l.SourceRequestID] = l.TaskID
-						}
+					if l.RequestID != "" {
+						launchReplies[l.RequestID] = l.TaskID
+					}
+					if l.SourceRequestID != "" {
+						launchReplies[l.SourceRequestID] = l.TaskID
 					}
 				}
 			}
@@ -155,17 +145,15 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 				continue
 			}
 			if reply, exists := byID[q.ReplyID]; exists && reply.RoomID == room && reply.AuthorType == "agent" {
-				if taskID, ok := launchReplies[q.RequestID]; ok {
-					result[q.ReplyID] = &inboxWorkUpdate{TaskID: taskID, Kind: "progress"}
-				} else if taskID, ok := activeLaunchReplies[q.RequestID]; ok && isSuppressedLaunchReplyContent(reply.Content) {
-					result[q.ReplyID] = &inboxWorkUpdate{TaskID: taskID, Kind: "progress"}
-				}
-				// A newly created task uses a deterministic task-run request ID,
-				// not q.RequestID. Its launch reply still points at the exact task
-				// sourced from q.MessageID; a later attempt makes an earlier launch
-				// failure boilerplate historical progress, while keeping genuine
-				// conversational coordinator replies visible in the chat.
 				if isSuppressedLaunchReplyContent(reply.Content) {
+					if taskID, ok := launchReplies[q.RequestID]; ok {
+						result[q.ReplyID] = &inboxWorkUpdate{TaskID: taskID, Kind: "progress"}
+					}
+					// A newly created task uses a deterministic task-run request ID,
+					// not q.RequestID. Its launch reply still points at the exact task
+					// sourced from q.MessageID; a later attempt makes an earlier launch
+					// failure boilerplate historical progress, while keeping genuine
+					// conversational coordinator replies visible in the chat.
 					for _, match := range workLink.FindAllStringSubmatch(reply.Content, -1) {
 						if len(match) != 2 {
 							continue
