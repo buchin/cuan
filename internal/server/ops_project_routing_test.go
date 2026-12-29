@@ -144,3 +144,134 @@ func TestInboxProjectContextResolvesOpsStorageAlertRoom(t *testing.T) {
 		t.Fatalf("default room must not emit Bound Project Context, got: %s", got)
 	}
 }
+
+func TestReservedSystemProjectsExcludedFromInboxListsAndFallbackLookup(t *testing.T) {
+	s, ctx, _, ownerID := inboxInvariantFixture(t)
+	now := time.Now().UTC()
+
+	// Seed system projects (even if unarchived) and bogus empty reserved-name rows.
+	for _, p := range []*project.Project{
+		{ID: project.ProjectIDOps, Name: "Server Ops", IsArchived: false, CreatedAt: now, UpdatedAt: now},
+		{ID: project.ProjectIDDefault, Name: "Default", IsArchived: false, CreatedAt: now, UpdatedAt: now},
+		{ID: "proj_bogus_ops_empty", Name: "ops", RepoURL: "", IsArchived: false, CreatedAt: now, UpdatedAt: now},
+		{ID: "proj_bogus_srv_ops_empty", Name: "  Server   Ops  ", RepoURL: "", IsArchived: false, CreatedAt: now, UpdatedAt: now},
+		{ID: "proj_bogus_default_empty", Name: "Default", RepoURL: "", IsArchived: false, CreatedAt: now, UpdatedAt: now},
+		{ID: "proj_real_archived", Name: "Legacy App", RepoURL: "https://github.com/org/legacy", IsArchived: true, CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := s.projectSvc.Store().CreateProject(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	room := &db.ProjectRoom{
+		ID:        db.GenerateUUID(),
+		ProjectID: project.ProjectIDDefault,
+		Title:     "General",
+		Topic:     "agent-topic:general",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := s.projectStudioRepo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	q := acceptInboxInvariantMessage(t, s, ctx, room.ID, ownerID, "tolong cek ops dan default")
+
+	// 1. Contextual resolution must ignore system and bogus empty reserved projects.
+	if got := s.resolveContextualProject(ctx, "cek ops server ops default"); got == "proj_bogus_ops_empty" || got == "proj_bogus_srv_ops_empty" || got == "proj_bogus_default_empty" || project.IsSystemProjectID(got) {
+		t.Fatalf("resolveContextualProject leaked reserved/system project %q", got)
+	}
+
+	// 2. inboxProjectContext active project list must exclude system & bogus empty rows.
+	_, projCtx := s.inboxProjectContext(ctx, q)
+	for _, forbidden := range []string{"proj_bogus_ops_empty", "proj_bogus_srv_ops_empty", "proj_bogus_default_empty"} {
+		if strings.Contains(projCtx, forbidden) {
+			t.Fatalf("inboxProjectContext leaked bogus reserved project %s: %s", forbidden, projCtx)
+		}
+	}
+
+	// 3. inboxContext registered active project list must exclude system & bogus empty rows.
+	fullCtx, err := s.inboxContext(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"proj_bogus_ops_empty", "proj_bogus_srv_ops_empty", "proj_bogus_default_empty", `"id":"ops"`, `"id":"default"`} {
+		if strings.Contains(fullCtx, forbidden) {
+			t.Fatalf("inboxContext leaked reserved/system project %s: %s", forbidden, fullCtx)
+		}
+	}
+
+	// 4. Fallback lookup in inbox_delegation must not select archived or bogus empty reserved projects.
+	for _, d := range []inboxDelegation{
+		{Title: "T1", Description: "D1", ProjectID: "proj_bogus_ops_empty", ProjectName: "ops"},
+		{Title: "T2", Description: "D2", ProjectID: "missing_id", ProjectName: "  Server   Ops  "},
+		{Title: "T3", Description: "D3", ProjectID: "missing_id", ProjectName: "Legacy App"},
+		{Title: "T4", Description: "D4", ProjectName: "  Default  "},
+	} {
+		dq := acceptInboxInvariantMessage(t, s, ctx, room.ID, ownerID, "gas")
+		d.AuthorizationID = dq.MessageID
+		out := s.applyInboxDelegationRequest(ctx, dq, "Gas.", &d)
+		if d.ProjectName == "ops" {
+			// Explicit bogus ID falls through to lookup only by name; it must not fail-open to another bogus row.
+			continue
+		}
+		if d.ProjectName == "  Server   Ops  " && strings.Contains(out, "proj_bogus_srv_ops_empty") {
+			t.Fatalf("fallback lookup selected bogus server ops project: %s", out)
+		}
+		if d.ProjectName == "Legacy App" && strings.Contains(out, "proj_real_archived") {
+			t.Fatalf("fallback lookup selected archived project: %s", out)
+		}
+		if d.ProjectName == "  Default  " && strings.Contains(out, "proj_bogus_default_empty") {
+			t.Fatalf("Default resolution selected bogus empty project: %s", out)
+		}
+	}
+}
+
+func TestParseInboxApprovalPlanNormalizesSystemNames(t *testing.T) {
+	cases := []struct {
+		raw      string
+		wantID   string
+		wantName string
+	}{
+		{
+			raw:      `{"title":"Ops","description":"Desc","project_name":" ops "}`,
+			wantID:   project.ProjectIDOps,
+			wantName: "",
+		},
+		{
+			raw:      `{"title":"Ops","description":"Desc","project_name":"  Server   Ops  "}`,
+			wantID:   project.ProjectIDOps,
+			wantName: "",
+		},
+		{
+			raw:      `{"title":"Ops","description":"Desc","project_id":" OPS "}`,
+			wantID:   project.ProjectIDOps,
+			wantName: "",
+		},
+		{
+			raw:      `{"title":"Ops","description":"Desc","project_id":"server ops"}`,
+			wantID:   project.ProjectIDOps,
+			wantName: "",
+		},
+		{
+			raw:      `{"title":"Gen","description":"Desc","project_id":" DEFAULT "}`,
+			wantID:   project.ProjectIDDefault,
+			wantName: "",
+		},
+		{
+			raw:      `{"title":"Gen","description":"Desc","project_name":"  Default  "}`,
+			wantID:   "",
+			wantName: project.ProjectIDDefault,
+		},
+	}
+
+	for _, tc := range cases {
+		plan := parseInboxApprovalPlan("```cuan-approval\n" + tc.raw + "\n```")
+		if plan == nil {
+			t.Fatalf("parseInboxApprovalPlan(%s) = nil", tc.raw)
+		}
+		if plan.ProjectID != tc.wantID || plan.ProjectName != tc.wantName {
+			t.Fatalf("parseInboxApprovalPlan(%s) = (id=%q, name=%q), want (id=%q, name=%q)",
+				tc.raw, plan.ProjectID, plan.ProjectName, tc.wantID, tc.wantName)
+		}
+	}
+}

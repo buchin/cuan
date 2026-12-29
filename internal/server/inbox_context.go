@@ -175,7 +175,7 @@ func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconcilia
 		if projects, err := s.projectSvc.List(ctx); err == nil {
 			b.WriteString("\nRegistered active projects (IDs are data):\n")
 			for _, p := range projects {
-				if !p.IsArchived {
+				if isSelectableUserProject(p) {
 					row, _ := json.Marshal(map[string]string{"id": p.ID, "name": p.Name})
 					b.Write(row)
 					b.WriteByte('\n')

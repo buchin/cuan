@@ -23,6 +23,20 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
+// isSelectableUserProject reports whether p is an active user-facing project
+// eligible for automatic selection, fallback lookup, and Inbox project lists.
+// Installation-level system projects and empty projects carrying reserved
+// system names (e.g. a materialized blank "ops" row) are excluded.
+func isSelectableUserProject(p *project.ProjectResponse) bool {
+	if p == nil || p.IsArchived || project.IsSystemProjectID(p.ID) {
+		return false
+	}
+	if project.IsReservedSystemProjectName(p.Name) && strings.TrimSpace(p.RepoURL) == "" {
+		return false
+	}
+	return true
+}
+
 // Resolve only registered projects. Never interpret a path supplied in a message
 // as a workspace. Project rooms are pinned; direct messages may name a project.
 func (s *Server) resolveContextualProject(ctx context.Context, text string) string {
@@ -35,7 +49,7 @@ func (s *Server) resolveContextualProject(ctx context.Context, text string) stri
 	}
 	var active []*project.ProjectResponse
 	for _, p := range projects {
-		if !p.IsArchived && !project.IsSystemProjectID(p.ID) {
+		if isSelectableUserProject(p) {
 			active = append(active, p)
 		}
 	}
@@ -148,7 +162,7 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 		matches := []*project.ProjectResponse{}
 		active := []*project.ProjectResponse{}
 		for _, p := range projects {
-			if p.IsArchived {
+			if !isSelectableUserProject(p) {
 				continue
 			}
 			active = append(active, p)
@@ -240,7 +254,7 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 		b.WriteString("Project selection is missing or ambiguous. Active registered projects in this workspace:\n")
 		var activeProjects []*project.ProjectResponse
 		for _, p := range projects {
-			if !p.IsArchived && !project.IsSystemProjectID(p.ID) {
+			if isSelectableUserProject(p) {
 				activeProjects = append(activeProjects, p)
 				repo := p.RepoURL
 				if repo == "" {

@@ -21,6 +21,10 @@ const (
 	ProjectIDOps = "ops"
 )
 
+// ErrReservedProjectName is returned when a caller attempts to create a user
+// workspace with a name reserved for installation-level system projects.
+var ErrReservedProjectName = errors.New("project name is reserved for the system")
+
 // IsSystemProjectID reports whether id names an installation-level project.
 // Call sites that special-case project identity must use this instead of
 // comparing against one literal, or a second system project silently loses the
@@ -31,6 +35,31 @@ func IsSystemProjectID(id string) bool {
 		return true
 	}
 	return false
+}
+
+// normalizeSystemProjectName collapses surrounding and internal whitespace and
+// lowercases name so comparisons handle variations like "  Server   Ops ".
+func normalizeSystemProjectName(name string) string {
+	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(name))), " ")
+}
+
+// IsOpsProjectName reports whether name refers to the installation-level
+// Server Ops project.
+func IsOpsProjectName(name string) bool {
+	switch normalizeSystemProjectName(name) {
+	case ProjectIDOps, "server ops":
+		return true
+	}
+	return false
+}
+
+// IsReservedSystemProjectName reports whether name collides with any
+// installation-level system project (ops, server ops, default).
+func IsReservedSystemProjectName(name string) bool {
+	if IsOpsProjectName(name) {
+		return true
+	}
+	return normalizeSystemProjectName(name) == ProjectIDDefault
 }
 
 // EnsureOps makes installation-level operations usable without a repository.

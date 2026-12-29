@@ -82,3 +82,42 @@ func TestEnsureOpsIsIdempotent(t *testing.T) {
 		t.Fatalf("expected exactly one ops project, got %d", count)
 	}
 }
+
+func TestReservedSystemProjectNames(t *testing.T) {
+	opsNames := []string{
+		"ops",
+		"OPS",
+		"  ops  ",
+		"server ops",
+		"Server Ops",
+		"  SERVER   OPS\t",
+	}
+	for _, name := range opsNames {
+		if !IsOpsProjectName(name) {
+			t.Fatalf("IsOpsProjectName(%q) = false, want true", name)
+		}
+		if !IsReservedSystemProjectName(name) {
+			t.Fatalf("IsReservedSystemProjectName(%q) = false, want true", name)
+		}
+	}
+
+	defaultNames := []string{"default", "DEFAULT", " Default "}
+	for _, name := range defaultNames {
+		if IsOpsProjectName(name) {
+			t.Fatalf("IsOpsProjectName(%q) = true, want false", name)
+		}
+		if !IsReservedSystemProjectName(name) {
+			t.Fatalf("IsReservedSystemProjectName(%q) = false, want true", name)
+		}
+	}
+
+	allowedNames := []string{"", "cuan", "devops", "ops-prod", "server-ops", "default-app", "my ops tool"}
+	for _, name := range allowedNames {
+		if IsOpsProjectName(name) {
+			t.Fatalf("IsOpsProjectName(%q) = true, want false", name)
+		}
+		if IsReservedSystemProjectName(name) {
+			t.Fatalf("IsReservedSystemProjectName(%q) = true, want false", name)
+		}
+	}
+}
