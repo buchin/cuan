@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -44,5 +45,37 @@ func TestManagedWorkspaceCreationAndReuse(t *testing.T) {
 	}
 	if _, err := svc.CreateManagedWorkspace(ctx, id, "Website"); err == nil {
 		t.Fatal("archived workspace reused")
+	}
+}
+
+func TestCreateManagedWorkspaceRejectsReservedSystemNames(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	store := NewMemoryStore()
+	svc := NewService(store, nil, "", base)
+
+	reserved := []string{
+		"ops",
+		" OPS ",
+		"server ops",
+		"  Server   Ops  ",
+		"default",
+		" Default ",
+	}
+	for i, name := range reserved {
+		id := "proj_0000000000000000000000000000000" + string(rune('0'+i))
+		if _, err := svc.CreateManagedWorkspace(ctx, id, name); !errors.Is(err, ErrReservedProjectName) {
+			t.Fatalf("CreateManagedWorkspace(%q) err = %v, want ErrReservedProjectName", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(base, id)); !os.IsNotExist(err) {
+			t.Fatalf("CreateManagedWorkspace(%q) must not create directory", name)
+		}
+	}
+	projects, err := svc.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projects) != 0 {
+		t.Fatalf("expected no projects materialized, got %d", len(projects))
 	}
 }

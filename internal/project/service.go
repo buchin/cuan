@@ -513,6 +513,9 @@ func (s *Service) CreateManagedWorkspace(ctx context.Context, id, name string) (
 	if len([]rune(name)) < 1 || len([]rune(name)) > 100 || !strings.HasPrefix(id, "proj_") || len(id) != 37 {
 		return nil, errors.New("invalid managed project")
 	}
+	if IsReservedSystemProjectName(name) {
+		return nil, ErrReservedProjectName
+	}
 	for _, r := range id[5:] {
 		if !strings.ContainsRune("0123456789abcdef", r) {
 			return nil, errors.New("invalid managed project ID")
@@ -533,9 +536,6 @@ func (s *Service) CreateManagedWorkspace(ctx context.Context, id, name string) (
 	for _, p := range projects {
 		if strings.EqualFold(p.Name, name) {
 			if p.IsArchived {
-				if strings.EqualFold(name, "default") {
-					continue
-				}
 				return nil, ErrProjectAlreadyExists
 			}
 			return p, nil

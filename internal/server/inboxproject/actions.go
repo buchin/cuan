@@ -55,8 +55,13 @@ func Parse(content string) (string, *Action, error) {
 	if a.Action == "" {
 		return "", nil, errors.New("Action is required.")
 	}
-	if a.Action == "create" && strings.TrimSpace(a.Name) == "" {
-		return "", nil, errors.New("Project name is required.")
+	if a.Action == "create" {
+		if strings.TrimSpace(a.Name) == "" {
+			return "", nil, errors.New("Project name is required.")
+		}
+		if strings.TrimSpace(a.RepoURL) == "" && project.IsReservedSystemProjectName(a.Name) {
+			return "", nil, project.ErrReservedProjectName
+		}
 	}
 	if (a.Action == "update" || a.Action == "archive" || a.Action == "unarchive" || a.Action == "set_deployment") && strings.TrimSpace(a.ProjectID) == "" {
 		return "", nil, errors.New("Project ID is required.")

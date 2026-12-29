@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -107,6 +108,8 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 		return nil
 	}
 	p := *decoded
+	p.ProjectID = strings.TrimSpace(p.ProjectID)
+	p.ProjectName = strings.TrimSpace(p.ProjectName)
 	if strings.TrimSpace(p.Description) == "" || len([]rune(p.Description)) > 6000 || len([]rune(p.ProjectName)) > 100 {
 		return nil
 	}
@@ -116,8 +119,17 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 			return nil
 		}
 		p.ExecutionCategory = task.ExecutionCategoryOps
-	} else if (p.ProjectID == "") == (strings.TrimSpace(p.ProjectName) == "") {
+	} else if (p.ProjectID == "") == (p.ProjectName == "") {
 		return nil
+	} else if p.ProjectID == "" && project.IsOpsProjectName(p.ProjectName) {
+		p.ProjectID = project.ProjectIDOps
+		p.ProjectName = ""
+	} else if p.ProjectID != "" && project.IsOpsProjectName(p.ProjectID) {
+		p.ProjectID = project.ProjectIDOps
+	} else if p.ProjectID != "" && strings.EqualFold(p.ProjectID, project.ProjectIDDefault) {
+		p.ProjectID = project.ProjectIDDefault
+	} else if p.ProjectID == "" && strings.EqualFold(p.ProjectName, project.ProjectIDDefault) {
+		p.ProjectName = project.ProjectIDDefault
 	}
 	if p.ResolutionTaskID != "" && (!p.coordinatorResolution() || !strings.HasPrefix(p.ResolutionTaskID, "msg_") ||
 		!db.IsValidUUID(strings.TrimPrefix(p.ResolutionTaskID, "msg_"))) {
