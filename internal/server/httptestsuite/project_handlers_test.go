@@ -324,4 +324,21 @@ func TestProjectsAPI_CreateManagedWorkspace_EmptyRepoURL(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK retrieving created managed project, got %d", rr.Code)
 	}
+
+	// 4. Reserved system names with empty repo_url -> 400 Bad Request
+	for _, name := range []string{"ops", " OPS ", "server ops", "  Server   Ops  ", "default", " Default "} {
+		body, _ := json.Marshal(map[string]string{"name": name})
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/projects", bytes.NewBuffer(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rr = httptest.NewRecorder()
+		srv.Router().ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request for reserved name %q, got %d (body: %s)", name, rr.Code, rr.Body.String())
+		}
+		if !strings.Contains(rr.Body.String(), "reserved") {
+			t.Fatalf("expected reserved-name error for %q, got %s", name, rr.Body.String())
+		}
+	}
 }

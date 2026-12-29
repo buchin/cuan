@@ -176,6 +176,10 @@ func (s *Server) handleConnectProject(w http.ResponseWriter, r *http.Request) {
 		id := "proj_" + strings.ReplaceAll(cuanDB.GenerateUUID(), "-", "")
 		res, err := s.projectSvc.CreateManagedWorkspace(r.Context(), id, name)
 		if err != nil {
+			if errors.Is(err, project.ErrReservedProjectName) {
+				respondJSONError(w, http.StatusBadRequest, "Project name is reserved for the system.")
+				return
+			}
 			if errors.Is(err, project.ErrProjectAlreadyExists) {
 				respondJSONError(w, http.StatusConflict, "A project with this name already exists.")
 				return

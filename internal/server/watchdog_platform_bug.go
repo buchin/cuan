@@ -39,13 +39,6 @@ func platformBugMarker(sig string) string {
 	return platformBugMarkerPrefix + sig + platformBugMarkerSuffix
 }
 
-func isReservedSystemProjectName(name string) bool {
-	if isOpsProjectName(name) {
-		return true
-	}
-	return strings.EqualFold(strings.TrimSpace(name), project.ProjectIDDefault)
-}
-
 func (s *Server) resolveCuanSourceProject(ctx context.Context) *project.ProjectResponse {
 	if s == nil || s.projectSvc == nil {
 		return nil
@@ -101,7 +94,7 @@ func (s *Server) detectPlatformBugSignals(ctx context.Context, selfRoomIDs map[s
 				if strings.TrimSpace(p.RepoURL) != "" {
 					continue
 				}
-				if !isReservedSystemProjectName(p.Name) {
+				if !project.IsReservedSystemProjectName(p.Name) {
 					continue
 				}
 				key := strings.ToLower(strings.TrimSpace(p.Name))

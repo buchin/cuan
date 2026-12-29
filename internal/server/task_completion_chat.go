@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -410,7 +411,7 @@ func generatePostInvestigationApprovalPlan(d *task.TaskDetailResponse) inboxAppr
 
 	execCat := task.ExecutionCategoryCode
 	requiredStages := []string{"implement", "verify"}
-	if d.ExecutionCategory == task.ExecutionCategoryOps || isOpsProjectName(d.ProjectID) || isOpsProjectName(d.ProjectName) {
+	if d.ExecutionCategory == task.ExecutionCategoryOps || project.IsOpsProjectName(d.ProjectID) || project.IsOpsProjectName(d.ProjectName) {
 		execCat = task.ExecutionCategoryOps
 		requiredStages = nil
 	}

@@ -526,7 +526,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	if d.ProjectID == "" {
 		// Installation-level host maintenance always binds to the system ops
 		// project; never materialize a blank user project named "ops".
-		if isOpsProjectName(d.ProjectName) {
+		if project.IsOpsProjectName(d.ProjectName) {
 			opsProject, opsErr := s.projectSvc.EnsureOps(ctx)
 			if opsErr != nil || opsProject == nil {
 				return fail("the system ops project could not be prepared (" + delegationFailureCause(opsErr) + ")")
@@ -535,9 +535,9 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		}
 		// A generic Default label may use the active conversation project or
 		// the sole active registered project, never an arbitrary list entry.
-		if d.ProjectID == "" && strings.EqualFold(d.ProjectName, "default") {
-			if room.ProjectID != "" && room.ProjectID != "default" {
-				if p, err := s.projectSvc.Get(ctx, room.ProjectID); err == nil && p != nil && !p.IsArchived {
+		if d.ProjectID == "" && strings.EqualFold(strings.TrimSpace(d.ProjectName), project.ProjectIDDefault) {
+			if room.ProjectID != "" && !project.IsSystemProjectID(room.ProjectID) {
+				if p, err := s.projectSvc.Get(ctx, room.ProjectID); err == nil && isSelectableUserProject(p) {
 					d.ProjectID = p.ID
 				}
 			}
@@ -547,7 +547,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 					return fail("the registered projects could not be read; retry project selection before starting work")
 				}
 				for _, p := range projects {
-					if !p.IsArchived && !project.IsSystemProjectID(p.ID) {
+					if isSelectableUserProject(p) {
 						if d.ProjectID != "" {
 							return fail("the project is ambiguous; select the matching registered project from the approved context before starting work")
 						}
@@ -569,7 +569,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		}
 	}
 	p, err := s.projectSvc.Get(ctx, d.ProjectID)
-	if (err != nil || p == nil) && s.projectSvc != nil && strings.EqualFold(strings.TrimSpace(d.ProjectID), project.ProjectIDOps) {
+	if (err != nil || p == nil) && s.projectSvc != nil && project.IsOpsProjectName(d.ProjectID) {
 		if opsProject, opsErr := s.projectSvc.EnsureOps(ctx); opsErr == nil && opsProject != nil {
 			p = opsProject
 			d.ProjectID = opsProject.ID
@@ -578,8 +578,13 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	}
 	if (err != nil || p == nil) && s.projectSvc != nil {
 		if projects, lErr := s.projectSvc.List(ctx); lErr == nil {
+			wantID := strings.TrimSpace(d.ProjectID)
+			wantName := strings.TrimSpace(d.ProjectName)
 			for _, candidate := range projects {
-				if strings.EqualFold(candidate.Name, d.ProjectID) || strings.EqualFold(candidate.RepoName, d.ProjectID) || (d.ProjectName != "" && strings.EqualFold(candidate.Name, d.ProjectName)) {
+				if !isSelectableUserProject(candidate) {
+					continue
+				}
+				if strings.EqualFold(candidate.Name, wantID) || strings.EqualFold(candidate.RepoName, wantID) || (wantName != "" && strings.EqualFold(candidate.Name, wantName)) {
 					p = candidate
 					d.ProjectID = candidate.ID
 					err = nil
@@ -1084,14 +1089,6 @@ func (s *Server) cancelledLaunchNeedsOutcomeDelivery(ctx context.Context, launch
 
 // Bind replayed initial delegation to its first stored scope and action. This
 // does not infer consent from natural language; structured approval is separate.
-func isOpsProjectName(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case project.ProjectIDOps, "server ops":
-		return true
-	}
-	return false
-}
-
 func delegationScopeDigest(d inboxDelegation) string {
 	action := d.Action
 	if action == "" {
