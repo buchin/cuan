@@ -348,9 +348,6 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 	var candidates []task.TaskStatusReference
 	candidates = append(candidates, reviewTasks...)
 	candidates = append(candidates, blockedTasks...)
-	if len(candidates) == 0 {
-		return
-	}
 
 	for _, item := range candidates {
 		if item.ID == "" {

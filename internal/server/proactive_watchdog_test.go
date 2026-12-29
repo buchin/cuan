@@ -1832,6 +1832,44 @@ func TestProactiveWatchdogReconcileVerifiedTaskWithConclusiveReport(t *testing.T
 	}
 }
 
+func TestReconcileVerifiedPublicationTasks_DeliversDoneBubbleWithZeroReviewOrBlocked(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+
+	roomID := db.GenerateUUID()
+	_ = repo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "dojo", Title: "Line Shuffler"})
+
+	doneTask := &task.Task{
+		ID:           "msg_done_no_bubble",
+		ProjectID:    "dojo",
+		Title:        "Perbaiki teks panduan Line Shuffler",
+		Status:       task.TaskStatusDone,
+		SourceRoomID: roomID,
+		Summary:      "Teks panduan sudah diperbarui dan live.",
+	}
+	if err := taskStore.CreateTask(ctx, doneTask); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{
+		taskSvc:           taskSvc,
+		projectStudioRepo: repo,
+	}
+
+	// With zero review/blocked tasks, step 3 must still run and deliver the closing bubble.
+	srv.reconcileVerifiedPublicationTasks(ctx)
+
+	msgs, err := repo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || !strings.Contains(msgs[0].Content, doneTask.ID) {
+		t.Fatalf("expected closing completion bubble for %s with zero review/blocked tasks, got %d message(s): %+v", doneTask.ID, len(msgs), msgs)
+	}
+}
+
 func TestProactiveWatchdogDrainQueuedDeploymentsHandlesStaleBuilding(t *testing.T) {
 	ctx := context.Background()
 	pStore := project.NewMemoryStore()
