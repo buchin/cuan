@@ -72,8 +72,8 @@ func TestFormatNextOptionsPromptFence(t *testing.T) {
 		if last.ID != nextOptionsStopID || last.Label != nextOptionsStopLabelID || last.Variant != "ghost" {
 			t.Fatalf("unexpected Indonesian stop option: %+v", last)
 		}
-		if !parsed.AllowOther {
-			t.Fatal("expected AllowOther=true")
+		if parsed.AllowOther {
+			t.Fatal("expected AllowOther=false for next_options")
 		}
 	})
 

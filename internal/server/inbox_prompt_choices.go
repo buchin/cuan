@@ -237,7 +237,7 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 	})
 	raw, err := json.Marshal(InboxPromptChoices{
 		Options:    cleaned,
-		AllowOther: true,
+		AllowOther: false,
 	})
 	if err != nil {
 		return ""
