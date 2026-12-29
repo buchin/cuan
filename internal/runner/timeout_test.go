@@ -89,32 +89,28 @@ func TestCanRequeue_MaxAttemptsGuard(t *testing.T) {
 }
 
 func TestCalculateTaskTimeout_InvestigationPruning(t *testing.T) {
-	// Standard code lane gets adaptive timeout (25m, 35m, 45m)
+	// Timeout depends strictly on structured lane and attempt number — never prose wordlists.
 	if d := CalculateTaskTimeout("code", 1, "Build user auth", "create table users"); d != 60*time.Minute {
 		t.Fatalf("expected 60m ceiling for code attempt 1, got %v", d)
 	}
 
-	// Readonly lane gets 5m for text-only audit
 	if d := CalculateTaskTimeout("readonly", 1, "Audit logs", "inspect logs"); d != 25*time.Minute {
 		t.Fatalf("expected 25m ceiling for readonly lane, got %v", d)
 	}
 
-	// Readonly lane with visual or multimodal inspection gets 15m
-	if d := CalculateTaskTimeout("readonly", 1, "Komparasi Visual Hasil Tab Bar terhadap Gambar Acuan User", "inspeksi lampiran gambar 1000290105.jpg"); d != 45*time.Minute {
-		t.Fatalf("expected 45m ceiling for readonly visual inspection task, got %v", d)
+	if d := CalculateTaskTimeout("read_only", 1, "Komparasi Visual", "inspeksi lampiran gambar"); d != 25*time.Minute {
+		t.Fatalf("expected 25m ceiling for read_only lane, got %v", d)
 	}
 
-	// Code lane with analysis in prompt retains full adaptive timeout (25m) so builds/edits do not timeout
 	if d := CalculateTaskTimeout("code", 1, "tweakcn", "Menganalisis file styling global dan reset CSS"); d != 60*time.Minute {
 		t.Fatalf("expected 60m ceiling for code task with analysis in instructions, got %v", d)
 	}
 
-	// Non-code task with explicit RCA/investigation title gets pruned to 5m
-	if d := CalculateTaskTimeout("", 1, "Investigasi error 500", "analisis root cause timeout"); d != 25*time.Minute {
-		t.Fatalf("expected 25m ceiling for investigation task, got %v", d)
+	if d := CalculateTaskTimeout("", 1, "Investigasi error 500", "analisis root cause timeout"); d != 60*time.Minute {
+		t.Fatalf("expected 60m adaptive ceiling for unspecified lane, got %v", d)
 	}
 
-	if d := CalculateTaskTimeout("ops", 1, "RCA payment gateway outage", "check provider status"); d != 25*time.Minute {
-		t.Fatalf("expected 25m ceiling for RCA task, got %v", d)
+	if d := CalculateTaskTimeout("ops", 1, "RCA payment gateway outage", "check provider status"); d != 60*time.Minute {
+		t.Fatalf("expected 60m adaptive ceiling for ops lane, got %v", d)
 	}
 }

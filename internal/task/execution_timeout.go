@@ -106,26 +106,6 @@ func MaxAttemptCeiling(t *Task, a *TaskAttempt) time.Time {
 	return ceiling
 }
 
-func isVisualInvestigation(titleAndPrompt ...string) bool {
-	for _, text := range titleAndPrompt {
-		lower := strings.ToLower(text)
-		if strings.Contains(lower, "visual") ||
-			strings.Contains(lower, "screenshot") ||
-			strings.Contains(lower, "tangkapan layar") ||
-			strings.Contains(lower, "browser") ||
-			strings.Contains(lower, "komparasi") ||
-			strings.Contains(lower, "perbandingan") ||
-			strings.Contains(lower, ".jpg") ||
-			strings.Contains(lower, ".png") ||
-			strings.Contains(lower, ".webp") ||
-			strings.Contains(lower, "attachment") ||
-			strings.Contains(lower, "lampiran") {
-			return true
-		}
-	}
-	return false
-}
-
 // CalculateAdaptiveTimeout returns progressive adaptive timeout based on attempt count:
 // - Attempt 1 (Base): 25m
 // - Attempt 2 (First Requeue): 35m
@@ -182,40 +162,14 @@ func CalculateTaskTimeout(lane string, attemptNumber int, titleAndPrompt ...stri
 
 	normLane := strings.ToLower(strings.TrimSpace(lane))
 
-	// Explicit readonly lane gets the investigation ceiling, or the longer visual
-	// ceiling when the request needs rendered evidence.
+	// Explicit readonly lane gets the investigation ceiling.
 	if normLane == "readonly" || normLane == "read_only" {
 		if v := os.Getenv("CUAN_TASK_TIMEOUT_INVESTIGATION"); v != "" {
 			if d, err := time.ParseDuration(v); err == nil && d > 0 {
 				return d
 			}
 		}
-		if isVisualInvestigation(titleAndPrompt...) {
-			return DefaultVisualInvestigationTimeout
-		}
 		return DefaultInvestigationTimeout
-	}
-
-	// For non-code lane (unspecified / ops), check if title explicitly indicates pure investigation/RCA
-	if normLane != "code" {
-		titleText := ""
-		if len(titleAndPrompt) > 0 {
-			titleText = strings.ToLower(titleAndPrompt[0])
-		}
-		if strings.Contains(titleText, "investigasi") ||
-			strings.Contains(titleText, "investigation") ||
-			strings.Contains(titleText, "rca") ||
-			strings.Contains(titleText, "root cause") {
-			if v := os.Getenv("CUAN_TASK_TIMEOUT_INVESTIGATION"); v != "" {
-				if d, err := time.ParseDuration(v); err == nil && d > 0 {
-					return d
-				}
-			}
-			if isVisualInvestigation(titleAndPrompt...) {
-				return DefaultVisualInvestigationTimeout
-			}
-			return DefaultInvestigationTimeout
-		}
 	}
 
 	return CalculateAdaptiveTimeout(attemptNumber)

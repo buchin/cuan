@@ -205,9 +205,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 				} else if req.RequiresDeploy != nil {
 					requiresDeploy = *req.RequiresDeploy
 				} else if (req.HasCodeChanges != nil && !*req.HasCodeChanges) || (req.DiffSummary == "" && req.CommitSHA == "") {
-					if isInvestigationOrNonCode(t.Title, t.Instructions, t.Summary, t.CompleteNote) {
-						requiresDeploy = false
-					}
+					requiresDeploy = false
 				}
 				// A caller's exemption cannot override observed code changes, but a
 				// declaration that omits publish is an owner decision, not a bypass.
@@ -730,19 +728,6 @@ func (s *RunnerService) FailRejectedCompletion(ctx context.Context, attemptID st
 		_ = assignments.ReleaseAssignment(ctx, req.RunnerID, att.ID)
 	}
 	return true, nil
-}
-
-func isInvestigationOrNonCode(texts ...string) bool {
-	combined := strings.ToLower(strings.Join(texts, " "))
-	for _, term := range []string{
-		"investigasi", "investigation", "rca", "root cause",
-		"analisis", "analysis", "klarifikasi", "audit", "pemadaman", "outage",
-	} {
-		if strings.Contains(combined, term) {
-			return true
-		}
-	}
-	return false
 }
 
 func uniqueRooms(rooms ...string) []string {

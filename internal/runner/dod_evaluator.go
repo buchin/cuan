@@ -98,10 +98,13 @@ func (e *DoDEvaluator) EvaluateDoD(ctx context.Context, req DoDValidationRequest
 		workingDir = "."
 	}
 
-	// Smart DoD Gate: Non-code, read-only, or investigation tasks pass DoD without requiring code modifications
-	isNonCodeOrInvestigation := req.RepositoryReadOnlyVerified || req.ExecutionLane == task.ExecutionCategoryReadOnly ||
-		req.ExecutionLane == task.ExecutionCategoryOps ||
-		isInvestigationOrNonCode(req.TaskTitle, req.Instructions, req.Summary, req.CompleteNote)
+	// Smart DoD Gate: non-code and read-only tasks rely exclusively on
+	// structured execution lane and runner-verified read-only scope — never
+	// language-specific prose wordlists.
+	isNonCodeOrInvestigation := req.RepositoryReadOnlyVerified ||
+		req.ExecutionLane == task.ExecutionCategoryReadOnly ||
+		req.ExecutionLane == "read_only" ||
+		req.ExecutionLane == task.ExecutionCategoryOps
 
 	if isNonCodeOrInvestigation {
 		res.Passed = true
