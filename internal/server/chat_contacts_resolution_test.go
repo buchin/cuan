@@ -219,6 +219,13 @@ func TestContactsReopenCompletedTaskRoomOnFeedback(t *testing.T) {
 	if c, ok := readTabContacts("discussion"); !ok || !c.HasFollowupActivity {
 		t.Fatalf("expected reopened room in discussion with has_followup_activity=true, got found=%v contact=%+v", ok, c)
 	}
+	// Legacy tab=working and tab=active aliases must resolve to Aktif (discussion).
+	if c, ok := readTabContacts("working"); !ok || c.ConversationID != roomID || c.WorkflowStatus != "discussion" {
+		t.Fatalf("expected legacy tab=working to include active room with workflow_status=discussion, got found=%v contact=%+v", ok, c)
+	}
+	if c, ok := readTabContacts("active"); !ok || c.ConversationID != roomID || c.WorkflowStatus != "discussion" {
+		t.Fatalf("expected tab=active to include active room with workflow_status=discussion, got found=%v contact=%+v", ok, c)
+	}
 
 	// Coordinator replies with an unapproved cuan-approval proposal.
 	proposalAt := feedbackAt.Add(30 * time.Second)

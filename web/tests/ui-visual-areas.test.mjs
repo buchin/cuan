@@ -251,7 +251,7 @@ test('conversation-workflow and conversation-status route to inbox-tabs fast pat
     const { areas, full } = selectVisualAreas({ changedFiles: [file] })
     assert.deepEqual(areas, ['inbox-tabs'], `${file} must select inbox-tabs`)
     assert.equal(full, false)
-    assert.deepEqual(captureNamesForAreas(areas), ['inbox-discussion-390.png', 'inbox-discussion-1440.png'])
+    assert.deepEqual(captureNamesForAreas(areas), ['inbox-active-390.png', 'inbox-active-1440.png'])
   }
   const verifyUiSrc = fs.readFileSync(new URL('../scripts/verify-ui.mjs', import.meta.url), 'utf8')
   assert.ok(verifyUiSrc.includes('CUAN_INBOX_TABS_ONLY'), 'verify-ui.mjs must pass CUAN_INBOX_TABS_ONLY for inbox-tabs-only runs')

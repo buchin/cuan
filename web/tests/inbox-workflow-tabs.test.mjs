@@ -43,24 +43,24 @@ const workflowSource = fs.readFileSync(path.join(srcRoot, 'conversation-workflow
   .replace("'./conversation-status'", `'${conversationStatusUrl}'`)
 const { conversationWorkflowTab, parseInboxWorkflowTab, buildInboxTabSearch, inboxTabOnlySearch } = await import(dataUrl(workflowSource))
 
-test('a new chat with no running work waits in Diskusi', () => {
+test('a new chat with no running work stays in Aktif', () => {
   assert.equal(conversationWorkflowTab({ id: 'r', type: 'customer', name: 'Pelanggan', last_message: 'Tanya harga' }), 'discussion')
 })
 
-test('stopped work stays in Diskusi so the owner can pick it up', () => {
+test('stopped work stays in Aktif so the owner can pick it up', () => {
   assert.equal(conversationWorkflowTab({ id: 'r', task_count: 1, failed_tasks: 1 }), 'discussion')
 })
 
-test('queued, running and review work move to Dikerjakan', () => {
-  assert.equal(conversationWorkflowTab({ id: 'q', task_count: 1, queued_tasks: 1 }), 'working')
-  assert.equal(conversationWorkflowTab({ id: 'w', task_count: 1, active_tasks: 1 }), 'working')
-  assert.equal(conversationWorkflowTab({ id: 'rv', task_count: 1, review_tasks: 1 }), 'working')
+test('queued, running and review work stay in Aktif without jumping tabs', () => {
+  assert.equal(conversationWorkflowTab({ id: 'q', task_count: 1, queued_tasks: 1 }), 'discussion')
+  assert.equal(conversationWorkflowTab({ id: 'w', task_count: 1, active_tasks: 1 }), 'discussion')
+  assert.equal(conversationWorkflowTab({ id: 'rv', task_count: 1, review_tasks: 1 }), 'discussion')
 })
 
-test('an in-flight release is Dikerjakan even before the task aggregate catches up', () => {
-  assert.equal(conversationWorkflowTab({ id: 'd', task_count: 1, active_substage: 'Deploying' }), 'working')
-  assert.equal(conversationWorkflowTab({ id: 'rd', task_count: 1, active_substage: 'Menunggu rilis' }), 'working')
-  assert.equal(conversationWorkflowTab({ id: 'rp', task_count: 1, active_substage: 'Release pending' }), 'working')
+test('an in-flight release stays in Aktif', () => {
+  assert.equal(conversationWorkflowTab({ id: 'd', task_count: 1, active_substage: 'Deploying' }), 'discussion')
+  assert.equal(conversationWorkflowTab({ id: 'rd', task_count: 1, active_substage: 'Menunggu rilis' }), 'discussion')
+  assert.equal(conversationWorkflowTab({ id: 'rp', task_count: 1, active_substage: 'Release pending' }), 'discussion')
 })
 
 test('finished work and owner-closed chats land in Selesai', () => {
@@ -68,42 +68,40 @@ test('finished work and owner-closed chats land in Selesai', () => {
   assert.equal(conversationWorkflowTab({ id: 'c', task_count: 0, resolved: true }), 'done')
 })
 
-test('a taskless chat the owner closed stays out of the active discussions', () => {
+test('a taskless chat the owner closed stays out of Aktif', () => {
   const chat = { id: 'c', type: 'customer', name: 'fahmi', task_count: 0, last_message: 'Biar kami aktifkan' }
   assert.equal(conversationWorkflowTab(chat), 'discussion')
   assert.equal(conversationWorkflowTab({ ...chat, resolved: true }), 'done')
 })
 
-test('a completed conversation with new user feedback or pending proposal reopens to Diskusi', () => {
+test('a completed conversation with new user feedback or pending proposal reopens to Aktif', () => {
   const doneChat = { id: 'r-done', type: 'agent', name: 'Navbar', task_count: 1, done_tasks: 1, last_message: 'Pekerjaan telah selesai dan diverifikasi.' }
   assert.equal(conversationWorkflowTab(doneChat), 'done')
   assert.equal(conversationWorkflowTab({ ...doneChat, has_followup_activity: true }), 'discussion')
   assert.equal(conversationWorkflowTab({ ...doneChat, has_followup_activity: true, resolved: true }), 'done')
 })
 
-test('parseInboxWorkflowTab maps valid tab query params and falls back safely to discussion', () => {
+test('parseInboxWorkflowTab maps done and normalizes legacy working/active/invalid params to Aktif', () => {
   assert.equal(parseInboxWorkflowTab(''), 'discussion')
   assert.equal(parseInboxWorkflowTab('?tab='), 'discussion')
   assert.equal(parseInboxWorkflowTab('?tab=discussion'), 'discussion')
-  assert.equal(parseInboxWorkflowTab('?tab=working'), 'working')
+  assert.equal(parseInboxWorkflowTab('?tab=active'), 'discussion')
+  assert.equal(parseInboxWorkflowTab('?tab=working'), 'discussion')
+  assert.equal(parseInboxWorkflowTab('?tab=WORKING'), 'discussion')
   assert.equal(parseInboxWorkflowTab('?tab=done'), 'done')
-  assert.equal(parseInboxWorkflowTab('?tab=WORKING'), 'working')
   assert.equal(parseInboxWorkflowTab('?tab=unknown'), 'discussion')
   assert.equal(parseInboxWorkflowTab('?work=t1&tab=invalid'), 'discussion')
 })
 
 test('buildInboxTabSearch updates tab while preserving other query params and clearing default', () => {
-  assert.equal(buildInboxTabSearch('', 'working'), 'tab=working')
   assert.equal(buildInboxTabSearch('', 'done'), 'tab=done')
   assert.equal(buildInboxTabSearch('?tab=working', 'discussion'), '')
   assert.equal(buildInboxTabSearch('?tab=discussion&work=t1', 'discussion'), 'work=t1')
-  assert.equal(buildInboxTabSearch('?work=t1&work_view=terminal&message=m1', 'working'), 'work=t1&work_view=terminal&message=m1&tab=working')
   assert.equal(buildInboxTabSearch('?tab=working&work=t1&work_view=details', 'done'), 'tab=done&work=t1&work_view=details')
   assert.equal(buildInboxTabSearch('?tab=done&work=t1&work_view=details', 'discussion'), 'work=t1&work_view=details')
 })
 
-test('inboxTabOnlySearch omits default discussion tab and formats non-default tabs', () => {
+test('inboxTabOnlySearch omits default Aktif tab and formats done tab', () => {
   assert.equal(inboxTabOnlySearch('discussion'), '')
-  assert.equal(inboxTabOnlySearch('working'), '?tab=working')
   assert.equal(inboxTabOnlySearch('done'), '?tab=done')
 })

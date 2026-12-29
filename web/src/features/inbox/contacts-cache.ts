@@ -6,9 +6,9 @@ const MAX_CACHED_CONTACTS = 200
 const MAX_LAST_MESSAGE_LENGTH = 240
 const MAX_CACHED_CHAT_MESSAGES = 30
 const MAX_CACHED_CHAT_REQUESTS = 5
-// Bump to invalidate stale snapshots (e.g. pre-pagination full-list caches that
-// carried zeroed task counts and mis-classified finished rooms as discussions).
-const CACHE_VERSION = 2
+// Bump to invalidate stale snapshots (e.g. pre-pagination full-list caches or
+// 3-tab discussion snapshots that excluded queued/running/review rooms).
+const CACHE_VERSION = 3
 
 export interface CachedContactsSnapshot {
   userId: string

@@ -113,8 +113,8 @@ const AREA_CAPTURES = {
     'inbox-resolution-approval-1440.png',
     'inbox-resolution-result-390.png',
     'inbox-resolution-result-1440.png',
-    'inbox-discussion-390.png',
-    'inbox-discussion-1440.png',
+    'inbox-active-390.png',
+    'inbox-active-1440.png',
     'customer-reply-card-390.png',
     'customer-reply-card-1440.png',
     'customer-reply-sent-390.png',
@@ -149,8 +149,8 @@ const AREA_CAPTURES = {
     'inbox-activity-step-1440.png',
   ],
   'inbox-tabs': [
-    'inbox-discussion-390.png',
-    'inbox-discussion-1440.png',
+    'inbox-active-390.png',
+    'inbox-active-1440.png',
   ],
   'inbox-terminal': [
     'inbox-terminal-0-390.png',
