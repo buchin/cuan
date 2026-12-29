@@ -417,14 +417,18 @@ func (s *Server) finalizeInboxPostDoneOutput(ctx context.Context, q db.InboxRequ
 		output += fmt.Sprintf("\n\n[Lihat rincian pekerjaan](%s)", taskLink)
 	}
 	output = deduplicateWorkLinks(output)
-	if !isCustomer && !strings.Contains(output, "```cuan-prompt") && !strings.Contains(output, "```cuan-approval") {
-		if assessment, found := latestPostReleaseNextOptionsAssessment(d); found {
+	if !isCustomer && !strings.Contains(output, "```cuan-approval") {
+		lang := "id"
+		if assessment, ok := reviewAssessment(d, ""); ok && strings.TrimSpace(assessment.ResponseLanguage) != "" {
+			lang = assessment.ResponseLanguage
+		}
+		if strings.Contains(output, "```cuan-prompt") {
+			if cleanBody, parsed := splitInboxPromptChoices("agent", output); parsed != nil && !parsed.AllowOther && parsed.Input == nil && len(parsed.Options) > 0 {
+				output = cleanBody + formatNextOptionsPromptFence(parsed.Options, lang)
+			}
+		} else if assessment, found := latestPostReleaseNextOptionsAssessment(d); found {
 			output += formatNextOptionsPromptFence(assessment.NextOptions, assessment.ResponseLanguage)
 		} else {
-			lang := "id"
-			if assessment, ok := reviewAssessment(d, ""); ok && strings.TrimSpace(assessment.ResponseLanguage) != "" {
-				lang = assessment.ResponseLanguage
-			}
 			output += formatNextOptionsPromptFence([]InboxPromptOption{{ID: nextOptionsStopID}}, lang)
 		}
 	}
