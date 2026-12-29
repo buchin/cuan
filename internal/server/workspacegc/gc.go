@@ -56,14 +56,14 @@ func (r *Runner) RunTaskWorkspaceGC() {
 
 	taskMaxAge := 48 * time.Hour
 	reconstructedMaxAge := 7 * 24 * time.Hour
-	verificationMaxAge := 24 * time.Hour
+	verificationMaxAge := time.Hour
 	batchLimit := 10
 	releaseKeep := 5
 	verificationKeep := 10
 	if usedPct, ok := DiskUsedPercent(base); ok && usedPct > 80.0 {
 		taskMaxAge = 6 * time.Hour
 		reconstructedMaxAge = 24 * time.Hour
-		verificationMaxAge = 6 * time.Hour
+		verificationMaxAge = 30 * time.Minute
 		batchLimit = 25
 		releaseKeep = 3
 		verificationKeep = 5
