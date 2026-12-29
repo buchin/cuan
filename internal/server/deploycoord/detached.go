@@ -1,0 +1,292 @@
+package deploycoord
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const detachedOutputTailLimit = 8000
+
+// DetachedJobRecord persists an in-flight deploy job so it survives a
+// cuan-server restart and can be reconciled on startup.
+type DetachedJobRecord struct {
+	ID         string    `json:"id"`
+	Job        Job       `json:"job"`
+	PID        int       `json:"pid,omitempty"`
+	StartedAt  time.Time `json:"started_at"`
+	JobPath    string    `json:"job_path"`
+	LogPath    string    `json:"log_path"`
+	ResultPath string    `json:"result_path"`
+}
+
+// DetachedJobResult is written atomically by the detached deploy-worker upon
+// completion so the active cuan-server can replay success/failure callbacks.
+type DetachedJobResult struct {
+	ExitCode   int       `json:"exit_code"`
+	Error      string    `json:"error,omitempty"`
+	OutputTail string    `json:"output_tail,omitempty"`
+	FinishedAt time.Time `json:"finished_at"`
+}
+
+func writeJSONAtomic(path string, value any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func readJSONFile(path string, out any) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+
+func readTail(path string, limit int) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	if info.Size() > int64(limit) {
+		_, _ = f.Seek(info.Size()-int64(limit), io.SeekStart)
+	}
+	raw, _ := io.ReadAll(f)
+	return strings.TrimSpace(string(raw))
+}
+
+func pidAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func detachedJobID(job Job) string {
+	sha := job.CommitSHA
+	if len(sha) > 12 {
+		sha = sha[:12]
+	}
+	if sha == "" {
+		sha = "head"
+	}
+	return fmt.Sprintf("%s-%s-%d", safeFileSegment(job.ProjectID), safeFileSegment(sha), time.Now().UTC().UnixNano())
+}
+
+func safeFileSegment(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "unknown"
+	}
+	var b strings.Builder
+	for _, r := range v {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+// RunCLI executes the detached deploy-worker subcommand (`cuan-server deploy-worker --job <path>`).
+func RunCLI(args []string) int {
+	fs := flag.NewFlagSet("deploy-worker", flag.ContinueOnError)
+	jobPath := fs.String("job", "", "Path to detached deploy job JSON file")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*jobPath) == "" {
+		fmt.Fprintln(os.Stderr, "deploy-worker requires --job <path>")
+		return 2
+	}
+	if err := RunDetachedWorker(*jobPath); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// RunDetachedWorker executes a persisted deploy job in its own process session
+// and atomically records the result file.
+func RunDetachedWorker(jobPath string) error {
+	var rec DetachedJobRecord
+	if err := readJSONFile(jobPath, &rec); err != nil {
+		return fmt.Errorf("read detached deploy job: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
+	defer cancel()
+
+	c := New()
+	execErr := c.executeInProcess(ctx, rec.Job)
+	res := DetachedJobResult{
+		FinishedAt: time.Now().UTC(),
+		OutputTail: readTail(rec.LogPath, detachedOutputTailLimit),
+	}
+	if execErr != nil {
+		res.ExitCode = 1
+		res.Error = execErr.Error()
+	}
+	if rec.ResultPath != "" {
+		if writeErr := writeJSONAtomic(rec.ResultPath, res); writeErr != nil {
+			return fmt.Errorf("write detached deploy result: %w", writeErr)
+		}
+	}
+	return execErr
+}
+
+// StartDetached persists job metadata and starts `binaryPath deploy-worker --job <path>`
+// inside a new session (Setsid: true) so restarting cuan-server never kills the deploy.
+func StartDetached(stateDir, binaryPath string, job Job) (*DetachedJobRecord, error) {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(binaryPath) == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, fmt.Errorf("resolve executable for deploy-worker: %w", err)
+		}
+		binaryPath = exe
+	}
+	id := detachedJobID(job)
+	jobPath := filepath.Join(stateDir, id+".job.json")
+	logPath := filepath.Join(stateDir, id+".log")
+	resultPath := filepath.Join(stateDir, id+".result.json")
+	rec := &DetachedJobRecord{
+		ID:         id,
+		Job:        job,
+		StartedAt:  time.Now().UTC(),
+		JobPath:    jobPath,
+		LogPath:    logPath,
+		ResultPath: resultPath,
+	}
+	if err := writeJSONAtomic(jobPath, rec); err != nil {
+		return nil, err
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer logFile.Close()
+
+	cmd := exec.Command(binaryPath, "deploy-worker", "--job", jobPath)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.Stdin = bytes.NewReader(nil)
+	cmd.Env = os.Environ()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		_ = os.Remove(jobPath)
+		_ = os.Remove(logPath)
+		return nil, fmt.Errorf("start detached deploy-worker: %w", err)
+	}
+	rec.PID = cmd.Process.Pid
+	_ = writeJSONAtomic(jobPath, rec)
+	// Release parent handle so the detached worker continues undisturbed if
+	// cuan-server stops or restarts while the deploy is running.
+	_ = cmd.Process.Release()
+	log.Printf("[DeployCoordinator] Started detached deploy-worker pid=%d project=%s task=%s job=%s",
+		rec.PID, job.ProjectID, job.TaskID, rec.ID)
+	return rec, nil
+}
+
+// WaitDetached polls a detached worker's result file and PID until completion
+// or context cancellation. Cancelling ctx stops watching without killing the worker.
+func WaitDetached(ctx context.Context, rec *DetachedJobRecord) (*DetachedJobResult, error) {
+	if rec == nil {
+		return nil, errors.New("nil detached deploy job record")
+	}
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+	for {
+		var res DetachedJobResult
+		if err := readJSONFile(rec.ResultPath, &res); err == nil {
+			return &res, nil
+		}
+		if !pidAlive(rec.PID) {
+			// Give the filesystem one brief re-check in case the worker exited
+			// right after renaming result.json.
+			if err := readJSONFile(rec.ResultPath, &res); err == nil {
+				return &res, nil
+			}
+			tail := readTail(rec.LogPath, detachedOutputTailLimit)
+			errMsg := "detached deploy-worker exited without writing result"
+			if tail != "" {
+				errMsg += ": " + tail
+			}
+			return &DetachedJobResult{
+				ExitCode:   1,
+				Error:      errMsg,
+				OutputTail: tail,
+				FinishedAt: time.Now().UTC(),
+			}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+// CleanupDetachedJob removes persisted job, log, and result files after the
+// outcome has been delivered to callbacks.
+func CleanupDetachedJob(rec *DetachedJobRecord) {
+	if rec == nil {
+		return
+	}
+	_ = os.Remove(rec.JobPath)
+	_ = os.Remove(rec.LogPath)
+	_ = os.Remove(rec.ResultPath)
+}
+
+// ListDetachedJobs returns all persisted detached deploy jobs in stateDir.
+func ListDetachedJobs(stateDir string) ([]*DetachedJobRecord, error) {
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []*DetachedJobRecord
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".job.json") {
+			continue
+		}
+		path := filepath.Join(stateDir, entry.Name())
+		var rec DetachedJobRecord
+		if err := readJSONFile(path, &rec); err != nil {
+			log.Printf("[DeployCoordinator] Skipping unreadable detached job %s: %v", path, err)
+			continue
+		}
+		out = append(out, &rec)
+	}
+	return out, nil
+}

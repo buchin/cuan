@@ -1,0 +1,109 @@
+package deploycoord
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestRunDetachedWorker_SuccessAndFailure(t *testing.T) {
+	dir := t.TempDir()
+	workDir := t.TempDir()
+
+	// Success case
+	okJob := DetachedJobRecord{
+		ID:         "ok-job",
+		Job:        Job{ProjectID: "proj_ok", LocalPath: workDir, DeployScript: "echo deploy-ok"},
+		StartedAt:  time.Now().UTC(),
+		JobPath:    filepath.Join(dir, "ok.job.json"),
+		LogPath:    filepath.Join(dir, "ok.log"),
+		ResultPath: filepath.Join(dir, "ok.result.json"),
+	}
+	if err := writeJSONAtomic(okJob.JobPath, okJob); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunDetachedWorker(okJob.JobPath); err != nil {
+		t.Fatalf("expected detached worker success, got: %v", err)
+	}
+	var okRes DetachedJobResult
+	if err := readJSONFile(okJob.ResultPath, &okRes); err != nil {
+		t.Fatalf("expected result.json to be written: %v", err)
+	}
+	if okRes.ExitCode != 0 || okRes.Error != "" {
+		t.Fatalf("unexpected success result: %+v", okRes)
+	}
+
+	// Failure case
+	failJob := DetachedJobRecord{
+		ID:         "fail-job",
+		Job:        Job{ProjectID: "proj_fail", LocalPath: workDir, DeployScript: "echo boom && exit 7"},
+		StartedAt:  time.Now().UTC(),
+		JobPath:    filepath.Join(dir, "fail.job.json"),
+		LogPath:    filepath.Join(dir, "fail.log"),
+		ResultPath: filepath.Join(dir, "fail.result.json"),
+	}
+	if err := writeJSONAtomic(failJob.JobPath, failJob); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunDetachedWorker(failJob.JobPath); err == nil {
+		t.Fatal("expected detached worker error for failing script")
+	}
+	var failRes DetachedJobResult
+	if err := readJSONFile(failJob.ResultPath, &failRes); err != nil {
+		t.Fatalf("expected failure result.json to be written: %v", err)
+	}
+	if failRes.ExitCode == 0 || !strings.Contains(failRes.Error, "boom") {
+		t.Fatalf("unexpected failure result: %+v", failRes)
+	}
+}
+
+func TestCoordinatorRecover_ReplaysFinishedDetachedJob(t *testing.T) {
+	dir := t.TempDir()
+	rec := &DetachedJobRecord{
+		ID:         "recover-ok",
+		Job:        Job{ProjectID: "proj_rec", TaskID: "task_1", CommitSHA: strings.Repeat("a", 40)},
+		PID:        99999999,
+		StartedAt:  time.Now().UTC(),
+		JobPath:    filepath.Join(dir, "recover-ok.job.json"),
+		LogPath:    filepath.Join(dir, "recover-ok.log"),
+		ResultPath: filepath.Join(dir, "recover-ok.result.json"),
+	}
+	if err := writeJSONAtomic(rec.JobPath, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONAtomic(rec.ResultPath, DetachedJobResult{ExitCode: 0, FinishedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var got Job
+	done := make(chan struct{}, 1)
+
+	c := New()
+	c.SetStateDir(dir)
+	c.SetOnDeploySuccess(func(_ context.Context, job Job) {
+		mu.Lock()
+		got = job
+		mu.Unlock()
+		done <- struct{}{}
+	})
+	c.Recover(context.Background())
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for recovered deploy success callback")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got.ProjectID != "proj_rec" || got.TaskID != "task_1" {
+		t.Fatalf("unexpected recovered job: %+v", got)
+	}
+	remaining, err := ListDetachedJobs(dir)
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("expected detached job files cleaned up after recovery, got %d err=%v", len(remaining), err)
+	}
+}

@@ -3,6 +3,7 @@ package deploycoord
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -41,6 +42,8 @@ type projectState struct {
 type Coordinator struct {
 	mu              sync.Mutex
 	projects        map[string]*projectState
+	stateDir        string
+	workerBinary    string
 	execute         func(ctx context.Context, job Job) error
 	shouldSkip      func(ctx context.Context, job Job) (bool, string)
 	onDeploySuccess func(ctx context.Context, job Job)
@@ -199,7 +202,145 @@ func (c *Coordinator) PendingCount(projectID string) int {
 	return state.pending.CoalescedCount
 }
 
+// SetStateDir enables detached deploy-worker execution using stateDir for
+// durable job manifests, logs, and atomic result receipts so deployments
+// survive cuan-server restarts.
+func (c *Coordinator) SetStateDir(dir string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stateDir = strings.TrimSpace(dir)
+}
+
+// Recover scans stateDir for detached deploy jobs started before a restart.
+// Finished jobs replay their callbacks immediately; still-running detached
+// PIDs get a watcher goroutine until they complete.
+func (c *Coordinator) Recover(ctx context.Context) {
+	c.mu.Lock()
+	stateDir := c.stateDir
+	c.mu.Unlock()
+	if stateDir == "" {
+		return
+	}
+	records, err := ListDetachedJobs(stateDir)
+	if err != nil {
+		log.Printf("[DeployCoordinator] Failed to scan detached deploy jobs in %s: %v", stateDir, err)
+		return
+	}
+	for _, rec := range records {
+		if rec == nil || rec.Job.ProjectID == "" {
+			continue
+		}
+		c.mu.Lock()
+		state, exists := c.projects[rec.Job.ProjectID]
+		if !exists {
+			state = &projectState{}
+			c.projects[rec.Job.ProjectID] = state
+		}
+		state.busy = true
+		c.mu.Unlock()
+		go c.watchRecoveredJob(ctx, rec)
+	}
+}
+
+func (c *Coordinator) watchRecoveredJob(ctx context.Context, rec *DetachedJobRecord) {
+	c.mu.Lock()
+	state, exists := c.projects[rec.Job.ProjectID]
+	if !exists {
+		state = &projectState{}
+		c.projects[rec.Job.ProjectID] = state
+	}
+	state.busy = true
+	c.mu.Unlock()
+
+	log.Printf("[DeployCoordinator] Re-attached watcher to detached deploy job=%s pid=%d project=%s task=%s",
+		rec.ID, rec.PID, rec.Job.ProjectID, rec.Job.TaskID)
+	res, err := WaitDetached(ctx, rec)
+	if err != nil {
+		// Parent context canceled (e.g. another restart); keep files on disk
+		// so the next startup can finish reconciling.
+		return
+	}
+	CleanupDetachedJob(rec)
+
+	var deployErr error
+	if res.ExitCode != 0 || res.Error != "" {
+		msg := res.Error
+		if msg == "" {
+			msg = fmt.Sprintf("detached deploy-worker exited with code %d", res.ExitCode)
+		}
+		deployErr = errors.New(msg)
+	}
+	c.finishJob(rec.Job, deployErr)
+}
+
+func (c *Coordinator) finishJob(job Job, err error) {
+	c.mu.Lock()
+	state := c.projects[job.ProjectID]
+	if state != nil {
+		state.lastErr = err
+		if err == nil {
+			state.lastDeploySHA = job.CommitSHA
+			state.lastDeployTime = time.Now().UTC()
+		}
+		if state.pending == nil {
+			state.busy = false
+		}
+	}
+	onFailure := c.onDeployFailure
+	onSuccess := c.onDeploySuccess
+	c.mu.Unlock()
+
+	if err != nil {
+		log.Printf("[DeployCoordinator] Deploy failed for project %s: %v", job.ProjectID, err)
+		if onFailure != nil {
+			go onFailure(context.Background(), job, err)
+		}
+	} else {
+		log.Printf("[DeployCoordinator] Deploy succeeded for project %s (task %s, coalesced %d)",
+			job.ProjectID, job.TaskID, job.CoalescedCount)
+		if onSuccess != nil {
+			go onSuccess(context.Background(), job)
+		}
+	}
+}
+
 func (c *Coordinator) defaultExecute(ctx context.Context, job Job) error {
+	c.mu.Lock()
+	stateDir := c.stateDir
+	workerBinary := c.workerBinary
+	c.mu.Unlock()
+	if stateDir != "" {
+		c.mu.Lock()
+		skipFn := c.shouldSkip
+		c.mu.Unlock()
+		if skipFn != nil {
+			if skip, reason := skipFn(ctx, job); skip {
+				log.Printf("[DeployCoordinator] Skipping duplicate deploy for project %s (task %s, commit %s): %s", job.ProjectID, job.TaskID, job.CommitSHA, reason)
+				return nil
+			}
+		}
+		rec, err := StartDetached(stateDir, workerBinary, job)
+		if err != nil {
+			return err
+		}
+		res, err := WaitDetached(ctx, rec)
+		if err != nil {
+			return err
+		}
+		CleanupDetachedJob(rec)
+		if res.ExitCode != 0 || res.Error != "" {
+			msg := res.Error
+			if msg == "" {
+				msg = fmt.Sprintf("detached deploy-worker exited with code %d", res.ExitCode)
+			}
+			return errors.New(msg)
+		}
+		return nil
+	}
+	return c.executeInProcess(ctx, job)
+}
+
+func (c *Coordinator) executeInProcess(ctx context.Context, job Job) error {
 	if job.ProjectID != "" {
 		unlockCheckout, err := deploycheckout.LockProjectContext(ctx, job.ProjectID)
 		if err != nil {

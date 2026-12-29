@@ -167,6 +167,9 @@ func (s *Server) reconcileOrphanedDeploymentsOnStartup(ctx context.Context) {
 		if _, active := s.deployCancels.Load(dep.ID); active {
 			continue
 		}
+		if s.deployCoordinator != nil && s.deployCoordinator.IsBusy(proj.ID) {
+			continue
+		}
 		if isSelf, liveSHA := s.runningSourceReleaseSHA(proj.RepoURL); isSelf && deploySHAMatches(liveSHA, dep.CommitSHA) {
 			dep.Status = cuanDB.DeploymentStatusSuccess
 			dep.CompletedAt = &now

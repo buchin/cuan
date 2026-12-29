@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -18,8 +19,10 @@ import (
 // InitScrumEngine initializes the autonomous event-driven Scrum Engine,
 // binding completion listeners to runner events and deploy completion listeners.
 func (s *Server) InitScrumEngine(ctx context.Context) {
-	s.reconcileOrphanedDeploymentsOnStartup(ctx)
 	if s.deployCoordinator != nil {
+		if s.cfg != nil && strings.TrimSpace(s.cfg.ProjectsDir) != "" {
+			s.deployCoordinator.SetStateDir(filepath.Join(s.cfg.ProjectsDir, ".cuan-deploy-jobs"))
+		}
 		s.deployCoordinator.SetShouldSkip(func(bgCtx context.Context, job DeployJob) (bool, string) {
 			existing, err := s.findSucceededDeploymentForCommit(bgCtx, job.ProjectID, job.CommitSHA, "")
 			if err != nil || existing == nil {
@@ -34,7 +37,9 @@ func (s *Server) InitScrumEngine(ctx context.Context) {
 		s.deployCoordinator.SetOnDeployFailure(func(bgCtx context.Context, job DeployJob, err error) {
 			s.handleDeployCoordinatorFailure(bgCtx, job, err)
 		})
+		s.deployCoordinator.Recover(ctx)
 	}
+	s.reconcileOrphanedDeploymentsOnStartup(ctx)
 
 	bus := runner.GlobalEventBus
 	if s.runnerSvc != nil && s.runnerSvc.EventBus() != nil {

@@ -26,6 +26,7 @@ import (
 	"github.com/buchin/cuan/internal/diagnostics"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/server"
+	"github.com/buchin/cuan/internal/server/deploycoord"
 	"github.com/buchin/cuan/internal/sponsorship"
 	"github.com/buchin/cuan/internal/taskcli"
 	"github.com/buchin/cuan/internal/terminal"
@@ -46,6 +47,8 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "deploy-worker":
+			os.Exit(deploycoord.RunCLI(os.Args[2:]))
 		}
 	}
 	if len(os.Args) == 2 && os.Args[1] == "worker-project-visual" {
