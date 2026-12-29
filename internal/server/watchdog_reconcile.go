@@ -292,8 +292,44 @@ func (s *Server) hasActiveInboxWorkReview(ctx context.Context, detail *task.Task
 // task flipped blocked <-> review every five minutes (production
 // msg_c848687d), guaranteeing neither state could ever resolve. Restore the
 // honest previous state and record the refusal instead.
+const reconcileBlockedRetryBackoff = 15 * time.Minute
+
+func recentlyRestoredToBlocked(detail *task.TaskDetailResponse, now time.Time) bool {
+	if detail == nil || detail.Status != task.TaskStatusBlocked {
+		return false
+	}
+	cutoff := now.Add(-reconcileBlockedRetryBackoff)
+	var latestBlockAt time.Time
+	for _, a := range detail.Activities {
+		if a == nil || a.ActivityType != "status_change" {
+			continue
+		}
+		if a.OldStatus == task.TaskStatusReview && a.NewStatus == task.TaskStatusBlocked && a.CreatedAt.After(latestBlockAt) {
+			latestBlockAt = a.CreatedAt
+		}
+	}
+	if latestBlockAt.IsZero() || latestBlockAt.Before(cutoff) {
+		return false
+	}
+	// A newer attempt finished after the bounce back to blocked means fresh
+	// evidence arrived, so allow immediate reconciliation.
+	if detail.LatestAttempt != nil {
+		attemptAt := detail.LatestAttempt.CreatedAt
+		if detail.LatestAttempt.FinishedAt != nil {
+			attemptAt = *detail.LatestAttempt.FinishedAt
+		}
+		if attemptAt.After(latestBlockAt) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) reconcileTaskToDone(ctx context.Context, detail *task.TaskDetailResponse, req task.UpdateTaskRequest, reason string) (*task.Task, bool) {
 	if detail == nil || s.taskSvc == nil {
+		return nil, false
+	}
+	if recentlyRestoredToBlocked(detail, time.Now()) {
 		return nil, false
 	}
 	original := detail.Status
