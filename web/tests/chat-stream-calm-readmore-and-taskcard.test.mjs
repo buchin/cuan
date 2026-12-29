@@ -53,7 +53,7 @@ test('3. ApprovalCard: Collapsible plan description', () => {
     'ApprovalCard must clamp long plans to prevent pushing action buttons off-screen'
   )
   assert.ok(
-    approvalCardSrc.includes('<ChatMarkdown content={plan.description}'),
+    approvalCardSrc.includes('<ChatMarkdown content={visibleDescription}') && approvalCardSrc.includes('plan.description'),
     'ApprovalCard must render markdown using ChatMarkdown'
   )
 })

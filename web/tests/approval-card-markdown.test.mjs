@@ -51,8 +51,8 @@ test('2. ApprovalCard uses ChatMarkdown for plan description and handles Markdow
     'ApprovalCard must import ChatMarkdown'
   )
   assert.ok(
-    cardSrc.includes('<ChatMarkdown content={plan.description}'),
-    'ApprovalCard must render plan.description using ChatMarkdown'
+    cardSrc.includes('<ChatMarkdown content={visibleDescription}') && cardSrc.includes('plan.description'),
+    'ApprovalCard must render plan.description (sanitized as visibleDescription) using ChatMarkdown'
   )
 
   // Verify Markdown parser capability on the actual sample data from user attachment 1000283721.jpg
