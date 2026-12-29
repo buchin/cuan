@@ -810,10 +810,37 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 		sb.WriteString("\n\n")
 	}
 	sb.WriteString(fmt.Sprintf("[Lihat rincian pekerjaan](%s)", taskWebPath(d.ProjectID, d.ID)))
-	if assessment, found := reviewAssessment(d, ""); found && len(assessment.NextOptions) > 0 {
+	if assessment, found := latestPostReleaseNextOptionsAssessment(d); found {
 		sb.WriteString(formatNextOptionsPromptFence(assessment.NextOptions, assessment.ResponseLanguage))
 	}
 	return strings.TrimSpace(sb.String())
+}
+
+// latestPostReleaseNextOptionsAssessment returns next_options from the current
+// attempt's assessment, or—when a deterministic managed release completed
+// without a new LLM assessment—from the most recent coordinator handoff
+// assessment (source_review=pass, remaining_work=publication).
+func latestPostReleaseNextOptionsAssessment(d *task.TaskDetailResponse) (inboxReviewEvaluation, bool) {
+	if assessment, found := reviewAssessment(d, ""); found && len(assessment.NextOptions) > 0 {
+		return assessment, true
+	}
+	if d == nil {
+		return inboxReviewEvaluation{}, false
+	}
+	for i := len(d.Activities) - 1; i >= 0; i-- {
+		a := d.Activities[i]
+		if a == nil || a.TaskID != d.ID || a.ActivityType != reviewAssessmentActivity || a.Author != "coordinator" {
+			continue
+		}
+		var record reviewAssessmentRecord
+		if err := json.Unmarshal([]byte(a.Message), &record); err != nil {
+			continue
+		}
+		if record.Assessment.SourceReview == "pass" && record.Assessment.RemainingWork == "publication" && len(record.Assessment.NextOptions) > 0 {
+			return record.Assessment, true
+		}
+	}
+	return inboxReviewEvaluation{}, false
 }
 
 // PostTaskCompletionMessage delivers a closing delivery summary and verification note

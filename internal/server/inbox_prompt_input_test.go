@@ -2,10 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/task"
 )
 
 func TestSplitInboxPromptChoicesWithTypedInputs(t *testing.T) {
@@ -130,5 +133,65 @@ func TestPromptChoicesKeepRoomOpenAndStopResolves(t *testing.T) {
 	opt, ok := srv.inboxSelectedPromptChoiceOption(ctx, db.InboxRequest{RoomID: room.ID, MessageID: userMsgID})
 	if !ok || opt.ID != nextOptionsStopID {
 		t.Fatalf("expected stop_here option to be detected, got ok=%v opt=%+v", ok, opt)
+	}
+}
+
+func TestLatestPostReleaseNextOptionsAssessment(t *testing.T) {
+	att4 := "att_4"
+	att5 := "att_5"
+	handoff := reviewAssessmentRecord{
+		Assessment: inboxReviewEvaluation{
+			Decision:         "revise",
+			SourceReview:     "pass",
+			RemainingWork:    "publication",
+			ResponseLanguage: "id",
+			NextOptions: []InboxPromptOption{
+				{ID: "scroll_indicator", Label: "Periksa indikator tombol gulir (rekomendasi)", Variant: "primary"},
+			},
+		},
+	}
+	rawHandoff, err := json.Marshal(handoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelated := reviewAssessmentRecord{
+		Assessment: inboxReviewEvaluation{
+			Decision:      "revise",
+			SourceReview:  "revise",
+			RemainingWork: "implementation",
+			NextOptions: []InboxPromptOption{
+				{ID: "stale", Label: "Stale option", Variant: "outline"},
+			},
+		},
+	}
+	rawUnrelated, err := json.Marshal(unrelated)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:                "msg_release",
+			ProjectID:         "proj_1",
+			Title:             "Hilangkan badge unread count",
+			Summary:           "Badge dihapus dan tayang.",
+			ExecutionCategory: task.ExecutionCategoryCode,
+			CompleteNote:      "Perubahan telah diverifikasi aktif pada rilis live.",
+		},
+		LatestAttempt: &task.TaskAttempt{ID: att5},
+		Activities: []*task.TaskActivity{
+			{TaskID: "msg_release", AttemptID: &att4, ActivityType: reviewAssessmentActivity, Author: "coordinator", Message: string(rawHandoff)},
+			{TaskID: "msg_release", AttemptID: &att4, ActivityType: reviewAssessmentActivity, Author: "coordinator", Message: string(rawUnrelated)},
+		},
+	}
+	out := formatTaskCompletionForInboxWithOptions(d, false, false)
+	if !strings.Contains(out, "Periksa indikator tombol gulir (rekomendasi)") {
+		t.Fatalf("expected post-release handoff next_options in completion output, got:\n%s", out)
+	}
+	if strings.Contains(out, "Stale option") {
+		t.Fatalf("unrelated implementation next_options must not leak into completion output:\n%s", out)
+	}
+	if !strings.Contains(out, nextOptionsStopLabelID) {
+		t.Fatalf("expected automatic stop option in completion output:\n%s", out)
 	}
 }
