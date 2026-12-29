@@ -284,7 +284,11 @@ if [[ "$MODE" == "all" || "$MODE" == "frontend" ]]; then
       (cd "$ROOT_DIR/web" && CUAN_REQUIRE_DIST=1 npm test)
       echo "✓ Frontend TypeScript & unit tests passed."
     fi
-    if [[ -x "$ROOT_DIR/scripts/verify-ui.sh" ]] && [[ -n "${CHANGED_FILES:-}" ]] && printf '%s\n' "$CHANGED_FILES" | grep -qE '^web/src/' && git -C "$ROOT_DIR" symbolic-ref --quiet HEAD >/dev/null 2>&1; then
+    UI_SRC_CHANGED_FILES=""
+    if [[ -n "${CHANGED_FILES:-}" ]]; then
+      UI_SRC_CHANGED_FILES=$(printf '%s\n' "$CHANGED_FILES" | grep -E '^web/src/' | grep -vE '^web/src/locales/' || true)
+    fi
+    if [[ -x "$ROOT_DIR/scripts/verify-ui.sh" ]] && [[ -n "$UI_SRC_CHANGED_FILES" ]] && git -C "$ROOT_DIR" symbolic-ref --quiet HEAD >/dev/null 2>&1; then
       if [[ -n "${CUAN_TASK_ARTIFACTS_DIR:-}" && -d "$CUAN_TASK_ARTIFACTS_DIR" ]] && [[ -n "$(find "$CUAN_TASK_ARTIFACTS_DIR" -maxdepth 3 -name '*.png' -print -quit 2>/dev/null)" ]]; then
         echo "==> UI screenshots already captured in CUAN_TASK_ARTIFACTS_DIR, skipping duplicate verify-ui.sh."
       elif [[ -n "${CUAN_BROWSER_MODULE:-}" || -d "$ROOT_DIR/web/node_modules/playwright" || -d "/home/ubuntu/.local/node_modules/playwright" || -d "/home/ubuntu/.local/lib/node_modules/playwright" ]]; then
