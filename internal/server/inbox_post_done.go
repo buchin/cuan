@@ -189,6 +189,7 @@ func (s *Server) queuePostDoneCoordinatorHook(ctx context.Context, t *task.Task)
 		return false
 	}
 	if s.hasTaskCompletionBubble(ctx, t.SourceRoomID, t.ID) {
+		log.Printf("[post_done] skip hook task=%s room=%s reason=has_completion_bubble", t.ID, t.SourceRoomID)
 		return true
 	}
 
@@ -202,6 +203,7 @@ func (s *Server) queuePostDoneCoordinatorHook(ctx context.Context, t *task.Task)
 
 	requests, err := reqRepo.ListInboxRequests(ctx, t.SourceRoomID)
 	if err != nil {
+		log.Printf("[post_done] ListInboxRequests failed task=%s room=%s: %v", t.ID, t.SourceRoomID, err)
 		return false
 	}
 

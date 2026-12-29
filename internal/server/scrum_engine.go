@@ -390,6 +390,7 @@ func (s *Server) ensureTaskCompletionDelivered(ctx context.Context, detail *task
 	}
 	msgID := delegationMessageID("task-completed-closing:" + detail.ID)
 	if existing, err := s.projectStudioRepo.GetMessageByID(ctx, msgID); err == nil && existing != nil {
+		log.Printf("[scrum_engine] skip completion delivery task=%s room=%s reason=existing_closing_msg msg=%s", detail.ID, targetRoom, msgID)
 		return
 	}
 	// Single-bubble idempotency: verify whether a completion notification was already delivered to targetRoom
@@ -399,11 +400,13 @@ func (s *Server) ensureTaskCompletionDelivered(ctx context.Context, detail *task
 	} else {
 		for _, m := range msgs {
 			if isTaskCompletionChatMessage(m.Content, detail.ID) {
+				log.Printf("[scrum_engine] skip completion delivery task=%s room=%s reason=matched_completion_bubble msg=%s author=%s", detail.ID, targetRoom, m.ID, m.AuthorType)
 				return
 			}
 		}
 	}
 	if active, completed := s.postDoneRequestStatus(ctx, targetRoom, detail.ID); active || completed {
+		log.Printf("[scrum_engine] skip completion delivery task=%s room=%s reason=post_done_request active=%v completed=%v", detail.ID, targetRoom, active, completed)
 		return
 	}
 	summary := strings.TrimSpace(detail.Summary)
