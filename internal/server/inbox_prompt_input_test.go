@@ -136,6 +136,17 @@ func TestPromptChoicesKeepRoomOpenAndStopResolves(t *testing.T) {
 	}
 }
 
+func TestSplitInboxPromptChoices_WithTrailingTaskLink(t *testing.T) {
+	content := "Beres semua.\n```cuan-prompt\n{\"options\":[{\"id\":\"low_priority_fixes\",\"label\":\"Bereskan temuan prioritas rendah Dojo (rekomendasi)\",\"variant\":\"primary\"}]}\n```\n\n[Lihat rincian pekerjaan](/projects/proj_1/tasks/msg_1)"
+	clean, parsed := splitInboxPromptChoices("agent", content)
+	if parsed == nil || len(parsed.Options) != 1 || parsed.Options[0].ID != "low_priority_fixes" {
+		t.Fatalf("expected cuan-prompt parsed before trailing task link, got parsed=%+v clean=%q", parsed, clean)
+	}
+	if strings.Contains(clean, "cuan-prompt") || !strings.Contains(clean, "[Lihat rincian pekerjaan](/projects/proj_1/tasks/msg_1)") {
+		t.Fatalf("expected clean body preserving task link without raw fence, got %q", clean)
+	}
+}
+
 func TestLatestPostReleaseNextOptionsAssessment(t *testing.T) {
 	att4 := "att_4"
 	att5 := "att_5"

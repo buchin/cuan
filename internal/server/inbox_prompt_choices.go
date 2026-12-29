@@ -85,10 +85,20 @@ func splitInboxPromptChoices(author, content string) (string, *InboxPromptChoice
 	const marker = "```cuan-prompt\n"
 	trimmed := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
 	start := strings.LastIndex(trimmed, marker)
-	if start < 0 || !strings.HasSuffix(trimmed, "```") || strings.Count(trimmed, marker) != 1 {
+	if start < 0 || strings.Count(trimmed, marker) != 1 {
 		return content, nil
 	}
-	raw := strings.TrimSpace(trimmed[start+len(marker) : len(trimmed)-3])
+	bodyStart := start + len(marker)
+	relEnd := strings.Index(trimmed[bodyStart:], "\n```")
+	if relEnd < 0 {
+		return content, nil
+	}
+	bodyEnd := bodyStart + relEnd
+	afterStart := bodyEnd + len("\n```")
+	if afterStart < len(trimmed) && trimmed[afterStart] != '\n' && trimmed[afterStart] != ' ' {
+		return content, nil
+	}
+	raw := strings.TrimSpace(trimmed[bodyStart:bodyEnd])
 	if len(raw) > 32000 {
 		return content, nil
 	}
@@ -114,7 +124,17 @@ func splitInboxPromptChoices(author, content string) (string, *InboxPromptChoice
 			p.Options[i].ID = fmt.Sprintf("opt_%d", i+1)
 		}
 	}
-	return strings.TrimSpace(trimmed[:start]), &p
+	before := strings.TrimSpace(trimmed[:start])
+	after := strings.TrimSpace(trimmed[afterStart:])
+	clean := before
+	if after != "" {
+		if clean != "" {
+			clean += "\n\n" + after
+		} else {
+			clean = after
+		}
+	}
+	return clean, &p
 }
 
 func normalizePromptChoiceText(text string) string {
