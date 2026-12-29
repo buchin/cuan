@@ -37,7 +37,7 @@ test('1. Scope & Architecture: App.tsx sources inboxUnread from the stable serve
   )
 })
 
-test('2. Scope & Accessibility: AppShell.tsx reflects unread messages in aria-label and eliminates unresolved conversations', () => {
+test('2. Scope & Zero Visual Noise: AppShell.tsx omits numeric unread count badges and eliminates unresolved conversations', () => {
   const appShellSource = fs.readFileSync(appShellPath, 'utf8')
 
   // Verify elimination of 'unresolved conversations' in AppShell
@@ -46,20 +46,18 @@ test('2. Scope & Accessibility: AppShell.tsx reflects unread messages in aria-la
     'AppShell.tsx must eliminate all references to "unresolved conversations"'
   )
 
-  // Verify aria-label references unread messages
+  // Verify numeric unread badges are removed from both desktop rail and mobile bottom nav
   assert.ok(
-    appShellSource.includes("t('unread messages')") || appShellSource.includes('unread messages'),
-    'AppShell.tsx must use unread messages representation in aria-label'
-  )
-
-  // Verify badges are conditionally rendered when effectiveInboxUnread > 0
-  assert.ok(
-    appShellSource.includes('data-testid="inbox-unread-badge-rail"'),
-    'AppShell.tsx must retain data-testid="inbox-unread-badge-rail"'
+    !appShellSource.includes('data-testid="inbox-unread-badge-rail"'),
+    'AppShell.tsx must not render data-testid="inbox-unread-badge-rail"'
   )
   assert.ok(
-    appShellSource.includes('data-testid="inbox-unread-badge-bottom"'),
-    'AppShell.tsx must retain data-testid="inbox-unread-badge-bottom"'
+    !appShellSource.includes('data-testid="inbox-unread-badge-bottom"'),
+    'AppShell.tsx must not render data-testid="inbox-unread-badge-bottom"'
+  )
+  assert.ok(
+    !appShellSource.includes('nav-unread-badge'),
+    'AppShell.tsx must not reference nav-unread-badge'
   )
 })
 
