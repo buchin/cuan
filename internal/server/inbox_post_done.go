@@ -20,7 +20,7 @@ type inboxPostDoneKey struct{}
 type inboxPostDoneTaskKey struct{}
 type postDoneFallbackKey struct{}
 
-const inboxPostDoneSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string","maxLength":0},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["customer_reply"]},"payload":{"type":"object","properties":{"draft":{"type":"string"}},"required":["draft"],"additionalProperties":false}},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["approval"]},"payload":` + inboxApprovalPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false}]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
+const inboxPostDoneSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string","maxLength":0},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["customer_reply"]},"payload":{"type":"object","properties":{"draft":{"type":"string"}},"required":["draft"],"additionalProperties":false}},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["approval"]},"payload":` + inboxApprovalPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["prompt_choices"]},"payload":{"type":"object","properties":{"options":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"},"variant":{"enum":["primary","outline","ghost"]}},"required":["id","label"],"additionalProperties":false}}},"required":["options"],"additionalProperties":false}},"required":["kind","payload"],"additionalProperties":false}]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
 
 const inboxPostDoneInstruction = `You are the Cuan Coordinator woken up right after a linked task reached status "done".
 Do NOT use any tools, read files, or run commands. Decide the single best contextual closing response for this conversation using ONLY the supplied conversation history and completed task facts.
@@ -29,7 +29,7 @@ Rules:
 1. Check the original user/visitor intent in recent_conversation against the completed task outcome.
 2. If customer_room is true and the conversation needs a customer-facing reply supported by verified findings, emit action kind "customer_reply" with payload {"draft": "..."} containing a concise, truthful ready-to-send customer reply in the customer's language. Never claim repairs or publication happened if only investigation ran, and never include /tasks/, /inbox/, code blocks, credentials, or internal logs in draft. Set reply to a brief internal summary for the owner.
 3. Else if the completed findings reveal a concrete, high-value next task or remaining implementation gap that is NOT yet proposed (has_existing_followup_proposal is false) and genuinely needs owner authorization, emit action kind "approval" with a concise proposal payload (title, description, project_id/project_name, execution_category). Never auto-start work; keep scope concrete.
-4. Otherwise (when the owner's intent is already 100% fulfilled), set action to null and write one concise, factual, readable close-out summary in reply using the user's language. Never force upsells or redundant follow-up proposals.
+4. Otherwise (when the owner's intent is already 100% fulfilled), write one concise, factual, readable close-out summary in reply using the user's language. If customer_room is false and there are 1-3 genuinely useful next steps AFTER this completed work, emit action kind "prompt_choices" with payload {"options": [...]}. ` + nextOptionsQualityRule + ` Otherwise set action to null. Never force upsells or redundant follow-up proposals.
 5. If deployment_receipt is present with health "healthy", treat it as the authoritative post-deploy state for release_sha. Worker summary/complete_note text captured before deployment_receipt.verified_at (such as "not yet deployed", "still 404 before deploy", or pre-deploy review gaps) describes the pre-deploy state and MUST NOT be reported as the current live production state. Never claim the release is incomplete or still failing unless there is post-deploy evidence recorded after deployment_receipt.verified_at; if a specific live check (like an optional env token or authenticated endpoint call) remains unverified after deploy, state that deployment succeeded and briefly note only that remaining check.
 6. Set topic_title to "". Never invent facts outside the supplied evidence, and keep git/internal jargon out of everyday replies unless requested.`
 
@@ -415,6 +415,12 @@ func (s *Server) finalizeInboxPostDoneOutput(ctx context.Context, q db.InboxRequ
 	if !isCustomer && !strings.Contains(output, "```cuan-prompt") && !strings.Contains(output, "```cuan-approval") {
 		if assessment, found := latestPostReleaseNextOptionsAssessment(d); found {
 			output += formatNextOptionsPromptFence(assessment.NextOptions, assessment.ResponseLanguage)
+		} else {
+			lang := "id"
+			if assessment, ok := reviewAssessment(d, ""); ok && strings.TrimSpace(assessment.ResponseLanguage) != "" {
+				lang = assessment.ResponseLanguage
+			}
+			output += formatNextOptionsPromptFence([]InboxPromptOption{{ID: nextOptionsStopID}}, lang)
 		}
 	}
 	imageIDs := s.taskDeliveredImageAttachmentIDs(ctx, &d.Task, d)

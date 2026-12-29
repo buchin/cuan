@@ -211,7 +211,7 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 		if value.TopicTitle != "" || value.Reply == "" {
 			return "", bad
 		}
-		if value.Action != nil && value.Action.Kind != "customer_reply" && value.Action.Kind != "approval" {
+		if value.Action != nil && value.Action.Kind != "customer_reply" && value.Action.Kind != "approval" && value.Action.Kind != "prompt_choices" {
 			return "", bad
 		}
 	}
