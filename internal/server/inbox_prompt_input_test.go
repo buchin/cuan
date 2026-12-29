@@ -206,3 +206,73 @@ func TestLatestPostReleaseNextOptionsAssessment(t *testing.T) {
 		t.Fatalf("expected automatic stop option in completion output:\n%s", out)
 	}
 }
+
+func TestFormatNextOptionsOrStopFence_NeverLeavesDeadEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []InboxPromptOption
+		lang string
+		want string
+	}{
+		{"nil options id", nil, "id", nextOptionsStopLabelID},
+		{"nil options en", nil, "en", nextOptionsStopLabelEN},
+		{"oversized label dropped", []InboxPromptOption{{ID: "long", Label: strings.Repeat("a", 90)}}, "id", nextOptionsStopLabelID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fence := formatNextOptionsOrStopFence(tc.opts, tc.lang)
+			_, parsed := splitInboxPromptChoices("agent", "Selesai."+fence)
+			if parsed == nil || len(parsed.Options) != 1 || parsed.Options[0].ID != nextOptionsStopID || parsed.Options[0].Label != tc.want {
+				t.Fatalf("expected single stop_here option %q, got parsed=%+v fence=%q", tc.want, parsed, fence)
+			}
+		})
+	}
+}
+
+func TestFormatTaskCompletionForInbox_EmitsStopOptionWithoutAssessment(t *testing.T) {
+	d := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:        "msg_no_assessment",
+			ProjectID: "proj_1",
+			Title:     "Rapikan copy",
+			Summary:   "Copy sudah dirapikan.",
+		},
+	}
+	out := formatTaskCompletionForInboxWithOptions(d, false, false)
+	clean, parsed := splitInboxPromptChoices("agent", out)
+	if parsed == nil || len(parsed.Options) != 1 || parsed.Options[0].ID != nextOptionsStopID {
+		t.Fatalf("expected stop_here fallback in completion output, got parsed=%+v out=%q", parsed, out)
+	}
+	if !strings.Contains(clean, "[Lihat rincian pekerjaan](/projects/proj_1/tasks/msg_no_assessment)") {
+		t.Fatalf("expected task link preserved in clean body, got %q", clean)
+	}
+}
+
+func TestEscalateRecoveryBreaker_EmitsInteractiveChoices(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_1", Topic: "agent:ops", Title: "Blocked task room"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{projectStudioRepo: repo}
+	d := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:            "msg_breaker",
+			ProjectID:     "proj_1",
+			SourceRoomID:  room.ID,
+			AssignedAgent: "agent_cuan",
+		},
+	}
+	srv.escalateRecoveryBreaker(ctx, d, recoveryCauseUnclassified)
+	msgs, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("expected 1 breaker message, got len=%d err=%v", len(msgs), err)
+	}
+	clean, parsed := splitInboxPromptChoices("agent", msgs[0].Content)
+	if parsed == nil || len(parsed.Options) != 2 || parsed.Options[0].ID != "retry_task" || parsed.Options[1].ID != nextOptionsStopID {
+		t.Fatalf("expected retry_task + stop_here choices on breaker message, got parsed=%+v content=%q", parsed, msgs[0].Content)
+	}
+	if strings.Contains(clean, "cuan-prompt") {
+		t.Fatalf("expected clean body without raw fence, got %q", clean)
+	}
+}

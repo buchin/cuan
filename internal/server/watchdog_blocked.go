@@ -717,11 +717,7 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		} else {
 			content += fmt.Sprintf("\n\n[View work](%s)", taskWebPath(detail.ProjectID, detail.ID))
 		}
-		if fence := formatNextOptionsPromptFence(assessment.NextOptions, assessment.ResponseLanguage); fence != "" {
-			content += fence
-		} else {
-			content += formatNextOptionsPromptFence([]InboxPromptOption{{ID: nextOptionsStopID}}, assessment.ResponseLanguage)
-		}
+		content += formatNextOptionsOrStopFence(assessment.NextOptions, assessment.ResponseLanguage)
 		post(content, "", "external blocker notification")
 		return
 	}
@@ -746,11 +742,7 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 			content += fmt.Sprintf("\n\nUntuk menyelesaikan bagian rilis, atur target publikasi di [Pengaturan Proyek](/projects/%s/settings) atau balas di sini dengan keputusan Anda.", detail.ProjectID)
 		}
 		content += fmt.Sprintf("\n\n[View work](%s)", taskWebPath(detail.ProjectID, detail.ID))
-		if fence := formatNextOptionsPromptFence(assessment.NextOptions, assessment.ResponseLanguage); fence != "" {
-			content += fence
-		} else {
-			content += formatNextOptionsPromptFence([]InboxPromptOption{{ID: nextOptionsStopID}}, assessment.ResponseLanguage)
-		}
+		content += formatNextOptionsOrStopFence(assessment.NextOptions, assessment.ResponseLanguage)
 		post(content, "", "owner decision request")
 		return
 	}

@@ -277,3 +277,15 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 	}
 	return "\n\n```cuan-prompt\n" + string(raw) + "\n```"
 }
+
+// formatNextOptionsOrStopFence converts structured next_options into a
+// cuan-prompt fence with stop_here automatically appended, or emits a
+// stop_here-only fence when no options remain. Use this on terminal done or
+// blocked surfaces so non-customer Inbox rooms never end as buttonless
+// dead-ends.
+func formatNextOptionsOrStopFence(options []InboxPromptOption, lang string) string {
+	if fence := formatNextOptionsPromptFence(options, lang); fence != "" {
+		return fence
+	}
+	return formatNextOptionsPromptFence([]InboxPromptOption{{ID: nextOptionsStopID}}, lang)
+}

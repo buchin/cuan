@@ -183,6 +183,11 @@ func (s *Server) escalateRecoveryBreaker(ctx context.Context, d *task.TaskDetail
 	reason := recoveryCauseOwnerMessage(cause)
 	content := fmt.Sprintf("%s\n\nCuan berhenti mencoba otomatis agar tidak mengulang kesalahan yang sama. Pekerjaan dan hasil yang sudah ada tetap tersimpan.\n\n%s\n\n[Lihat pekerjaan](%s)\n\n<!-- %s -->",
 		reason, recoveryCauseOwnerNextStep(cause, d.ProjectID), taskWebPath(d.ProjectID, d.ID), key)
+	if !s.isCustomerRoom(ctx, d.SourceRoomID) {
+		content += formatNextOptionsOrStopFence([]InboxPromptOption{
+			{ID: "retry_task", Label: "Lanjutkan", Variant: "primary"},
+		}, "id")
+	}
 	msg := newInternalAgentMessage(d.SourceRoomID, d.AssignedAgent, content)
 	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
 		s.publishInbox(d.SourceRoomID)

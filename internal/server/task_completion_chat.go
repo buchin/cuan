@@ -749,7 +749,9 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 	}
 	sb.WriteString(fmt.Sprintf("[Lihat rincian pekerjaan](%s)", taskWebPath(d.ProjectID, d.ID)))
 	if assessment, found := latestPostReleaseNextOptionsAssessment(d); found {
-		sb.WriteString(formatNextOptionsPromptFence(assessment.NextOptions, assessment.ResponseLanguage))
+		sb.WriteString(formatNextOptionsOrStopFence(assessment.NextOptions, assessment.ResponseLanguage))
+	} else {
+		sb.WriteString(formatNextOptionsOrStopFence(nil, "id"))
 	}
 	return strings.TrimSpace(sb.String())
 }
