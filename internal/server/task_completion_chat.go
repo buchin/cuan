@@ -812,22 +812,6 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 	sb.WriteString(fmt.Sprintf("[Lihat rincian pekerjaan](%s)", taskWebPath(d.ProjectID, d.ID)))
 	if assessment, found := reviewAssessment(d, ""); found && len(assessment.NextOptions) > 0 {
 		sb.WriteString(formatNextOptionsPromptFence(assessment.NextOptions, assessment.ResponseLanguage))
-	} else if liveInProd {
-		lang := "id"
-		if assessment, found := reviewAssessment(d, ""); found && strings.TrimSpace(assessment.ResponseLanguage) != "" {
-			lang = assessment.ResponseLanguage
-		}
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "en") {
-			sb.WriteString(formatNextOptionsPromptFence([]InboxPromptOption{
-				{ID: "verify_live", Label: "Check live result in browser (recommended)", Variant: "primary"},
-				{ID: "adjust_result", Label: "Adjust something else", Variant: "outline"},
-			}, "en"))
-		} else {
-			sb.WriteString(formatNextOptionsPromptFence([]InboxPromptOption{
-				{ID: "verify_live", Label: "Cek hasil live di browser (rekomendasi)", Variant: "primary"},
-				{ID: "adjust_result", Label: "Ada yang perlu dirapikan lagi", Variant: "outline"},
-			}, "id"))
-		}
 	}
 	return strings.TrimSpace(sb.String())
 }
