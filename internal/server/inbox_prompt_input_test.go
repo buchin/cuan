@@ -44,3 +44,49 @@ func TestSplitInboxPromptChoicesWithTypedInputs(t *testing.T) {
 		}
 	})
 }
+
+func TestFormatNextOptionsPromptFence(t *testing.T) {
+	if got := formatNextOptionsPromptFence(nil, "id"); got != "" {
+		t.Fatalf("expected empty fence when no options provided, got %q", got)
+	}
+
+	t.Run("indonesian options with single primary and auto stop option", func(t *testing.T) {
+		opts := []InboxPromptOption{
+			{ID: "clean", Label: "Bersihkan workspace lama (rekomendasi)", Variant: "primary"},
+			{ID: "check", Label: "Cek ulang ukuran disk", Variant: "primary"},
+			{ID: "report", Label: "Kirim ringkasan ke tim", Variant: "outline"},
+			{ID: "extra", Label: "Opsi keempat harus dipangkas", Variant: "outline"},
+		}
+		fence := formatNextOptionsPromptFence(opts, "id")
+		body, parsed := splitInboxPromptChoices("agent", "Selesai."+fence)
+		if body != "Selesai." || parsed == nil {
+			t.Fatalf("failed to parse next_options fence: body=%q parsed=%+v fence=%q", body, parsed, fence)
+		}
+		if len(parsed.Options) != 4 {
+			t.Fatalf("expected 3 options + 1 stop option, got %d: %+v", len(parsed.Options), parsed.Options)
+		}
+		if parsed.Options[0].Variant != "primary" || parsed.Options[1].Variant != "outline" {
+			t.Fatalf("expected only first option to stay primary, got %+v", parsed.Options)
+		}
+		last := parsed.Options[len(parsed.Options)-1]
+		if last.ID != nextOptionsStopID || last.Label != nextOptionsStopLabelID || last.Variant != "ghost" {
+			t.Fatalf("unexpected Indonesian stop option: %+v", last)
+		}
+		if !parsed.AllowOther {
+			t.Fatal("expected AllowOther=true")
+		}
+	})
+
+	t.Run("english stop option", func(t *testing.T) {
+		fence := formatNextOptionsPromptFence([]InboxPromptOption{
+			{ID: "verify", Label: "Verify on mobile (recommended)", Variant: "primary"},
+		}, "en")
+		_, parsed := splitInboxPromptChoices("agent", "Done."+fence)
+		if parsed == nil || len(parsed.Options) != 2 {
+			t.Fatalf("expected 1 option + 1 stop option, got %+v", parsed)
+		}
+		if parsed.Options[1].Label != nextOptionsStopLabelEN {
+			t.Fatalf("unexpected English stop option: %+v", parsed.Options[1])
+		}
+	})
+}

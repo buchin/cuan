@@ -178,3 +178,69 @@ func (s *Server) inboxSelectedPromptChoice(ctx context.Context, q db.InboxReques
 	}
 	return "", false
 }
+
+const (
+	nextOptionsStopID      = "stop_here"
+	nextOptionsStopLabelID = "Cukup, berhenti di sini"
+	nextOptionsStopLabelEN = "That's enough, stop here"
+)
+
+// formatNextOptionsPromptFence converts structured coordinator next_options
+// into a calm cuan-prompt fence with an automatic stop option. Returns "" when
+// no options were provided so callers never invent boilerplate choices.
+func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) string {
+	if len(options) == 0 {
+		return ""
+	}
+	cleaned := make([]InboxPromptOption, 0, 4)
+	hasPrimary := false
+	hasStop := false
+	for _, opt := range options {
+		label := strings.TrimSpace(opt.Label)
+		if label == "" || len([]rune(label)) > 80 {
+			continue
+		}
+		id := strings.TrimSpace(opt.ID)
+		if id == nextOptionsStopID {
+			hasStop = true
+			continue
+		}
+		if len(cleaned) >= 3 {
+			continue
+		}
+		if id == "" {
+			id = fmt.Sprintf("next_%d", len(cleaned)+1)
+		}
+		variant := strings.ToLower(strings.TrimSpace(opt.Variant))
+		if variant == "primary" {
+			if hasPrimary {
+				variant = "outline"
+			} else {
+				hasPrimary = true
+			}
+		} else if variant != "ghost" {
+			variant = "outline"
+		}
+		cleaned = append(cleaned, InboxPromptOption{ID: id, Label: label, Variant: variant})
+	}
+	if len(cleaned) == 0 && !hasStop {
+		return ""
+	}
+	stopLabel := nextOptionsStopLabelEN
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "id") {
+		stopLabel = nextOptionsStopLabelID
+	}
+	cleaned = append(cleaned, InboxPromptOption{
+		ID:      nextOptionsStopID,
+		Label:   stopLabel,
+		Variant: "ghost",
+	})
+	raw, err := json.Marshal(InboxPromptChoices{
+		Options:    cleaned,
+		AllowOther: true,
+	})
+	if err != nil {
+		return ""
+	}
+	return "\n\n```cuan-prompt\n" + string(raw) + "\n```"
+}
