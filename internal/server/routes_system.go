@@ -89,9 +89,9 @@ func (s *Server) handleGetSystemLogs(w http.ResponseWriter, r *http.Request) {
 	var units []string
 	switch service {
 	case "all":
-		units = []string{"cuan", "cuan-runner"}
+		units = []string{"cuan", "cuan-chat@*.service", "cuan-runner"}
 	case "cuan":
-		units = []string{"cuan"}
+		units = []string{"cuan", "cuan-chat@*.service"}
 	case "cuan-runner":
 		units = []string{"cuan-runner"}
 	default:
