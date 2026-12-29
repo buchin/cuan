@@ -168,6 +168,25 @@ class Gates(unittest.TestCase):
             with path.open('a+') as other:
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
+    def test_wait_for_active_deployments_excludes_self_and_waits(self):
+        sha = 'a' * 40
+        with patch.object(a, 'database_scalar', side_effect=['t', '1', '0']) as query, patch.object(a.time, 'sleep') as sleep:
+            a.wait_for_active_deployments({}, current_sha=sha, timeout=10)
+        self.assertIn("status = 'building'", query.call_args_list[1].args[0])
+        self.assertIn(f"commit_sha <> '{sha}'", query.call_args_list[1].args[0])
+        sleep.assert_called_once_with(2)
+
+    def test_wait_for_active_deployments_skips_when_table_missing(self):
+        with patch.object(a, 'database_scalar', return_value='f') as query, patch.object(a.time, 'sleep') as sleep:
+            a.wait_for_active_deployments({}, current_sha='a' * 40, timeout=10)
+        query.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_wait_for_active_deployments_timeout_blocks_restart(self):
+        with patch.object(a, 'database_scalar', side_effect=['t', '2']), patch.object(a.time, 'monotonic', side_effect=[0, 5]):
+            with self.assertRaisesRegex(RuntimeError, 'release was not switched'):
+                a.wait_for_active_deployments({}, current_sha='a' * 40, timeout=1)
+
     def test_static_only_release_does_not_pause_inbox(self):
         with patch.object(a, 'inbox_admission_lock') as lock, patch.object(a, 'database_environment') as database:
             with a.drain_inbox_admission(no_restart=True):

@@ -260,6 +260,30 @@ def inbox_admission_lock():
         raise
 
 
+def wait_for_active_deployments(env, current_sha=None, timeout=300):
+    """Wait for other projects' in-flight deployments before restarting cuan-server.
+
+    deploycoord runs inside the cuan-server process (unlike detached cuan-runner
+    workers), so restarting cuan-server mid-deploy kills remote SSH deploy
+    scripts and leaves locks such as Deployer's deploy.lock stranded.
+    """
+    if database_scalar("SELECT to_regclass('public.project_deployments') IS NOT NULL", env) != 't':
+        return
+    deadline = time.monotonic() + timeout
+    exclusion = ''
+    if current_sha and re.fullmatch(r'[0-9a-f]{40}', current_sha):
+        exclusion = f" AND commit_sha <> '{current_sha}'"
+    sql = f"SELECT count(*) FROM project_deployments WHERE status = 'building'{exclusion}"
+    while True:
+        active = int(database_scalar(sql, env))
+        if active == 0:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f'{active} active project deployment(s) did not finish; release was not switched')
+        print(f'==> Waiting for {active} active project deployment(s) to finish before restarting server...', flush=True)
+        time.sleep(2)
+
+
 @contextmanager
 def drain_inbox_admission(no_restart=False, timeout=660, wait_active=True):
     if no_restart:
@@ -1024,6 +1048,8 @@ def main():
         configure_service_memory_budget()
         subprocess.run(['systemctl', 'daemon-reload'], check=True)
         retained_environment = database_environment()
+        if not args.no_restart:
+            wait_for_active_deployments(retained_environment, manifest.get('sha') or target.name)
         with drain_inbox_admission(args.no_restart, wait_active=not (chat_worker and supports_chat_worker(old_manifest))):
             assert_idle_work(args.no_restart)  # Recheck after backup and unit preparation.
             cuan_bin = target / 'bin' / 'cuan'
