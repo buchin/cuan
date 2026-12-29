@@ -1,7 +1,11 @@
 package server
 
 import (
+	"context"
 	"testing"
+	"time"
+
+	"github.com/buchin/cuan/internal/db"
 )
 
 func TestSplitInboxPromptChoicesWithTypedInputs(t *testing.T) {
@@ -89,4 +93,42 @@ func TestFormatNextOptionsPromptFence(t *testing.T) {
 			t.Fatalf("unexpected English stop option: %+v", parsed.Options[1])
 		}
 	})
+}
+
+func TestPromptChoicesKeepRoomOpenAndStopResolves(t *testing.T) {
+	now := time.Now().UTC()
+	taskUpdatedAt := now.Add(-time.Minute)
+	fence := formatNextOptionsPromptFence([]InboxPromptOption{
+		{ID: "verify", Label: "Cek ulang (rekomendasi)", Variant: "primary"},
+	}, "id")
+	msgs := []db.ProjectMessage{
+		{ID: "done-msg", RoomID: "room-1", AuthorType: "agent", Content: "Selesai." + fence, CreatedAt: now},
+	}
+	if !hasPostTaskFollowupActivity(msgs, taskUpdatedAt) {
+		t.Fatal("expected post-task cuan-prompt message to keep room in discussion")
+	}
+
+	repo := db.NewMemoryProjectStudioRepository()
+	ctx := context.Background()
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "ops", Title: "Disk Check"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	agentMsgID := db.GenerateUUID()
+	userMsgID := db.GenerateUUID()
+	if err := repo.CreateMessage(ctx, &db.ProjectMessage{
+		ID: agentMsgID, RoomID: room.ID, AuthorType: "agent", Content: "Selesai." + fence, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateMessage(ctx, &db.ProjectMessage{
+		ID: userMsgID, RoomID: room.ID, AuthorType: "user", Content: nextOptionsStopLabelID, CreatedAt: now.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{projectStudioRepo: repo}
+	opt, ok := srv.inboxSelectedPromptChoiceOption(ctx, db.InboxRequest{RoomID: room.ID, MessageID: userMsgID})
+	if !ok || opt.ID != nextOptionsStopID {
+		t.Fatalf("expected stop_here option to be detected, got ok=%v opt=%+v", ok, opt)
+	}
 }

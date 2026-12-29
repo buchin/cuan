@@ -840,7 +840,7 @@ func hasPostTaskFollowupActivity(messages []db.ProjectMessage, latestTaskUpdated
 		if m.AuthorType != "agent" && m.AuthorType != "system" {
 			return true
 		}
-		if strings.Contains(m.Content, "```cuan-approval") {
+		if strings.Contains(m.Content, "```cuan-approval") || strings.Contains(m.Content, "```cuan-prompt") {
 			return true
 		}
 	}

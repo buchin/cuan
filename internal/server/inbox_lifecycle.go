@@ -425,6 +425,25 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 		reply, q.SafeError = s.runCodexReplyCheck(ctx, q, step)
 	} else if nativeReply, nativeErr, handled := s.runNativeInboxPlan(ctx, store, q, step); handled {
 		reply, q.SafeError = nativeReply, nativeErr
+	} else if opt, ok := s.inboxSelectedPromptChoiceOption(ctx, q); ok && opt.ID == nextOptionsStopID {
+		step("prompt_stop", "Conversation closed by owner choice.")
+		now := time.Now().UTC()
+		resolvedAt := now.Add(time.Millisecond)
+		if err := s.projectStudioRepo.SetRoomResolved(ctx, q.RoomID, &resolvedAt); err != nil {
+			q.SafeError = "Gagal menutup percakapan."
+		} else {
+			name := db.DefaultAgentHandle
+			if s.agentRepo != nil {
+				if registered, err := s.runtimeAgent(ctx, q.AgentID); err == nil && registered != nil {
+					name = registered.Name
+				}
+			}
+			closing := "Siap, kita cukupkan di sini ya."
+			if strings.TrimSpace(opt.Label) == nextOptionsStopLabelEN {
+				closing = "Got it, we'll stop here."
+			}
+			reply = &db.ProjectMessage{ID: q.ReplyID, RoomID: q.RoomID, AuthorType: "agent", AuthorID: q.AgentID, AuthorName: name, Content: closing, ReplyToID: &q.MessageID, CreatedAt: now, UpdatedAt: now}
+		}
 	} else if saved, ok := s.acceptedCustomerReplyResult(ctx, q, s.inboxReviewedTask(ctx, q)); ok {
 		step("accepted_draft", "Using the customer reply from the accepted review.")
 		name := db.DefaultAgentHandle

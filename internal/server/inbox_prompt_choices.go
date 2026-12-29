@@ -128,21 +128,29 @@ func normalizePromptChoiceText(text string) string {
 // selection signal; no reply wording is inferred. It returns the selected
 // option's label.
 func (s *Server) inboxSelectedPromptChoice(ctx context.Context, q db.InboxRequest) (string, bool) {
-	if s.projectStudioRepo == nil || q.MessageID == "" {
+	option, ok := s.inboxSelectedPromptChoiceOption(ctx, q)
+	if !ok {
 		return "", false
+	}
+	return option.Label, true
+}
+
+func (s *Server) inboxSelectedPromptChoiceOption(ctx context.Context, q db.InboxRequest) (InboxPromptOption, bool) {
+	if s.projectStudioRepo == nil || q.MessageID == "" {
+		return InboxPromptOption{}, false
 	}
 	message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
 	if err != nil || message == nil || message.RoomID != q.RoomID || message.AuthorType != "user" {
-		return "", false
+		return InboxPromptOption{}, false
 	}
 	text, _ := decodeAttachmentMessage(message.Content)
 	selected := normalizePromptChoiceText(text)
 	if selected == "" {
-		return "", false
+		return InboxPromptOption{}, false
 	}
 	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, q.RoomID)
 	if err != nil {
-		return "", false
+		return InboxPromptOption{}, false
 	}
 	ordered := append([]db.ProjectMessage(nil), messages...)
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -164,19 +172,19 @@ func (s *Server) inboxSelectedPromptChoice(ctx context.Context, q db.InboxReques
 		}
 	}
 	if !found || preceding == nil {
-		return "", false
+		return InboxPromptOption{}, false
 	}
 	content, _ := decodeAttachmentMessage(preceding.Content)
 	_, choices := splitInboxPromptChoices(preceding.AuthorType, content)
 	if choices == nil {
-		return "", false
+		return InboxPromptOption{}, false
 	}
 	for _, option := range choices.Options {
 		if normalizePromptChoiceText(option.Label) == selected || normalizePromptChoiceText(option.ID) == selected {
-			return option.Label, true
+			return option, true
 		}
 	}
-	return "", false
+	return InboxPromptOption{}, false
 }
 
 const (
