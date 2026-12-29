@@ -627,12 +627,13 @@ export function InboxSubPanel({
     return () => window.removeEventListener('cuan:task-substage-changed', handler)
   }, [])
 
-  const [internalTab, setInternalTab] = useState<ContactFilterTab>(selectedTab)
+  const normalizedSelectedTab: ContactFilterTab = (selectedTab as string) === 'done' ? 'done' : 'discussion'
+  const [internalTab, setInternalTab] = useState<ContactFilterTab>(normalizedSelectedTab)
   const [internalQuery, setInternalQuery] = useState(searchQuery)
   const [searchOpen, setSearchOpen] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
-  const activeTab = onTabChange ? selectedTab : internalTab
+  const activeTab = onTabChange ? normalizedSelectedTab : internalTab
   const handleTabClick = (tab: ContactFilterTab) => {
     if (onTabChange) onTabChange(tab)
     else setInternalTab(tab)
@@ -652,7 +653,11 @@ export function InboxSubPanel({
   }, [searchOpen])
 
   const customerCount = contacts.filter((c) => c.type === 'customer').length
-  const hasHistory = Boolean((tabCounts?.done ?? 0) > 0 || (tabCounts?.working ?? 0) > 0 || contacts.length > 0)
+  const activeTabCount =
+    tabCounts && ('active' in tabCounts || 'discussion' in tabCounts || 'working' in tabCounts)
+      ? (tabCounts.active ?? ((tabCounts.discussion ?? 0) + (tabCounts.working ?? 0)))
+      : undefined
+  const hasHistory = Boolean((tabCounts?.done ?? 0) > 0 || (activeTabCount ?? 0) > 0 || contacts.length > 0)
 
   const [markingAll, setMarkingAll] = useState(false)
   const closeable = contacts.filter(contact => !contact.resolved && resolvableConversation(contact))
@@ -848,8 +853,7 @@ export function InboxSubPanel({
           </div>
         )}
         <ListTabs aria-label={t('Conversation filters')} className={cn('w-full gap-2 border-b-0', searchOpen && 'mt-2')}>
-          <ListTab selected={activeTab==='discussion'} count={tabCounts?.discussion} onClick={()=>handleTabClick('discussion')}>{t('Diskusi')}</ListTab>
-          <ListTab selected={activeTab==='working'} count={tabCounts?.working} onClick={()=>handleTabClick('working')}>{t('Dikerjakan')}</ListTab>
+          <ListTab selected={activeTab==='discussion'} count={activeTabCount} onClick={()=>handleTabClick('discussion')}>{t('Aktif')}</ListTab>
           <ListTab selected={activeTab==='done'} onClick={()=>handleTabClick('done')}>{t('Selesai')}</ListTab>
         </ListTabs>
       </div>
@@ -873,11 +877,9 @@ export function InboxSubPanel({
             {t(
               query.trim()
                 ? 'No matching conversations.'
-                : activeTab === 'working'
-                ? 'Belum ada pekerjaan yang sedang berjalan.'
                 : activeTab === 'done'
                 ? 'Belum ada percakapan selesai.'
-                : 'Belum ada diskusi yang perlu ditangani.'
+                : 'Belum ada percakapan aktif.'
             )}
             {!query.trim() && customerCount === 0 && !hasHistory && activeTab === 'discussion' && (
               <div className="mt-3 space-y-2">
