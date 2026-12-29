@@ -600,10 +600,10 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 	// 3. Reconcile done tasks to guarantee completion delivery notifications are published
 	var doneTaskIDs []string
 	if reader, ok := s.taskSvc.Store().(task.TaskStatusReader); ok {
-		doneTaskIDs, _ = reader.RecentTaskIDsByStatus(ctx, task.TaskStatusDone, 10)
+		doneTaskIDs, _ = reader.RecentTaskIDsByStatus(ctx, task.TaskStatusDone, 25)
 	} else if doneTasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusDone}); err == nil {
-		if len(doneTasks) > 10 {
-			doneTasks = doneTasks[:10]
+		if len(doneTasks) > 25 {
+			doneTasks = doneTasks[:25]
 		}
 		for _, dItem := range doneTasks {
 			if dItem != nil {

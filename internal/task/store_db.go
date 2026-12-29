@@ -43,7 +43,7 @@ func (s *DBStore) RecentTaskIDsByStatus(ctx context.Context, status string, limi
 	if limit <= 0 {
 		return []string{}, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM tasks WHERE status=$1 ORDER BY created_at DESC LIMIT $2`, status, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM tasks WHERE status=$1 ORDER BY updated_at DESC, created_at DESC LIMIT $2`, status, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list recent task ids: %w", err)
 	}

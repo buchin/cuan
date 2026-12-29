@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"time"
@@ -261,6 +262,8 @@ func (s *Server) queuePostDoneCoordinatorHook(ctx context.Context, t *task.Task)
 			s.kickInboxRoom(q.RoomID)
 		}
 		return true
+	} else {
+		log.Printf("[post_done] AcceptInboxRequest failed for task=%s room=%s req=%s: %v", t.ID, q.RoomID, q.RequestID, err)
 	}
 	return false
 }

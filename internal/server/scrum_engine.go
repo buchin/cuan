@@ -200,7 +200,9 @@ func (s *Server) handleDeployCoordinatorSuccess(ctx context.Context, job DeployJ
 	})
 	if err == nil && updated != nil {
 		log.Printf("[DeployCoordinator] Completed task %s -> DONE after deploy_script succeeded (commit %s)", detail.ID, shortSHA)
-		_ = s.PostTaskCompletionMessage(ctx, updated)
+		if postErr := s.PostTaskCompletionMessage(ctx, updated); postErr != nil {
+			log.Printf("[DeployCoordinator] PostTaskCompletionMessage failed for task %s room=%s: %v", updated.ID, updated.SourceRoomID, postErr)
+		}
 		s.DispatchTaskCompletedPush(ctx, updated)
 		if detail.SourceRoomID != "" {
 			s.publishInbox(detail.SourceRoomID)
