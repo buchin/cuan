@@ -259,13 +259,12 @@ func (s *Server) handleDeployCoordinatorFailure(ctx context.Context, job DeployJ
 	if err != nil || detail == nil || detail.Status == task.TaskStatusDone {
 		return
 	}
-	failMarker := "⚠️ Deploy production gagal"
 	note := strings.TrimSpace(detail.CompleteNote)
-	if !strings.Contains(note, failMarker) {
+	if !strings.Contains(note, deployProductionFailMarker) {
 		if note != "" {
 			note += "\n\n"
 		}
-		note += fmt.Sprintf("%s: %v", failMarker, deployErr)
+		note += fmt.Sprintf("%s: %v", deployProductionFailMarker, deployErr)
 	}
 	autoRepair := shouldAutoRepairDeployDependencyFailure(detail, deployErr)
 	if autoRepair {
@@ -286,7 +285,10 @@ func (s *Server) handleDeployCoordinatorFailure(ctx context.Context, job DeployJ
 	}
 }
 
-const autoRepairDeployMarker = "<!-- cuan-auto-repair-deploy -->"
+const (
+	deployProductionFailMarker = "⚠️ Deploy production gagal"
+	autoRepairDeployMarker     = "<!-- cuan-auto-repair-deploy -->"
+)
 
 // shouldAutoRepairDeployDependencyFailure allows at most one bounded review
 // wakeup when a deploy script fails due to missing local dependencies in an

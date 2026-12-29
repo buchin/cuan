@@ -224,6 +224,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			(currentAssessment.RemainingWork == "publication" || currentAssessment.RemainingWork == "none" || strings.HasPrefix(currentAssessment.Revision, "Native publication reconciliation:")) &&
 			(currentAssessment.SourceReview == "pass" || currentAssessment.Decision == "pass" || strings.HasPrefix(currentAssessment.Revision, "Native publication reconciliation:")) &&
 			!strings.Contains(detail.CompleteNote, "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis") &&
+			!strings.Contains(detail.CompleteNote, deployProductionFailMarker) &&
 			s.projectSvc != nil && detail.ProjectID != "" {
 			if obs := s.inboxReviewPublication(ctx, detail); obs == nil || !obs.Verified {
 				if proj, err := s.projectSvc.Get(ctx, detail.ProjectID); err == nil && proj != nil {
