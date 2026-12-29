@@ -399,7 +399,7 @@ func (s *Server) ensureTaskCompletionDelivered(ctx context.Context, detail *task
 		log.Printf("[scrum_engine] list messages failed for room=%s task=%s: %v", targetRoom, detail.ID, err)
 	} else {
 		for _, m := range msgs {
-			if isTaskCompletionChatMessage(m.Content, detail.ID) {
+			if isVisibleAgentCompletionMessage(m, detail.ID) {
 				log.Printf("[scrum_engine] skip completion delivery task=%s room=%s reason=matched_completion_bubble msg=%s author=%s", detail.ID, targetRoom, m.ID, m.AuthorType)
 				return
 			}

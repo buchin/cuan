@@ -1858,6 +1858,21 @@ func TestReconcileVerifiedPublicationTasks_DeliversDoneBubbleWithZeroReviewOrBlo
 		projectStudioRepo: repo,
 	}
 
+	// A system-authored internal prompt mentioning the task and completion words
+	// must NEVER suppress delivering the real visible agent completion bubble.
+	if err := repo.CreateMessage(ctx, &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     roomID,
+		AuthorType: "system",
+		AuthorID:   "cuan_system",
+		AuthorName: "Cuan",
+		Content:    "Review task: /tasks/" + doneTask.ID + " — cek apakah sudah selesai dan diverifikasi.",
+		CreatedAt:  time.Now().UTC(),
+		UpdatedAt:  time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	// With zero review/blocked tasks, step 3 must still run and deliver the closing bubble.
 	srv.reconcileVerifiedPublicationTasks(ctx)
 
@@ -1865,8 +1880,11 @@ func TestReconcileVerifiedPublicationTasks_DeliversDoneBubbleWithZeroReviewOrBlo
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(msgs) != 1 || !strings.Contains(msgs[0].Content, doneTask.ID) {
-		t.Fatalf("expected closing completion bubble for %s with zero review/blocked tasks, got %d message(s): %+v", doneTask.ID, len(msgs), msgs)
+	if len(msgs) != 2 {
+		t.Fatalf("expected system message + closing agent completion bubble for %s, got %d message(s): %+v", doneTask.ID, len(msgs), msgs)
+	}
+	if msgs[1].AuthorType != "agent" || !strings.Contains(msgs[1].Content, doneTask.ID) {
+		t.Fatalf("expected second message to be closing agent completion bubble for %s, got: %+v", doneTask.ID, msgs[1])
 	}
 }
 

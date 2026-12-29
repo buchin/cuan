@@ -813,7 +813,7 @@ func (s *Server) PostTaskCompletionMessage(ctx context.Context, t *task.Task) er
 	if msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, t.SourceRoomID); err == nil && len(msgs) > 0 {
 		roomMsgs = msgs
 		for i := len(msgs) - 1; i >= 0; i-- {
-			if msgs[i].ID == msgID || isTaskCompletionChatMessage(msgs[i].Content, t.ID) {
+			if msgs[i].ID == msgID || isVisibleAgentCompletionMessage(msgs[i], t.ID) {
 				return nil
 			}
 		}
@@ -878,6 +878,13 @@ func (s *Server) PostTaskCompletionMessage(ctx context.Context, t *task.Task) er
 
 func isHeldPublicationChatMessage(content string) bool {
 	return isPublicationGapFinding(strings.ToLower(content))
+}
+
+func isVisibleAgentCompletionMessage(m db.ProjectMessage, taskID string) bool {
+	if m.AuthorType != "agent" {
+		return false
+	}
+	return isTaskCompletionChatMessage(m.Content, taskID)
 }
 
 func isTaskCompletionChatMessage(content, taskID string) bool {

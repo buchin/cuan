@@ -126,7 +126,7 @@ func (s *Server) hasTaskCompletionBubble(ctx context.Context, roomID, taskID str
 		return false
 	}
 	for _, m := range msgs {
-		if m.ID == msgID || isTaskCompletionChatMessage(m.Content, taskID) {
+		if m.ID == msgID || isVisibleAgentCompletionMessage(m, taskID) {
 			return true
 		}
 	}
