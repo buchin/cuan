@@ -412,6 +412,11 @@ func (s *Server) finalizeInboxPostDoneOutput(ctx context.Context, q db.InboxRequ
 		output += fmt.Sprintf("\n\n[Lihat rincian pekerjaan](%s)", taskLink)
 	}
 	output = deduplicateWorkLinks(output)
+	if !isCustomer && !strings.Contains(output, "```cuan-prompt") && !strings.Contains(output, "```cuan-approval") {
+		if assessment, found := latestPostReleaseNextOptionsAssessment(d); found {
+			output += formatNextOptionsPromptFence(assessment.NextOptions, assessment.ResponseLanguage)
+		}
+	}
 	imageIDs := s.taskDeliveredImageAttachmentIDs(ctx, &d.Task, d)
 	if len(imageIDs) > 0 {
 		output = encodeAttachmentMessage(output, imageIDs)
