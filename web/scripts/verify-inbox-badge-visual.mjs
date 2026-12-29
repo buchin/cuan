@@ -33,6 +33,8 @@ import { LanguageProvider } from '/src/context/LanguageContext.tsx';
 import { AuthProvider } from '/src/context/AuthContext.tsx';
 import { AppShell } from '/src/components/layout/AppShell.tsx';
 import { InboxSubPanel } from '/src/features/inbox/InboxSubPanel.tsx';
+import { InboxView } from '/src/features/inbox/InboxView.tsx';
+import { NotificationsNavigation, NotificationsView } from '/src/features/notifications/NotificationsView.tsx';
 import '/src/index.css';
 
 const baseContacts = ${JSON.stringify(mockContacts)};
@@ -42,24 +44,22 @@ const noop = () => {};
 function BadgeScene() {
   const [params] = useSearchParams();
   const unreadMode = params.get('mode') === 'unread';
-  const [unreadCount, setUnreadCount] = useState(unreadMode ? 2 : 0);
-
-  useEffect(() => {
-    setUnreadCount(unreadMode ? 2 : 0);
-  }, [unreadMode]);
+  const notifications = params.get('screen') === 'notifications';
+  const [activeContactId, setActiveContactId] = useState();
+  const contacts = baseContacts.map((contact, index) => ({ ...contact, unread_count: unreadMode && index === 0 ? 2 : 0 }));
 
   return React.createElement(
     AppShell,
     {
-      currentTab: 'inbox',
+      currentTab: notifications ? 'notifications' : 'inbox',
       onSelectTab: noop,
-      inboxUnread: unreadCount,
-      inboxSubPanel: React.createElement(InboxSubPanel, {
-        contacts: baseContacts,
+      secondaryNavigation: notifications ? React.createElement(NotificationsNavigation) : undefined,
+      inboxSubPanel: notifications ? undefined : React.createElement(InboxSubPanel, {
+        contacts,
         agents,
-        activeContactId: baseContacts[0].id,
-        onSelectContact: noop,
-        selectedTab: 'all',
+        activeContactId,
+        onSelectContact: (contact) => setActiveContactId(contact.id),
+        selectedTab: 'discussion',
         searchQuery: '',
         onSearchChange: noop,
         onTabChange: noop,
@@ -67,38 +67,13 @@ function BadgeScene() {
         onNewMessage: noop,
       }),
     },
-    React.createElement(
-      'div',
-      { className: 'p-6' },
-      React.createElement('h2', { className: 'text-xl font-bold' }, 'Inbox Workspace'),
-      React.createElement(
-        'p',
-        { className: 'text-muted-foreground mt-2' },
-        'Mode: ' + (unreadMode ? '2 Unread Messages' : 'Zero Unread (19 unresolved conversations read)')
-      ),
-      React.createElement(
-        'div',
-        { className: 'mt-4 flex gap-2' },
-        React.createElement(
-          'button',
-          {
-            'data-testid': 'btn-mark-all-read',
-            onClick: () => setUnreadCount(0),
-            className: 'px-3 py-1.5 bg-secondary text-secondary-foreground rounded text-sm',
-          },
-          'Mark All Read'
-        ),
-        React.createElement(
-          'button',
-          {
-            'data-testid': 'btn-simulate-unread',
-            onClick: () => setUnreadCount(2),
-            className: 'px-3 py-1.5 bg-primary text-primary-foreground rounded text-sm',
-          },
-          'Receive 2 Messages'
-        )
-      )
-    )
+    notifications ? React.createElement(NotificationsView) : React.createElement(InboxView, {
+      contacts,
+      agents,
+      activeContact: contacts.find(contact => contact.id === activeContactId),
+      onSelectContact: contact => setActiveContactId(contact.id),
+      contactTab: 'discussion',
+    })
   );
 }
 
@@ -172,10 +147,30 @@ try {
       localStorage.setItem('cuan_token', 'isolated-fixture')
     })
     const page = await context.newPage()
+    let preferences = {}
+    const preferencePatches = []
+    await page.route('**/api/v1/item-preferences?kind=conversation', async route => {
+      if (route.request().method() === 'PATCH') {
+        const body = route.request().postDataJSON()
+        preferencePatches.push(body)
+        preferences = body.id
+          ? { ...preferences, [body.id]: { read_at: body.read ? now : undefined, unread: !body.read } }
+          : preferences
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: preferences }) })
+    })
+    await page.route('**/api/v1/chat/conversations/conv_1/messages*', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        conversation_id: 'conv_1', contact: { ...mockContacts[0], unread_count: 2 }, tasks: [], requests: [],
+        messages: [{ id: 1, room_id: 'conv_1', sender_type: 'operator', author_type: 'agent', author_name: '@cuan', message: 'Fixture conversation opened', content: 'Fixture conversation opened', created_at: now }],
+      }) })
+    })
 
     // 1A. Zero Unread state (19 unresolved conversations, but all read)
     await page.goto(`${origin}inbox?mode=zero`, { waitUntil: 'networkidle' })
     await page.waitForSelector('[data-testid="bottom-nav-inbox"]')
+    await page.locator('[data-testid="conversation-item"]:visible').first().waitFor()
+    assert.equal(await page.getByRole('alert').count(), 0, 'Inbox archive API must load without an error')
 
     // Assert that bottom nav badge is completely ABSENT
     const zeroBadgeBottom = await page.$('[data-testid="inbox-unread-badge-bottom"]')
@@ -187,6 +182,7 @@ try {
     // 1B. Unread state (2 unread messages exist — numeric badge must stay ABSENT)
     await page.goto(`${origin}inbox?mode=unread`, { waitUntil: 'networkidle' })
     await page.waitForSelector('[data-testid="bottom-nav-inbox"]')
+    await page.locator('[data-testid="conversation-item"]:visible').first().waitFor()
 
     const unreadBadgeBottom = await page.$('[data-testid="inbox-unread-badge-bottom"]')
     assert.equal(unreadBadgeBottom, null, 'Bottom nav inbox badge must NOT be rendered even when unread count > 0')
@@ -194,12 +190,19 @@ try {
     await page.screenshot({ path: path.join(output, 'inbox-badge-unread-mobile-390.png') })
     console.log('✓ Captured: inbox-badge-unread-mobile-390.png (No numeric badge even with unread messages)')
 
-    // 1C. Mark-all-read action still works without layout regressions
-    await page.click('[data-testid="btn-mark-all-read"]')
-    await page.waitForTimeout(100)
-    const clearedBadgeBottom = await page.$('[data-testid="inbox-unread-badge-bottom"]')
-    assert.equal(clearedBadgeBottom, null, 'Bottom nav inbox badge must remain absent after mark all read')
-    console.log('✓ Verified: Clean mobile nav after mark all read')
+    // Opening the real mobile row calls InboxView's real mark-read handler.
+    const mobileRead = page.waitForResponse(response => response.url().includes('/api/v1/item-preferences?kind=conversation') && response.request().method() === 'PATCH')
+    await page.locator('[data-testid="conversation-item"]:visible').first().click()
+    await mobileRead
+    await page.getByText('Fixture conversation opened').waitFor()
+    assert.ok(preferencePatches.some(body => body.id === 'conv_1' && body.read === true), 'Opening a conversation must PATCH its read state through the application handler')
+    assert.equal(await page.getByRole('alert').count(), 0, 'Inbox interaction must leave archive state loaded')
+    assert.equal(await page.$('[data-testid="inbox-unread-badge-bottom"]'), null, 'Mobile nav badge must remain absent after opening a conversation')
+    console.log('✓ Verified: real Inbox open and mark-as-read handler PATCH on mobile')
+
+    await page.goto(`${origin}inbox?screen=notifications&filter=unread`, { waitUntil: 'networkidle' })
+    await page.locator('a[href*="filter=unread"][aria-current="page"]').waitFor()
+    await page.screenshot({ path: path.join(output, 'notifications-unread-mobile-390.png') })
 
     await context.close()
   }
@@ -214,10 +217,30 @@ try {
       localStorage.setItem('cuan_token', 'isolated-fixture')
     })
     const page = await context.newPage()
+    let preferences = {}
+    const preferencePatches = []
+    await page.route('**/api/v1/item-preferences?kind=conversation', async route => {
+      if (route.request().method() === 'PATCH') {
+        const body = route.request().postDataJSON()
+        preferencePatches.push(body)
+        preferences = body.id
+          ? { ...preferences, [body.id]: { read_at: body.read ? now : undefined, unread: !body.read } }
+          : preferences
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: preferences }) })
+    })
+    await page.route('**/api/v1/chat/conversations/conv_1/messages*', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        conversation_id: 'conv_1', contact: { ...mockContacts[0], unread_count: 2 }, tasks: [], requests: [],
+        messages: [{ id: 1, room_id: 'conv_1', sender_type: 'operator', author_type: 'agent', author_name: '@cuan', message: 'Fixture conversation opened', content: 'Fixture conversation opened', created_at: now }],
+      }) })
+    })
 
     // 2A. Zero Unread state on desktop
     await page.goto(`${origin}inbox?mode=zero`, { waitUntil: 'networkidle' })
     await page.waitForSelector('[data-nav-tone="inbox"]')
+    await page.locator('.conversation-sidebar [data-conversation-row] button').first().waitFor()
+    assert.equal(await page.getByRole('alert').count(), 0, 'Inbox archive API must load without an error')
 
     const zeroBadgeRail = await page.$('[data-testid="inbox-unread-badge-rail"]')
     assert.equal(zeroBadgeRail, null, 'Desktop rail inbox badge must NOT be rendered when unread count is 0')
@@ -228,6 +251,7 @@ try {
     // 2B. Unread state on desktop (2 unread messages — numeric badge must stay ABSENT)
     await page.goto(`${origin}inbox?mode=unread`, { waitUntil: 'networkidle' })
     await page.waitForSelector('[data-nav-tone="inbox"]')
+    await page.locator('.conversation-sidebar [data-conversation-row] button').first().waitFor()
 
     const unreadBadgeRail = await page.$('[data-testid="inbox-unread-badge-rail"]')
     assert.equal(unreadBadgeRail, null, 'Desktop rail inbox badge must NOT be rendered even when unread count > 0')
@@ -249,12 +273,18 @@ try {
     const reExpandedBadge = await page.$('[data-testid="inbox-unread-badge-rail"]')
     assert.equal(reExpandedBadge, null, 'Re-expanded sidebar must NOT show numeric badge in row')
 
-    // 2E. Mark-all-read action still works without layout regressions
-    await page.click('[data-testid="btn-mark-all-read"]')
-    await page.waitForTimeout(100)
-    const clearedBadgeRail = await page.$('[data-testid="inbox-unread-badge-rail"]')
-    assert.equal(clearedBadgeRail, null, 'Desktop rail inbox badge must remain absent after mark all read')
-    console.log('✓ Verified: Clean desktop nav after mark all read')
+    const desktopRead = page.waitForResponse(response => response.url().includes('/api/v1/item-preferences?kind=conversation') && response.request().method() === 'PATCH')
+    await page.locator('.conversation-sidebar [data-conversation-row] button').first().click()
+    await desktopRead
+    await page.getByText('Fixture conversation opened').waitFor()
+    assert.ok(preferencePatches.some(body => body.id === 'conv_1' && body.read === true), 'Opening a conversation must PATCH its read state through the application handler')
+    assert.equal(await page.getByRole('alert').count(), 0, 'Inbox interaction must leave archive state loaded')
+    assert.equal(await page.$('[data-testid="inbox-unread-badge-rail"]'), null, 'Desktop nav badge must remain absent after opening a conversation')
+    console.log('✓ Verified: real Inbox open and mark-as-read handler PATCH on desktop')
+
+    await page.goto(`${origin}inbox?screen=notifications&filter=unread`, { waitUntil: 'networkidle' })
+    await page.locator('a[href*="filter=unread"][aria-current="page"]').waitFor()
+    await page.screenshot({ path: path.join(output, 'notifications-unread-desktop-1440.png') })
 
     await context.close()
   }
