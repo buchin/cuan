@@ -103,8 +103,6 @@ export function AppShell({
   projectWorkspace = false,
   contentHeader = false,
   inboxSubPanel,
-  inboxUnread = 0,
-  inboxUnreadCount,
   pageTitleIsContent = false,
   pageTitle,
   breadcrumbs = [],
@@ -112,7 +110,6 @@ export function AppShell({
 }: AppShellProps) {
   const { t } = useLanguage()
   const { user } = useAuth()
-  const effectiveInboxUnread = inboxUnreadCount ?? inboxUnread
 
   const routerNavigate = useNavigate()
   const location = useLocation()
@@ -262,20 +259,6 @@ export function AppShell({
           )}
         </span>
         <span className="nav-label flex-1 text-left">{t(text)}</span>
-        {id === 'inbox' && effectiveInboxUnread > 0 && (
-          <span
-            data-testid="inbox-unread-badge-rail"
-            aria-label={`${effectiveInboxUnread} ${t('unread messages')}`}
-            className={cn(
-              'notification-count nav-unread-badge self-center inline-flex shrink-0 items-center justify-center rounded-full px-1 font-bold font-mono tabular-nums transition-colors',
-              active
-                ? 'bg-primary text-primary-foreground'
-                : 'bg-muted-foreground text-background group-hover:bg-foreground group-focus-visible:bg-foreground',
-            )}
-          >
-            {effectiveInboxUnread > 99 ? '99+' : effectiveInboxUnread}
-          </span>
-        )}
       </button>
     )
   }
@@ -496,20 +479,6 @@ export function AppShell({
             >
               <span className="relative flex h-7 w-7 items-center justify-center">
                 <Inbox className="h-5 w-5 text-inherit" />
-                {effectiveInboxUnread > 0 && (
-                  <span
-                    data-testid="inbox-unread-badge-bottom"
-                    aria-label={`${effectiveInboxUnread} ${t('unread messages')}`}
-                    className={cn(
-                      'absolute -right-3 -top-2 notification-count min-w-4 rounded-full px-1 text-[10px] font-bold font-mono leading-4 transition-colors',
-                      isTabActive('inbox')
-                        ? 'bg-primary text-primary-foreground'
-                        : 'bg-muted-foreground text-background group-hover:bg-foreground group-focus-visible:bg-foreground',
-                    )}
-                  >
-                    {effectiveInboxUnread > 99 ? '99+' : effectiveInboxUnread}
-                  </span>
-                )}
               </span>
               <span className="truncate max-w-full px-0.5">{t('Inbox')}</span>
             </button>

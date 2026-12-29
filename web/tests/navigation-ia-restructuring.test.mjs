@@ -54,10 +54,10 @@ test('1. S59-T3: Desktop Sidebar 3-Group Information Architecture (NAV_GROUPS)',
     'Desktop sidebar must render data-testid for each nav group'
   )
 
-  // Verify unread badge rail exists on Chat item
+  // Verify unread count badge rail is absent on Inbox item (Zero Visual Noise)
   assert.ok(
-    appShellSource.includes('data-testid="inbox-unread-badge-rail"'),
-    'Desktop sidebar rail must render unread counter badge on chat item'
+    !appShellSource.includes('data-testid="inbox-unread-badge-rail"'),
+    'Desktop sidebar rail must not render numeric unread counter badge'
   )
 })
 
@@ -74,8 +74,8 @@ test('2. S59-T3: Mobile Bottom Navigation (Inbox, Projects, New work, Contacts, 
     'Pillar 1 Inbox must navigate to inbox tab'
   )
   assert.ok(
-    appShellSource.includes('data-testid="inbox-unread-badge-bottom"'),
-    'Pillar 1 Inbox must render unread badge counter'
+    !appShellSource.includes('data-testid="inbox-unread-badge-bottom"'),
+    'Pillar 1 Inbox must not render numeric unread badge counter'
   )
 
   // Pillar 2: Projects (/projects)
