@@ -391,7 +391,7 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 	// work waited out the full delay). Capacity refusals keep their
 	// pool-timed waits above; the drain loop bounds any claim/execute
 	// race to a few cycles.
-	if state == "queued" && (strings.Contains(reason, "Another task is actively running") || strings.Contains(reason, "waiting for the active project task") || strings.Contains(reason, "waiting for its project lane")) {
+	if state == "queued" && isProjectLaneBusyReason(reason) {
 		nextAvailable = time.Now().UTC()
 	}
 	if state == "queued" && (reason == unconfirmedLaunchResponseReason || isAmbiguousTaskLaunchFailure(reason)) {
@@ -440,7 +440,7 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 				text = "The release is saved and will continue when its execution requirements are available." + link
 			}
 		}
-		if strings.Contains(reason, "Another task is actively running") || strings.Contains(reason, "waiting for the active project task") || strings.Contains(reason, "waiting for its project lane") {
+		if isProjectLaneBusyReason(reason) {
 			if isID {
 				text = "Pekerjaan masuk dalam antrean menunggu tugas yang sedang aktif selesai. Saya akan memulainya secara otomatis dan mengabarkan progresnya di sini." + link
 			} else {
@@ -1223,4 +1223,10 @@ func (s *Server) launchOwnsLatestAttempt(ctx context.Context, job *task.TaskLaun
 	}
 	bound, err := reader.LaunchForAttempt(ctx, detail.LatestAttempt.ID)
 	return bound != nil && bound.ID == job.ID, err
+}
+
+func isProjectLaneBusyReason(reason string) bool {
+	return strings.Contains(reason, "Another task is actively running") ||
+		strings.Contains(reason, "waiting for the active project task") ||
+		strings.Contains(reason, "waiting for its project lane")
 }
