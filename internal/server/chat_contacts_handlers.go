@@ -660,14 +660,18 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		}
 		contacts = filtered
 	}
-	// Tab classification + filtering (mirrors web conversationWorkflowTab, minus the
-	// release-substage override which is frontend-cached and not available here).
+	// Tab classification + filtering (mirrors web conversationWorkflowTab):
+	// every unfinished conversation stays in "discussion" (UI: Aktif); finished
+	// or resolved rooms live in "done" (UI: Selesai). Legacy tab/status values
+	// "working" and "active" normalize to "discussion".
 	tabFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("tab")))
 	if tabFilter == "" {
 		tabFilter = strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
 	}
 	if tabFilter == "all" {
 		tabFilter = ""
+	} else if tabFilter == "working" || tabFilter == "active" {
+		tabFilter = "discussion"
 	}
 	classifyTab := func(c ChatContact) string {
 		if c.Resolved {
@@ -687,9 +691,6 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		if isComplete {
 			return "done"
 		}
-		if isWorking || isQueued || hasReview {
-			return "working"
-		}
 		return "discussion"
 	}
 
@@ -708,7 +709,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 
 	// Counts per workflow tab in a single pass so the UI can badge tabs without
 	// issuing one request per tab.
-	tabCounts := map[string]int{"discussion": 0, "working": 0, "done": 0, "all": 0}
+	tabCounts := map[string]int{"discussion": 0, "done": 0, "all": 0}
 	for i := range contacts {
 		contacts[i].WorkflowStatus = classifyTab(contacts[i])
 		if hiddenFromInboxTabs(contacts[i]) {
