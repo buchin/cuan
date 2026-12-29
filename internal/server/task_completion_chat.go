@@ -466,55 +466,6 @@ func completionLocaleCopy(lang string) completionCopyStrings {
 	}
 }
 
-func formatPostInvestigationProposalForInbox(d *task.TaskDetailResponse) string {
-	if d == nil {
-		return ""
-	}
-	summary := strings.TrimSpace(d.Summary)
-	title := strings.TrimSpace(d.Title)
-
-	var sb strings.Builder
-	if title != "" {
-		sb.WriteString(fmt.Sprintf("Pekerjaan **%s** telah selesai dan diverifikasi.\n\n", title))
-	} else {
-		sb.WriteString("Pekerjaan analisis/investigasi telah selesai dan seluruh hasil telah diverifikasi.\n\n")
-	}
-
-	if summary != "" {
-		sb.WriteString("### Ringkasan Hasil\n")
-		sb.WriteString(summary)
-		sb.WriteString("\n\n")
-	}
-
-	if deliverablesBlock := formatTaskCompletionDeliverables(task.TaskDeliverables(d), sb.String()); deliverablesBlock != "" {
-		if summary == "" && !strings.Contains(sb.String(), "### Ringkasan Hasil") {
-			sb.WriteString("### Ringkasan Hasil\n")
-		}
-		sb.WriteString(deliverablesBlock)
-		sb.WriteString("\n\n")
-	}
-
-	if details := formatChatTechnicalDetails(d, true); details != "" {
-		sb.WriteString(details)
-		sb.WriteString("\n\n")
-	}
-
-	plan := generatePostInvestigationApprovalPlan(d)
-	rawPlan, err := json.Marshal(plan)
-	if err == nil {
-		fenced := "```cuan-approval\n" + string(rawPlan) + "\n```"
-		if parseInboxApprovalPlan(fenced) != nil {
-			sb.WriteString("Berdasarkan temuan di atas, terdapat celah/langkah perbaikan yang perlu ditindaklanjuti untuk mencapai gol yang diharapkan. Berikut usulan rencana eksekusi perbaikannya:\n\n")
-			sb.WriteString(fenced)
-		}
-	}
-
-	if d.ID != "" {
-		sb.WriteString(fmt.Sprintf("\n\n[Lihat rincian pekerjaan](%s)", taskWebPath(d.ProjectID, d.ID)))
-	}
-	return strings.TrimSpace(sb.String())
-}
-
 // chatTechnicalDetailsPayload is the structured contract for the collapsible
 // technical details block in a task completion chat bubble. The web renderer
 // formats every field, so commit ids, checks and file lists never have to be
