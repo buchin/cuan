@@ -86,7 +86,13 @@ const MemoizedApprovalCard = memo(function MemoizedApprovalCard({
 }: ApprovalCardProps) {
   const { t } = useLanguage()
   const [planExpanded, setPlanExpanded] = useState(false)
-  const isLongPlan = !!plan.description && (plan.description.length > 250 || plan.description.split('\n').filter(Boolean).length > 4)
+  const visibleDescription = (plan.description || '')
+    .split('\n')
+    .filter((line) => !/^Publication policy contract:\s*allow_push=(?:true|false)\s+allow_deploy=(?:true|false)\s+read_only_repository=(?:true|false)\s*$/.test(line.trim()))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  const isLongPlan = !!visibleDescription && (visibleDescription.length > 250 || visibleDescription.split('\n').filter(Boolean).length > 4)
   const customApproveLabel = plan.approve_label?.trim()
   const approveLabel = customApproveLabel
     ? t(customApproveLabel)
@@ -162,7 +168,7 @@ const MemoizedApprovalCard = memo(function MemoizedApprovalCard({
       </div>
 
       {/* Plan Markdown Description (Bullet points, bold, inline code, code blocks) */}
-      {plan.description && (
+      {visibleDescription && (
         <div className="approval-card-description min-w-0 max-w-full text-foreground/90">
           <div
             className={cn(
@@ -170,7 +176,7 @@ const MemoizedApprovalCard = memo(function MemoizedApprovalCard({
               !planExpanded && isLongPlan && 'max-h-[140px] overflow-hidden',
             )}
           >
-            <ChatMarkdown content={plan.description} className="text-sm" />
+            <ChatMarkdown content={visibleDescription} className="text-sm" />
             {!planExpanded && isLongPlan && (
               <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[var(--wa-incoming,transparent)] via-[var(--wa-incoming,transparent)]/60 to-transparent pointer-events-none" />
             )}

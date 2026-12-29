@@ -204,13 +204,13 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 	hasPrimary := false
 	hasStop := false
 	for _, opt := range options {
-		label := strings.TrimSpace(opt.Label)
-		if label == "" || len([]rune(label)) > 80 {
-			continue
-		}
 		id := strings.TrimSpace(opt.ID)
 		if id == nextOptionsStopID {
 			hasStop = true
+			continue
+		}
+		label := strings.TrimSpace(opt.Label)
+		if label == "" || len([]rune(label)) > 80 {
 			continue
 		}
 		if len(cleaned) >= 3 {
