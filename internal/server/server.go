@@ -91,6 +91,7 @@ type Server struct {
 	obsAlertDispatcher            *observability.AlertDispatcher
 	projectStudioRepo             cuanDB.ProjectStudioRepository
 	mediaRepo                     cuanDB.MediaAttachmentRepository
+	mediaBackfillOwners           sync.Map
 	batchCampaignRepo             cuanDB.BatchCampaignRepository
 	agentRepo                     cuanDB.AgentRepository
 	blueprintEngine               *creator.BlueprintEngine
