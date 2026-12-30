@@ -796,6 +796,7 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	// plan matching continuationPresentation.
 	planBlock := continuationPlan(detail, requestID, assessment)
 	var content string
+	finding = enrichGenericPublicationGap(finding, detail)
 	if planBlock != "" {
 		content = fmt.Sprintf("%s\n\nUntuk melanjutkan perbaikan, silakan konfirmasi melalui tombol di bawah:%s\n\n[View work](%s)", finding, planBlock, taskWebPath(detail.ProjectID, detail.ID))
 	} else {
