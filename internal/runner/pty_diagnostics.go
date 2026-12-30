@@ -43,6 +43,7 @@ type ptyDiagnosticCollector struct {
 	// noteProgress uses this marker to keep such flushes from posing as work.
 	flushedRedrawText string
 	progress          bool
+	ineligible        bool
 	// promptEcho is the normalized submitted prompt. Harnesses render the
 	// prompt back into the transcript before the model produces anything;
 	// those echoed lines are the caller's own text, not work output, and
@@ -89,6 +90,10 @@ func animatedStatus(clean string) bool {
 // Progressed reports whether the last Feed produced work output rather than
 // only animation frames. Callers use it to tell a working agent from a stuck one.
 func (c *ptyDiagnosticCollector) Progressed() bool { return c.progress }
+
+// Ineligible reports whether the last Feed saw a provider account-standing
+// eligibility refusal (e.g. Google refusing an Antigravity account).
+func (c *ptyDiagnosticCollector) Ineligible() bool { return c.ineligible }
 
 // containsBrailleSpinner reports whether s carries a braille-block spinner
 // glyph (U+2800-U+28FF). These agent CLIs animate strictly with braille
@@ -337,11 +342,17 @@ func (c *ptyDiagnosticCollector) detectQuota(probe string) string {
 
 func (c *ptyDiagnosticCollector) Feed(chunk []byte) ([]string, string) {
 	c.progress = false
+	c.ineligible = false
 	c.pending += string(chunk)
 	c.quotaWindow += string(chunk)
 	probe := task.CleanTerminalDiagnostic(c.quotaWindow)
 	if len(c.quotaWindow) > maxPTYQuotaOverlap {
 		c.quotaWindow = c.quotaWindow[len(c.quotaWindow)-maxPTYQuotaOverlap:]
+	}
+	if agent.IsAntigravityEligibilityRefusal(probe) &&
+		!strings.Contains(c.promptEcho, "eligibility check failed") &&
+		!strings.Contains(c.promptEcho, "not eligible") {
+		c.ineligible = true
 	}
 	quota := c.detectQuota(probe)
 	var out []string
