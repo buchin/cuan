@@ -32,6 +32,8 @@ async function assertAgentAvatarsUseBot(scope, label) {
 }
 const devnullPreviewPng=await fs.readFile(path.resolve('screenshots/s70-desktop-inbox-mail.png'))
 const now='2026-11-06T05:00:00Z',room='work-fixture'
+const longScrollRoom='c-long-scroll'
+const longScrollContact={id:longScrollRoom,conversation_id:longScrollRoom,name:'Perbaiki lebar gelembung Inbox desktop',type:'agent',agent_id:'agent_cuan',project_id:'project',project_name:'cuan',status:'active',last_message:'Pesan terakhir #57 — viewport harus mendarat di sini.',last_message_at:now,unread_count:0}
 const resolveApprovalRoomIDs=['097fe49e-0321-49eb-837e-8a6251b65ab0','77cc9052-c513-4895-8230-25bde00607ae']
 const resolutionTaskID="msg_05e4e111-2ef1-4cec-afec-27aba9482746"
 const resolutionTaskNote="Periksa arsip yang sudah tercatat dan tuntaskan task terkait jika buktinya lengkap. Status percakapan tidak diubah."
@@ -74,6 +76,19 @@ activities.push({id:'long-review',task_id:'work',attempt_id:'attempt',activity_t
 activities.push({id:'provider-note',task_id:'work',activity_type:'comment',author:'runner',message:'Provider preflight selected allowed backup account',created_at:now})
 const fixtureTask={...baseTask,attempts:[attempt],activities}
 const message=(id,text,extra={})=>({id,uuid:String(id),room_id:room,sender_type:'operator',author_type:'agent',author_id:'agent_cuan',author_name:'Cuan',message:text,content:text,is_internal:true,created_at:now,...extra})
+const longScrollMessages=[
+  ...Array.from({length:24},(_,i)=>message('long-pre-'+(i+1),'Pesan awal #'+(i+1)+' pada percakapan panjang.',{room_id:longScrollRoom,created_at:new Date(Date.parse(now)-(57-i)*60000).toISOString()})),
+  message('long-media-25','Hari ini di Cuan, fokus kami sederhana: membuat asisten kerja terasa makin ringan saat dipakai sehari-hari, lebih mudah dihubungkan ke layanan bisnis yang sudah Anda pakai, dan jauh lebih tenang saat menangani pekerjaan panjang.\n\nSelama ini, menghubungkan alat eksternal atau Google Workspace masih terasa terlalu teknis—dan ketika percakapan di Inbox makin panjang atau koneksi sempat tersendat, lampiran maupun progres kerja berisiko terputus. Dalam 24 jam terakhir, kami membereskan fondasi itu langsung dari akarnya.\n\nParagraf tambahan satu untuk memastikan kontrol Baca selengkapnya tampil pada gelembung panjang.\n\nParagraf tambahan dua untuk mendorong tinggi gelembung melampaui batas preview awal.\n\nParagraf tambahan tiga agar perubahan tinggi konten setelah font dan gambar selesai dimuat benar-benar teruji di browser.\n\nParagraf tambahan empat sebagai penutup pesan panjang.',{
+    room_id:longScrollRoom,
+    created_at:new Date(Date.parse(now)-33*60000).toISOString(),
+    attachments:[{id:'long-scroll-img',name:'s70-desktop-inbox-mail.png',type:'image/png',size:devnullPreviewPng.length,url:'/api/v1/chat/attachments/long-scroll-img'}],
+    approval_plan:{title:'Posting Daily Ship Log Cuan ke dev-null.sh',description:'Publikasikan naskah Daily Ship Log 24 jam terakhir di atas ke dev-null.sh.',approve_label:'Setujui',execution_category:'ops'},
+    approval_request_id:'long-scroll-approve-1',
+    approval_accepted:true,
+  }),
+  ...Array.from({length:31},(_,i)=>message('long-post-'+(i+26),'Tindak lanjut #'+(i+26)+' setelah gambar dan kartu persetujuan.',{room_id:longScrollRoom,created_at:new Date(Date.parse(now)-(32-i)*60000).toISOString()})),
+  message('long-last-57','Pesan terakhir #57 — viewport harus mendarat di sini.',{room_id:longScrollRoom,created_at:now}),
+]
 const messages=[message('source','Tolong perbaiki tampilan website.',{author_type:'user',author_id:'operator_user'}),...Array.from({length:12},(_,i)=>message('chat-'+i,'Pembahasan kebutuhan yang tetap tersedia di percakapan.')),
  message('choices','Pilih langkah yang paling sesuai.',{prompt_choices:{question:'Bagaimana kita lanjutkan?',options:[{id:'continue',label:'Lanjutkan pemeriksaan'},{id:'adjust',label:'Sesuaikan kebutuhan'}],allow_other:true}}),
  message('choices-datetime-range','Atur jadwal promo DP 72 jam langsung di bawah.',{prompt_choices:{question:'Kapan promo DP mulai dan berakhir? Maksimal 72 jam.',options:[{id:'now_72h',label:'Mulai sekarang, 72 jam',variant:'primary'}],input:{type:'datetime-range',start_label:'Mulai (WIB)',end_label:'Selesai (WIB)',max_hours:72,submit_label:'Simpan jadwal'}}}),
@@ -343,7 +358,7 @@ function Scene({projects,projectFilter,onProjectFilterChange,createBrainRequeste
       created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'};
     return React.createElement(ProjectsWorkspace,{projects:[fixtureProject],project:fixtureProject,tasks:[],loading:false,error:'',onRetry:noop})
   }
-  const active=location.pathname==='/inbox'?undefined:location.pathname.startsWith('/inbox/c-pub-held')?(contactsList.find(c=>c.id==='c-pub-held')||contact):location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):location.pathname.startsWith('/inbox/c-review')?(contactsList.find(c=>c.id==='c-review')||contact):contact
+  const active=location.pathname==='/inbox'?undefined:location.pathname.startsWith('/inbox/c-long-scroll')?${JSON.stringify(longScrollContact)}:location.pathname.startsWith('/inbox/c-pub-held')?(contactsList.find(c=>c.id==='c-pub-held')||contact):location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):location.pathname.startsWith('/inbox/c-review')?(contactsList.find(c=>c.id==='c-review')||contact):contact
   return React.createElement(InboxView,{contacts:contactsList,agents,activeContact:active,initialMode:active?'chat':'studio',projects,projectFilter,onProjectFilterChange,contactTab,onContactTabChange,onSelectContact,onBackToContacts})
 }
 function AppFixture(){
@@ -392,7 +407,7 @@ await fs.mkdir(viteCacheDir,{recursive:true,mode:0o700})
 // directory so the terminal is laid out with the same fonts production uses.
 const fsAllowDirs=[webRoot,await fs.realpath(path.join(webRoot,'node_modules')).catch(()=>path.join(webRoot,'node_modules'))]
 const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:viteCacheDir,server:{host:'127.0.0.1',port:0,fs:{allow:fsAllowDirs},},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
- if(req.url==='/inbox'||req.url.startsWith('/inbox?')||req.url.startsWith('/fixture-schedules')||req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||/^\/projects\/[^/]+\/deployments(\?|$)/.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/contacts')||req.url.startsWith('/audit-peek')||req.url.startsWith('/settings/')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
+ if(req.url==='/inbox'||req.url.startsWith('/inbox?')||req.url.startsWith('/fixture-schedules')||req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-long-scroll')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||/^\/projects\/[^/]+\/deployments(\?|$)/.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/contacts')||req.url.startsWith('/audit-peek')||req.url.startsWith('/settings/')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
  else next()
 })}}]})
 await server.listen()
@@ -604,6 +619,9 @@ try{
      updated_at:now,
      summary:'Perbaikan lolos uji, menunggu penayangan ke produksi.'
     }],requests:[]}
+   }
+   if(reqId===longScrollRoom){
+    return {messages:longScrollMessages,tasks:[],requests:[]}
    }
    if(reqId==='c-agent'&&resolutionSceneActive){
     const originalApproval=message('resolve-original-approval','Arsipkan dua percakapan pengunjung.',{
@@ -856,6 +874,10 @@ try{
      return route.fulfill({status:500,contentType:'text/plain',body:'preview unavailable'})
    }
    else if(pathname==='/api/v1/chat/attachments/mix-1'||pathname==='/api/v1/chat/attachments/mix-4'){
+     return route.fulfill({status:200,contentType:'image/png',body:devnullPreviewPng})
+   }
+   else if(pathname==='/api/v1/chat/attachments/long-scroll-img'){
+     await new Promise(resolve=>setTimeout(resolve,300))
      return route.fulfill({status:200,contentType:'image/png',body:devnullPreviewPng})
    }
    else if(pathname==='/api/v1/chat/attachments/devnull-img'||/\/chat\/attachments\/(img-|desain-)/.test(pathname)){
@@ -2957,6 +2979,43 @@ try{
     await page.locator('.wa-chat-header h2').first().waitFor({state:'visible'})
     assert.equal(await page.locator('[data-testid="chat-room-project-name"]').count(),0,'Unbound Chat Room header must not render a project sub-text')
     await page.screenshot({path:path.join(output,`chat-room-unbound-header-${width}.png`)})
+
+    // Long room (57 messages) with delayed async image, collapsible text, and approved card:
+    // opening must land at the latest message with no stale scroll-to-bottom badge.
+    await page.goto(new URL('/inbox/c-long-scroll',origin).href,{waitUntil:'domcontentloaded'})
+    const longList=page.locator('.inbox-message-list')
+    await longList.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await longList.getByText('Pesan terakhir #57 — viewport harus mendarat di sini.').waitFor({state:'attached',timeout:setupTimeoutMs})
+    await page.waitForFunction(()=>{
+      const img=document.querySelector('.inbox-message-list img[alt="s70-desktop-inbox-mail.png"]')
+      return Boolean(img && img.complete && img.naturalHeight>0)
+    },undefined,{timeout:setupTimeoutMs})
+    await page.waitForTimeout(150)
+    const bottomMetrics=await longList.evaluate(el=>({
+      scrollTop:el.scrollTop,
+      scrollHeight:el.scrollHeight,
+      clientHeight:el.clientHeight,
+      distance:el.scrollHeight-el.scrollTop-el.clientHeight,
+    }))
+    assert.ok(bottomMetrics.distance<=20,`Long room with async image and approval card must land at bottom on open at ${width}px, got ${JSON.stringify(bottomMetrics)}`)
+    const scrollBtnWrapper=page.locator('[data-testid="scroll-to-bottom-button"]').locator('..').locator('..')
+    assert.equal(await scrollBtnWrapper.getAttribute('aria-hidden'),'true',`Scroll-to-bottom button must be hidden at bottom on open at ${width}px`)
+    assert.equal(await page.locator('[data-testid="scroll-to-bottom-badge"]').count(),0,`No stale scroll-to-bottom unread badge on open at ${width}px`)
+    await page.screenshot({path:path.join(output,`inbox-autoscroll-bottom-${width}.png`)})
+
+    // User scrolling up manually must be respected (not yanked back down).
+    await longList.evaluate(el=>{
+      el.scrollTop=400
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await page.waitForTimeout(250)
+    const afterUpScroll=await longList.evaluate(el=>({
+      scrollTop:el.scrollTop,
+      distance:el.scrollHeight-el.scrollTop-el.clientHeight,
+    }))
+    assert.ok(Math.abs(afterUpScroll.scrollTop-400)<=20,`Manual scroll up must be respected at ${width}px, got ${JSON.stringify(afterUpScroll)}`)
+    assert.equal(await scrollBtnWrapper.getAttribute('aria-hidden'),'false',`Scroll-to-bottom button must appear after scrolling up at ${width}px`)
+    await page.screenshot({path:path.join(output,`inbox-autoscroll-scrolled-up-${width}.png`)})
   }
 
   // Inbox header active terminal shortcut: 0, 1, and many active terminals on mobile (390px) & desktop

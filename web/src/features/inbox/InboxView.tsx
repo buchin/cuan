@@ -306,6 +306,9 @@ export function InboxView({
   }, [])
 
   const followTail = useRef(true)
+  const lastScrollTopRef = useRef(0)
+  const programmaticScrollRef = useRef(false)
+  const messageContentRef = useRef<HTMLDivElement>(null)
   const [hasNewMessages, setHasNewMessages] = useState(false)
   const hasNewMessagesRef = useRef(false)
   hasNewMessagesRef.current = hasNewMessages
@@ -1090,6 +1093,11 @@ export function InboxView({
       prevLoadedConvId.current = convId
 
       followTail.current = !requestedMessageId
+      lastScrollTopRef.current = 0
+      programmaticScrollRef.current = false
+      if (isDifferentConv) {
+        workChatScroll.current = null
+      }
       setHasNewMessages(false)
       const draft = unsentDrafts.current[convId] || ''
       setInputMessage(draft)
@@ -1421,8 +1429,19 @@ export function InboxView({
     [requests],
   )
 
+  const pinScrollToBottom = useCallback((list: HTMLDivElement) => {
+    const nextTop = Math.max(0, list.scrollHeight - list.clientHeight)
+    if (Math.abs(list.scrollTop - nextTop) <= 1) {
+      lastScrollTopRef.current = list.scrollTop
+      return
+    }
+    programmaticScrollRef.current = true
+    list.scrollTop = nextTop
+    lastScrollTopRef.current = list.scrollTop
+  }, [])
+
   // Only scroll for a new message, not identical polling results.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const currentContactId = activeContact?.id
     const isNewContact = currentContactId !== prevContactIdRef.current
     prevContactIdRef.current = currentContactId
@@ -1434,8 +1453,8 @@ export function InboxView({
       hasNewMessagesRef.current = false
       setUnreadCount(0)
       setShowScrollBottom(false)
-      if (messageListRef.current && followTail.current) {
-        messageListRef.current.scrollTop = messageListRef.current.scrollHeight
+      if (messageListRef.current && followTail.current && !olderAnchor.current) {
+        pinScrollToBottom(messageListRef.current)
       }
       return
     }
@@ -1449,13 +1468,13 @@ export function InboxView({
     prevMessageKeyRef.current = lastMessageKey
     prevMessageCountRef.current = messages.length
 
-    if (messageListRef.current && followTail.current) {
-      messageListRef.current.scrollTop = messageListRef.current.scrollHeight
+    if (messageListRef.current && followTail.current && !olderAnchor.current) {
+      pinScrollToBottom(messageListRef.current)
       setHasNewMessages(false)
       hasNewMessagesRef.current = false
       setUnreadCount(0)
       setShowScrollBottom(false)
-    } else if (messageListRef.current && (isNewMessage || addedCount > 0)) {
+    } else if (messageListRef.current && !olderAnchor.current && (isNewMessage || addedCount > 0)) {
       setHasNewMessages(true)
       hasNewMessagesRef.current = true
       setUnreadCount((c) => c + (addedCount > 0 ? addedCount : 1))
@@ -1463,21 +1482,37 @@ export function InboxView({
     }
   }, [
     lastMessageKey,
+    messages.length,
     activeContact?.id,
     sendError,
     requestsKey,
+    pinScrollToBottom,
   ])
+
+  // Keep the viewport pinned to the bottom when async media/cards/collapsibles
+  // resize the stream content while followTail is active.
+  useEffect(() => {
+    const content = messageContentRef.current
+    if (!content || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      const list = messageListRef.current
+      if (!list || !followTail.current || olderAnchor.current || isScrollingToBottomRef.current) return
+      pinScrollToBottom(list)
+    })
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [activeContact?.id, canvasMode, pinScrollToBottom])
 
   useEffect(() => {
     if (messageListRef.current && followTail.current && Object.keys(streamingReplies).length > 0) {
       const rafId = requestAnimationFrame(() => {
-        if (messageListRef.current && followTail.current) {
-          messageListRef.current.scrollTop = messageListRef.current.scrollHeight
+        if (messageListRef.current && followTail.current && !olderAnchor.current) {
+          pinScrollToBottom(messageListRef.current)
         }
       })
       return () => cancelAnimationFrame(rafId)
     }
-  }, [streamingReplies])
+  }, [streamingReplies, pinScrollToBottom])
 
   const SCROLL_THRESHOLD = 200
   const BOTTOM_THRESHOLD = 80
@@ -1487,13 +1522,26 @@ export function InboxView({
     const distanceFromBottom =
       el.scrollHeight - el.scrollTop - el.clientHeight
     const atBottom = distanceFromBottom <= BOTTOM_THRESHOLD
+    const prevTop = lastScrollTopRef.current
+    lastScrollTopRef.current = el.scrollTop
 
-    followTail.current = atBottom
+    if (programmaticScrollRef.current) {
+      programmaticScrollRef.current = false
+      if (atBottom) {
+        followTail.current = true
+        setShowScrollBottom(false)
+        setHasNewMessages(false)
+        hasNewMessagesRef.current = false
+        setUnreadCount(0)
+        return
+      }
+    }
 
     if (isScrollingToBottomRef.current) {
       if (atBottom) {
         isScrollingToBottomRef.current = false
         if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current)
+        followTail.current = true
         setShowScrollBottom(false)
         setHasNewMessages(false)
         hasNewMessagesRef.current = false
@@ -1502,15 +1550,25 @@ export function InboxView({
       return
     }
 
+    const scrolledUp = el.scrollTop < prevTop - 2
+
     if (atBottom) {
+      followTail.current = true
       setShowScrollBottom(false)
       setHasNewMessages(false)
       hasNewMessagesRef.current = false
       setUnreadCount(0)
-    } else if (distanceFromBottom > SCROLL_THRESHOLD) {
-      setShowScrollBottom(true)
     } else {
-      setShowScrollBottom(hasNewMessagesRef.current)
+      // Only disengage stick-to-bottom when the user actually scrolls upward,
+      // not when async media/cards grow scrollHeight while parked at the bottom.
+      if (scrolledUp) {
+        followTail.current = false
+      }
+      if (distanceFromBottom > SCROLL_THRESHOLD) {
+        setShowScrollBottom(true)
+      } else {
+        setShowScrollBottom(hasNewMessagesRef.current)
+      }
     }
   }, [])
 
@@ -2800,7 +2858,7 @@ export function InboxView({
                 onClick={handleMessageContainerClick}
                 className="inbox-message-list wa-conversation calm-conversation min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 sm:px-6 sm:py-4 space-y-2"
               >
-                <div className="calm-stream-constraint max-w-[75ch] mx-auto w-full space-y-2 pb-4">
+                <div ref={messageContentRef} className="calm-stream-constraint max-w-[75ch] mx-auto w-full space-y-2 pb-4">
               {messages.length === 0 && loading && (
                 <div className="py-8 px-4 space-y-4 max-w-lg mx-auto animate-pulse" data-testid="chat-loading-skeleton">
                   <div className="flex gap-3 items-start">
