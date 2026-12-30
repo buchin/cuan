@@ -421,7 +421,11 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	}
 	if plan := approvedPlan; plan != nil && plan.Plan.Continuation != nil {
 		c := plan.Plan.Continuation
-		if d.Action == "save" || d.TaskID != c.TaskID || d.ProjectID != plan.Plan.ProjectID || d.Revision != c.Revision {
+		if d.TaskID != "" && d.TaskID != c.TaskID {
+			// The Owner is explicitly revising a different task, not approving
+			// this older task's continuation card.
+			approvedPlan = nil
+		} else if d.Action == "save" || d.TaskID != c.TaskID || d.ProjectID != plan.Plan.ProjectID || d.Revision != c.Revision {
 			return fail("the continuation differs from the approved recommendation")
 		}
 	}
