@@ -37,8 +37,15 @@ func (c *Client) OpenRepositoryArchive(ctx context.Context, owner, name, format,
 		return nil, ErrRepoInvalid
 	}
 	ref = strings.TrimSpace(ref)
-	if ref != "" && (!validGitHubArchiveRef.MatchString(ref) || strings.Contains(ref, "..") || strings.Contains(ref, "//") || strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") || strings.HasSuffix(ref, ".lock") || strings.Contains(ref, "@{")) {
-		return nil, ErrRepoInvalid
+	if ref != "" {
+		if !validGitHubArchiveRef.MatchString(ref) || strings.Contains(ref, "..") || strings.Contains(ref, "//") || strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") || strings.HasSuffix(ref, ".lock") || strings.Contains(ref, "@{") {
+			return nil, ErrRepoInvalid
+		}
+		for _, seg := range strings.Split(ref, "/") {
+			if seg == "" || seg == "." {
+				return nil, ErrRepoInvalid
+			}
+		}
 	}
 	if strings.TrimSpace(token) == "" {
 		return nil, ErrAccessDenied
@@ -49,8 +56,13 @@ func (c *Client) OpenRepositoryArchive(ctx context.Context, owner, name, format,
 	archivePath := fmt.Sprintf("/repos/%s/%s/%s", url.PathEscape(owner), url.PathEscape(name), format)
 	escapedArchivePath := archivePath
 	if ref != "" {
+		segments := strings.Split(ref, "/")
+		escapedSegments := make([]string, len(segments))
+		for i, seg := range segments {
+			escapedSegments[i] = url.PathEscape(seg)
+		}
 		archivePath += "/" + ref
-		escapedArchivePath += "/" + url.PathEscape(ref)
+		escapedArchivePath += "/" + strings.Join(escapedSegments, "/")
 	}
 	base, err := url.Parse(c.apiBaseURL)
 	if err != nil || base.Scheme != "https" && base.Scheme != "http" || base.Host == "" {
@@ -70,6 +82,8 @@ func (c *Client) OpenRepositoryArchive(ctx context.Context, owner, name, format,
 		if redirects == 0 {
 			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
 			req.Header.Set("Accept", "application/vnd.github+json")
+			req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+			req.Header.Set("User-Agent", "Cuan")
 		}
 		resp, doErr := client.Do(req)
 		if doErr != nil {
@@ -118,7 +132,7 @@ func NewArchiveClient() *Client {
 // IsValidGitHubRepoName reports whether name is a valid single GitHub owner or repository segment.
 func IsValidGitHubRepoName(name string) bool {
 	trimmed := strings.TrimSpace(name)
-	return trimmed != "" && trimmed != "." && trimmed != ".." && validGitHubRepoName.MatchString(trimmed)
+	return trimmed != "" && trimmed != "." && !strings.Contains(trimmed, "..") && validGitHubRepoName.MatchString(trimmed)
 }
 
 // RepositoryInspection summarizes the remote state of a GitHub repository and optional branch without exposing credentials.

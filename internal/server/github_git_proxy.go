@@ -1,16 +1,52 @@
 package server
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/base64"
+	"errors"
+	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/buchin/cuan/internal/git"
 	"github.com/go-chi/chi/v5"
 )
+
+func classifyGitProxyError(err error) string {
+	if err == nil {
+		return "none"
+	}
+	var dnsErr *net.DNSError
+	var tlsErr tls.RecordHeaderError
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		return "context_canceled"
+	case errors.As(err, &dnsErr):
+		return "dns_error"
+	case errors.As(err, &tlsErr):
+		return "tls_error"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection_refused"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "connection_reset"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "network_timeout"
+	default:
+		return "upstream_error"
+	}
+}
 
 // githubGitBaseURL is overridable in tests only.
 var githubGitBaseURL = "https://github.com"
@@ -91,7 +127,8 @@ func (s *Server) handleTaskAgentGitHubGitProxy(w http.ResponseWriter, r *http.Re
 			req.Header.Set("Authorization", basicAuth)
 			req.Header.Set("User-Agent", "git/cuan-readonly-proxy")
 		},
-		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, _ error) {
+		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
+			log.Printf("github git proxy upstream failure method=%s owner=%s repo=%s category=%s", req.Method, owner, repo, classifyGitProxyError(proxyErr))
 			respondJSONError(rw, http.StatusBadGateway, "Failed to reach upstream Git repository.")
 		},
 		ModifyResponse: func(resp *http.Response) error {

@@ -1115,6 +1115,21 @@ func (s *Server) handleTaskAgentGitHubRepositoryMetadata(w http.ResponseWriter, 
 	})
 }
 
+const taskAgentArchiveTimeout = 10 * time.Minute
+
+func isTaskAgentArchiveRequest(r *http.Request) bool {
+	if r == nil || r.Method != http.MethodGet {
+		return false
+	}
+	trimmed := strings.TrimPrefix(r.URL.Path, "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) != 8 {
+		return false
+	}
+	return parts[0] == "api" && parts[1] == "v1" && parts[2] == "task-agent" && parts[3] != "" &&
+		parts[4] == "github" && parts[5] == "archive" && parts[6] != "" && parts[7] != ""
+}
+
 // handleTaskAgentGitHubArchive streams a private GitHub repository archive
 // through the Owner's saved connection for explicitly read-only task scopes.
 func (s *Server) handleTaskAgentGitHubArchive(w http.ResponseWriter, r *http.Request) {
@@ -1137,7 +1152,7 @@ func (s *Server) handleTaskAgentGitHubArchive(w http.ResponseWriter, r *http.Req
 		format = "tarball"
 	}
 	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
-	if !git.IsValidGitHubRepoName(owner) || !git.IsValidGitHubRepoName(repo) || strings.Contains(owner, "..") || strings.Contains(repo, "..") || (format != "tarball" && format != "zipball") || len(ref) > 255 {
+	if !git.IsValidGitHubRepoName(owner) || !git.IsValidGitHubRepoName(repo) || (format != "tarball" && format != "zipball") || len(ref) > 255 {
 		respondJSONError(w, http.StatusBadRequest, "Invalid GitHub repository archive request.")
 		return
 	}
@@ -1153,7 +1168,7 @@ func (s *Server) handleTaskAgentGitHubArchive(w http.ResponseWriter, r *http.Req
 	}
 	client := git.NewArchiveClient()
 	client.SetAPIBaseURL(githubAPIBase)
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), taskAgentArchiveTimeout)
 	defer cancel()
 	archive, err := client.OpenRepositoryArchive(ctx, owner, repo, format, ref, token)
 	if err != nil {
@@ -1169,6 +1184,7 @@ func (s *Server) handleTaskAgentGitHubArchive(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer archive.Body.Close()
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(taskAgentArchiveTimeout))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s-%s.%s", owner, repo, map[string]string{"tarball": "tar.gz", "zipball": "zip"}[format]))

@@ -73,4 +73,33 @@ func TestArchiveCommandStreamsResponseToWorkspaceFile(t *testing.T) {
 	if code != 0 || !bytes.Contains(out.Bytes(), []byte(`"created_at":"2018-03-04T05:06:07Z"`)) {
 		t.Fatalf("metadata command returned %d: out=%s err=%s", code, out.String(), errOut.String())
 	}
+
+	out.Reset()
+	errOut.Reset()
+	code = Run([]string{"get", "--output", "out.tar.gz"}, &out, &errOut)
+	if code != 2 || !bytes.Contains(errOut.Bytes(), []byte("attachment or archive")) {
+		t.Fatalf("expected updated --output error message, got code=%d err=%s", code, errOut.String())
+	}
+}
+
+func TestArchiveCommandValidatesDestinationBeforeRequest(t *testing.T) {
+	requested := false
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer api.Close()
+	workspace := t.TempDir()
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", `{"api":"`+api.URL+`/api/v1/task-agent/task-1","token":"fixture-capability","task_id":"task-1"}`)
+	t.Setenv("WORKSPACE_DIR", workspace)
+	t.Setenv("CUAN_TASK_ARTIFACTS_DIR", workspace)
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"archive", "--owner", "buchin", "--repo", "cuanaff", "--output", "../escape.tar.gz"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("expected exit 2 for invalid archive path, got %d: %s", code, errOut.String())
+	}
+	if requested {
+		t.Fatal("archive request was sent before validating destination path")
+	}
 }

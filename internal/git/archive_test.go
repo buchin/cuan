@@ -76,9 +76,55 @@ func TestOpenRepositoryArchiveStreamsAndSanitizesRedirect(t *testing.T) {
 func TestOpenRepositoryArchiveRejectsInvalidFormatAndRef(t *testing.T) {
 	client := NewArchiveClient()
 	client.SetAPIBaseURL("https://api.github.com")
-	for _, tc := range []struct{ format, ref string }{{"zip", "main"}, {"tarball", "../main"}, {"tarball", "bad ref"}, {"tarball", "refs//heads/main"}} {
+	for _, tc := range []struct{ format, ref string }{
+		{"zip", "main"},
+		{"tarball", "../main"},
+		{"tarball", "refs/../main"},
+		{"tarball", "refs/./main"},
+		{"tarball", "bad ref"},
+		{"tarball", "refs//heads/main"},
+	} {
 		if _, err := client.OpenRepositoryArchive(context.Background(), "buchin", "cuanaff", tc.format, tc.ref, "fixture"); err == nil {
 			t.Errorf("accepted format=%q ref=%q", tc.format, tc.ref)
+		}
+	}
+	if IsValidGitHubRepoName("bad..owner") {
+		t.Error("expected IsValidGitHubRepoName to reject double dots")
+	}
+	if !IsValidGitHubRepoName("valid.repo-1_2") {
+		t.Error("expected IsValidGitHubRepoName to accept valid repo name")
+	}
+}
+
+func TestOpenRepositoryArchivePreservesSlashRefOnWireAndHeaders(t *testing.T) {
+	const secret = "ghp_wire_secret_fixture"
+	var gotURIs []string
+	var gotUA, gotAPIVer string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotURIs = append(gotURIs, r.RequestURI)
+		gotUA = r.Header.Get("User-Agent")
+		gotAPIVer = r.Header.Get("X-GitHub-Api-Version")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	client := NewArchiveClient()
+	client.SetAPIBaseURL(server.URL)
+	for _, tc := range []struct{ ref, wantURI string }{
+		{"refs/heads/main", "/repos/buchin/cuanaff/tarball/refs/heads/main"},
+		{"feature/branch", "/repos/buchin/cuanaff/tarball/feature/branch"},
+	} {
+		resp, err := client.OpenRepositoryArchive(context.Background(), "buchin", "cuanaff", "tarball", tc.ref, secret)
+		if err != nil {
+			t.Fatalf("ref=%q err=%v", tc.ref, err)
+		}
+		resp.Body.Close()
+		got := gotURIs[len(gotURIs)-1]
+		if got != tc.wantURI {
+			t.Errorf("ref=%q wire RequestURI=%q want=%q", tc.ref, got, tc.wantURI)
+		}
+		if gotUA != "Cuan" || gotAPIVer != "2022-11-28" {
+			t.Errorf("ref=%q unexpected headers User-Agent=%q X-GitHub-Api-Version=%q", tc.ref, gotUA, gotAPIVer)
 		}
 	}
 }

@@ -128,7 +128,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		return 2
 	}
 	if command != "attachment" && command != "archive" && *attachmentOutput != "" {
-		fmt.Fprintln(errOut, "--output is only available for task attachment")
+		fmt.Fprintln(errOut, "--output is only available for task attachment or archive")
 		return 2
 	}
 	if command != "report" && (len(artifacts) > 0 || len(deliverables) > 0) {
@@ -344,6 +344,15 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 			endpoint += "&ref=" + url.QueryEscape(strings.TrimSpace(*archiveRef))
 		}
 	}
+	var archiveRootDir, archiveDestination string
+	if command == "archive" {
+		var ok bool
+		archiveRootDir, archiveDestination, ok = resolveAttachmentDestination(*attachmentOutput, os.Getenv("CUAN_TASK_ARTIFACTS_DIR"))
+		if !ok {
+			fmt.Fprintln(errOut, "Choose a path inside the task workspace or CUAN_TASK_ARTIFACTS_DIR for the archive")
+			return 2
+		}
+	}
 	timeout := 10 * time.Second
 	if command == "archive" {
 		timeout = 10 * time.Minute
@@ -374,22 +383,17 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 			fmt.Fprintf(errOut, "Task API %d: %s\n", resp.StatusCode, redactSecrets(bytes.TrimSpace(data), secretsToRedact))
 			return 1
 		}
-		rootDir, destination, ok := resolveAttachmentDestination(*attachmentOutput, os.Getenv("CUAN_TASK_ARTIFACTS_DIR"))
-		if !ok {
-			fmt.Fprintln(errOut, "Choose a path inside the task workspace or CUAN_TASK_ARTIFACTS_DIR for the archive")
-			return 2
-		}
-		root, rootErr := os.OpenRoot(rootDir)
+		root, rootErr := os.OpenRoot(archiveRootDir)
 		if rootErr != nil {
 			fmt.Fprintln(errOut, "Cannot open the archive target directory")
 			return 1
 		}
 		defer root.Close()
-		if err := root.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+		if err := root.MkdirAll(filepath.Dir(archiveDestination), 0700); err != nil {
 			fmt.Fprintln(errOut, "Cannot create the archive target directory")
 			return 1
 		}
-		file, err := root.OpenFile(destination, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+		file, err := root.OpenFile(archiveDestination, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 		if err != nil {
 			fmt.Fprintln(errOut, "Cannot create the archive file")
 			return 1
@@ -397,7 +401,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		_, copyErr := io.Copy(file, resp.Body)
 		closeErr := file.Close()
 		if copyErr != nil || closeErr != nil {
-			_ = root.Remove(destination)
+			_ = root.Remove(archiveDestination)
 			fmt.Fprintln(errOut, "Could not save the repository archive")
 			return 1
 		}
