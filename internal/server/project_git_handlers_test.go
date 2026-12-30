@@ -9,11 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/project"
 )
 
@@ -207,5 +209,116 @@ func TestProjectGitLogEmptyRepo(t *testing.T) {
 	}
 	if logResp.Total != 0 || len(logResp.Commits) != 0 {
 		t.Errorf("expected 0 commits for empty repo, got %d", logResp.Total)
+	}
+}
+
+func TestProjectGitLogUsesConfiguredBranchInsteadOfDirtyTaskCheckout(t *testing.T) {
+	repoDir := setupGitLogTestRepo(t)
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v: %s", args, err, out)
+		}
+	}
+	run("checkout", "-b", "dev")
+	if err := os.WriteFile(filepath.Join(repoDir, "today.txt"), []byte("default branch commit\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "today.txt")
+	run("commit", "-m", "default branch is current")
+	run("checkout", "-b", "cuan/old-task", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "dirty.txt"), []byte("preserve me\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	const projectID = "proj_git_activity_default_branch"
+	store := project.NewMemoryStore()
+	if err := store.CreateProject(context.Background(), &project.Project{
+		ID: projectID, Name: "Activity", LocalPath: repoDir, DefaultBranch: "dev",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	projSvc := project.NewService(store, nil, repoDir, "")
+	s := &Server{projectSvc: projSvc}
+	r := chi.NewRouter()
+	r.Get("/api/v1/projects/{id}/git-log", s.handleGetProjectGitLog)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projectID+"/git-log", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got ProjectGitLogResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Branch != "dev" || len(got.Commits) == 0 || got.Commits[0].Message != "default branch is current" {
+		t.Fatalf("activity should follow the configured branch, got branch=%q commits=%+v", got.Branch, got.Commits)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "dirty.txt")); err != nil {
+		t.Fatalf("activity must preserve dirty task checkout: %v", err)
+	}
+	if out, err := exec.Command("git", "-C", repoDir, "status", "--porcelain").CombinedOutput(); err != nil || !strings.Contains(string(out), "?? dirty.txt") {
+		t.Fatalf("dirty task file must remain untouched, status=%q err=%v", out, err)
+	}
+}
+
+func TestProjectGitLogRefreshesDefaultRemoteRefWithoutTouchingDirtyCheckout(t *testing.T) {
+	remoteRoot := t.TempDir()
+	remoteRepo := filepath.Join(remoteRoot, "owner", "repo.git")
+	if err := os.MkdirAll(filepath.Dir(remoteRepo), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "--bare", remoteRepo).CombinedOutput(); err != nil {
+		t.Fatalf("init bare repo: %v: %s", err, out)
+	}
+	seedDir := t.TempDir()
+	runSeed := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", seedDir}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Buchin", "GIT_AUTHOR_EMAIL=buchin@example.com", "GIT_COMMITTER_NAME=Buchin", "GIT_COMMITTER_EMAIL=buchin@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("seed git %v failed: %v: %s", args, err, out)
+		}
+	}
+	runSeed("init", "-b", "dev")
+	if err := os.WriteFile(filepath.Join(seedDir, "README.md"), []byte("current remote\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runSeed("add", "README.md")
+	runSeed("commit", "-m", "latest remote default commit")
+	runSeed("remote", "add", "origin", remoteRepo)
+	runSeed("push", "origin", "dev")
+
+	activityRepo := setupGitLogTestRepo(t)
+	if out, err := exec.Command("git", "-C", activityRepo, "checkout", "-b", "cuan/old-task").CombinedOutput(); err != nil {
+		t.Fatalf("checkout task branch: %v: %s", err, out)
+	}
+	dirtyPath := filepath.Join(activityRepo, "unsaved.txt")
+	if err := os.WriteFile(dirtyPath, []byte("keep this work\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	const projectID = "proj_git_activity_remote_default"
+	store := project.NewMemoryStore()
+	if err := store.CreateProject(context.Background(), &project.Project{
+		ID: projectID, Name: "Activity", LocalPath: activityRepo,
+		RepoURL: "https://github.com/owner/repo", RepoOwner: "owner", RepoName: "repo", DefaultBranch: "dev",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gitClient := git.NewClient()
+	gitClient.SetGitBaseURL("file://" + remoteRoot)
+	projSvc := project.NewService(store, gitClient, "", t.TempDir())
+	if err := projSvc.RefreshProjectBranch(context.Background(), projectID, "dev"); err != nil {
+		t.Fatalf("refresh default branch: %v", err)
+	}
+	out, err := exec.Command("git", "-C", activityRepo, "log", "-1", "--format=%s", "refs/remotes/origin/dev").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "latest remote default commit" {
+		t.Fatalf("expected current remote dev commit, got %q err=%v", out, err)
+	}
+	if data, err := os.ReadFile(dirtyPath); err != nil || string(data) != "keep this work\n" {
+		t.Fatalf("refresh must preserve dirty task checkout, data=%q err=%v", data, err)
 	}
 }
