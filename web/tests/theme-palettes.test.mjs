@@ -66,6 +66,7 @@ test('3. Theme presets bundle curated fonts, and SettingsView exposes the transl
   assert.ok(themeContextSrc.includes("font: 'geist' | 'archivo'"), 'Theme presets must use a curated font set')
   assert.ok(themeContextSrc.includes("root.style.setProperty('--font-sans', PALETTE_FONT_FAMILIES[palette.font])"), 'Selected theme must apply its font through the app font token')
   assert.ok(themeContextSrc.includes("root.style.removeProperty('--font-sans')"), 'Default themes must restore the base font token')
+  assert.ok(chatCalmCss.includes('font-family: var(--font-sans)'), 'Inbox chat must follow the selected theme font token')
   assert.ok(settingsViewSrc.includes("label={t('Theme')}"), 'Settings must label the palette control Theme')
   for (const key of ['Theme', ...expectedPalettes.map((p) => p.label)]) {
     assert.ok(idLocale[key], `id.json missing "${key}"`)
