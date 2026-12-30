@@ -65,8 +65,20 @@ export function conversationPreview(message?: string, counts?: ChatContact, t: (
   if (resolved.status === 'failed') {
     const reason = message?.trim()
     if (reason && !isFailedPreviewPlaceholder(reason)) {
-      const firstLine = reason.split(/\r?\n/).find(line => line.trim() && !/^\s*\[(?:view work|lihat pekerjaan)\]/i.test(line))?.trim()
-      if (firstLine) return firstLine.length > 112 ? `${firstLine.slice(0, 109).trimEnd()}…` : firstLine
+      const firstLine = reason
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .find(line => line && !/^\s*\[(?:view work|lihat pekerjaan)\]/i.test(line))
+      if (firstLine) {
+        const cleaned = firstLine
+          .replace(/^Pekerjaan\s+\*\*[^*]+\*\*\s+(?:telah|sudah)\s+(?:berhasil\s+)?(?:selesai|diselesaikan)[^.]*\.?\s*/i, '')
+          .replace(/\*\*([^*]+)\*\*/g, '$1')
+          .replace(/__([^_]+)__/g, '$1')
+          .replace(/`([^`]+)`/g, '$1')
+          .trim()
+        const display = cleaned || firstLine.replace(/\*\*|__|`/g, '').trim()
+        if (display) return display.length > 112 ? `${display.slice(0, 109).trimEnd()}…` : display
+      }
     }
     return t('Pekerjaan tertahan')
   }
