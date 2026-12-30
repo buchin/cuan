@@ -38,7 +38,10 @@ const resolveApprovalRoomIDs=['097fe49e-0321-49eb-837e-8a6251b65ab0','77cc9052-c
 const resolutionTaskID="msg_05e4e111-2ef1-4cec-afec-27aba9482746"
 const resolutionTaskNote="Periksa arsip yang sudah tercatat dan tuntaskan task terkait jika buktinya lengkap. Status percakapan tidak diubah."
 const resolveApprovalRequestID='9d31b95b-a183-42bf-ab4e-abbc9974a7cb'
-const {contact, extraContacts, contactsList}=createContactsFixture(room, now)
+const {contact, extraContacts, contactsList:baseContactsList}=createContactsFixture(room, now)
+const contactsList=process.env.CUAN_INBOX_AUTOSCROLL_ONLY==='1'
+  ? [...baseContactsList,longScrollContact]
+  : baseContactsList
 const agents=[{id:'agent_cuan',name:'@cuan',status:'active',enabled:true,harness:'agy',provider:'agy',supports_vision:true}]
 const {mediaFixtureItems, mediaFixtureList}=createMediaFixture(now)
 // Completed reply paired to the chat-1 bubble through reply_id: its
@@ -89,7 +92,7 @@ const longScrollMessages=[
   }),
   ...Array.from({length:31},(_,i)=>message('long-post-'+(i+26),'Tindak lanjut #'+(i+26)+' setelah gambar dan kartu persetujuan.',{room_id:longScrollRoom,created_at:new Date(Date.parse(now)-(32-i)*60000).toISOString()})),
   message('long-last-57','Pesan terakhir #57 — viewport harus mendarat di sini.',{room_id:longScrollRoom,created_at:now}),
-]
+].map((item,index)=>({...item,id:index+1}))
 const messages=[message('source','Tolong perbaiki tampilan website.',{author_type:'user',author_id:'operator_user'}),...Array.from({length:12},(_,i)=>message('chat-'+i,'Pembahasan kebutuhan yang tetap tersedia di percakapan.')),
  message('choices','Pilih langkah yang paling sesuai.',{prompt_choices:{question:'Bagaimana kita lanjutkan?',options:[{id:'continue',label:'Lanjutkan pemeriksaan'},{id:'adjust',label:'Sesuaikan kebutuhan'}],allow_other:true}}),
  message('choices-datetime-range','Atur jadwal promo DP 72 jam langsung di bawah.',{prompt_choices:{question:'Kapan promo DP mulai dan berakhir? Maksimal 72 jam.',options:[{id:'now_72h',label:'Mulai sekarang, 72 jam',variant:'primary'}],input:{type:'datetime-range',start_label:'Mulai (WIB)',end_label:'Selesai (WIB)',max_hours:72,submit_label:'Simpan jadwal'}}}),
@@ -429,6 +432,7 @@ try{
  const resolutionApprovalOnly=process.env.CUAN_INBOX_RESOLUTION_APPROVAL_ONLY==='1'
  const inboxTabsOnly=process.env.CUAN_INBOX_TABS_ONLY==='1'
  const inboxTerminalOnly=process.env.CUAN_INBOX_TERMINAL_ONLY==='1'
+ const inboxAutoscrollOnly=process.env.CUAN_INBOX_AUTOSCROLL_ONLY==='1'
  const rawSelectedAreas=process.env.CUAN_UI_SELECTED_AREAS
    ? process.env.CUAN_UI_SELECTED_AREAS.split(',').map(s=>s.trim()).filter(Boolean)
    : null
@@ -1411,6 +1415,60 @@ try{
   }
   if(projectTerminalOnly){
    await verifyProjectTerminalFirstOpen()
+   await context.close()
+   await browser.close()
+   browser=null
+   continue
+  }
+  if(inboxAutoscrollOnly){
+   await page.goto(new URL('/inbox/c-agent?scroll-switch-fixture=1',origin).href,{waitUntil:'domcontentloaded'})
+   await page.locator('.wa-chat-header h2').first().waitFor({state:'visible',timeout:setupTimeoutMs})
+   await page.evaluate(()=>window.__cuanFlushToastTimers?.())
+   await page.locator('[data-testid="system-update-toast"]').waitFor({state:'hidden',timeout:setupTimeoutMs})
+   if(width<1200){
+    const back=page.locator('button[aria-label="Kembali ke percakapan"], button[aria-label="Back to conversations"]').first()
+    await back.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await back.click()
+   }
+   const longScrollRow=page.locator('[data-testid="conversation-item"]:visible').filter({hasText:'Perbaiki lebar gelembung Inbox desktop'}).first()
+   await longScrollRow.waitFor({state:'visible',timeout:setupTimeoutMs})
+   await longScrollRow.click()
+   await page.waitForURL(url=>url.pathname.startsWith('/inbox/c-long-scroll'),{timeout:setupTimeoutMs})
+   const longList=page.locator('.inbox-message-list')
+   await longList.waitFor({state:'visible',timeout:setupTimeoutMs})
+   await longList.getByText('Pesan terakhir #57 — viewport harus mendarat di sini.').waitFor({state:'attached',timeout:setupTimeoutMs})
+   await page.waitForFunction(()=>{
+    const img=document.querySelector('.inbox-message-list img[alt="s70-desktop-inbox-mail.png"]')
+    return Boolean(img&&img.complete&&img.naturalHeight>0)
+   },undefined,{timeout:setupTimeoutMs})
+   await longList.locator('button:has-text("Baca selengkapnya"), button:has-text("Read more")').first().waitFor({state:'attached',timeout:setupTimeoutMs})
+   await longList.getByText('Posting Daily Ship Log Cuan ke dev-null.sh').first().waitFor({state:'attached',timeout:setupTimeoutMs})
+   await longList.getByText(/Disetujui|Approved/).first().waitFor({state:'attached',timeout:setupTimeoutMs})
+   const bottomMetrics=await longList.evaluate(el=>({scrollTop:el.scrollTop,scrollHeight:el.scrollHeight,clientHeight:el.clientHeight,distance:el.scrollHeight-el.scrollTop-el.clientHeight}))
+   assert.ok(bottomMetrics.distance<=20,`Room switch with async image and approval card must land at bottom at ${width}px: ${JSON.stringify(bottomMetrics)}`)
+   const lastMessageBox=await longList.locator('[data-message-id="long-last-57"]').boundingBox()
+   const listBox=await longList.boundingBox()
+   assert.ok(lastMessageBox&&listBox&&lastMessageBox.y>=listBox.y-1&&lastMessageBox.y+lastMessageBox.height<=listBox.y+listBox.height+20,`Message #57 must be in the viewport after room switch at ${width}px: message=${JSON.stringify(lastMessageBox)}, list=${JSON.stringify(listBox)}`)
+   const scrollBtnWrapper=page.locator('[data-testid="scroll-to-bottom-button"]').locator('..').locator('..')
+   assert.equal(await scrollBtnWrapper.getAttribute('aria-hidden'),'true',`Scroll-to-bottom button must be hidden at bottom after room switch at ${width}px`)
+   assert.equal(await page.locator('[data-testid="scroll-to-bottom-badge"]').count(),0,`No stale scroll-to-bottom badge after room switch at ${width}px`)
+   await page.screenshot({path:path.join(output,`inbox-autoscroll-bottom-${width}.png`)})
+   await longList.evaluate(el=>{el.scrollTop=400;el.dispatchEvent(new Event('scroll'))})
+   await page.waitForFunction(()=>Math.abs(document.querySelector('.inbox-message-list')?.scrollTop-400)<=20)
+   assert.equal(await scrollBtnWrapper.getAttribute('aria-hidden'),'false',`Scroll-to-bottom button must appear after manual upward scroll at ${width}px`)
+   await page.screenshot({path:path.join(output,`inbox-autoscroll-scrolled-up-${width}.png`)})
+   await longList.evaluate(el=>{el.scrollTop=0;el.dispatchEvent(new Event('scroll'))})
+   const loadOlderBtn=longList.getByRole('button',{name:/Muat pesan sebelumnya|Load older messages/}).first()
+   await loadOlderBtn.waitFor({state:'visible',timeout:setupTimeoutMs})
+   const beforeLoadMetrics=await longList.evaluate(el=>({scrollTop:el.scrollTop,scrollHeight:el.scrollHeight}))
+   await loadOlderBtn.click()
+   await longList.getByText('Pesan arsip lama #1 yang dimuat lewat pagination.').waitFor({state:'attached',timeout:setupTimeoutMs})
+   const afterLoadMetrics=await longList.evaluate(el=>({scrollTop:el.scrollTop,scrollHeight:el.scrollHeight,distance:el.scrollHeight-el.scrollTop-el.clientHeight}))
+   const expectedScrollTop=beforeLoadMetrics.scrollTop+(afterLoadMetrics.scrollHeight-beforeLoadMetrics.scrollHeight)
+   assert.ok(afterLoadMetrics.scrollHeight>beforeLoadMetrics.scrollHeight,`Pagination must increase scrollHeight at ${width}px`)
+   assert.ok(Math.abs(afterLoadMetrics.scrollTop-expectedScrollTop)<=20,`Pagination anchor must remain stable at ${width}px: expected=${expectedScrollTop}, got=${JSON.stringify(afterLoadMetrics)}`)
+   assert.ok(afterLoadMetrics.distance>200,`Pagination must not yank the viewport to bottom at ${width}px: ${JSON.stringify(afterLoadMetrics)}`)
+   checks.push({width,inbox_autoscroll_room_switch:true,async_content_bottom:true,manual_scroll_preserved:true,pagination_anchor_preserved:true})
    await context.close()
    await browser.close()
    browser=null
@@ -2987,9 +3045,9 @@ try{
     assert.equal(await page.locator('[data-testid="chat-room-project-name"]').count(),0,'Unbound Chat Room header must not render a project sub-text')
     await page.screenshot({path:path.join(output,`chat-room-unbound-header-${width}.png`)})
 
-    // Long room (57 messages) with delayed async image, collapsible text, and approved card:
-    // opening must land at the latest message with no stale scroll-to-bottom badge.
     await page.goto(new URL('/inbox/c-long-scroll',origin).href,{waitUntil:'domcontentloaded'})
+    // Long room (57 messages) with delayed async image, collapsible text, and approved card:
+    // direct opening must land at the latest message without a stale badge.
     const longList=page.locator('.inbox-message-list')
     await longList.waitFor({state:'visible',timeout:setupTimeoutMs})
     await longList.getByText('Pesan terakhir #57 — viewport harus mendarat di sini.').waitFor({state:'attached',timeout:setupTimeoutMs})
@@ -3012,6 +3070,9 @@ try{
       distance:el.scrollHeight-el.scrollTop-el.clientHeight,
     }))
     assert.ok(bottomMetrics.distance<=20,`Long room with async image and approval card must land at bottom on open at ${width}px, got ${JSON.stringify(bottomMetrics)}`)
+    const lastMessageBox=await longList.locator('[data-message-id="long-last-57"]').boundingBox()
+    const listBox=await longList.boundingBox()
+    assert.ok(lastMessageBox&&listBox&&lastMessageBox.y>=listBox.y-1&&lastMessageBox.y+lastMessageBox.height<=listBox.y+listBox.height+20,`Message #57 must be visible at the bottom on open at ${width}px: message=${JSON.stringify(lastMessageBox)}, list=${JSON.stringify(listBox)}`)
     const scrollBtnWrapper=page.locator('[data-testid="scroll-to-bottom-button"]').locator('..').locator('..')
     assert.equal(await scrollBtnWrapper.getAttribute('aria-hidden'),'true',`Scroll-to-bottom button must be hidden at bottom on open at ${width}px`)
     assert.equal(await page.locator('[data-testid="scroll-to-bottom-badge"]').count(),0,`No stale scroll-to-bottom unread badge on open at ${width}px`)
