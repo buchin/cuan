@@ -3,14 +3,18 @@ package server
 import (
 	"context"
 	"errors"
+	"sort"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/task"
 )
 
 // A normal conversational turn may delegate an exact saved proposal through the
 // existing authenticated delegation path. Recover that proposal's native scope
 // without rewriting the user's message or interpreting arbitrary text as consent.
-// Only the immediately preceding, provenance-checked proposal is eligible.
+// Any latest undecided proposal from this agent in the room remains eligible
+// across ordinary clarifying Q&A turns until a decision, a launched task, or a
+// newer proposal supersedes it.
 func (s *Server) delegationPlan(ctx context.Context, authorization *db.ProjectMessage, owner, agent string) (*approvedInboxPlan, error) {
 	if p := decodeInboxPlanDecision(authorization.Content); p != nil {
 		return decodeApprovedInboxPlan(authorization.Content), nil
@@ -37,20 +41,43 @@ func (s *Server) delegationPlan(ctx context.Context, authorization *db.ProjectMe
 	if err != nil {
 		return nil, err
 	}
-	var previous *db.ProjectMessage
-	for i := range messages {
-		m := &messages[i]
-		if !m.CreatedAt.Before(authorization.CreatedAt) {
-			continue
-		}
-		if previous == nil || m.CreatedAt.After(previous.CreatedAt) || (m.CreatedAt.Equal(previous.CreatedAt) && m.ID > previous.ID) {
-			previous = m
+	launchedAuthIDs := map[string]bool{}
+	if s.taskSvc != nil {
+		if existing, tErr := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: authorization.RoomID}); tErr == nil {
+			for _, t := range existing {
+				if t != nil && t.SourceMessageID != "" {
+					launchedAuthIDs[t.SourceMessageID] = true
+				}
+			}
 		}
 	}
-	if previous == nil || previous.AuthorType != "agent" || previous.AuthorID != agent || parseInboxApprovalPlan(previous.Content) == nil {
+	var prior []db.ProjectMessage
+	for _, m := range messages {
+		if m.CreatedAt.Before(authorization.CreatedAt) {
+			prior = append(prior, m)
+		}
+	}
+	sort.SliceStable(prior, func(i, j int) bool {
+		if !prior[i].CreatedAt.Equal(prior[j].CreatedAt) {
+			return prior[i].CreatedAt.After(prior[j].CreatedAt)
+		}
+		return prior[i].ID > prior[j].ID
+	})
+	var candidate *db.ProjectMessage
+	for i := range prior {
+		m := &prior[i]
+		if m.AuthorType == "user" && (decodeInboxPlanDecision(m.Content) != nil || launchedAuthIDs[m.ID]) {
+			return nil, nil
+		}
+		if m.AuthorType == "agent" && m.AuthorID == agent && parseInboxApprovalPlan(m.Content) != nil {
+			candidate = m
+			break
+		}
+	}
+	if candidate == nil {
 		return nil, nil
 	}
-	p, err := s.persistedInboxPlan(ctx, authorization.RoomID, owner, agent, previous.ID)
+	p, err := s.persistedInboxPlan(ctx, authorization.RoomID, owner, agent, candidate.ID)
 	if err != nil {
 		return nil, err
 	}
