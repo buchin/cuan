@@ -478,7 +478,20 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 // the task workspace (.) or CUAN_TASK_ARTIFACTS_DIR so read-only reviewers can
 // inspect screenshots without dirtying the checked-out repository.
 func resolveAttachmentDestination(raw, artifactsDir string) (rootDir, relPath string, ok bool) {
-	cleaned := filepath.Clean(strings.TrimSpace(raw))
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "session:") {
+		dir := strings.TrimSpace(artifactsDir)
+		rel := filepath.Clean(strings.TrimSpace(strings.TrimPrefix(trimmed, "session:")))
+		if dir == "" || rel == "" || rel == "." || !filepath.IsLocal(rel) {
+			return "", "", false
+		}
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			return "", "", false
+		}
+		return absDir, rel, true
+	}
+	cleaned := filepath.Clean(trimmed)
 	if cleaned == "" || cleaned == "." {
 		return "", "", false
 	}

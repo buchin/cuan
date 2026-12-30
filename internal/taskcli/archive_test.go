@@ -103,3 +103,19 @@ func TestArchiveCommandValidatesDestinationBeforeRequest(t *testing.T) {
 		t.Fatal("archive request was sent before validating destination path")
 	}
 }
+
+func TestResolveAttachmentDestinationSessionPrefix(t *testing.T) {
+	artifacts := t.TempDir()
+	root, rel, ok := resolveAttachmentDestination("session:nested/cuanaff.tar.gz", artifacts)
+	if !ok || root != artifacts || rel != filepath.Join("nested", "cuanaff.tar.gz") {
+		t.Fatalf("unexpected session resolution: ok=%v root=%q rel=%q wantRoot=%q", ok, root, rel, artifacts)
+	}
+	for _, invalid := range []string{"session:", "session:.", "session:../escape.tar.gz", "session:/abs/file.tar.gz"} {
+		if _, _, ok := resolveAttachmentDestination(invalid, artifacts); ok {
+			t.Fatalf("expected %q to be rejected", invalid)
+		}
+	}
+	if _, _, ok := resolveAttachmentDestination("session:cuanaff.tar.gz", ""); ok {
+		t.Fatal("expected session: prefix without CUAN_TASK_ARTIFACTS_DIR to be rejected")
+	}
+}
