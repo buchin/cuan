@@ -487,12 +487,24 @@ func (s *Server) maybeAutoContinueAfterDone(ctx context.Context, q db.InboxReque
 	if nextPlan == nil {
 		return output, false
 	}
-	// Normalize project_id when the model only supplied project_name matching the bound project.
+	// Normalize project_id when the model only supplied project_name matching any registered project.
 	if strings.TrimSpace(nextPlan.ProjectID) == "" && strings.TrimSpace(nextPlan.ProjectName) != "" && s.projectSvc != nil {
+		targetName := strings.TrimSpace(nextPlan.ProjectName)
 		if resolved, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && resolved != nil {
-			if strings.EqualFold(strings.TrimSpace(nextPlan.ProjectName), strings.TrimSpace(resolved.Name)) ||
-				strings.EqualFold(strings.TrimSpace(nextPlan.ProjectName), strings.TrimSpace(resolved.ID)) {
+			if strings.EqualFold(targetName, strings.TrimSpace(resolved.Name)) ||
+				strings.EqualFold(targetName, strings.TrimSpace(resolved.ID)) {
 				nextPlan.ProjectID = resolved.ID
+			}
+		}
+		if strings.TrimSpace(nextPlan.ProjectID) == "" {
+			if projects, err := s.projectSvc.List(ctx); err == nil {
+				for _, p := range projects {
+					if strings.EqualFold(targetName, strings.TrimSpace(p.Name)) ||
+						strings.EqualFold(targetName, strings.TrimSpace(p.ID)) {
+						nextPlan.ProjectID = p.ID
+						break
+					}
+				}
 			}
 		}
 	}

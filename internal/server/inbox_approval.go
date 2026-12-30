@@ -140,7 +140,7 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 		}
 		p.ExecutionCategory = task.ExecutionCategoryOps
 	}
-	if p.MaxAutoSteps < 0 || p.MaxAutoSteps > maxAllowedAutoContinueSteps || len(p.AllowedProjectIDs) > 10 {
+	if p.MaxAutoSteps < 0 || p.MaxAutoSteps > maxAllowedAutoContinueSteps {
 		return nil
 	}
 	if len(p.AllowedProjectIDs) > 0 {
@@ -149,7 +149,7 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 		for _, id := range p.AllowedProjectIDs {
 			trimmed := strings.TrimSpace(id)
 			if trimmed == "" || seen[trimmed] {
-				return nil
+				continue
 			}
 			seen[trimmed] = true
 			cleaned = append(cleaned, trimmed)
@@ -160,7 +160,7 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 		p.MaxAutoSteps = defaultMaxAutoContinueSteps
 	}
 	if !p.coordinatorResolution() {
-		if (p.ProjectID == "") == (p.ProjectName == "") {
+		if p.ProjectID == "" && p.ProjectName == "" {
 			return nil
 		} else if p.ProjectID == "" && project.IsOpsProjectName(p.ProjectName) {
 			p.ProjectID = project.ProjectIDOps

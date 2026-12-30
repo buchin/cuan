@@ -45,6 +45,13 @@ func TestParseInboxApprovalPlanAutoContinueBounds(t *testing.T) {
 		t.Fatal("expected auto_continue_until_gate without project_id/project_name to be rejected")
 	}
 
+	// Both project_id and project_name accepted (project_id wins without dropping the plan).
+	bothFields := "```cuan-approval\n" + `{"title":"Migrate","description":"Move app","project_id":"proj_1","project_name":"termapi","allowed_project_ids":["proj_1"," proj_1 ","proj_2"]}` + "\n```"
+	bothPlan := parseInboxApprovalPlan(bothFields)
+	if bothPlan == nil || bothPlan.ProjectID != "proj_1" || len(bothPlan.AllowedProjectIDs) != 2 {
+		t.Fatalf("expected both project_id/project_name accepted and duplicates deduped, got %+v", bothPlan)
+	}
+
 	// Coordinator resolution plans cannot auto-continue.
 	resolve := "```cuan-approval\n" + `{"title":"Resolve","description":"Close rooms","resolve_room_ids":["11111111-1111-4111-8111-111111111111"],"auto_continue_until_gate":true}` + "\n```"
 	if parseInboxApprovalPlan(resolve) != nil {
