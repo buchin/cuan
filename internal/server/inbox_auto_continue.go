@@ -340,10 +340,29 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 			return autoContinueState{}
 		}
 		plan := decodeApprovedInboxPlan(msg.Content)
-		if plan == nil || !plan.Plan.autoContinueEnabled() {
+		var rootPlan inboxApprovalPlan
+		maxSteps := receipt.MaxSteps
+		if plan != nil {
+			if !plan.Plan.autoContinueEnabled() {
+				return autoContinueState{}
+			}
+			rootPlan = plan.Plan
+			if plan.Plan.MaxAutoSteps > 0 && plan.Plan.MaxAutoSteps <= maxAllowedAutoContinueSteps {
+				maxSteps = plan.Plan.MaxAutoSteps
+			}
+		} else if msg.AuthorType != "user" || s.isCustomerRoom(ctx, msg.RoomID) {
 			return autoContinueState{}
+		} else {
+			title := strings.TrimSpace(d.Title)
+			if len(receipt.CompletedTitles) > 0 && strings.TrimSpace(receipt.CompletedTitles[0]) != "" {
+				title = strings.TrimSpace(receipt.CompletedTitles[0])
+			}
+			rootPlan = inboxApprovalPlan{
+				Title:             title,
+				ProjectID:         receipt.ProjectID,
+				ExecutionCategory: d.ExecutionCategory,
+			}
 		}
-		maxSteps := plan.Plan.MaxAutoSteps
 		if maxSteps <= 0 || maxSteps > maxAllowedAutoContinueSteps {
 			maxSteps = defaultMaxAutoContinueSteps
 		}
@@ -352,7 +371,7 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 			reqID = s.lookupApprovalRequestID(ctx, msg.RoomID, "", receipt.RootApprovalMessageID)
 		}
 		allowedProjects := resolveAllowedProjectIDs(receipt.ProjectID, receipt.AllowedProjectIDs)
-		if len(allowedProjects) == 0 {
+		if len(allowedProjects) == 0 && plan != nil {
 			allowedProjects = resolveAllowedProjectIDs(d.ProjectID, plan.Plan.AllowedProjectIDs)
 		}
 		return autoContinueState{
@@ -362,8 +381,8 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 			RootTaskID:             receipt.RootTaskID,
 			Step:                   receipt.Step,
 			MaxSteps:               maxSteps,
-			RootPlan:               plan.Plan,
-			RootPolicy:             mergeRootPolicy(executionpolicy.FromInstructions(d.Instructions), plan.Plan),
+			RootPlan:               rootPlan,
+			RootPolicy:             mergeRootPolicy(executionpolicy.FromInstructions(d.Instructions), rootPlan),
 			AllowedProjectIDs:      allowedProjects,
 			CompletedProjectIDs:    appendBoundedUnique(receipt.CompletedProjectIDs, strings.TrimSpace(d.ProjectID), maxTrackedAutoContinueItems),
 			SeenFingerprints:       append([]string(nil), receipt.SeenFingerprints...),
@@ -371,7 +390,8 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 			CompletedTitles:        append([]string(nil), receipt.CompletedTitles...),
 		}
 	}
-	// Root task created directly from an Owner-approved plan.
+	// Root task created from either an Owner-approved plan or a direct Owner
+	// delegation message (cuan-delegate) inside a non-customer room.
 	if d.SourceMessageID == "" || s.isAutoContinueStopped(ctx, d.ID) {
 		return autoContinueState{}
 	}
@@ -380,14 +400,27 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 		return autoContinueState{}
 	}
 	plan := decodeApprovedInboxPlan(msg.Content)
-	if plan == nil || !plan.Plan.autoContinueEnabled() {
+	var rootPlan inboxApprovalPlan
+	maxSteps := defaultMaxAutoContinueSteps
+	if plan != nil {
+		if !plan.Plan.autoContinueEnabled() {
+			return autoContinueState{}
+		}
+		rootPlan = plan.Plan
+		if plan.Plan.MaxAutoSteps > 0 && plan.Plan.MaxAutoSteps <= maxAllowedAutoContinueSteps {
+			maxSteps = plan.Plan.MaxAutoSteps
+		}
+	} else if msg.AuthorType != "user" || s.isCustomerRoom(ctx, msg.RoomID) {
 		return autoContinueState{}
+	} else {
+		rootPlan = inboxApprovalPlan{
+			Title:             strings.TrimSpace(d.Title),
+			Description:       strings.TrimSpace(d.Summary),
+			ProjectID:         d.ProjectID,
+			ExecutionCategory: d.ExecutionCategory,
+		}
 	}
-	maxSteps := plan.Plan.MaxAutoSteps
-	if maxSteps <= 0 || maxSteps > maxAllowedAutoContinueSteps {
-		maxSteps = defaultMaxAutoContinueSteps
-	}
-	rootFP := autoContinueProposalFingerprint(d.ProjectID, plan.Plan.Title, plan.Plan.Description)
+	rootFP := autoContinueProposalFingerprint(d.ProjectID, rootPlan.Title, rootPlan.Description)
 	return autoContinueState{
 		Enabled:               true,
 		RootApprovalMessageID: d.SourceMessageID,
@@ -395,9 +428,9 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 		RootTaskID:            d.ID,
 		Step:                  1,
 		MaxSteps:              maxSteps,
-		RootPlan:              plan.Plan,
-		RootPolicy:            mergeRootPolicy(executionpolicy.FromInstructions(d.Instructions), plan.Plan),
-		AllowedProjectIDs:     resolveAllowedProjectIDs(d.ProjectID, plan.Plan.AllowedProjectIDs),
+		RootPlan:              rootPlan,
+		RootPolicy:            mergeRootPolicy(executionpolicy.FromInstructions(d.Instructions), rootPlan),
+		AllowedProjectIDs:     resolveAllowedProjectIDs(d.ProjectID, rootPlan.AllowedProjectIDs),
 		CompletedProjectIDs:   appendBoundedUnique(nil, strings.TrimSpace(d.ProjectID), maxTrackedAutoContinueItems),
 		SeenFingerprints:      []string{rootFP},
 	}
