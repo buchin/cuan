@@ -297,7 +297,7 @@ func (s *Service) SnapshotTaskGuidance(instructions string, p *ProjectResponse) 
 		if start < 0 || json.Unmarshal([]byte(snapshotBody(result, start, size)), &snapshot) != nil {
 			return "", errors.New("Project task context could not be verified")
 		}
-		environment, environmentErr := s.environmentForNewTask(p.Metadata)
+		environment, environmentErr := s.environmentForNewTask(p.ID, p.Metadata)
 		if environmentErr != nil {
 			return "", environmentErr
 		}
@@ -318,8 +318,87 @@ func (s *Service) SnapshotTaskGuidance(instructions string, p *ProjectResponse) 
 	return result[:start] + snapshotMarker + string(raw) + "\n```", nil
 }
 
-func (s *Service) environmentForNewTask(metadata json.RawMessage) (string, error) {
+// UpsertSharedEnvironmentSecrets stores Owner-level encrypted secrets in the
+// singleton Server Ops project so every authorized project task inherits them
+// automatically as the Single Source of Truth (migration-safe with Cuan's DB).
+func (s *Service) UpsertSharedEnvironmentSecrets(ctx context.Context, values map[string]string) error {
+	if len(values) == 0 {
+		return nil
+	}
+	if s.authSecret == "" {
+		return errors.New("shared environment encryption is unavailable")
+	}
+	for k, v := range values {
+		if err := ValidateImportedEnvironmentSecret(k, v); err != nil {
+			return err
+		}
+	}
+	if _, err := s.EnsureOps(ctx); err != nil {
+		return err
+	}
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	current, err := s.store.GetProject(ctx, ProjectIDOps)
+	if err != nil {
+		return err
+	}
+	metadata := map[string]json.RawMessage{}
+	if len(current.Metadata) > 0 && json.Unmarshal(current.Metadata, &metadata) != nil || metadata == nil {
+		return errors.New("shared environment metadata is invalid")
+	}
+	const encryptedEnvironmentKey = "cuan_encrypted_environment"
+	secrets := map[string]string{}
+	if raw := metadata[encryptedEnvironmentKey]; len(raw) > 0 && json.Unmarshal(raw, &secrets) != nil {
+		return errors.New("shared environment storage is invalid")
+	}
+	if secrets == nil {
+		secrets = map[string]string{}
+	}
+	for k, v := range values {
+		encrypted, err := crypto.Encrypt(v, s.authSecret)
+		if err != nil {
+			return errors.New("shared environment could not be encrypted")
+		}
+		secrets[k] = encrypted
+	}
+	metadata[encryptedEnvironmentKey], _ = json.Marshal(secrets)
+	next := *current
+	next.Metadata, err = json.Marshal(metadata)
+	if err != nil {
+		return errors.New("shared environment could not be saved")
+	}
+	next.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
+	return s.saveSettings(ctx, &next, current.UpdatedAt)
+}
+
+func (s *Service) sharedSecretsForNewTask(currentID string) map[string]string {
+	if s == nil || s.store == nil || s.authSecret == "" || currentID == ProjectIDOps {
+		return nil
+	}
+	ops, err := s.store.GetProject(context.Background(), ProjectIDOps)
+	if err != nil || ops == nil || len(ops.Metadata) == 0 {
+		return nil
+	}
+	var root map[string]json.RawMessage
+	if json.Unmarshal(ops.Metadata, &root) != nil {
+		return nil
+	}
+	var values map[string]string
+	if raw := root["cuan_encrypted_environment"]; len(raw) == 0 || json.Unmarshal(raw, &values) != nil {
+		return nil
+	}
+	decrypted := make(map[string]string, len(values))
+	for k, ciphertext := range values {
+		if plain, err := crypto.Decrypt(ciphertext, s.authSecret); err == nil && ValidateImportedEnvironmentSecret(k, plain) == nil {
+			decrypted[k] = plain
+		}
+	}
+	return decrypted
+}
+
+func (s *Service) environmentForNewTask(currentID string, metadata json.RawMessage) (string, error) {
 	environment := SettingsFromMetadata(metadata).Environment
+	projectPlain := ParseEnvironment(environment)
 	var values map[string]string
 	var root map[string]json.RawMessage
 	if len(metadata) > 0 && json.Unmarshal(metadata, &root) != nil {
@@ -327,6 +406,27 @@ func (s *Service) environmentForNewTask(metadata json.RawMessage) (string, error
 	}
 	if raw := root["cuan_encrypted_environment"]; len(raw) > 0 && json.Unmarshal(raw, &values) != nil {
 		return "", errors.New("Project environment could not be verified")
+	}
+	// Prepend Owner-level shared secrets as base layer; project-tagged keys always override.
+	if shared := s.sharedSecretsForNewTask(currentID); len(shared) > 0 {
+		sharedKeys := make([]string, 0, len(shared))
+		for key := range shared {
+			sharedKeys = append(sharedKeys, key)
+		}
+		sort.Strings(sharedKeys)
+		prefix := ""
+		for _, key := range sharedKeys {
+			if _, inPlain := projectPlain[key]; inPlain {
+				continue
+			}
+			if _, inEnc := values[key]; inEnc {
+				continue
+			}
+			prefix += key + "=" + quoteEnvironmentValue(shared[key]) + "\n"
+		}
+		if prefix != "" {
+			environment = prefix + environment
+		}
 	}
 	keys := make([]string, 0, len(values))
 	for key := range values {
@@ -339,7 +439,7 @@ func (s *Service) environmentForNewTask(metadata json.RawMessage) (string, error
 		if err != nil || ValidateImportedEnvironmentSecret(key, plain) != nil {
 			return "", errors.New("Saved project environment could not be verified")
 		}
-		if _, exists := ParseEnvironment(environment)[key]; exists {
+		if _, exists := projectPlain[key]; exists {
 			return "", errors.New("Project environment has a conflicting key; review settings before starting a task")
 		}
 		if environment != "" && !strings.HasSuffix(environment, "\n") {

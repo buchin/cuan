@@ -147,6 +147,8 @@ func parseInboxSecretInput(content string) (string, *InboxSecretInput, error) {
 				return "", nil, errors.New("invalid environment variable name")
 			}
 		}
+	case "shared_env":
+		// Owner-level encrypted secrets stored in Server Ops project (Single Source of Truth).
 	case "vault":
 		// General encrypted storage; no required params
 	default:
@@ -414,6 +416,15 @@ func (s *Server) processInboxSecretFieldsTarget(ctx context.Context, roomID, mes
 			return "", http.StatusInternalServerError, fmt.Errorf("Gagal menyimpan environment variable: %v", err)
 		}
 		return fmt.Sprintf("✓ Environment variable %s untuk project **%s** berhasil disimpan dengan aman.", strings.Join(savedNames, ", "), curr.Name), http.StatusOK, nil
+
+	case "shared_env":
+		if s.projectSvc == nil {
+			return "", http.StatusServiceUnavailable, errors.New("Project service tidak tersedia")
+		}
+		if err := s.projectSvc.UpsertSharedEnvironmentSecrets(ctx, values); err != nil {
+			return "", http.StatusBadRequest, fmt.Errorf("Gagal menyimpan kredensial bersama: %v", err)
+		}
+		return fmt.Sprintf("✓ Kredensial bersama (%s) berhasil disimpan terenkripsi dan otomatis tersedia untuk seluruh proyek.", strings.Join(savedNames, ", ")), http.StatusOK, nil
 
 	default:
 		secret, err := s.remoteMCPSecret()
