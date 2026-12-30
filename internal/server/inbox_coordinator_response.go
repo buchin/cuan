@@ -21,7 +21,9 @@ const inboxDelegationPayloadSchema = `{"type":"object","properties":{"proposal_m
 
 const inboxProposalDecisionDelegationPayloadSchema = `{"type":"object","properties":{"proposal_message_id":{"type":"string"},"authorization_message_id":{"type":"string"},"action":{"type":"string","enum":["run"]}},"required":["proposal_message_id","authorization_message_id"],"additionalProperties":false}`
 
-const inboxCoordinatorSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string"},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["approval"]},"payload":` + inboxApprovalPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["delegation"]},"payload":` + inboxDelegationPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["memory","memory_search","task_draft","task_cancel","task_reopen","task_link","prompt_choices","secret_input","mcp_input","customer_reply","schedule","project","skill","team","brain","brand_memory"]},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
+const inboxPromptChoicesPayloadSchema = `{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"},"variant":{"enum":["primary","outline","ghost"]}},"required":["id","label"],"additionalProperties":false}},"allow_other":{"type":"boolean"}},"additionalProperties":false}`
+
+const inboxCoordinatorSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string"},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["approval"]},"payload":` + inboxApprovalPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["delegation"]},"payload":` + inboxDelegationPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["memory","memory_search","task_draft","task_cancel","task_reopen","task_link","prompt_choices","secret_input","mcp_input","customer_reply","schedule","project","skill","team","brain","brand_memory"]},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]},"prompt_choices":{"anyOf":[{"type":"null"},` + inboxPromptChoicesPayloadSchema + `]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
 
 const inboxProposalDecisionSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string"},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["delegation"]},"payload":` + inboxProposalDecisionDelegationPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["approval","memory","memory_search","task_draft","task_cancel","task_reopen","task_link","prompt_choices","secret_input","customer_reply","schedule","project","skill","team","brain","brand_memory"]},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
 
@@ -43,6 +45,7 @@ const inboxScrumMasterDirectives = `
 - When an unresolved task is already linked to this room and the Owner gives a follow-up that changes the execution method, supplies access, corrects a constraint, or says to continue, treat that as an update to the same task when its outcome is unchanged. Read the linked task and latest Owner messages yourself, then emit a cuan-delegate task revision with the existing task_id, original authorization_message_id and project_id. Put the new Owner instruction and concrete next checks in revision. Do not just say "I'll continue" or ask for approval again when the Owner has already authorized the work. Keep the original scope and explicit safety boundaries; never use a method that violates them. Only create a different task when the requested outcome is genuinely different.
 - Do not loop an Owner-facing Inbox deliverable back into a bound worker. If the latest task report says it cannot read or send to the Owner room, treat that as the designed worker boundary, not unfinished worker work. As the unbound Inbox coordinator, read the linked task report and inspect the current room yourself. When the report already contains the requested complete user-facing text, a valid cuan-approval payload and the relevant delivered image, use the canonical task completion delivery and verify the resulting room message. Do not requeue the worker to access the Owner room or to prove the coordinator's own delivery. Revise the worker only for missing content, evidence or artifacts it can actually supply. Keep external execution behind the Owner's explicit approval.
 - Never print, echo, or leak production secrets/tokens/API keys into chat or task logs. When generating a new bearer token on a project's server for a project-scoped custom HTTPS MCP connector inside an authorized non-read-only task, pipe the generated secret JSON directly into "$CUAN_TASK_EXECUTABLE" task provision-remote (stdin only) or call provision_current_project_remote_mcp (which invokes POST /api/v1/task-agent/{id}/apps/provision-remote write-only and returns only non-secret metadata) so the Owner does not need to copy-paste it manually. Only ask the Owner to configure a secret directly when it is an existing third-party credential the Owner holds or when no write-only provisioning path is available.
+- When executing a non-card action (such as project, memory, brand_memory, schedule, skill, team, brain, or task_cancel) AND asking the Owner a follow-up choice question in the same reply, also emit the optional top-level ` + "`prompt_choices`" + ` object alongside ` + "`action`" + ` so interactive buttons are never dropped.
 - Close the loop against the PO's intent, not task status alone. Before claiming completion, verify every linked task is done and compare the delivered result with the original requested outcome; a done task or merged commit by itself does not prove the PO's intent was met. For production claims, verify deployment success for the relevant commit. Then post one concise, evidence-backed close-out message; do not leave a stale "belum rilis / belum aktif" message as the last word. Mark the conversation resolved only through a supported resolution action and only when all tasks are done, the PO's intent is verified met, and no unresolved blocker or complaint remains. If deployment is unavailable, distinguish clearly between code-verified/merged and live in production; never claim either without evidence or ask the PO to publish work already handled.`
 
 const inboxAnalysisRecoveryInstruction = `The previous reply attempted a tool that the runtime denied. Its partial reply was not accepted and none of its application actions were applied. This does not establish the outcome of other native activity. Answer the SAME original target message, preserving its intent and all supplied constraints: a request for a plan remains planning, a clarification remains clarification, and an actual code question remains that question. Do not turn every recovery into technical investigation. Use supplied conversation and task evidence first. Do not read platform/orchestration source merely to compose a plan, ask a question or format JSON. Use native read-only file/search tools (read_file, view_file, list_dir, grep_search, find_by_name) only when the original requested answer depends on specific missing current implementation facts. Do not use terminal execution: never call run_command, terminal, browser, write or execution tools, even for a search. Do not repeat implementation or external effects, or inspect provider HOME/transcripts to reconstruct history. Preserve uncertainty; never claim denied activity succeeded or work started.
@@ -57,6 +60,7 @@ type inboxCoordinatorResponse struct {
 		Kind    string          `json:"kind"`
 		Payload json.RawMessage `json:"payload"`
 	} `json:"action"`
+	PromptChoices json.RawMessage `json:"prompt_choices,omitempty"`
 }
 
 // Reject duplicate keys before typed decoding: ambiguous actions must never
@@ -191,7 +195,8 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 	}
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(firstRaw, &fields)
-	if len(fields) != 3 || len(fields["reply"]) == 0 || fields["reply"][0] != '"' || len(fields["topic_title"]) == 0 || fields["topic_title"][0] != '"' || len(fields["action"]) == 0 {
+	hasTopChoices := len(fields["prompt_choices"]) > 0
+	if (len(fields) != 3 && !(len(fields) == 4 && hasTopChoices)) || len(fields["reply"]) == 0 || fields["reply"][0] != '"' || len(fields["topic_title"]) == 0 || fields["topic_title"][0] != '"' || len(fields["action"]) == 0 {
 		return "", bad
 	}
 	value.Reply = strings.TrimSpace(value.Reply)
@@ -348,6 +353,21 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 	}
 	if strings.TrimSpace(output) == "" {
 		return "", bad
+	}
+	if trimmedChoices := bytes.TrimSpace(value.PromptChoices); len(trimmedChoices) > 0 && !bytes.Equal(trimmedChoices, []byte("null")) {
+		if value.Action != nil && (value.Action.Kind == "prompt_choices" || value.Action.Kind == "approval" || value.Action.Kind == "secret_input" || value.Action.Kind == "mcp_input") {
+			return "", bad
+		}
+		var topChoices InboxPromptChoices
+		if strictCoordinatorJSON(trimmedChoices, &topChoices) != nil {
+			return "", bad
+		}
+		encoded, _ := json.Marshal(&topChoices)
+		candidate := output + "\n\n```cuan-prompt\n" + string(encoded) + "\n```"
+		if _, parsed := splitInboxPromptChoices("agent", candidate); parsed == nil {
+			return "", bad
+		}
+		output = candidate
 	}
 	if value.TopicTitle != "" {
 		encoded, _ := json.Marshal(map[string]string{"title": value.TopicTitle})

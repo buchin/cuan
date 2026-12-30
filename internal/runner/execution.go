@@ -560,6 +560,13 @@ func (r *Runner) processCompletionEventAndDoD(ctx context.Context, ws *git.TaskW
 			} else {
 				r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Autonomous DoD Evaluator: Ditemukan %d gap. Tindakan: %s.",
 					len(evalRes.Gaps), evalRes.Action))
+				for i, gap := range evalRes.Gaps {
+					if i >= 5 {
+						r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("  ... (+%d gap lainnya)", len(evalRes.Gaps)-5))
+						break
+					}
+					r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("  - %s", gap))
+				}
 				if evalRes.Action == "auto_requeue" {
 					compReq.RequeueFeedback = evalRes.RequeueInstructions
 					r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Auto-Requeue: Task dijadwalkan ulang ke attempt #%d dengan timeout adaptif %v.",
