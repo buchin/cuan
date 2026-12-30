@@ -204,7 +204,17 @@ as authoritative remote verification rather than marking blocked when unauthenti
 sandbox gh or git ls-remote fails. For writable non-read-only tasks that need to
 register or update a project-scoped custom HTTPS MCP connector without exposing
 tokens, pipe the JSON payload into "$CUAN_TASK_EXECUTABLE" task provision-remote
-(stdin only; write-only) or call provision_current_project_remote_mcp. Other
+(stdin only; write-only) or call provision_current_project_remote_mcp. For
+writable or ops tasks bound to a registered project that need to store a new
+secret (such as an SSH private key) into the project's encrypted environment
+without printing or echoing its value, use
+"$CUAN_TASK_EXECUTABLE" task env-import --key KEY --file /path/to/secret (or
+omit --file to read from stdin; write-only, rejects existing keys with 409,
+never returns the secret). For read-only tasks inspecting private GitHub
+repositories without raw tokens, use "$CUAN_TASK_EXECUTABLE" task inspect-repo
+--owner OWNER --name REPO for metadata (including created_at) and
+"$CUAN_TASK_EXECUTABLE" task archive --owner OWNER --repo REPO --output
+session:archive.tar.gz for streaming tarball/zipball download. Other
 Owner/account-wide writes remain Coordinator operations.
 
 ## Task reporting
