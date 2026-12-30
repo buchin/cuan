@@ -31,6 +31,7 @@ type autoContinueChainReceipt struct {
 	Step                   int      `json:"step"`
 	MaxSteps               int      `json:"max_steps"`
 	ProjectID              string   `json:"project_id"`
+	AllowedProjectIDs      []string `json:"allowed_project_ids,omitempty"`
 	SeenFingerprints       []string `json:"seen_fingerprints,omitempty"`
 	SeenResultFingerprints []string `json:"seen_result_fingerprints,omitempty"`
 	CompletedTitles        []string `json:"completed_titles,omitempty"`
@@ -45,9 +46,23 @@ type autoContinueState struct {
 	MaxSteps               int
 	RootPlan               inboxApprovalPlan
 	RootPolicy             executionpolicy.PublicationPolicy
+	AllowedProjectIDs      []string
 	SeenFingerprints       []string
 	SeenResultFingerprints []string
 	CompletedTitles        []string
+}
+
+func resolveAllowedProjectIDs(rootProjectID string, declared []string) []string {
+	out := make([]string, 0, len(declared)+1)
+	if r := strings.TrimSpace(rootProjectID); r != "" {
+		out = append(out, r)
+	}
+	for _, id := range declared {
+		if trimmed := strings.TrimSpace(id); trimmed != "" && !containsString(out, trimmed) {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func autoContinueProposalFingerprint(projectID, title, description string) string {
@@ -172,6 +187,10 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 		if reqID == "" {
 			reqID = s.lookupApprovalRequestID(ctx, msg.RoomID, "", receipt.RootApprovalMessageID)
 		}
+		allowedProjects := resolveAllowedProjectIDs(receipt.ProjectID, receipt.AllowedProjectIDs)
+		if len(allowedProjects) == 0 {
+			allowedProjects = resolveAllowedProjectIDs(d.ProjectID, plan.Plan.AllowedProjectIDs)
+		}
 		return autoContinueState{
 			Enabled:                true,
 			RootApprovalMessageID:  receipt.RootApprovalMessageID,
@@ -181,6 +200,7 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 			MaxSteps:               maxSteps,
 			RootPlan:               plan.Plan,
 			RootPolicy:             mergeRootPolicy(executionpolicy.FromInstructions(d.Instructions), plan.Plan),
+			AllowedProjectIDs:      allowedProjects,
 			SeenFingerprints:       append([]string(nil), receipt.SeenFingerprints...),
 			SeenResultFingerprints: append([]string(nil), receipt.SeenResultFingerprints...),
 			CompletedTitles:        append([]string(nil), receipt.CompletedTitles...),
@@ -212,18 +232,22 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 		MaxSteps:              maxSteps,
 		RootPlan:              plan.Plan,
 		RootPolicy:            mergeRootPolicy(executionpolicy.FromInstructions(d.Instructions), plan.Plan),
+		AllowedProjectIDs:     resolveAllowedProjectIDs(d.ProjectID, plan.Plan.AllowedProjectIDs),
 		SeenFingerprints:      []string{rootFP},
 	}
 }
 
 // autoContinueAllowed enforces structural capability boundaries on any
-// automatically chained follow-up step: same project, no coordinator room
+// automatically chained follow-up step: target project must be explicitly
+// within the Owner-approved allowed_project_ids, no coordinator room
 // resolution, and no privilege escalation beyond the Owner-approved root plan.
-func autoContinueAllowed(rootProjectID string, rootPolicy executionpolicy.PublicationPolicy, next inboxApprovalPlan) bool {
+func autoContinueAllowed(rootProjectID string, allowedProjectIDs []string, rootPolicy executionpolicy.PublicationPolicy, next inboxApprovalPlan) bool {
 	if next.coordinatorResolution() || next.Continuation != nil {
 		return false
 	}
-	if strings.TrimSpace(rootProjectID) == "" || strings.TrimSpace(next.ProjectID) != strings.TrimSpace(rootProjectID) {
+	targetProjectID := strings.TrimSpace(next.ProjectID)
+	allowed := resolveAllowedProjectIDs(rootProjectID, allowedProjectIDs)
+	if targetProjectID == "" || !containsString(allowed, targetProjectID) {
 		return false
 	}
 	// Never escalate push, deploy, or read-only repository boundaries.
@@ -269,10 +293,14 @@ func (s *Server) maybeAutoContinueAfterDone(ctx context.Context, q db.InboxReque
 			}
 		}
 	}
-	if !autoContinueAllowed(d.ProjectID, state.RootPolicy, *nextPlan) {
+	if !autoContinueAllowed(d.ProjectID, state.AllowedProjectIDs, state.RootPolicy, *nextPlan) {
 		return output, false
 	}
-	nextFP := autoContinueProposalFingerprint(d.ProjectID, nextPlan.Title, nextPlan.Description)
+	targetProjectID := strings.TrimSpace(nextPlan.ProjectID)
+	if targetProjectID == "" {
+		targetProjectID = d.ProjectID
+	}
+	nextFP := autoContinueProposalFingerprint(targetProjectID, nextPlan.Title, nextPlan.Description)
 	if containsString(state.SeenFingerprints, nextFP) {
 		// No-progress loop guard: stop immediately if the exact same step is proposed again.
 		return output, false
@@ -356,7 +384,7 @@ func (s *Server) maybeAutoContinueAfterDone(ctx context.Context, q db.InboxReque
 	}
 	created, err := s.taskSvc.CreateTaskFromMessage(ctx, q.OwnerID, inputMsgID, task.CreateTaskRequest{
 		SourceRoomID:      q.RoomID,
-		ProjectID:         d.ProjectID,
+		ProjectID:         targetProjectID,
 		Title:             nextTitle,
 		Instructions:      nextInstructions,
 		AssignedAgent:     q.AgentID,
@@ -373,7 +401,8 @@ func (s *Server) maybeAutoContinueAfterDone(ctx context.Context, q db.InboxReque
 		ParentTaskID:           d.ID,
 		Step:                   nextStep,
 		MaxSteps:               state.MaxSteps,
-		ProjectID:              d.ProjectID,
+		ProjectID:              targetProjectID,
+		AllowedProjectIDs:      state.AllowedProjectIDs,
 		SeenFingerprints:       nextSeen,
 		SeenResultFingerprints: nextSeenResults,
 		CompletedTitles:        nextTitles,

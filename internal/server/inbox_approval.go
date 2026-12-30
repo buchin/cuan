@@ -93,6 +93,7 @@ type inboxApprovalPlan struct {
 	ReadOnlyRepository    *bool                  `json:"read_only_repository,omitempty"`
 	AutoContinueUntilGate bool                   `json:"auto_continue_until_gate,omitempty"`
 	MaxAutoSteps          int                    `json:"max_auto_steps,omitempty"`
+	AllowedProjectIDs     []string               `json:"allowed_project_ids,omitempty"`
 	AttachmentIDs         []string               `json:"attachment_ids,omitempty"`
 	Continuation          *inboxContinuationPlan `json:"continuation,omitempty"`
 }
@@ -121,17 +122,31 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 	}
 	if p.coordinatorResolution() {
 		if p.Continuation != nil || (p.ExecutionCategory != "" && p.ExecutionCategory != task.ExecutionCategoryOps) ||
-			len(p.RequiredStages) > 0 || p.AllowPush != nil || p.AllowDeploy != nil || p.ReadOnlyRepository != nil || p.AutoContinueUntilGate {
+			len(p.RequiredStages) > 0 || p.AllowPush != nil || p.AllowDeploy != nil || p.ReadOnlyRepository != nil || p.AutoContinueUntilGate || len(p.AllowedProjectIDs) > 0 {
 			return nil
 		}
 		p.ExecutionCategory = task.ExecutionCategoryOps
 	}
-	if p.MaxAutoSteps < 0 || p.MaxAutoSteps > maxAllowedAutoContinueSteps {
+	if p.MaxAutoSteps < 0 || p.MaxAutoSteps > maxAllowedAutoContinueSteps || len(p.AllowedProjectIDs) > 10 {
 		return nil
+	}
+	if len(p.AllowedProjectIDs) > 0 {
+		seen := make(map[string]bool, len(p.AllowedProjectIDs))
+		cleaned := make([]string, 0, len(p.AllowedProjectIDs))
+		for _, id := range p.AllowedProjectIDs {
+			trimmed := strings.TrimSpace(id)
+			if trimmed == "" || seen[trimmed] {
+				return nil
+			}
+			seen[trimmed] = true
+			cleaned = append(cleaned, trimmed)
+		}
+		p.AllowedProjectIDs = cleaned
 	}
 	if p.AutoContinueUntilGate && p.MaxAutoSteps == 0 {
 		p.MaxAutoSteps = defaultMaxAutoContinueSteps
-	} else if (p.ProjectID == "") == (p.ProjectName == "") {
+	}
+	if (p.ProjectID == "") == (p.ProjectName == "") {
 		return nil
 	} else if p.ProjectID == "" && project.IsOpsProjectName(p.ProjectName) {
 		p.ProjectID = project.ProjectIDOps
