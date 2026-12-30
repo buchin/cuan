@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -67,6 +68,7 @@ func (s *Server) backfillMediaAttachments(ctx context.Context, owner string) err
 	if owner != "visitor" {
 		sources = append(sources, "visitor")
 	}
+	var readErrs []error
 	for _, dirOwner := range sources {
 		root, err := attachmentRoot(dirOwner)
 		if err != nil {
@@ -83,8 +85,13 @@ func (s *Server) backfillMediaAttachments(ctx context.Context, owner string) err
 			if !entry.IsDir() || !db.IsValidUUID(entry.Name()) {
 				continue
 			}
-			raw, err := os.ReadFile(filepath.Join(root, entry.Name(), "metadata.json"))
+			metaPath := filepath.Join(root, entry.Name(), "metadata.json")
+			raw, err := os.ReadFile(metaPath)
 			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				readErrs = append(readErrs, fmt.Errorf("read %s: %w", metaPath, err))
 				continue
 			}
 			var a conversationAttachment
@@ -100,7 +107,7 @@ func (s *Server) backfillMediaAttachments(ctx context.Context, owner string) err
 			}
 		}
 	}
-	return nil
+	return errors.Join(readErrs...)
 }
 
 // mediaBackfillEntry tracks one owner's legacy import lifecycle so a completed

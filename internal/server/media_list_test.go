@@ -392,6 +392,108 @@ func TestMediaList_BackfillFailureCoolsDownInsteadOfStorming(t *testing.T) {
 	}
 }
 
+func TestMediaList_BackfillMetadataReadErrorTriggersRetryCooldown(t *testing.T) {
+	s, token := setupTestChatServer(t)
+	owner := s.visitorAttachmentOwner(context.Background())
+	if owner == "" {
+		t.Fatal("fixture owner unresolved")
+	}
+
+	// Make metadata.json a directory so os.ReadFile fails with a non-NotExist
+	// error reliably even when tests run as root.
+	badID := db.GenerateUUID()
+	badDir, err := attachmentDirectory(owner, badID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaPath := filepath.Join(badDir, "metadata.json")
+	if err := os.MkdirAll(metaPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+
+	// GET /api/v1/media must still return 200 immediately without blocking on backfill.
+	list, w := getMedia(t, s, token, "/api/v1/media")
+	if w.Code != 200 {
+		t.Fatalf("media list must succeed despite background metadata read error: %d %+v %s", w.Code, list, w.Body.String())
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var entry *mediaBackfillEntry
+	for time.Now().Before(deadline) {
+		if val, ok := s.mediaBackfillOwners.Load("owner:" + owner); ok {
+			e := val.(*mediaBackfillEntry)
+			e.mu.Lock()
+			settled := !e.running && (e.done || !e.retryAt.IsZero())
+			e.mu.Unlock()
+			if settled {
+				entry = e
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if entry == nil {
+		t.Fatal("background backfill did not settle")
+	}
+	entry.mu.Lock()
+	done, retryAt := entry.done, entry.retryAt
+	entry.mu.Unlock()
+	if done {
+		t.Fatal("owner must not be marked done permanently when metadata.json read fails")
+	}
+	if retryAt.IsZero() || !retryAt.After(time.Now()) {
+		t.Fatalf("expected future retry cooldown after metadata.json read failure, got %v", retryAt)
+	}
+	if !strings.Contains(logs.String(), "media_backfill") || !strings.Contains(logs.String(), "metadata.json") {
+		t.Fatalf("expected metadata.json read failure in server log, got: %s", logs.String())
+	}
+
+	// Simulate cooldown expiry after the read issue resolves: the next read
+	// retries, indexes the file, and marks the owner done.
+	if err := os.Remove(metaPath); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := json.Marshal(conversationAttachment{
+		ID: badID, Name: "recovered-legacy.pdf", Type: "application/pdf", Size: 14,
+		URL: "/api/v1/chat/attachments/" + badID,
+	})
+	if err := os.WriteFile(metaPath, meta, 0600); err != nil {
+		t.Fatal(err)
+	}
+	entry.mu.Lock()
+	entry.retryAt = time.Now().Add(-time.Second)
+	entry.mu.Unlock()
+
+	if _, w := getMedia(t, s, token, "/api/v1/media"); w.Code != 200 {
+		t.Fatalf("retry media list: %d %s", w.Code, w.Body.String())
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		entry.mu.Lock()
+		finished := !entry.running && entry.done
+		entry.mu.Unlock()
+		if finished {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	entry.mu.Lock()
+	done = entry.done
+	entry.mu.Unlock()
+	if !done {
+		t.Fatal("expected owner backfill to complete once metadata.json becomes readable")
+	}
+	recovered, w := getMedia(t, s, token, "/api/v1/media?q=recovered")
+	if w.Code != 200 || recovered.Total != 1 || recovered.Items[0].ID != badID {
+		t.Fatalf("expected recovered legacy file in inventory, got status=%d %+v", w.Code, recovered)
+	}
+}
+
 type failingMediaRepository struct{ err error }
 
 func (r failingMediaRepository) InsertMediaAttachment(context.Context, *db.MediaAttachment) error {
