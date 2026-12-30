@@ -868,6 +868,7 @@ func (s *Server) PostTaskCompletionMessage(ctx context.Context, t *task.Task) er
 		UpdatedAt:  now,
 	}
 
+	populateMessagePromptChoices(msg)
 	err := s.projectStudioRepo.CreateMessage(ctx, msg)
 	if err == nil || errors.Is(err, db.ErrDuplicateMessage) {
 		s.publishInbox(t.SourceRoomID)

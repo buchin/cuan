@@ -303,3 +303,20 @@ func formatNextOptionsOrStopFence(options []InboxPromptOption, lang string) stri
 	}
 	return formatNextOptionsPromptFence([]InboxPromptOption{{ID: nextOptionsStopID}}, lang)
 }
+
+// populateMessagePromptChoices extracts any trailing cuan-prompt fence from
+// msg.Content into the structured msg.PromptChoices JSONB field so new
+// messages persist choices structurally while remaining compatible with older
+// readers.
+func populateMessagePromptChoices(msg *db.ProjectMessage) {
+	if msg == nil || len(msg.PromptChoices) > 0 {
+		return
+	}
+	_, choices := splitInboxPromptChoices(msg.AuthorType, msg.Content)
+	if choices == nil || (len(choices.Options) == 0 && choices.Input == nil) {
+		return
+	}
+	if raw, err := json.Marshal(choices); err == nil {
+		msg.PromptChoices = raw
+	}
+}

@@ -702,6 +702,7 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		if msg.AuthorID == "" {
 			msg.AuthorID = "agent_cuan"
 		}
+		populateMessagePromptChoices(msg)
 		if err := s.projectStudioRepo.CreateMessage(ctx, msg); err != nil {
 			// A swallowed write failure here is indistinguishable from a
 			// posted card: the watchdog believes the owner was told while

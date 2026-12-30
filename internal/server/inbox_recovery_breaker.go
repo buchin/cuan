@@ -189,6 +189,7 @@ func (s *Server) escalateRecoveryBreaker(ctx context.Context, d *task.TaskDetail
 		}, "id")
 	}
 	msg := newInternalAgentMessage(d.SourceRoomID, d.AssignedAgent, content)
+	populateMessagePromptChoices(msg)
 	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
 		s.publishInbox(d.SourceRoomID)
 	}

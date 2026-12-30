@@ -275,6 +275,9 @@ func TestEscalateRecoveryBreaker_EmitsInteractiveChoices(t *testing.T) {
 	if strings.Contains(clean, "cuan-prompt") {
 		t.Fatalf("expected clean body without raw fence, got %q", clean)
 	}
+	if len(msgs[0].PromptChoices) == 0 {
+		t.Fatalf("expected structured PromptChoices JSONB populated on breaker message")
+	}
 }
 
 func TestSplitMessagePromptChoices_PrefersStructuredColumn(t *testing.T) {

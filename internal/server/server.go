@@ -766,6 +766,7 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 				CreatedAt:  time.Now().UTC(),
 				UpdatedAt:  time.Now().UTC(),
 			}
+			populateMessagePromptChoices(msg)
 			err := s.projectStudioRepo.CreateMessage(ctx, msg)
 			if err == nil {
 				s.publishInbox(roomID)
