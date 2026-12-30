@@ -32,7 +32,8 @@ Rules:
 3. Else if the completed findings reveal a concrete, high-value next task or remaining implementation gap that is NOT yet proposed (has_existing_followup_proposal is false) and genuinely needs owner authorization, emit action kind "approval" with a concise proposal payload (title, description, project_id/project_name, execution_category). Never auto-start work; keep scope concrete.
 4. Otherwise (when the owner's intent is already 100% fulfilled), write one concise, factual, readable close-out summary in reply using the user's language. If customer_room is false, emit action kind "prompt_choices" with payload {"options": [...]} offering 1-3 highest-business-value next moves for the PO. ` + nextOptionsQualityRule + ` Otherwise set action to null. Never suggest redundant re-checks or busywork.
 5. If deployment_receipt is present with health "healthy", treat it as the authoritative post-deploy state for release_sha. Worker summary/complete_note text captured before deployment_receipt.verified_at (such as "not yet deployed", "still 404 before deploy", or pre-deploy review gaps) describes the pre-deploy state and MUST NOT be reported as the current live production state. Never claim the release is incomplete or still failing unless there is post-deploy evidence recorded after deployment_receipt.verified_at; if a specific live check (like an optional env token or authenticated endpoint call) remains unverified after deploy, state that deployment succeeded and briefly note only that remaining check.
-6. Set topic_title to "". Never invent facts outside the supplied evidence, and keep git/internal jargon out of everyday replies unless requested.`
+6. Set topic_title to "". Never invent facts outside the supplied evidence, and keep git/internal jargon out of everyday replies unless requested.
+7. If auto_continue is present with enabled=true and step < max_steps, the Owner has already authorized autonomous continuation until a real gate. If the overall goal is not yet complete and the next step stays strictly inside the same project and existing capability boundary (no new credentials from the Owner, no irreversible/live-traffic switch, no privilege escalation), emit action kind "approval" with that single concrete next step (title, description, project_id, execution_category) so the server launches it automatically without interrupting the Owner. Stop and emit a concise summary plus prompt_choices or an owner-decision approval only when the goal is complete, step >= max_steps, or a real gate requires the Owner.`
 
 func (s *Server) recentVisibleRoomExcerpt(ctx context.Context, roomID string, maxMessages int, maxBytes int) []map[string]string {
 	if s == nil || s.projectStudioRepo == nil || roomID == "" || maxMessages <= 0 || maxBytes <= 0 {
@@ -379,6 +380,18 @@ func (s *Server) inboxPostDoneTurnPrompt(ctx context.Context, q db.InboxRequest)
 	if len(d.Deliverables) > 0 {
 		payload["deliverables"] = d.Deliverables
 	}
+	if auto := s.resolveAutoContinueState(ctx, d); auto.Enabled {
+		payload["auto_continue"] = map[string]any{
+			"enabled":                  true,
+			"root_approval_message_id": auto.RootApprovalMessageID,
+			"step":                     auto.Step,
+			"max_steps":                auto.MaxSteps,
+			"project_id":               d.ProjectID,
+			"read_only_repository":     auto.RootPolicy.ReadOnlyRepository,
+			"allow_push":               !auto.RootPolicy.DenyPush,
+			"allow_deploy":             !auto.RootPolicy.DenyDeploy,
+		}
+	}
 	if board := s.postDoneProjectBoardSnapshot(ctx, d.ProjectID, d.ID); len(board) > 0 {
 		payload["project_board"] = board
 	}
@@ -468,6 +481,9 @@ func (s *Server) finalizeInboxPostDoneOutput(ctx context.Context, q db.InboxRequ
 		if !validCustomerReplyDraft(draft) {
 			output = cleanBody
 		}
+	}
+	if continued, ok := s.maybeAutoContinueAfterDone(ctx, q, d, output); ok {
+		return continued
 	}
 	if strings.Contains(output, "```cuan-approval") && s.hasExistingFollowupProposal(ctx, q.RoomID, d) {
 		cleanBody, _ := splitInboxApproval("agent", output)

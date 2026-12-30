@@ -1,0 +1,172 @@
+package server
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/executionpolicy"
+	"github.com/buchin/cuan/internal/task"
+)
+
+func TestParseInboxApprovalPlanAutoContinueBounds(t *testing.T) {
+	// Default max_auto_steps when auto_continue_until_gate is enabled.
+	raw := "```cuan-approval\n" + `{"title":"Migrate VPS","description":"Prepare clean VPS","project_id":"proj_1","execution_category":"ops","auto_continue_until_gate":true}` + "\n```"
+	plan := parseInboxApprovalPlan(raw)
+	if plan == nil || !plan.AutoContinueUntilGate || plan.MaxAutoSteps != defaultMaxAutoContinueSteps {
+		t.Fatalf("expected default max_auto_steps=%d, got %+v", defaultMaxAutoContinueSteps, plan)
+	}
+
+	// Out-of-bounds max_auto_steps rejected.
+	tooMany := "```cuan-approval\n" + `{"title":"Migrate VPS","description":"Prepare clean VPS","project_id":"proj_1","auto_continue_until_gate":true,"max_auto_steps":101}` + "\n```"
+	if parseInboxApprovalPlan(tooMany) != nil {
+		t.Fatal("expected max_auto_steps=101 to be rejected")
+	}
+
+	// Coordinator resolution plans cannot auto-continue.
+	resolve := "```cuan-approval\n" + `{"title":"Resolve","description":"Close rooms","resolve_room_ids":["11111111-1111-4111-8111-111111111111"],"auto_continue_until_gate":true}` + "\n```"
+	if parseInboxApprovalPlan(resolve) != nil {
+		t.Fatal("expected coordinator resolution with auto_continue_until_gate to be rejected")
+	}
+}
+
+func TestAutoContinueAllowedCapabilityBoundaries(t *testing.T) {
+	roPolicy := executionpolicy.PublicationPolicy{ReadOnlyRepository: true, DenyPush: true, DenyDeploy: true}
+	if !autoContinueAllowed("proj_1", roPolicy, inboxApprovalPlan{ProjectID: "proj_1", ExecutionCategory: task.ExecutionCategoryReadOnly}) {
+		t.Fatal("expected same-project readonly follow-up to be allowed")
+	}
+	if autoContinueAllowed("proj_2", roPolicy, inboxApprovalPlan{ProjectID: "proj_2", ExecutionCategory: task.ExecutionCategoryReadOnly}) {
+		// root is proj_2, next is proj_2 -> allowed; test cross-project below.
+	}
+	if autoContinueAllowed("proj_1", roPolicy, inboxApprovalPlan{ProjectID: "proj_2", ExecutionCategory: task.ExecutionCategoryReadOnly}) {
+		t.Fatal("cross-project continuation must be blocked")
+	}
+	if autoContinueAllowed("proj_1", roPolicy, inboxApprovalPlan{ProjectID: "proj_1", ExecutionCategory: task.ExecutionCategoryCode}) {
+		t.Fatal("escalating readonly root to code execution must be blocked")
+	}
+	if autoContinueAllowed("proj_1", roPolicy, inboxApprovalPlan{ProjectID: "proj_1", AllowDeploy: boolPtr(true)}) {
+		t.Fatal("escalating allow_deploy must be blocked")
+	}
+	if autoContinueAllowed("proj_1", roPolicy, inboxApprovalPlan{ProjectID: "proj_1", AllowPush: boolPtr(true)}) {
+		t.Fatal("escalating allow_push must be blocked")
+	}
+	if autoContinueAllowed("proj_1", roPolicy, inboxApprovalPlan{ResolveRoomIDs: []string{"11111111-1111-4111-8111-111111111111"}}) {
+		t.Fatal("coordinator room resolution must never auto-continue")
+	}
+}
+
+func TestMaybeAutoContinueAfterDone_LaunchesAndRespectsBudget(t *testing.T) {
+	ctx := context.Background()
+	s, d, q := stalledReviewFixture(t, "completed")
+	roomID := q.RoomID
+	projectID := d.ProjectID
+	d.Status = task.TaskStatusDone
+	d.SourceRoomID = roomID
+	d.ExecutionCategory = task.ExecutionCategoryOps
+	d.Instructions = executionpolicy.UpsertContract("Cuan managed delegation v1.\nPrepare VPS foundation.", false, false, true)
+	exitZero := 0
+	now := time.Now().UTC()
+	d.LatestAttempt.Status = task.AttemptStatusSucceeded
+	d.LatestAttempt.ExitCode = &exitZero
+	d.LatestAttempt.FinishedAt = &now
+
+	rootMsgID := db.GenerateUUID()
+	rootReqID := db.GenerateUUID()
+	d.SourceMessageID = rootMsgID
+	approved := &approvedInboxPlan{
+		Action:    "approve",
+		MessageID: "proposal_1",
+		Plan: inboxApprovalPlan{
+			Title:                 "Migrasi VPS",
+			Description:           "Prepare clean VPS foundation",
+			ProjectID:             projectID,
+			ExecutionCategory:     task.ExecutionCategoryOps,
+			AllowPush:             boolPtr(false),
+			AllowDeploy:           boolPtr(false),
+			ReadOnlyRepository:    boolPtr(true),
+			AutoContinueUntilGate: true,
+			MaxAutoSteps:          2,
+		},
+	}
+	rootMsg := &db.ProjectMessage{
+		ID:         rootMsgID,
+		RoomID:     roomID,
+		AuthorType: "user",
+		AuthorID:   "operator_user",
+		AuthorName: "Owner",
+		Content:    inboxPlanDecisionContent(approved, "Setujui & Jalankan"),
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	reqStore := s.projectStudioRepo.(db.InboxRequestRepository)
+	if _, _, err := reqStore.AcceptInboxRequest(ctx, db.InboxRequest{
+		OwnerID:     q.OwnerID,
+		AgentID:     q.AgentID,
+		RoomID:      roomID,
+		RequestID:   rootReqID,
+		MessageID:   rootMsgID,
+		ReplyID:     db.GenerateUUID(),
+		PayloadHash: rootReqID,
+		State:       "completed",
+		CreatedAt:   now,
+		Deadline:    now.Add(time.Hour),
+	}, rootMsg); err != nil {
+		t.Fatalf("seed root approval request: %v", err)
+	}
+
+	approvalOut := "Fondasi selesai.\n\n```cuan-approval\n" + `{"title":"Pasang config dracin","description":"Pasang config Nginx dracin di VPS baru","project_id":"` + projectID + `","execution_category":"ops"}` + "\n```"
+
+	// Verify duplicate/loop guard rejects repeating the already-executed root step.
+	duplicateOut := "Fondasi selesai.\n\n```cuan-approval\n" + `{"title":"Migrasi VPS","description":"Prepare clean VPS foundation","project_id":"` + projectID + `","execution_category":"ops"}` + "\n```"
+	if gotDup, contDup := s.maybeAutoContinueAfterDone(ctx, q, d, duplicateOut); contDup || !strings.Contains(gotDup, "```cuan-approval") {
+		t.Fatalf("expected duplicate step to stop auto-continue, continued=%v got=%q", contDup, gotDup)
+	}
+
+	// Verify capability escalation (allow_deploy) is rejected inside maybeAutoContinueAfterDone.
+	escalatedOut := "Fondasi selesai.\n\n```cuan-approval\n" + `{"title":"Cutover DNS & deploy","description":"Aktifkan traffic produksi","project_id":"` + projectID + `","execution_category":"ops","allow_deploy":true}` + "\n```"
+	if gotEsc, contEsc := s.maybeAutoContinueAfterDone(ctx, q, d, escalatedOut); contEsc || !strings.Contains(gotEsc, "```cuan-approval") {
+		t.Fatalf("expected capability escalation to stop auto-continue, continued=%v got=%q", contEsc, gotEsc)
+	}
+
+	// Verify cross-project proposal is rejected inside maybeAutoContinueAfterDone.
+	crossProjOut := "Fondasi selesai.\n\n```cuan-approval\n" + `{"title":"Sentuh repo lain","description":"Ubah proyek lain","project_id":"proj_other","execution_category":"ops"}` + "\n```"
+	if gotCross, contCross := s.maybeAutoContinueAfterDone(ctx, q, d, crossProjOut); contCross || !strings.Contains(gotCross, "```cuan-approval") {
+		t.Fatalf("expected cross-project continuation to stop auto-continue, continued=%v got=%q", contCross, gotCross)
+	}
+
+	st := s.resolveAutoContinueState(ctx, d)
+	if !st.Enabled {
+		t.Fatalf("expected auto-continue state enabled, got %+v", st)
+	}
+	if s.isCustomerRoom(ctx, q.RoomID) {
+		t.Fatalf("expected non-customer room, roomID=%s", q.RoomID)
+	}
+	np := parseInboxApprovalPlan(approvalOut)
+	if np == nil || !autoContinueAllowed(d.ProjectID, st.RootPolicy, *np) {
+		t.Fatalf("expected nextPlan allowed: np=%+v rootProject=%s policy=%+v", np, d.ProjectID, st.RootPolicy)
+	}
+
+	got, continued := s.maybeAutoContinueAfterDone(ctx, q, d, approvalOut)
+	if !continued || !strings.Contains(got, "Langkah 1/2 selesai") || !strings.Contains(got, "Pasang config dracin") {
+		t.Fatalf("expected auto-continuation message, continued=%v got=%q", continued, got)
+	}
+	if strings.Contains(got, "```cuan-approval") {
+		t.Fatalf("auto-continued reply must not leave pending approval fence: %s", got)
+	}
+
+	// Verify step==max_steps stops cleanly and leaves approval card for PO.
+	d.Activities = append(d.Activities, &task.TaskActivity{
+		ID:           "act_step_2",
+		TaskID:       d.ID,
+		ActivityType: activityAutoContinueChain,
+		Author:       "coordinator",
+		Message:      `{"root_approval_message_id":"` + rootMsgID + `","root_task_id":"` + d.ID + `","parent_task_id":"parent","step":2,"max_steps":2,"project_id":"` + projectID + `"}`,
+		CreatedAt:    now,
+	})
+	stoppedOut, continuedAtCap := s.maybeAutoContinueAfterDone(ctx, q, d, approvalOut)
+	if continuedAtCap || !strings.Contains(stoppedOut, "```cuan-approval") {
+		t.Fatalf("expected budget cap to stop auto-continue and keep approval card, continued=%v got=%q", continuedAtCap, stoppedOut)
+	}
+}

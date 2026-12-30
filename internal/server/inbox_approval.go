@@ -88,11 +88,13 @@ type inboxApprovalPlan struct {
 	// RequiredStages declares which acceptance stages this work must reach.
 	// Absent means "not declared" and keeps the previous behaviour.
 	RequiredStages     []string               `json:"required_stages,omitempty"`
-	AllowPush          *bool                  `json:"allow_push,omitempty"`
-	AllowDeploy        *bool                  `json:"allow_deploy,omitempty"`
-	ReadOnlyRepository *bool                  `json:"read_only_repository,omitempty"`
-	AttachmentIDs      []string               `json:"attachment_ids,omitempty"`
-	Continuation       *inboxContinuationPlan `json:"continuation,omitempty"`
+	AllowPush             *bool                  `json:"allow_push,omitempty"`
+	AllowDeploy           *bool                  `json:"allow_deploy,omitempty"`
+	ReadOnlyRepository    *bool                  `json:"read_only_repository,omitempty"`
+	AutoContinueUntilGate bool                   `json:"auto_continue_until_gate,omitempty"`
+	MaxAutoSteps          int                    `json:"max_auto_steps,omitempty"`
+	AttachmentIDs         []string               `json:"attachment_ids,omitempty"`
+	Continuation          *inboxContinuationPlan `json:"continuation,omitempty"`
 }
 type approvedInboxPlan struct {
 	Action          string            `json:"action,omitempty"`
@@ -119,10 +121,16 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 	}
 	if p.coordinatorResolution() {
 		if p.Continuation != nil || (p.ExecutionCategory != "" && p.ExecutionCategory != task.ExecutionCategoryOps) ||
-			len(p.RequiredStages) > 0 || p.AllowPush != nil || p.AllowDeploy != nil || p.ReadOnlyRepository != nil {
+			len(p.RequiredStages) > 0 || p.AllowPush != nil || p.AllowDeploy != nil || p.ReadOnlyRepository != nil || p.AutoContinueUntilGate {
 			return nil
 		}
 		p.ExecutionCategory = task.ExecutionCategoryOps
+	}
+	if p.MaxAutoSteps < 0 || p.MaxAutoSteps > maxAllowedAutoContinueSteps {
+		return nil
+	}
+	if p.AutoContinueUntilGate && p.MaxAutoSteps == 0 {
+		p.MaxAutoSteps = defaultMaxAutoContinueSteps
 	} else if (p.ProjectID == "") == (p.ProjectName == "") {
 		return nil
 	} else if p.ProjectID == "" && project.IsOpsProjectName(p.ProjectName) {
