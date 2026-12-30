@@ -286,7 +286,11 @@ func (s *Service) createTaskWithID(ctx context.Context, author string, req Creat
 		if err != nil || p == nil {
 			return nil, fmt.Errorf("%w: project is unavailable", ErrInvalidTaskInput)
 		}
-		if snapshotter, ok := s.projectFinder.(ProjectGuidanceSnapshotter); ok {
+		snapshotter := s.projectGuidanceSnapshotter
+		if snapshotter == nil {
+			snapshotter, _ = s.projectFinder.(ProjectGuidanceSnapshotter)
+		}
+		if snapshotter != nil {
 			instructions, err = snapshotter.SnapshotTaskGuidance(instructions, p)
 			if err != nil {
 				return nil, fmt.Errorf("%w: project context could not be protected", ErrInvalidTaskInput)
