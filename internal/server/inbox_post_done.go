@@ -382,8 +382,41 @@ func (s *Server) inboxPostDoneTurnPrompt(ctx context.Context, q db.InboxRequest)
 	if board := s.postDoneProjectBoardSnapshot(ctx, d.ProjectID, d.ID); len(board) > 0 {
 		payload["project_board"] = board
 	}
+	if brand := s.postDoneBrandMemorySnapshot(q.OwnerID); len(brand) > 0 {
+		payload["brand_memory"] = brand
+	}
 	encoded, _ := json.Marshal(payload)
 	return string(encoded), d, true
+}
+
+func (s *Server) postDoneBrandMemorySnapshot(ownerID string) []map[string]string {
+	if s == nil {
+		return nil
+	}
+	owner := strings.TrimSpace(ownerID)
+	if owner == "" {
+		owner = "default"
+	}
+	profile, err := s.getTasteProfile(owner)
+	if err != nil || len(profile.BrandItems) == 0 {
+		return nil
+	}
+	const maxItems = 6
+	out := make([]map[string]string, 0, min(len(profile.BrandItems), maxItems))
+	for _, item := range profile.BrandItems {
+		content := strings.TrimSpace(item.Content)
+		if content == "" {
+			continue
+		}
+		out = append(out, map[string]string{
+			"topic":   truncateProjectText(strings.TrimSpace(item.Topic), 80),
+			"content": truncateProjectText(content, 240),
+		})
+		if len(out) >= maxItems {
+			break
+		}
+	}
+	return out
 }
 
 func (s *Server) postDoneProjectBoardSnapshot(ctx context.Context, projectID, excludeTaskID string) []map[string]string {
