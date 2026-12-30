@@ -32,6 +32,7 @@ type RepositorySummary struct {
 	Description   string    `json:"description,omitempty"`
 	Language      string    `json:"language,omitempty"`
 	DefaultBranch string    `json:"default_branch,omitempty"`
+	CreatedAt     time.Time `json:"created_at,omitempty"`
 	UpdatedAt     time.Time `json:"updated_at"`
 	Archived      bool      `json:"archived,omitempty"`
 	Fork          bool      `json:"fork,omitempty"`
@@ -81,6 +82,7 @@ type githubRepoWire struct {
 	Description string    `json:"description"`
 	Language    string    `json:"language"`
 	DefaultBr   string    `json:"default_branch"`
+	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	Archived    bool      `json:"archived"`
 	Fork        bool      `json:"fork"`
@@ -125,6 +127,7 @@ func (w githubRepoWire) toSummary() (RepositorySummary, string) {
 		Description:   truncateRunes(strings.TrimSpace(w.Description), maxRepoDescRunes),
 		Language:      strings.TrimSpace(w.Language),
 		DefaultBranch: strings.TrimSpace(w.DefaultBr),
+		CreatedAt:     w.CreatedAt,
 		UpdatedAt:     w.UpdatedAt,
 		Archived:      w.Archived,
 		Fork:          w.Fork,
