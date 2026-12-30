@@ -466,6 +466,9 @@ func (s *Server) reconcileDeployBranches(ctx context.Context) {
 
 		// The lane owns the checkout. Reading the remote while a deployment is
 		// building is harmless, but enqueueing another job is not useful work.
+		if s.deployCoordinator != nil && s.deployCoordinator.IsBusy(proj.ID) {
+			continue
+		}
 		if active, err := s.projectDeploymentRepo.GetActiveBuilding(ctx, proj.ID); err == nil && active != nil {
 			continue
 		}

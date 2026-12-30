@@ -566,6 +566,10 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 		}()
 	}
 	if isAutomaticDeployTrigger(triggerSource) && s.projectDeploymentRepo != nil {
+		if s.deployCoordinator != nil && s.deployCoordinator.IsBusy(proj.ID) {
+			log.Printf("[DeployLane] Skipping automatic %s trigger for project %s (commit %s): deployCoordinator owns active deployment", triggerSource, proj.ID, shortSHA)
+			return nil, false, nil
+		}
 		existing, err := s.findDeploymentForCommit(ctx, proj.ID, commitSHA)
 		if err != nil {
 			return nil, false, err

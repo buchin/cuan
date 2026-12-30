@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"github.com/buchin/cuan/internal/terminal"
 )
 
 const detachedOutputTailLimit = 8000
@@ -25,8 +26,10 @@ type DetachedJobRecord struct {
 	ID         string    `json:"id"`
 	Job        Job       `json:"job"`
 	PID        int       `json:"pid,omitempty"`
+	ScopeUnit  string    `json:"scope_unit,omitempty"`
 	StartedAt  time.Time `json:"started_at"`
 	JobPath    string    `json:"job_path"`
+	EnvPath    string    `json:"env_path,omitempty"`
 	LogPath    string    `json:"log_path"`
 	ResultPath string    `json:"result_path"`
 }
@@ -140,6 +143,17 @@ func RunDetachedWorker(jobPath string) error {
 	if err := readJSONFile(jobPath, &rec); err != nil {
 		return fmt.Errorf("read detached deploy job: %w", err)
 	}
+	if rec.EnvPath != "" {
+		var savedEnv []string
+		if err := readJSONFile(rec.EnvPath, &savedEnv); err == nil {
+			for _, entry := range savedEnv {
+				if k, v, ok := strings.Cut(entry, "="); ok && k != "" {
+					_ = os.Setenv(k, v)
+				}
+			}
+		}
+		_ = os.Remove(rec.EnvPath)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	defer cancel()
 
@@ -176,6 +190,7 @@ func StartDetached(stateDir, binaryPath string, job Job) (*DetachedJobRecord, er
 	}
 	id := detachedJobID(job)
 	jobPath := filepath.Join(stateDir, id+".job.json")
+	envPath := filepath.Join(stateDir, id+".env.json")
 	logPath := filepath.Join(stateDir, id+".log")
 	resultPath := filepath.Join(stateDir, id+".result.json")
 	rec := &DetachedJobRecord{
@@ -183,25 +198,35 @@ func StartDetached(stateDir, binaryPath string, job Job) (*DetachedJobRecord, er
 		Job:        job,
 		StartedAt:  time.Now().UTC(),
 		JobPath:    jobPath,
+		EnvPath:    envPath,
 		LogPath:    logPath,
 		ResultPath: resultPath,
 	}
+	if err := writeJSONAtomic(envPath, os.Environ()); err != nil {
+		return nil, err
+	}
 	if err := writeJSONAtomic(jobPath, rec); err != nil {
+		_ = os.Remove(envPath)
 		return nil, err
 	}
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
+		_ = os.Remove(envPath)
+		_ = os.Remove(jobPath)
 		return nil, err
 	}
 	defer logFile.Close()
 
-	cmd := exec.Command(binaryPath, "deploy-worker", "--job", jobPath)
+	command, args, scopeUnit := buildDetachedWorkerCommand(id, binaryPath, jobPath)
+	rec.ScopeUnit = scopeUnit
+	cmd := exec.Command(command, args...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Stdin = bytes.NewReader(nil)
 	cmd.Env = os.Environ()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
+		_ = os.Remove(envPath)
 		_ = os.Remove(jobPath)
 		_ = os.Remove(logPath)
 		return nil, fmt.Errorf("start detached deploy-worker: %w", err)
@@ -211,9 +236,44 @@ func StartDetached(stateDir, binaryPath string, job Job) (*DetachedJobRecord, er
 	// Release parent handle so the detached worker continues undisturbed if
 	// cuan-server stops or restarts while the deploy is running.
 	_ = cmd.Process.Release()
-	log.Printf("[DeployCoordinator] Started detached deploy-worker pid=%d project=%s task=%s job=%s",
-		rec.PID, job.ProjectID, job.TaskID, rec.ID)
+	log.Printf("[DeployCoordinator] Started detached deploy-worker pid=%d scope=%q project=%s task=%s job=%s",
+		rec.PID, rec.ScopeUnit, job.ProjectID, job.TaskID, rec.ID)
 	return rec, nil
+}
+
+// buildDetachedWorkerCommand wraps the detached deploy-worker inside a
+// transient systemd scope when available so restarts of cuan-server.service
+// (KillMode=control-group) never terminate an in-flight deploy. Credentials
+// are passed via the 0600 env file rather than argv.
+func buildDetachedWorkerCommand(jobID, binaryPath, jobPath string) (string, []string, string) {
+	return buildDetachedWorkerCommandWithConfig(terminal.WorkerScopeAvailability(), jobID, binaryPath, jobPath)
+}
+
+func buildDetachedWorkerCommandWithConfig(cfg terminal.WorkerScopeConfig, jobID, binaryPath, jobPath string) (string, []string, string) {
+	workerArgs := []string{"deploy-worker", "--job", jobPath}
+	if !cfg.Enabled {
+		return binaryPath, workerArgs, ""
+	}
+	unit := terminal.NewWorkerScopeUnit("deploy", jobID)
+	command := "systemd-run"
+	argv := make([]string, 0, 16)
+	if cfg.UseSudo {
+		command = "sudo"
+		argv = append(argv, "-n", "systemd-run")
+	}
+	argv = append(argv,
+		"--scope",
+		"--quiet",
+		"--collect",
+		"--unit="+unit,
+		"--slice="+cfg.Slice,
+	)
+	if cfg.UseSudo {
+		argv = append(argv, fmt.Sprintf("--uid=%d", cfg.UID), fmt.Sprintf("--gid=%d", cfg.GID))
+	}
+	argv = append(argv, "--", binaryPath)
+	argv = append(argv, workerArgs...)
+	return command, argv, unit
 }
 
 // WaitDetached polls a detached worker's result file and PID until completion
@@ -262,6 +322,9 @@ func CleanupDetachedJob(rec *DetachedJobRecord) {
 		return
 	}
 	_ = os.Remove(rec.JobPath)
+	if rec.EnvPath != "" {
+		_ = os.Remove(rec.EnvPath)
+	}
 	_ = os.Remove(rec.LogPath)
 	_ = os.Remove(rec.ResultPath)
 }

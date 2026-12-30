@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/buchin/cuan/internal/terminal"
 )
 
 func TestRunDetachedWorker_SuccessAndFailure(t *testing.T) {
@@ -105,5 +107,26 @@ func TestCoordinatorRecover_ReplaysFinishedDetachedJob(t *testing.T) {
 	remaining, err := ListDetachedJobs(dir)
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("expected detached job files cleaned up after recovery, got %d err=%v", len(remaining), err)
+	}
+}
+
+func TestBuildDetachedWorkerCommandWithConfig(t *testing.T) {
+	// Disabled falls back to direct binary execution.
+	cmd, args, unit := buildDetachedWorkerCommandWithConfig(terminal.WorkerScopeConfig{Enabled: false}, "job-1", "/usr/local/bin/cuan-server", "/tmp/job.json")
+	if cmd != "/usr/local/bin/cuan-server" || unit != "" || len(args) != 3 || args[0] != "deploy-worker" {
+		t.Fatalf("unexpected fallback command: cmd=%q args=%v unit=%q", cmd, args, unit)
+	}
+
+	// Enabled with sudo wraps inside systemd-run transient scope.
+	cfg := terminal.WorkerScopeConfig{Enabled: true, Slice: "cuan-agents.slice", UseSudo: true, UID: 1000, GID: 1000}
+	cmd, args, unit = buildDetachedWorkerCommandWithConfig(cfg, "job-2", "/usr/local/bin/cuan-server", "/tmp/job.json")
+	if cmd != "sudo" || !strings.HasPrefix(unit, "cuan-deploy-") || !strings.HasSuffix(unit, ".scope") {
+		t.Fatalf("unexpected scoped command: cmd=%q unit=%q args=%v", cmd, unit, args)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"-n systemd-run", "--scope", "--collect", "--slice=cuan-agents.slice", "--uid=1000", "--gid=1000", "-- /usr/local/bin/cuan-server deploy-worker --job /tmp/job.json"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in args %q", want, joined)
+		}
 	}
 }
