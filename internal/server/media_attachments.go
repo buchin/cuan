@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -101,24 +102,44 @@ func (s *Server) backfillMediaAttachments(ctx context.Context, owner string) err
 	return nil
 }
 
+// queueMediaBackfill schedules one idempotent legacy import per owner. It is
+// deliberately detached from the request deadline: reads always use the
+// inventory, while startup-era files become visible as the worker catches up.
+func (s *Server) queueMediaBackfill(owner string) {
+	if owner == "" {
+		return
+	}
+	if _, loaded := s.mediaBackfillOwners.LoadOrStore(owner, struct{}{}); loaded {
+		return
+	}
+	go func() {
+		defer s.mediaBackfillOwners.Delete(owner)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		if err := s.backfillMediaAttachments(ctx, owner); err != nil {
+			log.Printf("media_backfill owner=%q error=%q", owner, err)
+		}
+	}()
+}
+
 type mediaRoomRef struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
 }
 
 type mediaItem struct {
-	ID        string     `json:"id"`
-	Name      string     `json:"name"`
-	Type      string     `json:"type"`
-	Size      int64      `json:"size"`
-	URL       string     `json:"url"`
-	PublicURL string     `json:"public_url,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
-	Source    string     `json:"source"`
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	Type      string       `json:"type"`
+	Size      int64        `json:"size"`
+	URL       string       `json:"url"`
+	PublicURL string       `json:"public_url,omitempty"`
+	CreatedAt time.Time    `json:"created_at"`
+	Source    string       `json:"source"`
 	Room      mediaRoomRef `json:"room"`
-	MessageID string     `json:"message_id,omitempty"`
-	Sender    string     `json:"sender,omitempty"`
-	ProjectID string     `json:"project_id,omitempty"`
+	MessageID string       `json:"message_id,omitempty"`
+	Sender    string       `json:"sender,omitempty"`
+	ProjectID string       `json:"project_id,omitempty"`
 }
 
 // attachmentMessageContext resolves, for each attachment id, the first
@@ -132,6 +153,9 @@ func (s *Server) attachmentMessageContext(ctx context.Context, ids []string) map
 	want := map[string]bool{}
 	for _, id := range ids {
 		want[strings.ToLower(id)] = true
+	}
+	if s.db != nil {
+		return s.attachmentMessageContextSQL(ctx, ids, want)
 	}
 	rooms, err := s.projectStudioRepo.ListAllRooms(ctx)
 	if err != nil {
@@ -172,6 +196,57 @@ func (s *Server) attachmentMessageContext(ctx context.Context, ids []string) map
 		if len(out) == len(want) {
 			break
 		}
+	}
+	return out
+}
+
+// attachmentMessageContextSQL asks PostgreSQL for messages that mention only
+// the IDs on the current page, then resolves room metadata for those matches.
+// It avoids loading all rooms and every message body into the application.
+func (s *Server) attachmentMessageContextSQL(ctx context.Context, ids []string, want map[string]bool) map[string]mediaItem {
+	out := map[string]mediaItem{}
+	args := make([]any, 0, len(ids))
+	clauses := make([]string, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, "%"+strings.ToLower(id)+"%")
+		clauses = append(clauses, "lower(m.content) LIKE $"+strconv.Itoa(len(args)))
+	}
+	query := `SELECT m.id, m.room_id, m.author_id, m.author_name, m.content,
+	                 r.title, r.project_id
+	          FROM project_messages m
+	          JOIN project_rooms r ON r.id = m.room_id
+	          WHERE ` + strings.Join(clauses, " OR ") + `
+	          ORDER BY m.created_at ASC, m.id ASC`
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		log.Printf("media_context_lookup error=%q page_items=%d", err, len(ids))
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var messageID, roomID, authorID, authorName, content, roomTitle, projectID string
+		if err := rows.Scan(&messageID, &roomID, &authorID, &authorName, &content, &roomTitle, &projectID); err != nil {
+			log.Printf("media_context_scan error=%q", err)
+			return out
+		}
+		_, refs := decodeAttachmentMessage(content)
+		for _, ref := range refs {
+			key := strings.ToLower(ref)
+			if !want[key] {
+				continue
+			}
+			if _, exists := out[key]; exists {
+				continue
+			}
+			sender := authorName
+			if sender == "" {
+				sender = authorID
+			}
+			out[key] = mediaItem{Room: mediaRoomRef{ID: roomID, Title: roomTitle}, MessageID: messageID, Sender: sender, ProjectID: projectID}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("media_context_iter error=%q", err)
 	}
 	return out
 }
@@ -254,10 +329,7 @@ func (s *Server) handleListMedia(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	if err := s.backfillMediaAttachments(ctx, owner); err != nil {
-		respondJSONError(w, 503, "Media is temporarily unavailable")
-		return
-	}
+	s.queueMediaBackfill(owner)
 
 	filter := db.MediaAttachmentFilter{
 		OwnerID: owner,
@@ -292,6 +364,7 @@ func (s *Server) handleListMedia(w http.ResponseWriter, r *http.Request) {
 
 	rows, total, err := s.mediaStore().ListMediaAttachments(ctx, filter)
 	if err != nil {
+		log.Printf("media_list_failed owner=%q error=%q", owner, err)
 		respondJSONError(w, 503, "Media is temporarily unavailable")
 		return
 	}

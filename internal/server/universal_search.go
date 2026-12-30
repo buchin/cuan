@@ -274,9 +274,7 @@ func (s *Server) globalFiles(ctx context.Context, q string, offset int) ([]Unive
 	if owner == "" {
 		return out, nil
 	}
-	if err := s.backfillMediaAttachments(ctx, owner); err != nil {
-		return nil, err
-	}
+	s.queueMediaBackfill(owner)
 	rows, _, err := s.mediaStore().ListMediaAttachments(ctx, db.MediaAttachmentFilter{
 		OwnerID: owner, Query: q, Sort: "newest", Limit: 6, Offset: offset,
 	})

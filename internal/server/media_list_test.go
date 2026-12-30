@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
+	"log"
 	"mime/multipart"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/db"
 )
@@ -61,6 +65,26 @@ func TestMediaList_EmptyInventory(t *testing.T) {
 	}
 	if list.Items == nil || len(list.Items) != 0 || list.Total != 0 || list.HasMore {
 		t.Fatalf("empty media response must be an empty list: %+v", list)
+	}
+}
+
+func TestMediaList_LargeInventoryReturnsBoundedPage(t *testing.T) {
+	s, token := setupTestChatServer(t)
+	owner := s.visitorAttachmentOwner(context.Background())
+	store := s.mediaStore()
+	for i := 0; i < 6716; i++ {
+		id := db.GenerateUUID()
+		if err := store.InsertMediaAttachment(context.Background(), &db.MediaAttachment{
+			ID: id, OwnerID: owner, Name: "inventory-file.pdf", MimeType: "application/pdf",
+			Size: int64(i + 1), StoragePath: id + "/content.pdf", Source: db.AttachmentSourceChat,
+			CreatedAt: time.Date(2026, 1, 1, 0, 0, i%60, 0, time.UTC).Add(time.Duration(i) * time.Second),
+		}); err != nil {
+			t.Fatalf("seed inventory row %d: %v", i, err)
+		}
+	}
+	page, w := getMedia(t, s, token, "/api/v1/media?limit=50&offset=6666")
+	if w.Code != 200 || page.Total != 6716 || len(page.Items) != 50 || page.HasMore {
+		t.Fatalf("large inventory page: status=%d total=%d items=%d has_more=%t body=%s", w.Code, page.Total, len(page.Items), page.HasMore, w.Body.String())
 	}
 }
 
@@ -246,8 +270,21 @@ func TestMediaList_BackfillIsIdempotent(t *testing.T) {
 	}
 
 	first, w := getMedia(t, s, token, "/api/v1/media?q=legacy")
-	if w.Code != 200 || first.Total != 1 {
-		t.Fatalf("first backfill list: %d %+v %s", w.Code, first, w.Body.String())
+	if w.Code != 200 {
+		t.Fatalf("first backfill list must not wait or fail: %d %+v %s", w.Code, first, w.Body.String())
+	}
+	// The request reads only the current inventory. Legacy rows appear after
+	// the queued worker completes, and subsequent requests remain idempotent.
+	deadline := time.Now().Add(2 * time.Second)
+	for first.Total == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		first, w = getMedia(t, s, token, "/api/v1/media?q=legacy")
+		if w.Code != 200 {
+			t.Fatalf("backfill follow-up list: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if first.Total != 1 {
+		t.Fatalf("background backfill did not index the legacy file: %+v", first)
 	}
 	if first.Items[0].Source != "visitor" {
 		t.Fatalf("legacy visitor file source: %q", first.Items[0].Source)
@@ -259,6 +296,35 @@ func TestMediaList_BackfillIsIdempotent(t *testing.T) {
 	rows, total, err := s.mediaStore().ListMediaAttachments(context.Background(), db.MediaAttachmentFilter{OwnerID: owner, Query: "legacy", Limit: 10})
 	if err != nil || total != 1 || len(rows) != 1 {
 		t.Fatalf("inventory rows after double backfill: total=%d err=%v", total, err)
+	}
+}
+
+type failingMediaRepository struct{ err error }
+
+func (r failingMediaRepository) InsertMediaAttachment(context.Context, *db.MediaAttachment) error {
+	return nil
+}
+func (r failingMediaRepository) ListMediaAttachments(context.Context, db.MediaAttachmentFilter) ([]db.MediaAttachment, int, error) {
+	return nil, 0, r.err
+}
+
+func TestMediaList_LogsOriginalListErrorWithoutExposingIt(t *testing.T) {
+	s, token := setupTestChatServer(t)
+	s.mediaRepo = failingMediaRepository{err: errors.New("sensitive database connection detail")}
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+
+	_, w := getMedia(t, s, token, "/api/v1/media")
+	if w.Code != 503 {
+		t.Fatalf("list failure status=%d body=%s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "sensitive database connection detail") {
+		t.Fatalf("internal error leaked to user: %s", w.Body.String())
+	}
+	if !strings.Contains(logs.String(), `media_list_failed`) || !strings.Contains(logs.String(), `sensitive database connection detail`) {
+		t.Fatalf("original failure not present in structured server log: %s", logs.String())
 	}
 }
 
