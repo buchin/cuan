@@ -120,7 +120,9 @@ func TestManager_IdleSweeper(t *testing.T) {
 
 	mgr := NewManager(ManagerConfig{
 		WorkspacesDir: tempBase,
-		IdleTimeout:   50 * time.Millisecond,
+		// Keep background sweeper far away from the manual CleanIdleSessions
+		// call below so heavy host load cannot race the explicit count check.
+		IdleTimeout: 30 * time.Minute,
 	})
 	defer mgr.CloseAll()
 
