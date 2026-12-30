@@ -165,9 +165,56 @@ func TestChangedFilesForInspection_MergeCommitAndEmptySource(t *testing.T) {
 	if !contains(files, "web/src/features/inbox/InboxView.tsx") {
 		t.Fatalf("merge commit source lost UI file: %v", files)
 	}
+	if contains(files, "internal/server/routes.go") {
+		t.Fatalf("merge commit source leaked incoming mainline file: %v", files)
+	}
 
 	if _, err := client.ChangedFilesForInspection(context.Background(), dir, "", mergeCommit); err == nil {
 		t.Fatal("empty sourceCommit must not silently inspect targetCommit")
+	}
+}
+
+func TestChangedFilesForInspection_BackendMergeReconcilingMainUI(t *testing.T) {
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-b", "main")
+	runGit(t, dir, "config", "user.email", "t@t")
+	runGit(t, dir, "config", "user.name", "t")
+	base := commitFile(t, dir, "README.md", "base\n", "base")
+
+	// Task branch makes a pure backend change.
+	runGit(t, dir, "checkout", "-b", "task", base)
+	_ = commitFile(t, dir, "internal/server/archive.go", "package server\n", "backend archive")
+
+	// Mainline advances with an unrelated UI fix.
+	runGit(t, dir, "checkout", "main")
+	_ = commitFile(t, dir, "web/src/features/inbox/InboxSubPanel.tsx", "export const x = 1\n", "unrelated ui fix")
+
+	// Task reconciles main into itself (2-parent merge: parent1=task, parent2=main).
+	runGit(t, dir, "checkout", "task")
+	runGit(t, dir, "merge", "--no-ff", "-m", "reconcile main", "main")
+	sourceMerge := stringsTrim(runGit(t, dir, "rev-parse", "HEAD"))
+
+	// Cuan release applies sourceMerge onto main (parent1=main, parent2=sourceMerge).
+	runGit(t, dir, "checkout", "main")
+	runGit(t, dir, "merge", "--no-ff", "-m", "Apply verified task source "+sourceMerge, sourceMerge)
+	releaseMerge := stringsTrim(runGit(t, dir, "rev-parse", "HEAD"))
+
+	client := NewClient()
+	// Release merge inspection must report only backend archive.go.
+	files, err := client.ChangedFilesForInspection(context.Background(), dir, sourceMerge, releaseMerge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(files, "internal/server/archive.go") || contains(files, "web/src/features/inbox/InboxSubPanel.tsx") {
+		t.Fatalf("release merge leaked unrelated UI file: %v", files)
+	}
+	// Direct task merge inspection (S==T) must also exclude incoming main UI file.
+	files, err = client.ChangedFilesForInspection(context.Background(), dir, sourceMerge, sourceMerge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(files, "internal/server/archive.go") || contains(files, "web/src/features/inbox/InboxSubPanel.tsx") {
+		t.Fatalf("task reconcile merge leaked unrelated UI file: %v", files)
 	}
 }
 

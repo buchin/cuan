@@ -572,9 +572,20 @@ func (c *Client) commitOwnChangedFiles(ctx context.Context, root, commit string)
 		return nil, err
 	}
 	parts := strings.Fields(string(raw))
+	if len(parts) == 3 {
+		// For a 2-parent merge commit (e.g. a task branch reconciling origin/dev),
+		// diff-tree -m unions incoming upstream commits into the task's file list.
+		// Diff against the merged-in parent (parts[2]) so only changes carried by
+		// the branch itself (parts[1]) and merge resolutions are reported.
+		out, diffErr := c.snapshotGit(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", parts[2], commit)
+		if diffErr != nil {
+			return nil, diffErr
+		}
+		return parseNullSeparatedPaths(out), nil
+	}
 	args := []string{"diff-tree", "--root", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-renames", "-r", "--name-only", "-z"}
-	if len(parts) > 2 {
-		// Merge commits produce empty output in diff-tree unless -m is passed.
+	if len(parts) > 3 {
+		// Octopus merges produce empty output in diff-tree unless -m is passed.
 		args = append(args, "-m")
 	}
 	args = append(args, commit)
@@ -604,6 +615,19 @@ func (c *Client) ChangedFilesForInspection(parent context.Context, root, sourceC
 	}
 	if _, err := c.snapshotGit(ctx, root, "merge-base", "--is-ancestor", sourceCommit, targetCommit); err != nil {
 		return nil, err
+	}
+	if targetCommit != sourceCommit {
+		if raw, err := c.snapshotGit(ctx, root, "rev-list", "--parents", "-n", "1", targetCommit); err == nil {
+			parts := strings.Fields(string(raw))
+			// Cuan release merge: target merges sourceCommit (parts[2]) onto the base branch (parts[1]).
+			// Diffing base..target gives the exact files delivered by the task even when sourceCommit
+			// itself was a merge commit that reconciled upstream UI commits.
+			if len(parts) == 3 && parts[2] == sourceCommit {
+				if out, diffErr := c.snapshotGit(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", parts[1], targetCommit); diffErr == nil {
+					return parseNullSeparatedPaths(out), nil
+				}
+			}
+		}
 	}
 	return c.commitOwnChangedFiles(ctx, root, sourceCommit)
 }
