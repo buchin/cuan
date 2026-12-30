@@ -1266,6 +1266,8 @@ try{
    const headerName=page.locator('.wa-chat-header h2').first()
    await headerName.waitFor({state:'visible',timeout:setupTimeoutMs})
    assert.equal((await headerName.innerText()).trim(),'@cuan',`Agent Chat Room header must show its agent label (${width}px)`)
+   await page.evaluate(()=>window.__cuanFlushToastTimers?.())
+   await page.locator('[data-testid="system-update-toast"]').waitFor({state:'hidden',timeout:setupTimeoutMs})
    await assertAgentAvatarsUseBot(page.locator('.wa-chat-header'),`Bound agent chat header ${width}px`)
    await page.screenshot({path:path.join(output,`chat-room-project-header-${width}.png`)})
    await page.goto(new URL('/inbox/c-review',origin).href,{waitUntil:'domcontentloaded'})
