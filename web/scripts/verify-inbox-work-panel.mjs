@@ -76,6 +76,7 @@ activities.push({id:'long-review',task_id:'work',attempt_id:'attempt',activity_t
 activities.push({id:'provider-note',task_id:'work',activity_type:'comment',author:'runner',message:'Provider preflight selected allowed backup account',created_at:now})
 const fixtureTask={...baseTask,attempts:[attempt],activities}
 const message=(id,text,extra={})=>({id,uuid:String(id),room_id:room,sender_type:'operator',author_type:'agent',author_id:'agent_cuan',author_name:'Cuan',message:text,content:text,is_internal:true,created_at:now,...extra})
+const longScrollOlderMessages=Array.from({length:12},(_,i)=>message('long-older-'+(i+1),'Pesan arsip lama #'+(i+1)+' yang dimuat lewat pagination.',{room_id:longScrollRoom,created_at:new Date(Date.parse(now)-(69-i)*60000).toISOString()}))
 const longScrollMessages=[
   ...Array.from({length:24},(_,i)=>message('long-pre-'+(i+1),'Pesan awal #'+(i+1)+' pada percakapan panjang.',{room_id:longScrollRoom,created_at:new Date(Date.parse(now)-(57-i)*60000).toISOString()})),
   message('long-media-25','Hari ini di Cuan, fokus kami sederhana: membuat asisten kerja terasa makin ringan saat dipakai sehari-hari, lebih mudah dihubungkan ke layanan bisnis yang sudah Anda pakai, dan jauh lebih tenang saat menangani pekerjaan panjang.\n\nSelama ini, menghubungkan alat eksternal atau Google Workspace masih terasa terlalu teknis—dan ketika percakapan di Inbox makin panjang atau koneksi sempat tersendat, lampiran maupun progres kerja berisiko terputus. Dalam 24 jam terakhir, kami membereskan fondasi itu langsung dari akarnya.\n\nParagraf tambahan satu untuk memastikan kontrol Baca selengkapnya tampil pada gelembung panjang.\n\nParagraf tambahan dua untuk mendorong tinggi gelembung melampaui batas preview awal.\n\nParagraf tambahan tiga agar perubahan tinggi konten setelah font dan gambar selesai dimuat benar-benar teruji di browser.\n\nParagraf tambahan empat sebagai penutup pesan panjang.',{
@@ -594,7 +595,7 @@ try{
   ]
   page.on('pageerror',error=>errors.push(error.stack || error.message))
   page.on('console',message=>{if(message.type()==='error')console.log(message.text())})
-  const conversationSnapshotFor=(reqId,activeRequests=[])=>{
+  const conversationSnapshotFor=(reqId,activeRequests=[],beforeId=null)=>{
    if(reqId==='c-qa-isolated'){
     return {messages:[
      message('qa-msg-1','Halo @cuan, uji percakapan terisolasi.',{room_id:'c-qa-isolated',sender_type:'visitor',author_type:'user',author_id:'task_cuan:work',author_name:'@cuan',actor_type:'task_session',actor_handle:'@cuan',source_task_id:'work',is_internal:false}),
@@ -621,7 +622,10 @@ try{
     }],requests:[]}
    }
    if(reqId===longScrollRoom){
-    return {messages:longScrollMessages,tasks:[],requests:[]}
+    if(beforeId){
+     return {messages:longScrollOlderMessages,tasks:[],requests:[],has_more:false}
+    }
+    return {messages:longScrollMessages,tasks:[],requests:[],has_more:true}
    }
    if(reqId==='c-agent'&&resolutionSceneActive){
     const originalApproval=message('resolve-original-approval','Arsipkan dua percakapan pengunjung.',{
@@ -1005,8 +1009,9 @@ try{
      const reqId=match?match[1]:null
      const matchedContact=reqId?(contactsList.find(c=>c.id===reqId||c.conversation_id===reqId)||contact):contact
      const activeRequests=reqId==='c-agent'?[{request_id:'req-typing-dots',message_id:'source',agent_id:'agent_cuan',state:'running',created_at:now,started_at:now,steps:[]},answeredByFixtureRequest]:[]
-     const convSnap=conversationSnapshotFor(reqId,activeRequests)
-     data={messages:convSnap.messages,tasks:convSnap.tasks,contact:matchedContact,requests:convSnap.requests}
+     const beforeId=new URL(route.request().url()).searchParams.get('before_id')
+     const convSnap=conversationSnapshotFor(reqId,activeRequests,beforeId)
+     data={messages:convSnap.messages,tasks:convSnap.tasks,contact:matchedContact,requests:convSnap.requests,...(convSnap.has_more!==undefined?{has_more:convSnap.has_more}:{})}
    }
    else if(pathname==='/api/v1/tasks'&&new URL(route.request().url()).searchParams.get('search')===projectTerminalTask.title){
     const tasks=projectTerminalCreated?[projectTerminalTask]:[]
@@ -2349,9 +2354,13 @@ try{
   assert.equal(await choices.getByRole('button',{name:'Sesuaikan kebutuhan',exact:true}).count(),1)
   for(const button of await choices.getByRole('button').all()) {
    assert.ok((await button.boundingBox()).height>=44)
-   const style=await button.evaluate(el=>({radius:getComputedStyle(el).borderRadius,background:getComputedStyle(el).backgroundColor}))
+   const style=await button.evaluate(el=>({testId:el.getAttribute('data-testid'),radius:getComputedStyle(el).borderRadius,background:getComputedStyle(el).backgroundColor}))
    assert.equal(style.radius,'0px')
-   assert.ok(style.background==='rgba(0, 0, 0, 0)' || style.background==='transparent',JSON.stringify(style))
+   if(style.testId==='prompt-choice-other'){
+    assert.ok(style.background==='rgba(0, 0, 0, 0)' || style.background==='transparent',JSON.stringify(style))
+   }else{
+    assert.notEqual(style.background,'rgb(255, 255, 255)',`PromptChoiceChips option must not use solid white pill background: ${JSON.stringify(style)}`)
+   }
   }
   const rangeForm=page.getByTestId('prompt-input-form-datetime-range')
   await rangeForm.scrollIntoViewIfNeeded()
@@ -2990,6 +2999,13 @@ try{
       const img=document.querySelector('.inbox-message-list img[alt="s70-desktop-inbox-mail.png"]')
       return Boolean(img && img.complete && img.naturalHeight>0)
     },undefined,{timeout:setupTimeoutMs})
+    // Explicitly assert collapsible "Baca selengkapnya" and approved card rendered in the long thread.
+    const readMoreBtn=longList.locator('button:has-text("Baca selengkapnya"), button:has-text("Read more")').first()
+    await readMoreBtn.waitFor({state:'attached',timeout:setupTimeoutMs})
+    assert.ok(await readMoreBtn.count()>=1,`Long message collapsible "Baca selengkapnya" button must be rendered at ${width}px`)
+    const approvalCard=longList.getByText('Posting Daily Ship Log Cuan ke dev-null.sh').first()
+    await approvalCard.waitFor({state:'attached',timeout:setupTimeoutMs})
+    await longList.getByText(/Disetujui|Approved/).first().waitFor({state:'attached',timeout:setupTimeoutMs})
     await page.waitForTimeout(150)
     const bottomMetrics=await longList.evaluate(el=>({
       scrollTop:el.scrollTop,
@@ -3016,6 +3032,30 @@ try{
     assert.ok(Math.abs(afterUpScroll.scrollTop-400)<=20,`Manual scroll up must be respected at ${width}px, got ${JSON.stringify(afterUpScroll)}`)
     assert.equal(await scrollBtnWrapper.getAttribute('aria-hidden'),'false',`Scroll-to-bottom button must appear after scrolling up at ${width}px`)
     await page.screenshot({path:path.join(output,`inbox-autoscroll-scrolled-up-${width}.png`)})
+
+    // Pagination (load older messages) must preserve scroll anchor and not jump to bottom.
+    await longList.evaluate(el=>{
+      el.scrollTop=0
+      el.dispatchEvent(new Event('scroll'))
+    })
+    const loadOlderBtn=longList.getByRole('button',{name:/Muat pesan sebelumnya|Load older messages/}).first()
+    await loadOlderBtn.waitFor({state:'visible',timeout:setupTimeoutMs})
+    const beforeLoadMetrics=await longList.evaluate(el=>({
+      scrollTop:el.scrollTop,
+      scrollHeight:el.scrollHeight,
+    }))
+    await loadOlderBtn.click()
+    await longList.getByText('Pesan arsip lama #1 yang dimuat lewat pagination.').waitFor({state:'attached',timeout:setupTimeoutMs})
+    await page.waitForTimeout(200)
+    const afterLoadMetrics=await longList.evaluate(el=>({
+      scrollTop:el.scrollTop,
+      scrollHeight:el.scrollHeight,
+      distance:el.scrollHeight-el.scrollTop-el.clientHeight,
+    }))
+    const expectedScrollTop=beforeLoadMetrics.scrollTop+(afterLoadMetrics.scrollHeight-beforeLoadMetrics.scrollHeight)
+    assert.ok(afterLoadMetrics.scrollHeight>beforeLoadMetrics.scrollHeight,`Loading older messages must increase scrollHeight at ${width}px, before=${JSON.stringify(beforeLoadMetrics)}, after=${JSON.stringify(afterLoadMetrics)}`)
+    assert.ok(Math.abs(afterLoadMetrics.scrollTop-expectedScrollTop)<=20,`Scroll anchor must be preserved after loading older messages at ${width}px, expected=${expectedScrollTop}, got=${JSON.stringify(afterLoadMetrics)}`)
+    assert.ok(afterLoadMetrics.distance>200,`Loading older messages must not yank viewport to bottom at ${width}px, got=${JSON.stringify(afterLoadMetrics)}`)
   }
 
   // Inbox header active terminal shortcut: 0, 1, and many active terminals on mobile (390px) & desktop

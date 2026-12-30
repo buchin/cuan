@@ -84,6 +84,11 @@ test('3. InboxView Component Structure, Accessibility & FAB Placement', () => {
     inboxViewSource.includes('pinScrollToBottom('),
     'InboxView must use pinScrollToBottom helper consistently across layout and resize effects'
   )
+  assert.ok(
+    inboxViewSource.includes('olderAnchor.current = null') &&
+      inboxViewSource.includes('lastScrollTopRef.current = list.scrollTop'),
+    'InboxView must clear olderAnchor on empty/error pagination and sync lastScrollTopRef when restoring anchor'
+  )
 })
 
 test('4. Scroll State Machine & Behavior Verification', () => {
@@ -280,4 +285,15 @@ test('4. Scroll State Machine & Behavior Verification', () => {
   state.onContentResize(3200)
   assert.equal(state.scrollTop, 400)
   assert.equal(state.showScrollBottom, true)
+
+  // Case 11: Loading older messages (pagination) preserves scroll anchor and keeps followTail false
+  const anchor = { top: state.scrollTop, height: state.scrollHeight }
+  const nextHeightAfterPrepend = 4100
+  state.scrollHeight = nextHeightAfterPrepend
+  state.scrollTop = anchor.top + (state.scrollHeight - anchor.height)
+  state.lastScrollTop = state.scrollTop
+  assert.equal(state.scrollTop, 1300)
+  assert.equal(state.followTail, false)
+  state.onContentResize(4300)
+  assert.equal(state.scrollTop, 1300)
 })

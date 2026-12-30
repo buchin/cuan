@@ -1045,11 +1045,18 @@ export function InboxView({
           const newOlder = data.messages.filter(
             (m) => !existingIds.has(m.uuid || String(m.id)),
           )
+          if (newOlder.length === 0) {
+            olderAnchor.current = null
+            return prev
+          }
           return [...newOlder, ...prev]
         })
+      } else {
+        olderAnchor.current = null
       }
       setHasMoreOlder(!!data.has_more)
     } catch (err) {
+      olderAnchor.current = null
       console.error('Failed to load older messages', err)
     } finally {
       setLoadingOlder(false)
@@ -2614,8 +2621,10 @@ export function InboxView({
   useLayoutEffect(() => {
     const list = messageListRef.current
     if (list && olderAnchor.current) {
+      programmaticScrollRef.current = true
       list.scrollTop =
         olderAnchor.current.top + list.scrollHeight - olderAnchor.current.height
+      lastScrollTopRef.current = list.scrollTop
       olderAnchor.current = null
     }
   }, [messages.length])
