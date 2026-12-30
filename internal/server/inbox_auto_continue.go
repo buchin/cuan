@@ -220,7 +220,7 @@ func (s *Server) handleStopInboxAutoContinue(w http.ResponseWriter, r *http.Requ
 		respondJSONError(w, http.StatusNotFound, "Conversation not found")
 		return
 	}
-	tasks, err := s.taskSvc.Store().ListTasks(r.Context(), task.TaskFilter{})
+	tasks, err := s.taskSvc.Store().ListTasks(r.Context(), task.TaskFilter{SourceRoomID: roomID})
 	if err != nil {
 		respondJSONError(w, http.StatusServiceUnavailable, "Could not inspect room tasks")
 		return
@@ -228,7 +228,7 @@ func (s *Server) handleStopInboxAutoContinue(w http.ResponseWriter, r *http.Requ
 	stoppedRoots := make([]string, 0)
 	seen := make(map[string]bool)
 	for _, item := range tasks {
-		if item == nil || item.SourceRoomID != roomID {
+		if item == nil {
 			continue
 		}
 		detail, err := s.taskSvc.GetTaskDetail(r.Context(), item.ID)
