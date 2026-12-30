@@ -130,3 +130,13 @@ func isInboxQuotaDiagnostic(raw string) bool {
 		strings.Contains(lower, "too many requests") ||
 		isInboxCreditFailure(lower)
 }
+
+// isInboxAuthDiagnostic reports whether raw provider output indicates an
+// authentication/credential refusal rather than a transient execution error.
+func isInboxAuthDiagnostic(raw string) bool {
+	lower := strings.ToLower(raw)
+	return agent.IsAuthRefusal(raw) ||
+		strings.Contains(lower, "unauthorized") ||
+		strings.Contains(lower, "401") ||
+		strings.Contains(lower, "invalid_grant")
+}

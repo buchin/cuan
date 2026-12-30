@@ -1044,7 +1044,11 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				queued = s.queueManagerAssessment(ctx, q, d)
 			}
 			if finding := strings.TrimSpace(decision.Finding); finding != "" && !strings.Contains(finding, "akan melanjutkan") {
-				return finding + taskLink
+				content := finding + taskLink
+				if !s.isCustomerRoom(ctx, q.RoomID) {
+					content += formatNextOptionsOrStopFence(decision.NextOptions, decision.ResponseLanguage)
+				}
+				return content
 			}
 			if queued {
 				return "Cuan menilai langkah berikutnya berdasarkan hasil terakhir." + taskLink
@@ -1101,10 +1105,14 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 		return "Hasil pekerjaan masih memerlukan peninjauan lebih lanjut. Catatan dan bukti tersimpan aman."
 	}
 	taskLink := "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
+	content := deduplicateWorkLinks(decision.Explanation)
 	if !strings.Contains(decision.Explanation, "/tasks/"+d.ID) {
-		return deduplicateWorkLinks(decision.Explanation + taskLink)
+		content = deduplicateWorkLinks(decision.Explanation + taskLink)
 	}
-	return deduplicateWorkLinks(decision.Explanation)
+	if !s.isCustomerRoom(ctx, q.RoomID) {
+		content += formatNextOptionsOrStopFence(decision.NextOptions, decision.ResponseLanguage)
+	}
+	return content
 }
 
 func (s *Server) formatAcceptedTaskDoneForInbox(ctx context.Context, roomID string, d *task.TaskDetailResponse, allowProposal bool) string {
