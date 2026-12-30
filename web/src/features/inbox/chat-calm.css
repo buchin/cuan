@@ -759,7 +759,7 @@
 @media (min-width: 500px) {
   .message-actions .wa-message-bubble,
   .message-actions .calm-message-bubble {
-    max-width: min(100%, 68ch);
+    max-width: min(80%, 68ch);
   }
 }
 
