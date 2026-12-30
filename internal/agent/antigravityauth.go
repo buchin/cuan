@@ -120,11 +120,19 @@ func (s *AntigravityAuthSession) authFailureReason(code string) string {
 // Google account-standing refusal. It is deliberately free of raw provider
 // output: owners saw multi-line agy dumps (truncated URLs, "restart login"
 // directives) that neither explained the blocker nor named the remedy.
-const antigravityIneligibleMessage = "This Google account is not eligible for Antigravity. Your saved sign-in is valid — Google is refusing this account, not the sign-in. Verify the account with Google, or sign in with a different personal Google account. Credentials are saved."
+const AntigravityIneligibleMessage = "This Google account is not eligible for Antigravity. Your saved sign-in is valid — Google is refusing this account, not the sign-in. Verify the account with Google, or sign in with a different personal Google account. Credentials are saved."
+const antigravityIneligibleMessage = AntigravityIneligibleMessage
 
-func isAntigravityEligibilityRefusal(text string) bool {
+// IsAntigravityEligibilityRefusal reports whether provider output indicates
+// Google refused the account standing for Antigravity (distinct from expired
+// or revoked sign-in credentials).
+func IsAntigravityEligibilityRefusal(text string) bool {
 	lower := strings.ToLower(text)
 	return strings.Contains(lower, "not eligible") || strings.Contains(lower, "eligibility check failed")
+}
+
+func isAntigravityEligibilityRefusal(text string) bool {
+	return IsAntigravityEligibilityRefusal(text)
 }
 
 // ConfigHome returns the base configuration directory for the user.
