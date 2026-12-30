@@ -60,18 +60,44 @@ test('2. index.css and chat-calm.css define matching blocks for every palette', 
   }
 })
 
-test('3. Theme presets bundle curated fonts, and SettingsView exposes the translated Theme picker', () => {
-  assert.ok(settingsViewSrc.includes('PALETTE_THEME_OPTIONS.map('), 'SettingsView must render PALETTE_THEME_OPTIONS')
+test('3. Theme presets bundle curated fonts, and SettingsView groups them into Light and Dark', () => {
+  assert.ok(themeContextSrc.includes('export const PALETTE_THEME_GROUPS'), 'ThemeContext must export PALETTE_THEME_GROUPS')
+  assert.ok(themeContextSrc.includes("polarity: 'light'"), 'PALETTE_THEME_GROUPS must include light polarity group')
+  assert.ok(themeContextSrc.includes("polarity: 'dark'"), 'PALETTE_THEME_GROUPS must include dark polarity group')
+  assert.ok(
+    themeContextSrc.includes("PALETTE_THEME_OPTIONS.filter((option) => option.polarity === 'light')"),
+    'Light group must derive from PALETTE_THEME_OPTIONS'
+  )
+  assert.ok(
+    themeContextSrc.includes("PALETTE_THEME_OPTIONS.filter((option) => option.polarity === 'dark')"),
+    'Dark group must derive from PALETTE_THEME_OPTIONS'
+  )
+  assert.ok(settingsViewSrc.includes('PALETTE_THEME_GROUPS.map('), 'SettingsView must render PALETTE_THEME_GROUPS')
+  assert.ok(settingsViewSrc.includes('data-testid={`theme-group-${group.polarity}`}'), 'SettingsView must expose semantic group testid')
+  assert.ok(settingsViewSrc.includes('role="group"'), 'SettingsView must mark each theme group semantically')
+  assert.ok(settingsViewSrc.includes('aria-label={t(group.label)}'), 'Each theme group must have a localized aria-label')
+  assert.ok(settingsViewSrc.includes('group.options.map('), 'SettingsView must render each group options')
   assert.ok(settingsViewSrc.includes('data-testid={`theme-palette-${palette.id}`}'), 'SettingsView must expose semantic testid')
   assert.ok(themeContextSrc.includes("font: 'geist' | 'archivo'"), 'Theme presets must use a curated font set')
   assert.ok(themeContextSrc.includes("root.style.setProperty('--font-sans', PALETTE_FONT_FAMILIES[palette.font])"), 'Selected theme must apply its font through the app font token')
   assert.ok(themeContextSrc.includes("root.style.removeProperty('--font-sans')"), 'Default themes must restore the base font token')
   assert.ok(chatCalmCss.includes('font-family: var(--font-sans)'), 'Inbox chat must follow the selected theme font token')
   assert.ok(settingsViewSrc.includes("label={t('Theme')}"), 'Settings must label the palette control Theme')
-  for (const key of ['Theme', ...expectedPalettes.map((p) => p.label)]) {
+  for (const key of ['Theme', 'Light', 'Dark', ...expectedPalettes.map((p) => p.label)]) {
     assert.ok(idLocale[key], `id.json missing "${key}"`)
     assert.ok(enLocale[key], `en.json missing "${key}"`)
   }
   assert.equal(idLocale.Theme, 'Tema')
+  assert.equal(idLocale.Light, 'Terang')
+  assert.equal(idLocale.Dark, 'Gelap')
+  assert.equal(enLocale.Light, 'Light')
+  assert.equal(enLocale.Dark, 'Dark')
   assert.ok(!('Color palette' in idLocale) && !('Color palette' in enLocale), 'Old palette label must be removed from both locales')
+
+  // Verify exact group counts and zero duplicate IDs in ThemeContext source
+  const lightIds = expectedPalettes.filter((p) => p.polarity === 'light').map((p) => p.id)
+  const darkIds = expectedPalettes.filter((p) => p.polarity === 'dark').map((p) => p.id)
+  assert.equal(lightIds.length, 5)
+  assert.equal(darkIds.length, 9)
+  assert.equal(new Set([...lightIds, ...darkIds]).size, 14)
 })
