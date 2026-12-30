@@ -424,13 +424,12 @@ func (s *Server) finalizeInboxPostDoneOutput(ctx context.Context, q db.InboxRequ
 		}
 		if strings.Contains(output, "```cuan-prompt") {
 			if cleanBody, parsed := splitInboxPromptChoices("agent", output); parsed != nil && !parsed.AllowOther && parsed.Input == nil {
-				output = cleanBody + formatNextOptionsOrStopFence(parsed.Options, lang)
+				output = cleanBody + s.formatTaskNextOptionsFence(ctx, d.ProjectID, d.ID, parsed.Options, lang)
 			}
 		} else if assessment, found := latestPostReleaseNextOptionsAssessment(d); found {
-			output += formatNextOptionsOrStopFence(assessment.NextOptions, assessment.ResponseLanguage)
+			output += s.formatTaskNextOptionsFence(ctx, d.ProjectID, d.ID, assessment.NextOptions, assessment.ResponseLanguage)
 		} else {
-			fallback := s.resolveFallbackNextOptions(ctx, d.ProjectID, d.ID)
-			output += formatNextOptionsOrStopFence(fallback, lang)
+			output += s.formatTaskNextOptionsFence(ctx, d.ProjectID, d.ID, nil, lang)
 		}
 	}
 	imageIDs := s.taskDeliveredImageAttachmentIDs(ctx, &d.Task, d)
