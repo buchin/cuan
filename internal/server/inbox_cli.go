@@ -1176,9 +1176,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			return "", err
 		}
 
-		lowerDiagnostic := strings.ToLower(stderr.String())
-		if reason == "runtime_missing_result" && (strings.Contains(lowerDiagnostic, "quota") || strings.Contains(lowerDiagnostic, "429") || strings.Contains(lowerDiagnostic, "resource_exhausted") || strings.Contains(lowerDiagnostic, "unauthorized") || strings.Contains(lowerDiagnostic, "401") || strings.Contains(lowerDiagnostic, "invalid_grant") || agent.IsAuthRefusal(stderr.String())) {
-			failure = safeInboxProviderFailure(nil, stderr.String())
+		rawStderr := stderr.String()
+		if reason == "runtime_missing_result" && (isInboxQuotaDiagnostic(rawStderr) || isInboxAuthDiagnostic(rawStderr)) {
+			failure = safeInboxProviderFailure(nil, rawStderr)
 			reason = "provider_failure"
 		}
 		if ctx.Err() != nil {
