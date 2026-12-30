@@ -217,15 +217,32 @@ func (s *Server) roomAutoContinueSummary(ctx context.Context, roomID string) *au
 		return nil
 	}
 	tasks, err := s.taskSvc.Store().ListTasks(ctx, task.TaskFilter{SourceRoomID: roomID})
-	if err != nil {
+	if err != nil || len(tasks) == 0 {
 		return nil
 	}
-	var latest *autoContinueSummary
-	var latestAt time.Time
-	for _, item := range tasks {
+	// Only inspect active tasks (queued/doing/review) plus the single newest task
+	// so historical done tasks never trigger unbounded GetTaskDetail N+1 queries.
+	sort.Slice(tasks, func(i, j int) bool {
+		if tasks[i] == nil || tasks[j] == nil {
+			return tasks[i] != nil
+		}
+		return tasks[i].UpdatedAt.After(tasks[j].UpdatedAt)
+	})
+	candidates := make([]*task.Task, 0, 4)
+	for idx, item := range tasks {
 		if item == nil {
 			continue
 		}
+		if idx == 0 || (item.Status != task.TaskStatusDone && item.Status != task.TaskStatusCancelled && item.Status != task.TaskStatusFailed) {
+			candidates = append(candidates, item)
+			if len(candidates) >= 5 {
+				break
+			}
+		}
+	}
+	var latest *autoContinueSummary
+	var latestAt time.Time
+	for _, item := range candidates {
 		detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
 		if err != nil || detail == nil {
 			continue
