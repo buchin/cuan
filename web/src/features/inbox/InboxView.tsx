@@ -89,6 +89,8 @@ import { MessageContent } from './MessageContent'
 import { withoutTaskLaunchAcknowledgement } from './task-launch-text'
 import { taskMessageBindings, isBackgroundWorkUpdate } from './task-message-bindings'
 import { InboxActivity, InboxAnsweredBy, brainAnsweredBy } from './InboxActivity'
+import { AutoContinueBar } from './AutoContinueBar'
+import type { AutoContinueSummary } from '../../api/inbox'
 import { InboxTaskAction } from './InboxTaskAction'
 import { ApprovalCard } from './ApprovalCard'
 import { isApprovalCardStale } from './ApprovalCard'
@@ -548,6 +550,7 @@ export function InboxView({
   activeConvRef.current =
     activeContact?.conversation_id || activeContact?.id || ''
   const [hasMoreOlder, setHasMoreOlder] = useState(false)
+  const [autoContinue, setAutoContinue] = useState<AutoContinueSummary | null>(null)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const olderAnchor = useRef<{ height: number; top: number } | null>(null)
   useEffect(() => {
@@ -838,6 +841,7 @@ export function InboxView({
           return merged
         })
         setHasMoreOlder(!!data.has_more)
+        setAutoContinue(data.auto_continue || null)
         markConversationSeen(convId, data.messages || [])
         setStreamingReplies((prev) => {
           let changed = false
@@ -2861,6 +2865,15 @@ export function InboxView({
 
             {/* ── Main Chat Stream (WhatsApp/Telegram Style) ── */}
             <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
+              <AutoContinueBar
+                roomId={activeContact.conversation_id || activeContact.id}
+                summary={autoContinue}
+                onStopped={() => {
+                  const convId = activeContact.conversation_id || activeContact.id
+                  setAutoContinue(null)
+                  void loadConversation(convId)
+                }}
+              />
               <div
                 ref={messageListRef}
                 onScroll={handleScroll}

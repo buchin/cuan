@@ -349,7 +349,7 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 		}
 	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"tasks":           linked,
 		"task_count":      c.Total,
 		"active_tasks":    activeTasks,
@@ -364,7 +364,11 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 		"contact":         contact,
 		"messages":        messages,
 		"has_more":        hasMore,
-	})
+	}
+	if auto := s.roomAutoContinueSummary(r.Context(), resolved.RoomID); auto != nil {
+		resp["auto_continue"] = auto
+	}
+	respondJSON(w, http.StatusOK, resp)
 }
 
 // POST /api/v1/chat/conversations/{id}/messages

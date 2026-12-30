@@ -32,10 +32,18 @@ export interface InboxThreadItem {
   updated_at: string
 }
 
+export interface AutoContinueSummary {
+  enabled: boolean
+  root_task_id: string
+  step: number
+  max_steps: number
+}
+
 export interface InboxThreadDetail {
   thread: InboxThreadItem
   messages: InboxMessage[]
   tasks: Task[]
+  auto_continue?: AutoContinueSummary
 }
 
 export interface CreateThreadRequest {
@@ -102,6 +110,12 @@ export const inboxApi = {
     return apiFetch<{ status: string; task: Task; message: InboxMessage }>(`/api/v1/inbox/${id}/approve`, {
       method: 'POST',
       body: JSON.stringify(data || {}),
+    })
+  },
+
+  stopAutoContinue: async (id: string): Promise<{ room_id: string; stopped: boolean; root_task_ids: string[] }> => {
+    return apiFetch<{ room_id: string; stopped: boolean; root_task_ids: string[] }>(`/api/v1/inbox/${id}/auto-continue/stop`, {
+      method: 'POST',
     })
   },
 }

@@ -205,6 +205,48 @@ func (s *Server) stopAutoContinueForTask(ctx context.Context, rootTaskID, actor 
 	})
 }
 
+type autoContinueSummary struct {
+	Enabled    bool   `json:"enabled"`
+	RootTaskID string `json:"root_task_id"`
+	Step       int    `json:"step"`
+	MaxSteps   int    `json:"max_steps"`
+}
+
+func (s *Server) roomAutoContinueSummary(ctx context.Context, roomID string) *autoContinueSummary {
+	if s == nil || s.taskSvc == nil || s.taskSvc.Store() == nil || strings.TrimSpace(roomID) == "" {
+		return nil
+	}
+	tasks, err := s.taskSvc.Store().ListTasks(ctx, task.TaskFilter{SourceRoomID: roomID})
+	if err != nil {
+		return nil
+	}
+	var latest *autoContinueSummary
+	var latestAt time.Time
+	for _, item := range tasks {
+		if item == nil {
+			continue
+		}
+		detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+		if err != nil || detail == nil {
+			continue
+		}
+		state := s.resolveAutoContinueState(ctx, detail)
+		if !state.Enabled || state.RootTaskID == "" || state.Step >= state.MaxSteps {
+			continue
+		}
+		if latest == nil || item.UpdatedAt.After(latestAt) || (item.UpdatedAt.Equal(latestAt) && state.Step > latest.Step) {
+			latest = &autoContinueSummary{
+				Enabled:    true,
+				RootTaskID: state.RootTaskID,
+				Step:       state.Step,
+				MaxSteps:   state.MaxSteps,
+			}
+			latestAt = item.UpdatedAt
+		}
+	}
+	return latest
+}
+
 func (s *Server) handleStopInboxAutoContinue(w http.ResponseWriter, r *http.Request) {
 	ownerID := s.accountOwner(w, r)
 	if ownerID == "" {

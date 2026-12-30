@@ -1,4 +1,5 @@
 import { apiFetch, getAuthToken, ApiError } from './client'
+import type { AutoContinueSummary } from './inbox'
 import { DoDItem, Task } from './types'
 import type { GroundingTaste } from './taste'
 import type { ReceiptExtraction } from './appsSkills'
@@ -217,6 +218,7 @@ export interface ConversationDetail {
   contact: ChatContact
   messages: ChatMessage[]
   has_more?: boolean
+  auto_continue?: AutoContinueSummary
 }
 
 export interface SendChatMessageRequest {

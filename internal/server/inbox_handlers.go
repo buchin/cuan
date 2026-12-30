@@ -325,11 +325,15 @@ func (s *Server) handleGetInboxThread(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:    room.UpdatedAt,
 	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"thread":   threadItem,
 		"messages": msgDTOs,
 		"tasks":    taskDTOs,
-	})
+	}
+	if auto := s.roomAutoContinueSummary(r.Context(), roomID); auto != nil {
+		resp["auto_continue"] = auto
+	}
+	respondJSON(w, http.StatusOK, resp)
 }
 
 // handleCreateInboxMessage posts a reply to an inbox thread.
