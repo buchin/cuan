@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/executionpolicy"
@@ -21,6 +24,7 @@ const (
 	maxAllowedAutoContinueSteps = 100
 	maxTrackedAutoContinueItems = 30
 	activityAutoContinueChain   = "auto_continue_chain"
+	activityAutoContinueStopped = "auto_continue_stopped"
 )
 
 type autoContinueChainReceipt struct {
@@ -165,12 +169,99 @@ func (s *Server) lookupApprovalRequestID(ctx context.Context, roomID, ownerID, m
 	return ""
 }
 
+func (s *Server) isAutoContinueStopped(ctx context.Context, rootTaskID string) bool {
+	if s == nil || s.taskSvc == nil || s.taskSvc.Store() == nil || strings.TrimSpace(rootTaskID) == "" {
+		return false
+	}
+	activities, err := s.taskSvc.Store().ListActivities(ctx, rootTaskID)
+	if err != nil {
+		return false
+	}
+	for _, act := range activities {
+		if act != nil && act.ActivityType == activityAutoContinueStopped {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) stopAutoContinueForTask(ctx context.Context, rootTaskID, actor string) error {
+	if s == nil || s.taskSvc == nil || s.taskSvc.Store() == nil || strings.TrimSpace(rootTaskID) == "" {
+		return fmt.Errorf("auto-continue root task unavailable")
+	}
+	if s.isAutoContinueStopped(ctx, rootTaskID) {
+		return nil
+	}
+	if strings.TrimSpace(actor) == "" {
+		actor = "operator_user"
+	}
+	return s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		ID:           delegationMessageID("auto-continue-stop:" + rootTaskID),
+		TaskID:       rootTaskID,
+		ActivityType: activityAutoContinueStopped,
+		Author:       actor,
+		Message:      "Auto-continue stopped by Owner.",
+		CreatedAt:    time.Now().UTC(),
+	})
+}
+
+func (s *Server) handleStopInboxAutoContinue(w http.ResponseWriter, r *http.Request) {
+	ownerID := s.accountOwner(w, r)
+	if ownerID == "" {
+		return
+	}
+	if s.projectStudioRepo == nil || s.taskSvc == nil || s.taskSvc.Store() == nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "Storage is unavailable")
+		return
+	}
+	roomID := strings.TrimSpace(chi.URLParam(r, "id"))
+	room, err := s.projectStudioRepo.GetRoomByID(r.Context(), roomID)
+	if err != nil || room == nil {
+		respondJSONError(w, http.StatusNotFound, "Conversation not found")
+		return
+	}
+	tasks, err := s.taskSvc.Store().ListTasks(r.Context(), task.TaskFilter{})
+	if err != nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "Could not inspect room tasks")
+		return
+	}
+	stoppedRoots := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, item := range tasks {
+		if item == nil || item.SourceRoomID != roomID {
+			continue
+		}
+		detail, err := s.taskSvc.GetTaskDetail(r.Context(), item.ID)
+		if err != nil || detail == nil {
+			continue
+		}
+		state := s.resolveAutoContinueState(r.Context(), detail)
+		if !state.Enabled || state.RootTaskID == "" || seen[state.RootTaskID] {
+			continue
+		}
+		seen[state.RootTaskID] = true
+		if err := s.stopAutoContinueForTask(r.Context(), state.RootTaskID, ownerID); err != nil {
+			respondJSONError(w, http.StatusInternalServerError, "Could not stop auto-continue")
+			return
+		}
+		stoppedRoots = append(stoppedRoots, state.RootTaskID)
+	}
+	respondJSON(w, http.StatusOK, map[string]any{
+		"room_id":       roomID,
+		"stopped":       len(stoppedRoots) > 0,
+		"root_task_ids": stoppedRoots,
+	})
+}
+
 func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetailResponse) autoContinueState {
 	if s == nil || d == nil || s.projectStudioRepo == nil {
 		return autoContinueState{}
 	}
 	// Child task inside an already-running auto-continue chain.
 	if receipt := autoContinueReceiptForTask(d); receipt != nil {
+		if s.isAutoContinueStopped(ctx, receipt.RootTaskID) {
+			return autoContinueState{}
+		}
 		msg, err := s.projectStudioRepo.GetMessageByID(ctx, receipt.RootApprovalMessageID)
 		if err != nil || msg == nil {
 			return autoContinueState{}
@@ -207,7 +298,7 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 		}
 	}
 	// Root task created directly from an Owner-approved plan.
-	if d.SourceMessageID == "" {
+	if d.SourceMessageID == "" || s.isAutoContinueStopped(ctx, d.ID) {
 		return autoContinueState{}
 	}
 	msg, err := s.projectStudioRepo.GetMessageByID(ctx, d.SourceMessageID)

@@ -198,4 +198,13 @@ func TestMaybeAutoContinueAfterDone_LaunchesAndRespectsBudget(t *testing.T) {
 	if continuedAtCap || !strings.Contains(stoppedOut, "```cuan-approval") {
 		t.Fatalf("expected budget cap to stop auto-continue and keep approval card, continued=%v got=%q", continuedAtCap, stoppedOut)
 	}
+
+	// Verify Owner stop control disables subsequent auto-continuation immediately.
+	if err := s.stopAutoContinueForTask(ctx, d.ID, "owner"); err != nil {
+		t.Fatalf("stopAutoContinueForTask: %v", err)
+	}
+	stoppedByOwner, contAfterStop := s.maybeAutoContinueAfterDone(ctx, q, d, approvalOut)
+	if contAfterStop || !strings.Contains(stoppedByOwner, "```cuan-approval") {
+		t.Fatalf("expected Owner stop to disable auto-continue and keep approval card, continued=%v got=%q", contAfterStop, stoppedByOwner)
+	}
 }

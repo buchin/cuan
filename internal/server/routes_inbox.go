@@ -58,6 +58,7 @@ func (s *Server) registerInboxRoutes(pr chi.Router) {
 	pr.Get("/inbox/{id}", s.handleGetInboxThread)
 	pr.Post("/inbox/{id}/messages", s.handleCreateInboxMessage)
 	pr.Post("/inbox/{id}/approve", s.handleApproveInboxThread)
+	pr.Post("/inbox/{id}/auto-continue/stop", s.handleStopInboxAutoContinue)
 
 	// Direct Messenger Hub (Sprint 18)
 	pr.Get("/extensions", s.handleExtensions)
