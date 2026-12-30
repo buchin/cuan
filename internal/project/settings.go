@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -295,7 +297,11 @@ func (s *Service) SnapshotTaskGuidance(instructions string, p *ProjectResponse) 
 		if start < 0 || json.Unmarshal([]byte(snapshotBody(result, start, size)), &snapshot) != nil {
 			return "", errors.New("Project task context could not be verified")
 		}
-		snapshot.Environment = SettingsFromMetadata(p.Metadata).Environment
+		environment, environmentErr := s.environmentForNewTask(p.Metadata)
+		if environmentErr != nil {
+			return "", environmentErr
+		}
+		snapshot.Environment = environment
 	}
 	if snapshot.Environment == "" || strings.HasPrefix(snapshot.Environment, "encrypted:v1:") {
 		return result, nil
@@ -310,6 +316,38 @@ func (s *Service) SnapshotTaskGuidance(instructions string, p *ProjectResponse) 
 		return "", errors.New("Project task context could not be protected")
 	}
 	return result[:start] + snapshotMarker + string(raw) + "\n```", nil
+}
+
+func (s *Service) environmentForNewTask(metadata json.RawMessage) (string, error) {
+	environment := SettingsFromMetadata(metadata).Environment
+	var values map[string]string
+	var root map[string]json.RawMessage
+	if len(metadata) > 0 && json.Unmarshal(metadata, &root) != nil {
+		return "", errors.New("Project environment could not be verified")
+	}
+	if raw := root["cuan_encrypted_environment"]; len(raw) > 0 && json.Unmarshal(raw, &values) != nil {
+		return "", errors.New("Project environment could not be verified")
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		ciphertext := values[key]
+		plain, err := crypto.Decrypt(ciphertext, s.authSecret)
+		if err != nil || ValidateImportedEnvironmentSecret(key, plain) != nil {
+			return "", errors.New("Saved project environment could not be verified")
+		}
+		if _, exists := ParseEnvironment(environment)[key]; exists {
+			return "", errors.New("Project environment has a conflicting key; review settings before starting a task")
+		}
+		if environment != "" && !strings.HasSuffix(environment, "\n") {
+			environment += "\n"
+		}
+		environment += key + "=" + quoteEnvironmentValue(plain)
+	}
+	return environment, nil
 }
 
 // TaskContext is the execution view of a saved task. Repository paths come
@@ -619,6 +657,72 @@ func (s *Service) UpdateSettings(ctx context.Context, id string, req UpdateSetti
 	return next.ToResponse(), nil
 }
 
+// ImportEnvironmentSecret adds one project environment value without exposing
+// it through project metadata or the task response. The encrypted map is stored
+// alongside ordinary project settings and is guarded by the same settings CAS.
+func (s *Service) ImportEnvironmentSecret(ctx context.Context, id, key, value string) (time.Time, error) {
+	if ValidateImportedEnvironmentSecret(key, value) != nil {
+		return time.Time{}, errors.New("invalid project environment entry")
+	}
+	if s.authSecret == "" {
+		return time.Time{}, errors.New("project environment encryption is unavailable")
+	}
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	current, err := s.store.GetProject(ctx, id)
+	if err != nil {
+		return time.Time{}, err
+	}
+	metadata := map[string]json.RawMessage{}
+	if len(current.Metadata) > 0 && json.Unmarshal(current.Metadata, &metadata) != nil || metadata == nil {
+		return time.Time{}, errors.New("project metadata is invalid")
+	}
+	const encryptedEnvironmentKey = "cuan_encrypted_environment"
+	secrets := map[string]string{}
+	if raw := metadata[encryptedEnvironmentKey]; len(raw) > 0 && json.Unmarshal(raw, &secrets) != nil {
+		return time.Time{}, errors.New("project environment storage is invalid")
+	}
+	if secrets == nil {
+		secrets = map[string]string{}
+	}
+	_, existsInPlainEnvironment := ParseEnvironment(SettingsFromMetadata(current.Metadata).Environment)[key]
+	if _, exists := secrets[key]; exists || existsInPlainEnvironment {
+		return time.Time{}, ErrEnvironmentSecretConflict
+	}
+	encrypted, err := crypto.Encrypt(value, s.authSecret)
+	if err != nil {
+		return time.Time{}, errors.New("project environment could not be encrypted")
+	}
+	secrets[key] = encrypted
+	metadata[encryptedEnvironmentKey], _ = json.Marshal(secrets)
+	next := *current
+	next.Metadata, err = json.Marshal(metadata)
+	if err != nil {
+		return time.Time{}, errors.New("project environment could not be saved")
+	}
+	next.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
+	if err := s.saveSettings(ctx, &next, current.UpdatedAt); err != nil {
+		return time.Time{}, err
+	}
+	return next.UpdatedAt, nil
+}
+
+var ErrEnvironmentSecretConflict = errors.New("project environment key already exists")
+
+func ValidateImportedEnvironmentSecret(key, value string) error {
+	if !ValidEnvironmentKey(key) || value == "" || len(value) > 32*1024 || strings.ContainsRune(value, '\x00') {
+		return errors.New("invalid project environment secret")
+	}
+	return nil
+}
+
+func quoteEnvironmentValue(value string) string {
+	quoted := strconv.Quote(value)
+	quoted = strings.ReplaceAll(quoted, `\n`, `\u000a`)
+	quoted = strings.ReplaceAll(quoted, `\r`, `\u000d`)
+	return quoted
+}
+
 // PreserveProjectGuidance keeps the original task binding when the human or
 // coordinator revises task instructions. A project reassignment is handled by
 // TaskWorkspace using the snapshot's explicit project ID.
@@ -692,7 +796,15 @@ func parseEnvLine(line string, result map[string]string) {
 	key := strings.TrimSpace(parts[0])
 	val := strings.TrimSpace(parts[1])
 	if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
-		val = val[1 : len(val)-1]
+		if val[0] == '"' {
+			if unquoted, err := strconv.Unquote(val); err == nil {
+				val = unquoted
+			} else {
+				val = val[1 : len(val)-1]
+			}
+		} else {
+			val = val[1 : len(val)-1]
+		}
 	}
 	if key != "" {
 		result[key] = val
