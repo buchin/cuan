@@ -13,8 +13,12 @@ import (
 
 func environmentFixture(t *testing.T, status int) (*CuanClient, *int) {
 	t.Helper()
+	// Exercise the owner-authenticated client fixture without inheriting this
+	// runner's bound task capability, which intentionally blocks owner writes.
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
 	patches := 0
-	p := map[string]any{"id": "cuan-id", "name": "Cuan", "repo_url": "https://github.com/buchin/cuan", "default_branch": "dev", "updated_at": "2026-11-03T00:00:00Z", "metadata": map[string]any{"cuan_settings": map[string]any{"goal": "keep goal", "instructions": "keep instructions", "auto_deploy": false, "deploy_branch": "release", "environment": "# keep comment\nKEEP=old-secret\nCHANGE=old\nCHANGE=duplicate\nREMOVE=gone"}}}
+	p := map[string]any{"id": "cuan-id", "name": "Cuan", "repo_url": "https://github.com/buchin/cuan", "default_branch": "dev", "updated_at": "2026-11-03T00:00:00Z", "metadata": map[string]any{"cuan_settings": map[string]any{"goal": "keep goal", "instructions": "keep instructions", "auto_deploy": false, "deploy_branch": "release", "environment": "# keep comment\nKEEP=old-secret\nCHANGE=old\nCHANGE=duplicate\nREMOVE=gone"}, "cuan_encrypted_environment": map[string]any{"IMPORT_SECRET": "ciphertext-fixture"}}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test-token" {
 			t.Error("missing authorization")
@@ -81,9 +85,30 @@ func TestProjectEnvironmentMergeAndRedaction(t *testing.T) {
 	if value, ok := read.Values["EMPTY"]; !ok || value != "" {
 		t.Fatal("empty value lost")
 	}
+	if read.Values["IMPORT_SECRET"] != "[REDACTED]" || !read.Redacted {
+		t.Fatal("write-only imported secret was not kept redacted")
+	}
 	redacted, err := c.GetProjectEnvironment(ctx, "cuan-id", false)
 	if err != nil || redacted.Values["KEEP"] != "[REDACTED]" {
 		t.Fatal("read must redact by default")
+	}
+}
+
+func TestProjectEnvironmentListsWriteOnlyImportedKeyWithoutValue(t *testing.T) {
+	p := map[string]any{
+		"id": "proj_a", "updated_at": "now",
+		"metadata": map[string]any{
+			"cuan_settings":              map[string]any{"environment": "VISIBLE=plain"},
+			"cuan_encrypted_environment": map[string]any{"NEW_VPS_SSH_PRIVATE_KEY": "ciphertext-fixture"},
+		},
+	}
+	got := environmentResult(p, true)
+	if !got.Redacted || got.Values["NEW_VPS_SSH_PRIVATE_KEY"] != "[REDACTED]" || got.Values["VISIBLE"] != "plain" {
+		t.Fatalf("write-only value was not listed safely: %+v", got)
+	}
+	raw, _ := json.Marshal(got)
+	if strings.Contains(string(raw), "ciphertext-fixture") {
+		t.Fatal("encrypted storage value leaked through environment result")
 	}
 }
 
@@ -108,6 +133,17 @@ func TestProjectEnvironmentFailureSafety(t *testing.T) {
 	}
 	if *patches != 0 {
 		t.Fatal("invalid input must not mutate")
+	}
+	for _, tc := range []struct {
+		values map[string]string
+		unset  []string
+	}{{map[string]string{"IMPORT_SECRET": "replacement"}, nil}, {nil, []string{"IMPORT_SECRET"}}} {
+		if _, err := c.UpdateProjectEnvironment(context.Background(), "cuan-id", tc.values, tc.unset); err == nil {
+			t.Fatal("write-only imported key was replaceable through ordinary env update")
+		}
+	}
+	if *patches != 0 {
+		t.Fatal("write-only key conflict must not reach settings API")
 	}
 }
 

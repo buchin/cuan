@@ -55,7 +55,7 @@ func RunWithInput(args []string, in io.Reader, out, errOut io.Writer) int {
 		return runStopHook(in, out)
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintln(out, "Usage: cuan-server task get | attachment --output FILE <attachment-id> | archive --owner OWNER --repo REPO [--format tarball|zipball] [--ref REF] --output FILE | report-template | push | provision-remote | report [--title TEXT] [--priority low|normal|high|urgent] [--summary TEXT] [--deliverable TEXT ...] [--complete-note TEXT] [--progress TEXT] [--state progress|review|blocked|done] [--result-kind answer|implementation] [--report-file FILE] [--dod-item TEXT --dod-evidence TEXT ...] [--artifact RELATIVE_PATH ...]\nUses CUAN_TASK_CAPABILITY_FILE or CUAN_TASK_CAPABILITY_JSON; reports affect only the current task/session. Human instructions cannot be changed. Done requests verified implementation completion; it does not bypass independent review. Review requires summary and verification evidence; workflow changes after process exit.")
+		fmt.Fprintln(out, "Usage: cuan-server task get | attachment --output FILE <attachment-id> | archive --owner OWNER --repo REPO [--format tarball|zipball] [--ref REF] --output FILE | report-template | push | provision-remote | env-import --key KEY [--file FILE] | report [--title TEXT] [--priority low|normal|high|urgent] [--summary TEXT] [--deliverable TEXT ...] [--complete-note TEXT] [--progress TEXT] [--state progress|review|blocked|done] [--result-kind answer|implementation] [--report-file FILE] [--dod-item TEXT --dod-evidence TEXT ...] [--artifact RELATIVE_PATH ...]\nUses CUAN_TASK_CAPABILITY_FILE or CUAN_TASK_CAPABILITY_JSON; reports affect only the current task/session. Human instructions cannot be changed. Done requests verified implementation completion; it does not bypass independent review. Review requires summary and verification evidence; workflow changes after process exit.")
 		fmt.Fprintln(out, `Optional --report-file JSON example:
 {"state":"review","summary":"Actual result","deliverables":["optional concrete output item requested by user"],"complete_note":"Verification and limitations","dod_checklist":[{"text":"Verified requirement","completed":true,"evidence":"Observed output or check result"}],"commit_sha":"optional commit","test_summary":"Actual checks"}
 Use task report-template for current criterion IDs/text/order, or task get when more task context is needed. If the task has saved criteria, review/done require every original criterion with unchanged ID, text and order and current observed evidence. Use completed:false with a factual gap for unmet criteria, or state blocked for a blocker. Correct rejected reports within the same attempt. Only tasks without a saved checklist may use --state review --summary TEXT --complete-note TEXT alone. Final results require an explicit state; progress checkpoints do not finish the session.`)
@@ -64,7 +64,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		return 0
 	}
 	command := args[0]
-	if command != "get" && command != "attachment" && command != "archive" && command != "report" && command != "push" && command != "report-template" && command != "create-repo" && command != "inspect-repo" && command != "provision-remote" {
+	if command != "get" && command != "attachment" && command != "archive" && command != "report" && command != "push" && command != "report-template" && command != "create-repo" && command != "inspect-repo" && command != "provision-remote" && command != "env-import" {
 		fmt.Fprintln(errOut, "Unknown task command; use task --help")
 		return 2
 	}
@@ -91,6 +91,8 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	archiveRepo := fs.String("repo", "", "GitHub repository name for task archive download")
 	archiveFormat := fs.String("format", "tarball", "tarball or zipball")
 	archiveRef := fs.String("ref", "", "Optional branch, tag or commit")
+	envKey := fs.String("key", "", "Project environment key to create")
+	envFile := fs.String("file", "", "Read secret value from this file (otherwise stdin)")
 	var artifacts []string
 	fs.Func("artifact", "Output file relative to WORKSPACE_DIR, or session:PATH under CUAN_TASK_ARTIFACTS_DIR, to deliver privately in Inbox (repeatable)", func(path string) error { artifacts = append(artifacts, path); return nil })
 	var deliverables []string
@@ -126,6 +128,18 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	if command == "report-template" && fs.NFlag() != 0 {
 		fmt.Fprintln(errOut, "task report-template does not accept report flags; fill the printed JSON with actual findings")
 		return 2
+	}
+	if command == "env-import" {
+		invalidFlag := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name != "key" && f.Name != "file" {
+				invalidFlag = true
+			}
+		})
+		if strings.TrimSpace(*envKey) == "" || invalidFlag {
+			fmt.Fprintln(errOut, "Usage: task env-import --key KEY [--file FILE]")
+			return 2
+		}
 	}
 	if command != "attachment" && command != "archive" && *attachmentOutput != "" {
 		fmt.Fprintln(errOut, "--output is only available for task attachment or archive")
@@ -334,6 +348,26 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		method = "POST"
 		endpoint = strings.TrimRight(endpoint, "/") + "/apps/provision-remote"
 		body = bytes.NewReader(encoded)
+	} else if command == "env-import" {
+		var secret []byte
+		if strings.TrimSpace(*envFile) != "" {
+			file, openErr := os.Open(*envFile)
+			if openErr != nil {
+				fmt.Fprintln(errOut, "Cannot read secret file")
+				return 1
+			}
+			secret, e = io.ReadAll(io.LimitReader(file, 32*1024+1))
+			_ = file.Close()
+		} else if in != nil {
+			secret, e = io.ReadAll(io.LimitReader(in, 32*1024+1))
+		}
+		if e != nil || len(secret) == 0 || len(secret) > 32*1024 {
+			fmt.Fprintln(errOut, "Secret input must be non-empty and no larger than 32768 bytes")
+			return 2
+		}
+		method = "POST"
+		endpoint = strings.TrimRight(endpoint, "/") + "/project-environment/import"
+		body = bytes.NewReader(secret)
 	} else if command == "attachment" {
 		method = "GET"
 		endpoint = strings.TrimRight(c.API, "/") + "/attachments/" + url.PathEscape(fs.Arg(0))
@@ -370,6 +404,9 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Content-Type", "application/json")
+	if command == "env-import" {
+		req.Header.Set("X-Cuan-Environment-Key", strings.TrimSpace(*envKey))
+	}
 	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, e := client.Do(req)
 	if e != nil {
@@ -418,6 +455,10 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		return 1
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if command == "env-import" {
+			fmt.Fprintf(errOut, "Task API %d: project environment import was rejected\n", resp.StatusCode)
+			return 1
+		}
 		fmt.Fprintf(errOut, "Task API %d: %s\n", resp.StatusCode, redactSecrets(bytes.TrimSpace(data), secretsToRedact))
 		return 1
 	}
@@ -465,6 +506,23 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	}
 	if command == "provision-remote" {
 		data = redactSecrets(data, secretsToRedact)
+	}
+	if command == "env-import" {
+		var result struct {
+			Key             string `json:"key"`
+			Status          string `json:"status"`
+			StoredAt        string `json:"stored_at"`
+			RedactedPreview string `json:"redacted_preview"`
+		}
+		if json.Unmarshal(data, &result) != nil || result.Key != *envKey || result.Status != "stored" || result.RedactedPreview != "••••" {
+			fmt.Fprintln(errOut, "Task API returned invalid project environment metadata")
+			return 1
+		}
+		if _, parseErr := time.Parse(time.RFC3339Nano, result.StoredAt); parseErr != nil {
+			fmt.Fprintln(errOut, "Task API returned invalid project environment metadata")
+			return 1
+		}
+		data, _ = json.Marshal(result)
 	}
 	_, e = out.Write(data)
 	if e != nil {

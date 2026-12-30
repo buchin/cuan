@@ -34,6 +34,23 @@ Output is JSON and redacts **every value** by default. Only
 in shared terminals or agent transcripts. Writes always return redacted output.
 General MCP project inspection also redacts the environment field.
 
+Bound task sessions can store one secret without placing its contents in a
+command argument, chat message, or task report:
+
+```sh
+cuan-server task env-import --key NEW_VPS_SSH_PRIVATE_KEY --file /private/path/key
+# or: cuan-server task env-import --key NAME < /private/path/secret
+```
+
+The task capability selects the project; the command accepts no project ID.
+The value is encrypted before it is persisted; multiline values such as SSH
+private keys are preserved for future task environments. Existing keys return
+a conflict and cannot be replaced through this command. The result contains the key name,
+save time and a fixed redacted preview. `get_project_environment` lists imported
+keys as `[REDACTED]`, including when `reveal: true` is requested. This route is
+unavailable to read-only task scopes. The import is available after the Cuan
+release containing this change is active.
+
 ## MCP (`cuan mcp`)
 
 - `get_project_environment`: `{ "project_id": "PROJECT_ID" }`. Optional

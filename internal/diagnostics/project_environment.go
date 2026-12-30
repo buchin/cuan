@@ -31,6 +31,18 @@ func environmentResult(p map[string]any, reveal bool) ProjectEnvironmentResult {
 	settings, _ := metadata["cuan_settings"].(map[string]any)
 	raw, _ := settings["environment"].(string)
 	values := project.ParseEnvironment(raw)
+	hasWriteOnlyValues := false
+	// Task-agent imports are stored separately as ciphertext. They are
+	// discoverable through the redacted environment view, but this client has
+	// no path that returns their plaintext values.
+	if encrypted, ok := metadata["cuan_encrypted_environment"].(map[string]any); ok {
+		for key := range encrypted {
+			hasWriteOnlyValues = true
+			if _, exists := values[key]; !exists {
+				values[key] = "[REDACTED]"
+			}
+		}
+	}
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)
@@ -41,7 +53,7 @@ func environmentResult(p map[string]any, reveal bool) ProjectEnvironmentResult {
 	sort.Strings(keys)
 	id, _ := p["id"].(string)
 	version, _ := p["updated_at"].(string)
-	return ProjectEnvironmentResult{id, version, keys, values, !reveal}
+	return ProjectEnvironmentResult{id, version, keys, values, !reveal || hasWriteOnlyValues}
 }
 
 func (c *CuanClient) environmentProject(ctx context.Context, id string) (map[string]any, error) {
@@ -96,6 +108,13 @@ func (c *CuanClient) UpdateProjectEnvironment(ctx context.Context, id string, va
 	}
 	metadata, _ := p["metadata"].(map[string]any)
 	settings, _ := metadata["cuan_settings"].(map[string]any)
+	if encrypted, ok := metadata["cuan_encrypted_environment"].(map[string]any); ok {
+		for key := range encrypted {
+			if _, set := values[key]; set || removed[key] {
+				return ProjectEnvironmentResult{}, fmt.Errorf("environment key is stored write-only and cannot be replaced through this operation")
+			}
+		}
+	}
 	raw, _ := settings["environment"].(string)
 	var lines []string
 	for _, line := range strings.Split(raw, "\n") {
@@ -224,6 +243,9 @@ func redactProjectSensitiveSettings(p map[string]any) {
 	settings, _ := metadata["cuan_settings"].(map[string]any)
 	if _, exists := settings["environment"]; exists {
 		settings["environment"] = "[REDACTED: use get_project_environment]"
+	}
+	if _, exists := metadata["cuan_encrypted_environment"]; exists {
+		metadata["cuan_encrypted_environment"] = "[REDACTED: use get_project_environment]"
 	}
 }
 
