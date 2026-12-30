@@ -337,7 +337,7 @@ func (s *Server) resumeInboxAfterSecretSubmission(ctx context.Context, roomID, m
 	if agentID == "" {
 		agentID = db.AgentIDCuan
 	}
-	resumeText := strings.TrimSpace(confirmation) + " Lanjutkan pekerjaan yang tadi tertahan karena kredensial ini tanpa meminta ulang nilai rahasia tersebut."
+	resumeText := "Kredensial baru sudah tersimpan. Lanjutkan pekerjaan yang tadi tertahan tanpa meminta ulang nilai rahasia tersebut."
 	requestID := delegationMessageID("secret-resume:" + roomID + ":" + messageID)
 	now := time.Now().UTC()
 	q := db.InboxRequest{
