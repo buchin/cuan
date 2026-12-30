@@ -2686,5 +2686,8 @@
   "Download contacts as CSV": "Unduh kontak sebagai CSV",
   "Contact label": "Label",
   "Last updated": "Terakhir Diperbarui",
-  "Archived contact status": "Diarsipkan"
+  "Archived contact status": "Diarsipkan",
+  "Do all": "Kerjakan semua",
+  "Mark resolved": "Tandai selesai",
+  "That's enough, stop here": "Cukup, berhenti di sini"
 }

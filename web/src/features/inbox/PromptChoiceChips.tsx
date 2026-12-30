@@ -20,6 +20,18 @@ function formatDateTimeValue(value: string): string {
   return value.replace('T', ' ').slice(0, 16)
 }
 
+function resolveSystemOptionLabel(
+  opt: PromptOption,
+  optionCount: number,
+  t: (key: string) => string,
+): string {
+  if (opt.id === 'do_all') return t('Do all')
+  if (opt.id === 'stop_here') {
+    return optionCount === 1 ? t('Mark resolved') : t("That's enough, stop here")
+  }
+  return opt.label
+}
+
 export function PromptChoiceChips({
   prompt,
   disabled = false,
@@ -145,7 +157,7 @@ export function PromptChoiceChips({
                 )}
               >
                 {isSelected && <span className="mr-1.5 text-xs">✓</span>}
-                <span>{opt.label}</span>
+                <span>{resolveSystemOptionLabel(opt, options.length, t)}</span>
               </Button>
             )
           })}
