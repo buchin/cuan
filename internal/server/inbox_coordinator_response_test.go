@@ -105,6 +105,45 @@ func TestCoordinatorExplicitChoiceRequiresStructuredOptionsWithoutApproval(t *te
 			t.Fatal("ordinary answer rejected", text)
 		}
 	}
+	// Non-card action (e.g. project creation) may carry top-level prompt_choices
+	// in the same turn so follow-up questions never lose their buttons.
+	combinedRaw, _ := json.Marshal(map[string]any{
+		"reply":       "Project termapi dibuat. Mau siapkan auto-deploy?",
+		"topic_title": "",
+		"action": map[string]any{
+			"kind":    "project",
+			"payload": map[string]any{"action": "create", "name": "termapi", "repo_url": "https://github.com/imdojo/termapi.git"},
+		},
+		"prompt_choices": map[string]any{
+			"options": []map[string]any{
+				{"id": "auto_deploy", "label": "Siapkan auto-deploy di Cuan", "variant": "primary"},
+				{"id": "external_host", "label": "Tetap pakai hosting sekarang", "variant": "outline"},
+			},
+		},
+	})
+	combinedOut, err := decodeInboxCoordinatorResponse(string(combinedRaw))
+	if err != nil {
+		t.Fatalf("expected project + top-level prompt_choices to succeed: %v", err)
+	}
+	if !strings.Contains(combinedOut, "```cuan-project") {
+		t.Fatalf("missing cuan-project action fence: %s", combinedOut)
+	}
+	if _, parsedCombined := splitInboxPromptChoices("agent", combinedOut); parsedCombined == nil || len(parsedCombined.Options) != 2 {
+		t.Fatalf("missing top-level prompt_choices on combined reply: %s", combinedOut)
+	}
+	// Reject conflicting card action + top-level prompt_choices.
+	conflictRaw, _ := json.Marshal(map[string]any{
+		"reply":       "Conflict",
+		"topic_title": "",
+		"action": map[string]any{
+			"kind":    "approval",
+			"payload": inboxApprovalPlan{Title: "Do", Description: "Desc", ProjectID: "default"},
+		},
+		"prompt_choices": choices,
+	})
+	if _, err := decodeInboxCoordinatorResponse(string(conflictRaw)); err == nil {
+		t.Fatal("expected approval + top-level prompt_choices to be rejected")
+	}
 }
 
 func TestCoordinatorResponseRejectsAmbiguousOrUnmanagedActions(t *testing.T) {
