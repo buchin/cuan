@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -296,6 +297,98 @@ func TestMediaList_BackfillIsIdempotent(t *testing.T) {
 	rows, total, err := s.mediaStore().ListMediaAttachments(context.Background(), db.MediaAttachmentFilter{OwnerID: owner, Query: "legacy", Limit: 10})
 	if err != nil || total != 1 || len(rows) != 1 {
 		t.Fatalf("inventory rows after double backfill: total=%d err=%v", total, err)
+	}
+}
+
+func TestMediaList_BackfillRunsOncePerOwnerAcrossReadsAndSearch(t *testing.T) {
+	s, token := setupTestChatServer(t)
+	owner := s.visitorAttachmentOwner(context.Background())
+	var runs atomic.Int32
+	done := make(chan struct{})
+	trigger := func() {
+		s.scheduleBackgroundOnce("owner:"+owner, "media_backfill", func(context.Context) error {
+			if runs.Add(1) == 1 {
+				close(done)
+			}
+			return nil
+		})
+	}
+	// First read runs the backfill once and marks the owner complete.
+	trigger()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial backfill did not run")
+	}
+	// Wait briefly for the completion flag to be recorded.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		val, _ := s.mediaBackfillOwners.Load("owner:" + owner)
+		entry := val.(*mediaBackfillEntry)
+		entry.mu.Lock()
+		finished := entry.done && !entry.running
+		entry.mu.Unlock()
+		if finished {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Subsequent Media and Universal Search requests must never re-queue backfill.
+	for i := 0; i < 3; i++ {
+		if _, w := getMedia(t, s, token, "/api/v1/media"); w.Code != 200 {
+			t.Fatalf("repeat media list %d: %d %s", i, w.Code, w.Body.String())
+		}
+		if _, w := getMedia(t, s, token, "/api/v1/search?q=legacy"); w.Code != 200 {
+			t.Fatalf("repeat universal search %d: %d %s", i, w.Code, w.Body.String())
+		}
+		trigger()
+	}
+	time.Sleep(30 * time.Millisecond)
+	if got := runs.Load(); got != 1 {
+		t.Fatalf("backfill must run exactly once per owner, ran %d times", got)
+	}
+}
+
+func TestMediaList_BackfillFailureCoolsDownInsteadOfStorming(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	var runs atomic.Int32
+	failed := make(chan struct{})
+	run := func() {
+		s.scheduleBackgroundOnce("owner:cooldown-test", "media_backfill", func(context.Context) error {
+			if runs.Add(1) == 1 {
+				close(failed)
+			}
+			return errors.New("temporary disk error")
+		})
+	}
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+
+	run()
+	select {
+	case <-failed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial failing backfill did not run")
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		val, _ := s.mediaBackfillOwners.Load("owner:cooldown-test")
+		entry := val.(*mediaBackfillEntry)
+		entry.mu.Lock()
+		cooling := !entry.running && !entry.done && !entry.retryAt.IsZero()
+		entry.mu.Unlock()
+		if cooling {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	run()
+	run()
+	time.Sleep(30 * time.Millisecond)
+	if got := runs.Load(); got != 1 {
+		t.Fatalf("failing backfill must respect cooldown instead of storming, ran %d times", got)
 	}
 }
 

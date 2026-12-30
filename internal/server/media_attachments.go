@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -102,24 +103,65 @@ func (s *Server) backfillMediaAttachments(ctx context.Context, owner string) err
 	return nil
 }
 
+// mediaBackfillEntry tracks one owner's legacy import lifecycle so a completed
+// backfill never repeats a full disk walk on later reads. Transient errors
+// wait for retryCooldown before trying again.
+type mediaBackfillEntry struct {
+	mu      sync.Mutex
+	running bool
+	done    bool
+	retryAt time.Time
+}
+
+const mediaBackfillRetryCooldown = 5 * time.Minute
+
+func (s *Server) scheduleBackgroundOnce(key string, label string, fn func(context.Context) error) {
+	val, _ := s.mediaBackfillOwners.LoadOrStore(key, &mediaBackfillEntry{})
+	entry := val.(*mediaBackfillEntry)
+	now := time.Now()
+	entry.mu.Lock()
+	if entry.done || entry.running || (!entry.retryAt.IsZero() && now.Before(entry.retryAt)) {
+		entry.mu.Unlock()
+		return
+	}
+	entry.running = true
+	entry.mu.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		err := fn(ctx)
+		entry.mu.Lock()
+		entry.running = false
+		if err != nil {
+			entry.retryAt = time.Now().Add(mediaBackfillRetryCooldown)
+			entry.mu.Unlock()
+			log.Printf("%s error=%q", label, err)
+			return
+		}
+		entry.done = true
+		entry.retryAt = time.Time{}
+		entry.mu.Unlock()
+	}()
+}
+
 // queueMediaBackfill schedules one idempotent legacy import per owner. It is
 // deliberately detached from the request deadline: reads always use the
 // inventory, while startup-era files become visible as the worker catches up.
+// Once an owner's backfill succeeds, it stays marked complete for the process
+// lifetime so subsequent GET /api/v1/media and universal search calls never
+// repeat a full disk scan.
 func (s *Server) queueMediaBackfill(owner string) {
 	if owner == "" {
 		return
 	}
-	if _, loaded := s.mediaBackfillOwners.LoadOrStore(owner, struct{}{}); loaded {
-		return
+	s.scheduleBackgroundOnce("owner:"+owner, "media_backfill owner="+strconv.Quote(owner), func(ctx context.Context) error {
+		return s.backfillMediaAttachments(ctx, owner)
+	})
+	if s.db != nil {
+		s.scheduleBackgroundOnce("message_links", "media_message_links_backfill", func(ctx context.Context) error {
+			return db.BackfillAttachmentMessageLinks(ctx, s.db, 500)
+		})
 	}
-	go func() {
-		defer s.mediaBackfillOwners.Delete(owner)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-		if err := s.backfillMediaAttachments(ctx, owner); err != nil {
-			log.Printf("media_backfill owner=%q error=%q", owner, err)
-		}
-	}()
 }
 
 type mediaRoomRef struct {
@@ -200,53 +242,30 @@ func (s *Server) attachmentMessageContext(ctx context.Context, ids []string) map
 	return out
 }
 
-// attachmentMessageContextSQL asks PostgreSQL for messages that mention only
-// the IDs on the current page, then resolves room metadata for those matches.
-// It avoids loading all rooms and every message body into the application.
+// attachmentMessageContextSQL resolves the earliest room/message context for
+// the current page's attachment IDs through the indexed
+// attachment_message_links table. It never scans project_messages.content.
 func (s *Server) attachmentMessageContextSQL(ctx context.Context, ids []string, want map[string]bool) map[string]mediaItem {
 	out := map[string]mediaItem{}
-	args := make([]any, 0, len(ids))
-	clauses := make([]string, 0, len(ids))
-	for _, id := range ids {
-		args = append(args, "%"+strings.ToLower(id)+"%")
-		clauses = append(clauses, "lower(m.content) LIKE $"+strconv.Itoa(len(args)))
-	}
-	query := `SELECT m.id, m.room_id, m.author_id, m.author_name, m.content,
-	                 r.title, r.project_id
-	          FROM project_messages m
-	          JOIN project_rooms r ON r.id = m.room_id
-	          WHERE ` + strings.Join(clauses, " OR ") + `
-	          ORDER BY m.created_at ASC, m.id ASC`
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	found, err := db.LookupAttachmentMessageContexts(ctx, s.db, ids)
 	if err != nil {
 		log.Printf("media_context_lookup error=%q page_items=%d", err, len(ids))
 		return out
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var messageID, roomID, authorID, authorName, content, roomTitle, projectID string
-		if err := rows.Scan(&messageID, &roomID, &authorID, &authorName, &content, &roomTitle, &projectID); err != nil {
-			log.Printf("media_context_scan error=%q", err)
-			return out
+	for key, c := range found {
+		if !want[key] {
+			continue
 		}
-		_, refs := decodeAttachmentMessage(content)
-		for _, ref := range refs {
-			key := strings.ToLower(ref)
-			if !want[key] {
-				continue
-			}
-			if _, exists := out[key]; exists {
-				continue
-			}
-			sender := authorName
-			if sender == "" {
-				sender = authorID
-			}
-			out[key] = mediaItem{Room: mediaRoomRef{ID: roomID, Title: roomTitle}, MessageID: messageID, Sender: sender, ProjectID: projectID}
+		sender := c.AuthorName
+		if sender == "" {
+			sender = c.AuthorID
 		}
-	}
-	if err := rows.Err(); err != nil {
-		log.Printf("media_context_iter error=%q", err)
+		out[key] = mediaItem{
+			Room:      mediaRoomRef{ID: c.RoomID, Title: c.RoomTitle},
+			MessageID: c.MessageID,
+			Sender:    sender,
+			ProjectID: c.ProjectID,
+		}
 	}
 	return out
 }
