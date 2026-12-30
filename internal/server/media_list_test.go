@@ -52,6 +52,18 @@ func getMedia(t *testing.T, s *Server, token, path string) (mediaListResponse, *
 	return out, w
 }
 
+func TestMediaList_EmptyInventory(t *testing.T) {
+	s, token := setupTestChatServer(t)
+
+	list, w := getMedia(t, s, token, "/api/v1/media")
+	if w.Code != 200 {
+		t.Fatalf("empty media list: %d %s", w.Code, w.Body.String())
+	}
+	if list.Items == nil || len(list.Items) != 0 || list.Total != 0 || list.HasMore {
+		t.Fatalf("empty media response must be an empty list: %+v", list)
+	}
+}
+
 func TestMediaList_OwnerIsolationAndFilters(t *testing.T) {
 	s, token := setupTestChatServer(t)
 	var pngBuf bytes.Buffer
