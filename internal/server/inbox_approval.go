@@ -91,7 +91,7 @@ type inboxApprovalPlan struct {
 	AllowPush             *bool                  `json:"allow_push,omitempty"`
 	AllowDeploy           *bool                  `json:"allow_deploy,omitempty"`
 	ReadOnlyRepository    *bool                  `json:"read_only_repository,omitempty"`
-	AutoContinueUntilGate bool                   `json:"auto_continue_until_gate,omitempty"`
+	AutoContinueUntilGate *bool                  `json:"auto_continue_until_gate,omitempty"`
 	MaxAutoSteps          int                    `json:"max_auto_steps,omitempty"`
 	AllowedProjectIDs     []string               `json:"allowed_project_ids,omitempty"`
 	AttachmentIDs         []string               `json:"attachment_ids,omitempty"`
@@ -109,6 +109,18 @@ func (p inboxApprovalPlan) coordinatorResolution() bool {
 	return len(p.ResolveRoomIDs) > 0 && p.ProjectID == "" && strings.TrimSpace(p.ProjectName) == ""
 }
 
+// autoContinueEnabled defaults to true for non-resolution, non-continuation
+// plans so approved goals progress without baby steps unless explicitly set false.
+func (p inboxApprovalPlan) autoContinueEnabled() bool {
+	if p.coordinatorResolution() || p.Continuation != nil {
+		return false
+	}
+	if p.AutoContinueUntilGate == nil {
+		return true
+	}
+	return *p.AutoContinueUntilGate
+}
+
 func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 	_, decoded := decodeInboxApprovalMessage("agent", content)
 	if decoded == nil {
@@ -122,7 +134,8 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 	}
 	if p.coordinatorResolution() {
 		if p.Continuation != nil || (p.ExecutionCategory != "" && p.ExecutionCategory != task.ExecutionCategoryOps) ||
-			len(p.RequiredStages) > 0 || p.AllowPush != nil || p.AllowDeploy != nil || p.ReadOnlyRepository != nil || p.AutoContinueUntilGate || len(p.AllowedProjectIDs) > 0 {
+			len(p.RequiredStages) > 0 || p.AllowPush != nil || p.AllowDeploy != nil || p.ReadOnlyRepository != nil ||
+			(p.AutoContinueUntilGate != nil && *p.AutoContinueUntilGate) || len(p.AllowedProjectIDs) > 0 {
 			return nil
 		}
 		p.ExecutionCategory = task.ExecutionCategoryOps
@@ -143,7 +156,7 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 		}
 		p.AllowedProjectIDs = cleaned
 	}
-	if p.AutoContinueUntilGate && p.MaxAutoSteps == 0 {
+	if p.autoContinueEnabled() && p.MaxAutoSteps == 0 {
 		p.MaxAutoSteps = defaultMaxAutoContinueSteps
 	}
 	if (p.ProjectID == "") == (p.ProjectName == "") {

@@ -15,8 +15,22 @@ func TestParseInboxApprovalPlanAutoContinueBounds(t *testing.T) {
 	// Default max_auto_steps when auto_continue_until_gate is enabled.
 	raw := "```cuan-approval\n" + `{"title":"Migrate VPS","description":"Prepare clean VPS","project_id":"proj_1","execution_category":"ops","auto_continue_until_gate":true}` + "\n```"
 	plan := parseInboxApprovalPlan(raw)
-	if plan == nil || !plan.AutoContinueUntilGate || plan.MaxAutoSteps != defaultMaxAutoContinueSteps {
+	if plan == nil || !plan.autoContinueEnabled() || plan.MaxAutoSteps != defaultMaxAutoContinueSteps {
 		t.Fatalf("expected default max_auto_steps=%d, got %+v", defaultMaxAutoContinueSteps, plan)
+	}
+
+	// Omitted auto_continue_until_gate defaults to true for non-resolution plans.
+	omitted := "```cuan-approval\n" + `{"title":"Fix bug","description":"Fix login bug","project_id":"proj_1","execution_category":"code"}` + "\n```"
+	omittedPlan := parseInboxApprovalPlan(omitted)
+	if omittedPlan == nil || !omittedPlan.autoContinueEnabled() || omittedPlan.MaxAutoSteps != defaultMaxAutoContinueSteps {
+		t.Fatalf("expected omitted auto_continue_until_gate to default true, got %+v", omittedPlan)
+	}
+
+	// Explicit false disables auto-continue.
+	explicitOff := "```cuan-approval\n" + `{"title":"One-shot check","description":"Check one file and stop","project_id":"proj_1","execution_category":"readonly","auto_continue_until_gate":false}` + "\n```"
+	offPlan := parseInboxApprovalPlan(explicitOff)
+	if offPlan == nil || offPlan.autoContinueEnabled() {
+		t.Fatalf("expected explicit auto_continue_until_gate=false to disable auto-continue, got %+v", offPlan)
 	}
 
 	// Out-of-bounds max_auto_steps rejected.
@@ -95,7 +109,7 @@ func TestMaybeAutoContinueAfterDone_LaunchesAndRespectsBudget(t *testing.T) {
 			AllowPush:             boolPtr(false),
 			AllowDeploy:           boolPtr(false),
 			ReadOnlyRepository:    boolPtr(true),
-			AutoContinueUntilGate: true,
+			AutoContinueUntilGate: boolPtr(true),
 			MaxAutoSteps:          2,
 		},
 	}

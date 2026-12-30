@@ -326,7 +326,7 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 			return autoContinueState{}
 		}
 		plan := decodeApprovedInboxPlan(msg.Content)
-		if plan == nil || !plan.Plan.AutoContinueUntilGate {
+		if plan == nil || !plan.Plan.autoContinueEnabled() {
 			return autoContinueState{}
 		}
 		maxSteps := plan.Plan.MaxAutoSteps
@@ -365,7 +365,7 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 		return autoContinueState{}
 	}
 	plan := decodeApprovedInboxPlan(msg.Content)
-	if plan == nil || !plan.Plan.AutoContinueUntilGate {
+	if plan == nil || !plan.Plan.autoContinueEnabled() {
 		return autoContinueState{}
 	}
 	maxSteps := plan.Plan.MaxAutoSteps
