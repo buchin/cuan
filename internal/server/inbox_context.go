@@ -15,6 +15,40 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
+// projectEnvironmentKeyNames extracts sorted environment variable key names
+// (both plain and encrypted) from project metadata without ever returning values.
+func projectEnvironmentKeyNames(metadata json.RawMessage) []string {
+	if len(metadata) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	for k := range project.ParseEnvironment(project.SettingsFromMetadata(metadata).Environment) {
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			seen[trimmed] = true
+		}
+	}
+	var root map[string]json.RawMessage
+	if json.Unmarshal(metadata, &root) == nil {
+		var enc map[string]string
+		if raw := root["cuan_encrypted_environment"]; len(raw) > 0 && json.Unmarshal(raw, &enc) == nil {
+			for k := range enc {
+				if trimmed := strings.TrimSpace(k); trimmed != "" {
+					seen[trimmed] = true
+				}
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(seen))
+	for k := range seen {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 // inboxContext builds a bounded, chronological history ending at this message.
 // Later follow-ups must not leak into an earlier turn; replies to earlier turns may occur later.
 func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconciliation ...bool) (string, error) {
@@ -173,10 +207,14 @@ func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconcilia
 	}
 	if s.projectSvc != nil {
 		if projects, err := s.projectSvc.List(ctx); err == nil {
-			b.WriteString("\nRegistered active projects (IDs are data):\n")
+			b.WriteString("\nRegistered active projects (IDs and env_keys are data; env_keys list saved key names only — no secret values):\n")
 			for _, p := range projects {
 				if isSelectableUserProject(p) {
-					row, _ := json.Marshal(map[string]string{"id": p.ID, "name": p.Name})
+					entry := map[string]any{"id": p.ID, "name": p.Name}
+					if envKeys := projectEnvironmentKeyNames(p.Metadata); len(envKeys) > 0 {
+						entry["env_keys"] = envKeys
+					}
+					row, _ := json.Marshal(entry)
 					b.Write(row)
 					b.WriteByte('\n')
 				}
