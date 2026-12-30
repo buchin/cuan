@@ -182,6 +182,11 @@ func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconcilia
 				}
 			}
 		}
+		if sharedKeys, err := s.projectSvc.ListSharedEnvironmentKeys(ctx); err == nil && len(sharedKeys) > 0 {
+			b.WriteString("\nSaved Owner shared credentials (key names only, automatically inherited by every project task — never ask the Owner to re-enter these):\n")
+			b.WriteString(strings.Join(sharedKeys, ", "))
+			b.WriteByte('\n')
+		}
 	}
 	if len(reconciliation) > 0 && reconciliation[0] {
 		facts, err := s.inboxReconciliationTaskContext(ctx, q)
