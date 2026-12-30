@@ -360,20 +360,20 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 			fmt.Fprintln(errOut, "Task attachment exceeds the supported download size")
 			return 1
 		}
-		destination := filepath.Clean(*attachmentOutput)
-		if destination == "." || !filepath.IsLocal(destination) {
-			fmt.Fprintln(errOut, "Choose a workspace-relative file path for the attachment")
+		rootDir, destination, ok := resolveAttachmentDestination(*attachmentOutput, os.Getenv("CUAN_TASK_ARTIFACTS_DIR"))
+		if !ok {
+			fmt.Fprintln(errOut, "Choose a path inside the task workspace or CUAN_TASK_ARTIFACTS_DIR for the attachment")
 			return 2
 		}
-		root, rootErr := os.OpenRoot(".")
+		root, rootErr := os.OpenRoot(rootDir)
 		if rootErr != nil {
-			fmt.Fprintln(errOut, "Cannot open the task workspace")
+			fmt.Fprintln(errOut, "Cannot open the attachment target directory")
 			return 1
 		}
 		defer root.Close()
 		file, openErr := root.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if openErr != nil {
-			fmt.Fprintln(errOut, "Cannot save task attachment; choose a new workspace file path")
+			fmt.Fprintln(errOut, "Cannot save task attachment; choose a new file path")
 			return 1
 		}
 		if n, writeErr := file.Write(data); writeErr != nil || n != len(data) {
@@ -406,6 +406,29 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	}
 	fmt.Fprintln(out)
 	return 0
+}
+
+// resolveAttachmentDestination restricts downloaded task attachments to either
+// the task workspace (.) or CUAN_TASK_ARTIFACTS_DIR so read-only reviewers can
+// inspect screenshots without dirtying the checked-out repository.
+func resolveAttachmentDestination(raw, artifactsDir string) (rootDir, relPath string, ok bool) {
+	cleaned := filepath.Clean(strings.TrimSpace(raw))
+	if cleaned == "" || cleaned == "." {
+		return "", "", false
+	}
+	if filepath.IsLocal(cleaned) {
+		return ".", cleaned, true
+	}
+	if dir := strings.TrimSpace(artifactsDir); dir != "" {
+		absDir, err1 := filepath.Abs(dir)
+		absTarget, err2 := filepath.Abs(cleaned)
+		if err1 == nil && err2 == nil {
+			if rel, err := filepath.Rel(absDir, absTarget); err == nil && rel != "." && filepath.IsLocal(rel) {
+				return absDir, rel, true
+			}
+		}
+	}
+	return "", "", false
 }
 
 // ValidTaskAgentAPIURL accepts the local API and HTTPS task-agent endpoints.
