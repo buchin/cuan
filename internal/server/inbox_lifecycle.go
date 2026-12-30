@@ -541,9 +541,6 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 								if turn.DirectWork {
 									step("work_intake", "Preparing the requested project task directly from the conversation.")
 								}
-								if s.inboxProposalDecision(ctx, q) {
-									inferenceCtx = context.WithValue(inferenceCtx, inboxProposalDecisionKey{}, true)
-								}
 								if snapshot := prompt; snapshotReview {
 									inferenceCtx = context.WithValue(ctx, inboxTaskReviewKey{}, true)
 									reviewedTask := s.inboxReviewedTask(ctx, q)

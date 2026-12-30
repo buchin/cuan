@@ -94,14 +94,10 @@ func TestDelegationApprovedPlanHandlesProjectNameAndWhitespaceInPhasedRoom(t *te
 		t.Fatal(err)
 	}
 
-	if !s.inboxProposalDecision(ctx, approveReq) {
-		t.Fatal("expected proposal decision mode for conversational approval")
-	}
-
-	// Verify proposal-decision schema restricts delegation to proposal_message_id + authorization_message_id.
+	// Verify unified coordinator schema accepts delegation with proposal_message_id + authorization_message_id.
 	var schema map[string]any
-	if err := json.Unmarshal([]byte(inboxProposalDecisionSchema), &schema); err != nil {
-		t.Fatalf("invalid inboxProposalDecisionSchema: %v", err)
+	if err := json.Unmarshal([]byte(inboxCoordinatorSchema), &schema); err != nil {
+		t.Fatalf("invalid inboxCoordinatorSchema: %v", err)
 	}
 
 	// 1. Model emits matching title/description/project_id PLUS project_name and CRLF/whitespace differences.

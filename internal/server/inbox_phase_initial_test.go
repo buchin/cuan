@@ -79,13 +79,14 @@ func initialPhaseScopeContractMode(t *testing.T, conversational bool, databases 
 		t.Fatal(err)
 	}
 	if conversational {
-		if !s.inboxProposalDecision(ctx, q) {
-			t.Fatal("saved proposal reply did not select tool-free context")
+		// Saved proposal lookup must remain bound to the same owner even without
+		// a special tool-free routing mode.
+		stored, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+		if err != nil {
+			t.Fatal(err)
 		}
-		foreign := q
-		foreign.OwnerID = "different-owner"
-		if s.inboxProposalDecision(ctx, foreign) {
-			t.Fatal("foreign owner selected proposal context")
+		if foreignPlan, err := s.delegationPlan(ctx, stored, "different-owner", q.AgentID); err == nil || foreignPlan != nil {
+			t.Fatalf("foreign owner resolved saved proposal: plan=%+v err=%v", foreignPlan, err)
 		}
 	}
 	delegation, _ := json.Marshal(inboxDelegation{Action: "run", Title: plan.Title, Description: plan.Description, ProjectID: plan.ProjectID, AuthorizationID: q.MessageID})

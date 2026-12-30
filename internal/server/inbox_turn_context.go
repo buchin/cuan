@@ -70,12 +70,7 @@ func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest)
 	}
 	workspace := ""
 	if !reconcile {
-		if s.inboxProposalDecision(ctx, q) {
-			// Proposal decision turns only authorize, clarify, or reject the
-			// already-saved proposal in the conversation; skip the 24KB
-			// repository catalog, UI architecture, and host telemetry dump.
-			prompt = s.inboxCoordinatorTopicContext(ctx, q) + prompt
-		} else if workContext, terminalInspection := s.inboxDirectWorkContext(ctx, q); workContext != "" {
+		if workContext, terminalInspection := s.inboxDirectWorkContext(ctx, q); workContext != "" {
 			return inboxTurnContext{
 				Prompt:             workContext + s.inboxCoordinatorTopicContext(ctx, q) + prompt,
 				DirectWork:         true,
