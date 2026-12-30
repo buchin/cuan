@@ -1244,10 +1244,10 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 }
 
 func writeTaskCompletionResults(sb *strings.Builder, summary, explanation string, deliverables []string) {
-	// Prefer the coordinator's concise, owner-facing explanation. Fall back to
-	// the worker summary only when no explanation exists so completion bubbles
-	// never repeat the same facts twice; full technical summary remains inside
-	// cuan-details and the task detail view.
+	// Show the coordinator's concise, owner-facing explanation alone when
+	// available (never repeating both explanation and worker summary), then
+	// surface concrete non-duplicate deliverables (e.g. published URLs). Full
+	// technical summary stays inside cuan-details and the task detail view.
 	if explanation != "" {
 		sb.WriteString(explanation)
 		sb.WriteString("\n\n")

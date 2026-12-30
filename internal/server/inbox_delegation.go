@@ -439,7 +439,8 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 				break
 			}
 		}
-		if approvedPlan == nil && isTrailingQuestion(currentText) {
+		isReadOnlyLookup := d.TaskID == "" && strings.EqualFold(strings.TrimSpace(d.ExecutionCategory), "readonly")
+		if approvedPlan == nil && !isReadOnlyLookup && isTrailingQuestion(currentText) {
 			return fail("this message does not authorize starting or retrying work; I can explain the task status without launching it")
 		}
 	}

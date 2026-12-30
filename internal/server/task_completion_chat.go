@@ -732,18 +732,7 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 			sb.WriteString("Pekerjaan telah selesai dan seluruh hasil telah diverifikasi.\n\n")
 		}
 	}
-	if summary != "" {
-		sb.WriteString("### Ringkasan Hasil\n")
-		sb.WriteString(summary)
-		sb.WriteString("\n\n")
-	}
-	if deliverablesBlock := formatTaskCompletionDeliverables(task.TaskDeliverables(d), sb.String()); deliverablesBlock != "" {
-		if summary == "" {
-			sb.WriteString("### Ringkasan Hasil\n")
-		}
-		sb.WriteString(deliverablesBlock)
-		sb.WriteString("\n\n")
-	}
+	writeTaskCompletionResults(&sb, summary, "", task.TaskDeliverables(d))
 	if details := formatChatTechnicalDetails(d, true); details != "" {
 		sb.WriteString(details)
 		sb.WriteString("\n\n")
