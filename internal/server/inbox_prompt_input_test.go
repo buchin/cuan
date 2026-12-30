@@ -217,9 +217,9 @@ func TestFormatNextOptionsOrStopFence_NeverLeavesDeadEnd(t *testing.T) {
 		lang string
 		want string
 	}{
-		{"nil options id", nil, "id", nextOptionsStopLabelID},
-		{"nil options en", nil, "en", nextOptionsStopLabelEN},
-		{"oversized label dropped", []InboxPromptOption{{ID: "long", Label: strings.Repeat("a", 90)}}, "id", nextOptionsStopLabelID},
+		{"nil options id", nil, "id", nextOptionsResolveLabelID},
+		{"nil options en", nil, "en", nextOptionsResolveLabelEN},
+		{"oversized label dropped", []InboxPromptOption{{ID: "long", Label: strings.Repeat("a", 90)}}, "id", nextOptionsResolveLabelID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fence := formatNextOptionsOrStopFence(tc.opts, tc.lang)

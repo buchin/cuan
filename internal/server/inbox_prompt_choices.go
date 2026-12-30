@@ -227,6 +227,8 @@ const (
 	nextOptionsStopID             = "stop_here"
 	nextOptionsStopLabelID        = "Cukup, berhenti di sini"
 	nextOptionsStopLabelEN        = "That's enough, stop here"
+	nextOptionsResolveLabelID     = "Tandai selesai"
+	nextOptionsResolveLabelEN     = "Mark resolved"
 	nextOptionsDoAllID            = "do_all"
 	nextOptionsDoAllLabelID       = "Kerjakan semua"
 	nextOptionsDoAllLabelEN       = "Do all"
@@ -305,6 +307,12 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 	stopLabel := nextOptionsStopLabelEN
 	if isID {
 		stopLabel = nextOptionsStopLabelID
+	}
+	if len(cleaned) == 0 {
+		stopLabel = nextOptionsResolveLabelEN
+		if isID {
+			stopLabel = nextOptionsResolveLabelID
+		}
 	}
 	cleaned = append(cleaned, InboxPromptOption{
 		ID:      nextOptionsStopID,
