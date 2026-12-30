@@ -1216,15 +1216,11 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 		taskID = d.ID
 	}
 	explanation := strings.TrimSpace(decision.Explanation)
-	reviewedResults := ""
-	if d != nil && d.ExecutionCategory == task.ExecutionCategoryReadOnly {
-		reviewedResults = formatTaskCompletionDeliverables(decision.Deliverables, "")
-	}
 
-	hasCompletionIntro := reviewedResults == "" && (strings.Contains(explanation, "telah selesai") ||
+	hasCompletionIntro := strings.Contains(explanation, "telah selesai") ||
 		strings.Contains(explanation, "sudah selesai") ||
 		strings.Contains(explanation, "selesai dan diverifikasi") ||
-		(title != "" && strings.Contains(explanation, title)))
+		(title != "" && strings.Contains(explanation, title))
 
 	lc := completionLocaleCopy(decision.ResponseLanguage)
 	if !hasCompletionIntro {
@@ -1245,14 +1241,9 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 		}
 	}
 
-	if reviewedResults != "" {
-		sb.WriteString(reviewedResults)
-		sb.WriteString("\n\n")
-	} else {
-		writeTaskCompletionResults(&sb, summary, explanation, resolveAcceptedDeliverables(d, decision))
-	}
+	writeTaskCompletionResults(&sb, summary, explanation, resolveAcceptedDeliverables(d, decision))
 
-	includeNote := completeNote != "" && (reviewedResults != "" || !strings.Contains(explanation, completeNote))
+	includeNote := completeNote != "" && !strings.Contains(explanation, completeNote)
 	if details := formatChatTechnicalDetails(d, includeNote); details != "" {
 		sb.WriteString(details)
 		sb.WriteString("\n\n")

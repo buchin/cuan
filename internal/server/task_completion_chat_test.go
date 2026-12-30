@@ -1283,6 +1283,39 @@ func TestFormatUnifiedTaskCompletionReadOnlyResultsAppearOnce(t *testing.T) {
 	}
 }
 
+func TestFormatUnifiedTaskCompletionReadOnlyKeepsSummaryWithFilenames(t *testing.T) {
+	detail := &task.TaskDetailResponse{Task: task.Task{
+		ID:                "msg_c1bad723-87b0-4af2-9a2d-c7e10f22507e",
+		Title:             "Investigasi request login admin Dojo terbaru",
+		ExecutionCategory: task.ExecutionCategoryReadOnly,
+		Summary:           "Ditemukan aktivitas login admin normal pada 19:40-20:16 WIB untuk buchin@dropsugar.com dan buchin@dojo.cc.",
+		CompleteNote:      "Detail log tersimpan di artefak.",
+	}}
+	result := formatUnifiedTaskCompletionMessage(detail, inboxReviewEvaluation{
+		Decision:     "pass",
+		Explanation:  "Aktivitas login berasal dari dua akun admin terdaftar; tidak ditemukan indikasi pembobolan.",
+		Deliverables: []string{"admin_login_investigation_2026-12-30.md", "01_nginx_and_system.txt"},
+	})
+	visible, _, ok := strings.Cut(result, "```cuan-details")
+	if !ok {
+		t.Fatalf("expected cuan-details block: %s", result)
+	}
+	if !strings.Contains(visible, "tidak ditemukan indikasi pembobolan") {
+		t.Fatalf("readonly completion dropped coordinator explanation: %s", visible)
+	}
+	if !strings.Contains(visible, "admin_login_investigation_2026-12-30.md") {
+		t.Fatalf("readonly completion dropped deliverable filename: %s", visible)
+	}
+	// Fallback when explanation is empty: summary must still be visible above deliverables.
+	fallback := formatUnifiedTaskCompletionMessage(detail, inboxReviewEvaluation{
+		Decision:     "pass",
+		Deliverables: []string{"admin_login_investigation_2026-12-30.md"},
+	})
+	if !strings.Contains(fallback, "buchin@dropsugar.com") {
+		t.Fatalf("readonly completion dropped worker summary fallback: %s", fallback)
+	}
+}
+
 func TestFormatTaskCompletionDeliverables_SurfacesConcreteOutputsWithoutDuplicates(t *testing.T) {
 	urls := []string{
 		"**Threads (`@buchin.co`)**: https://www.threads.com/@buchin.co/post/Dgohg6AGlXC",
