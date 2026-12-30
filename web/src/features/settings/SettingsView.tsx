@@ -195,10 +195,8 @@ export function SettingsView({
                   }
                 />
                 <GroupedRow
-                  label={t('Color palette')}
-                  description={t(
-                    'Optional calm themes tuned for comfortable long reading.',
-                  )}
+                  label={t('Theme')}
+                  controlClassName="sm:flex-1 sm:min-w-0 sm:shrink"
                   control={
                     <div className="flex flex-wrap items-center justify-end gap-1.5">
                       {PALETTE_THEME_OPTIONS.map((palette) => (

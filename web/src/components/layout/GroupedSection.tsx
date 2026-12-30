@@ -74,6 +74,7 @@ export interface GroupedRowProps extends React.HTMLAttributes<HTMLDivElement> {
   description?: React.ReactNode
   icon?: React.ReactNode
   control?: React.ReactNode
+  controlClassName?: string
   onClick?: React.MouseEventHandler<HTMLDivElement>
   destructive?: boolean
 }
@@ -86,6 +87,7 @@ export const GroupedRow = React.forwardRef<HTMLDivElement, GroupedRowProps>(
       description,
       icon,
       control,
+      controlClassName,
       onClick,
       destructive = false,
       children,
@@ -153,7 +155,7 @@ export const GroupedRow = React.forwardRef<HTMLDivElement, GroupedRowProps>(
             </div>
 
             {control && (
-              <div className="flex w-full max-w-full flex-wrap shrink-0 items-center gap-2 sm:w-auto">
+              <div className={cn("flex w-full max-w-full flex-wrap shrink-0 items-center gap-2 sm:w-auto", controlClassName)}>
                 {control}
               </div>
             )}

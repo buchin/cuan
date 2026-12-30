@@ -16,14 +16,14 @@ const statusReportCardPath = path.join(webDir, 'src/components/ui/StatusReportCa
 const tasteChipsPath = path.join(webDir, 'src/features/inbox/TasteGroundingChips.tsx')
 const inboxViewPath = path.join(webDir, 'src/features/inbox/InboxView.tsx')
 
-test('1. S60-T4: Chat Stream Typography & Geist Variable in chat-calm.css', () => {
+test('1. S60-T4: Chat Stream Typography follows the selected theme font', () => {
   assert.ok(fs.existsSync(chatCalmCssPath), 'chat-calm.css must exist')
   const css = fs.readFileSync(chatCalmCssPath, 'utf8')
 
-  // Geist Variable font specification
+  // Chat text must inherit the app token so curated theme fonts apply here too.
   assert.ok(
-    css.includes("font-family: 'Geist Variable'"),
-    'chat-calm.css must specify Geist Variable font'
+    css.includes('font-family: var(--font-sans)'),
+    'chat-calm.css must use the selected theme font token'
   )
 
   // Relaxed typographic leading (1.62) and subtle negative tracking

@@ -15,7 +15,7 @@
   --wa-pattern: transparent;
   background: var(--wa-bg);
   color: var(--wa-text);
-  font-family: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-sans);
 }
 
 .dark .wa-chat,
