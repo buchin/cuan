@@ -480,10 +480,18 @@ try{
     expectedErrorRequests.set(key,expected)
     return route.fulfill(response)
   }
+  const assertExpectedHttpErrors=()=>{
+    const responseKey=({status,method,url})=>`${method} ${url} ${status}`
+    assert.deepEqual(
+      observedHttpErrors.map(responseKey).sort(),
+      expectedHttpErrors.map(responseKey).sort(),
+      'Every HTTP error must come from an explicitly expected fixture request',
+    )
+  }
   page.on('response',response=>{
     if(response.status()>=400)observedHttpErrors.push({status:response.status(),method:response.request().method(),url:new URL(response.url()).pathname})
     const request=response.request(),key=`${request.method()} ${new URL(response.url()).pathname}`,expected=expectedErrorRequests.get(key)?.shift()
-    if(expected)expectedHttpErrors.push({status:response.status(),expected_status:expected.status,reason:expected.reason,url:new URL(response.url()).pathname})
+    if(expected)expectedHttpErrors.push({status:response.status(),expected_status:expected.status,reason:expected.reason,method:request.method(),url:new URL(response.url()).pathname})
   })
   page.on('console',message=>{
     if(message.type()==='error')consoleErrors.push(message.text())
@@ -1266,6 +1274,7 @@ try{
    const headerName=page.locator('.wa-chat-header h2').first()
    await headerName.waitFor({state:'visible',timeout:setupTimeoutMs})
    assert.equal((await headerName.innerText()).trim(),'@cuan',`Agent Chat Room header must show its agent label (${width}px)`)
+   await page.getByText('Menyambung ulang…',{exact:true}).waitFor({state:'visible',timeout:setupTimeoutMs})
    await page.evaluate(()=>window.__cuanFlushToastTimers?.())
    await page.locator('[data-testid="system-update-toast"]').waitFor({state:'hidden',timeout:setupTimeoutMs})
    await assertAgentAvatarsUseBot(page.locator('.wa-chat-header'),`Bound agent chat header ${width}px`)
@@ -1308,7 +1317,8 @@ try{
    const expectedErrorStatuses=expectedHttpErrors.map(response=>response.status).sort((a,b)=>a-b)
    assert.equal(consoleErrorStatuses.length,consoleErrors.length,'Every browser console error must identify an HTTP response status')
    assert.ok(expectedHttpErrors.every(response=>response.status===response.expected_status),'Expected negative fixture responses must return their declared HTTP status')
-   assert.ok([...expectedErrorRequests.values()].every(requests=>requests.length===0),'Every expected negative fixture response must be observed by the browser')
+   assert.ok([...expectedErrorRequests.values()].every(requests=>requests.length===0),`Every expected negative fixture response must be observed by the browser: ${JSON.stringify([...expectedErrorRequests].flatMap(([key,requests])=>requests.map(request=>({key,...request}))))}`)
+   assertExpectedHttpErrors()
    assert.deepEqual(consoleErrorStatuses,expectedErrorStatuses,'Browser console HTTP errors must match only explicitly expected negative fixture responses')
    assert.deepEqual(errors,[],`Inbox negative response states must not cause browser exceptions (${width}px)`)
    checks.push({width,inbox_expected_error_responses:expectedHttpErrors})
@@ -3315,8 +3325,9 @@ try{
   const consoleErrorStatuses=consoleErrors.map(text=>text.match(/status of (\d{3})/)?.[1]).filter(Boolean).map(Number).sort((a,b)=>a-b)
   const expectedErrorStatuses=expectedHttpErrors.map(response=>response.status).sort((a,b)=>a-b)
   assert.ok(expectedHttpErrors.every(response=>response.status===response.expected_status),'Expected negative fixture responses must return their declared HTTP status')
-  assert.ok([...expectedErrorRequests.values()].every(requests=>requests.length===0),'Every expected negative fixture response must be observed by the browser')
+  assert.ok([...expectedErrorRequests.values()].every(requests=>requests.length===0),`Every expected negative fixture response must be observed by the browser: ${JSON.stringify([...expectedErrorRequests].flatMap(([key,requests])=>requests.map(request=>({key,...request}))))}`)
   assert.equal(consoleErrorStatuses.length,consoleErrors.length,'Every browser console error must identify an HTTP response status')
+  assertExpectedHttpErrors()
   assert.deepEqual(consoleErrorStatuses,expectedErrorStatuses,'Browser console HTTP errors must match only explicitly expected negative fixture responses')
   checks.push({
    width,

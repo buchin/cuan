@@ -3143,8 +3143,10 @@ export function InboxView({
                 role="status"
               >
                 {streamState === 'login'
-                  ? t('Your session has expired. Sign in again to continue.')
-                  : t('Connecting… Your conversation history is saved.')}
+                  ? t('Your session has expired. Sign in again.')
+                  : streamState === 'reconnecting'
+                    ? t('Reconnecting…')
+                    : t('Connecting…')}
               </p>
             )}
             {/* ── Modern Composer (Bottom) ── */}
