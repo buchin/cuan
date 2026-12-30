@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/buchin/cuan/internal/git"
@@ -29,6 +30,10 @@ func respondGitHubListError(w http.ResponseWriter, err error) {
 		respondJSONError(w, 400, "Enter a repository as owner and repo.")
 		return
 	}
+	if errors.Is(err, git.ErrRepoInvalid) {
+		respondJSONError(w, 400, err.Error())
+		return
+	}
 	var apiErr *git.GitHubAPIError
 	if errors.As(err, &apiErr) {
 		// Surface GitHub's own status and message verbatim: a 401/403 or
@@ -37,6 +42,68 @@ func respondGitHubListError(w http.ResponseWriter, err error) {
 		return
 	}
 	respondJSONError(w, http.StatusBadGateway, err.Error())
+}
+
+// handleGitHubRepositoriesList lists and searches repositories visible to the
+// saved owner GitHub connection (personal, collaborator, and organization).
+func (s *Server) handleGitHubRepositoriesList(w http.ResponseWriter, r *http.Request) {
+	ownerID := s.accountOwner(w, r)
+	if ownerID == "" {
+		return
+	}
+	s.listSavedGitHubRepositoriesSummary(w, r, ownerID)
+}
+
+func (s *Server) listSavedGitHubRepositoriesSummary(w http.ResponseWriter, r *http.Request, ownerID string) {
+	w.Header().Set("Cache-Control", "no-store")
+	q := r.URL.Query()
+	query := strings.TrimSpace(q.Get("q"))
+	if query == "" {
+		query = strings.TrimSpace(q.Get("query"))
+	}
+	ownerFilter := strings.TrimSpace(q.Get("owner"))
+	orgFilter := strings.TrimSpace(q.Get("org"))
+	if ownerFilter != "" && orgFilter != "" && !strings.EqualFold(ownerFilter, orgFilter) {
+		respondJSONError(w, 400, "Specify either org or owner, not conflicting values.")
+		return
+	}
+	if ownerFilter == "" {
+		ownerFilter = orgFilter
+	}
+	limit := 0
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 || v > 100 {
+			respondJSONError(w, 400, "Limit must be an integer between 1 and 100.")
+			return
+		}
+		limit = v
+	}
+	page := 0
+	if raw := strings.TrimSpace(q.Get("page")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 || v > 1000 {
+			respondJSONError(w, 400, "Invalid repository page.")
+			return
+		}
+		page = v
+	}
+	_, token, client, status, err := s.loadSavedGitHubConnection(ownerID)
+	if err != nil {
+		respondJSONError(w, status, err.Error())
+		return
+	}
+	res, err := client.ListRepositories(r.Context(), token, git.ListRepositoriesOptions{
+		Query: query,
+		Owner: ownerFilter,
+		Limit: limit,
+		Page:  page,
+	})
+	if err != nil {
+		respondGitHubListError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) listSavedGitHubPulls(w http.ResponseWriter, r *http.Request, ownerID, ownerName, repoName string) {

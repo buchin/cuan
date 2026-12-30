@@ -224,9 +224,17 @@ func (c *Client) collectGitHubPages(ctx context.Context, endpoint, token string,
 }
 
 func (c *Client) fetchGitHubListPage(ctx context.Context, endpoint, token string) ([]byte, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	body, headers, err := c.fetchGitHubListPageWithHeaders(ctx, endpoint, token)
 	if err != nil {
 		return nil, "", err
+	}
+	return body, headers.Get("Link"), nil
+}
+
+func (c *Client) fetchGitHubListPageWithHeaders(ctx context.Context, endpoint, token string) ([]byte, http.Header, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -238,17 +246,17 @@ func (c *Client) fetchGitHubListPage(ctx context.Context, endpoint, token string
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := client.Do(req)
 	if err != nil {
-		return nil, "", fmt.Errorf("GitHub is unavailable. Try again.")
+		return nil, nil, fmt.Errorf("GitHub is unavailable. Try again.")
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
 	if err != nil {
-		return nil, "", fmt.Errorf("could not read GitHub response: %w", err)
+		return nil, nil, fmt.Errorf("could not read GitHub response: %w", err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, "", githubAPIError(response, body)
+		return nil, response.Header, githubAPIError(response, body)
 	}
-	return body, response.Header.Get("Link"), nil
+	return body, response.Header, nil
 }
 
 func githubAPIError(response *http.Response, body []byte) error {
@@ -271,10 +279,36 @@ func githubAPIError(response *http.Response, body []byte) error {
 	return &GitHubAPIError{StatusCode: response.StatusCode, Message: message, RateLimited: rateLimited}
 }
 
+// splitLinkHeader splits an RFC 8288 Link header into individual link values
+// without breaking on commas inside <...> URI targets (such as
+// affiliation=owner,collaborator,organization_member).
+func splitLinkHeader(linkHeader string) []string {
+	var parts []string
+	start := 0
+	inAngle := false
+	for i := 0; i < len(linkHeader); i++ {
+		switch linkHeader[i] {
+		case '<':
+			inAngle = true
+		case '>':
+			inAngle = false
+		case ',':
+			if !inAngle {
+				parts = append(parts, linkHeader[start:i])
+				start = i + 1
+			}
+		}
+	}
+	if start < len(linkHeader) {
+		parts = append(parts, linkHeader[start:])
+	}
+	return parts
+}
+
 // nextGitHubPageURL extracts the rel="next" target from a Link header,
 // refusing targets on any host other than the configured API base.
 func nextGitHubPageURL(linkHeader string, base *url.URL) string {
-	for _, part := range strings.Split(linkHeader, ",") {
+	for _, part := range splitLinkHeader(linkHeader) {
 		segments := strings.Split(part, ";")
 		if len(segments) < 2 {
 			continue

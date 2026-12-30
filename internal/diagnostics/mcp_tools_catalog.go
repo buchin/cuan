@@ -17,6 +17,22 @@ type mcpToolDefinition struct {
 var nativeMCPTools = []mcpToolDefinition{
 	{Name: "get_github_connection", Description: "Read the saved Cuan GitHub connection through the Owner API or this session's exact task capability. Does not read host gh credentials, expose tokens, change sign-in or prove repository permission. No IDs or credentials are accepted.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 	{
+		Name:        "list_github_repositories",
+		Annotations: map[string]any{"readOnlyHint": true, "openWorldHint": true},
+		Description: "List and search GitHub repositories visible to the saved Cuan GitHub connection (personal, collaborator, and organization_member repos) with safe metadata and honest organization access reporting. Uses the stored Cuan connection only; never accepts tokens or reads host gh credentials.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"query": map[string]any{"type": "string", "description": "Optional case-insensitive filter matched against owner/repo, description, and language"},
+				"org":   map[string]any{"type": "string", "description": "Optional organization login filter (alias of owner)"},
+				"owner": map[string]any{"type": "string", "description": "Optional repository owner or organization login filter"},
+				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum repositories to return per page (default: 50, max: 100)"},
+				"page":  map[string]any{"type": "integer", "minimum": 1, "maximum": 1000, "description": "1-based page number (default: 1)"},
+			},
+			"additionalProperties": false,
+		},
+	},
+	{
 		Name:        "create_github_repository",
 		Description: "Create a new repository under the Owner's connected GitHub account using the stored Cuan GitHub connection (defaults to private). Uses the stored Cuan connection only; never accepts tokens or reads host gh credentials.",
 		InputSchema: map[string]any{
