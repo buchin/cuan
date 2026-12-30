@@ -1,5 +1,5 @@
 // Contact fixture data for Inbox UI verification (customers, agents, and
-// mixed task-status rows covering Diskusi, Dikerjakan, and Selesai tabs).
+// mixed task-status rows covering Aktif and Selesai tabs).
 
 export function createContactsFixture(room, now) {
   const contact = {

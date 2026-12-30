@@ -63,7 +63,7 @@ test('1. Inbox unread computation: System lifecycle notices with unread_count=0 
   assert.equal(badgeCount, 0, 'Inbox unread badge must remain 0 after background system update notices')
 })
 
-test('2. Discussion tab in InboxSubPanel excludes conversations that only carry system notices', () => {
+test('2. Aktif tab in InboxSubPanel excludes conversations that only carry system notices', () => {
   const subPanelPath = path.join(webRoot, 'src', 'features', 'inbox', 'InboxSubPanel.tsx')
   const subPanelSource = fs.readFileSync(subPanelPath, 'utf8')
 
@@ -101,12 +101,12 @@ test('2. Discussion tab in InboxSubPanel excludes conversations that only carry 
 
   const filtered = contacts.filter((c) => {
     if (c.only_system_notices && !c.resolved) return false
-    // Resolved history lives in the Selesai tab, not in active discussion.
+    // Resolved history lives in the Selesai tab, not in Aktif.
     if (c.resolved) return false
     return true
   })
 
-  assert.equal(filtered.length, 1, 'Only genuine uncompleted conversation must remain in Discussion')
+  assert.equal(filtered.length, 1, 'Only genuine uncompleted conversation must remain in Aktif')
   assert.equal(filtered[0].id, 'c_normal_unresolved')
 })
 

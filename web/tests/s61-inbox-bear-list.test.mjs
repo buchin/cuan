@@ -111,7 +111,7 @@ test('3. Requirement 3: Neutral & calm filter tabs (Things 3 / Bear Notes segmen
   )
 
   // Sender filter (All/Assistant/Customers) was intentionally removed; only the
-  // three workflow tabs remain.
+  // two workflow tabs (Aktif and Selesai) remain.
   assert.ok(
     !subPanelContent.includes("t('Sender filter')"),
     'Sender filter dropdown must no longer be rendered'
