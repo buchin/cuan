@@ -30,7 +30,7 @@ Rules:
 1. Check the original user/visitor intent in recent_conversation against the completed task outcome.
 2. If customer_room is true and the conversation needs a customer-facing reply supported by verified findings, emit action kind "customer_reply" with payload {"draft": "..."} containing a concise, truthful ready-to-send customer reply in the customer's language. Never claim repairs or publication happened if only investigation ran, and never include /tasks/, /inbox/, code blocks, credentials, or internal logs in draft. Set reply to a brief internal summary for the owner.
 3. Else if the completed findings reveal a concrete, high-value next task or remaining implementation gap that is NOT yet proposed (has_existing_followup_proposal is false) and genuinely needs owner authorization, emit action kind "approval" with a concise proposal payload (title, description, project_id/project_name, execution_category). Never auto-start work; keep scope concrete.
-4. Otherwise (when the owner's intent is already 100% fulfilled), write one concise, factual, readable close-out summary in reply using the user's language. If customer_room is false and there are 1-3 genuinely useful next steps AFTER this completed work, emit action kind "prompt_choices" with payload {"options": [...]}. ` + nextOptionsQualityRule + ` Otherwise set action to null. Never force upsells or redundant follow-up proposals.
+4. Otherwise (when the owner's intent is already 100% fulfilled), write one concise, factual, readable close-out summary in reply using the user's language. If customer_room is false, emit action kind "prompt_choices" with payload {"options": [...]} offering 1-3 highest-business-value next moves for the PO. ` + nextOptionsQualityRule + ` Otherwise set action to null. Never suggest redundant re-checks or busywork.
 5. If deployment_receipt is present with health "healthy", treat it as the authoritative post-deploy state for release_sha. Worker summary/complete_note text captured before deployment_receipt.verified_at (such as "not yet deployed", "still 404 before deploy", or pre-deploy review gaps) describes the pre-deploy state and MUST NOT be reported as the current live production state. Never claim the release is incomplete or still failing unless there is post-deploy evidence recorded after deployment_receipt.verified_at; if a specific live check (like an optional env token or authenticated endpoint call) remains unverified after deploy, state that deployment succeeded and briefly note only that remaining check.
 6. Set topic_title to "". Never invent facts outside the supplied evidence, and keep git/internal jargon out of everyday replies unless requested.`
 
@@ -379,8 +379,73 @@ func (s *Server) inboxPostDoneTurnPrompt(ctx context.Context, q db.InboxRequest)
 	if len(d.Deliverables) > 0 {
 		payload["deliverables"] = d.Deliverables
 	}
+	if board := s.postDoneProjectBoardSnapshot(ctx, d.ProjectID, d.ID); len(board) > 0 {
+		payload["project_board"] = board
+	}
+	if brand := s.postDoneBrandMemorySnapshot(q.OwnerID); len(brand) > 0 {
+		payload["brand_memory"] = brand
+	}
 	encoded, _ := json.Marshal(payload)
 	return string(encoded), d, true
+}
+
+func (s *Server) postDoneBrandMemorySnapshot(ownerID string) []map[string]string {
+	if s == nil {
+		return nil
+	}
+	owner := strings.TrimSpace(ownerID)
+	if owner == "" {
+		owner = "default"
+	}
+	profile, err := s.getTasteProfile(owner)
+	if err != nil || len(profile.BrandItems) == 0 {
+		return nil
+	}
+	const maxItems = 6
+	out := make([]map[string]string, 0, min(len(profile.BrandItems), maxItems))
+	for _, item := range profile.BrandItems {
+		content := strings.TrimSpace(item.Content)
+		if content == "" {
+			continue
+		}
+		out = append(out, map[string]string{
+			"topic":   truncateProjectText(strings.TrimSpace(item.Topic), 80),
+			"content": truncateProjectText(content, 240),
+		})
+		if len(out) >= maxItems {
+			break
+		}
+	}
+	return out
+}
+
+func (s *Server) postDoneProjectBoardSnapshot(ctx context.Context, projectID, excludeTaskID string) []map[string]string {
+	if s == nil || s.taskSvc == nil || strings.TrimSpace(projectID) == "" {
+		return nil
+	}
+	const maxItems = 12
+	out := make([]map[string]string, 0, maxItems)
+	for _, status := range []string{"blocked", "doing", "queued", "backlog"} {
+		tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: projectID, Status: status})
+		if err != nil {
+			continue
+		}
+		for _, t := range tasks {
+			if t == nil || t.ID == "" || t.ID == excludeTaskID {
+				continue
+			}
+			out = append(out, map[string]string{
+				"id":       t.ID,
+				"status":   t.Status,
+				"priority": t.Priority,
+				"title":    truncateProjectText(strings.TrimSpace(t.Title), 120),
+			})
+			if len(out) >= maxItems {
+				return out
+			}
+		}
+	}
+	return out
 }
 
 func (s *Server) finalizeInboxPostDoneOutput(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, output string) string {

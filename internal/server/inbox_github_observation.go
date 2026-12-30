@@ -61,7 +61,11 @@ func (s *Server) registeredReviewProject(ctx context.Context, d *task.TaskDetail
 	if err != nil || p == nil {
 		return nil
 	}
-	return map[string]any{"id": p.ID, "name": p.Name, "repository": p.RepoURL, "archived": p.IsArchived}
+	info := map[string]any{"id": p.ID, "name": p.Name, "repository": p.RepoURL, "archived": p.IsArchived}
+	if pt := strings.TrimSpace(p.ProjectType); pt != "" {
+		info["project_type"] = pt
+	}
+	return info
 }
 
 func (s *Server) boundTaskGitHubConnection(ctx context.Context, d *task.TaskDetailResponse) map[string]any {

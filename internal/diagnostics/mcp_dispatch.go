@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/mcp"
 	"github.com/buchin/cuan/internal/task"
 )
@@ -244,6 +245,33 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			} else {
 				toolResult, toolErr = GetCuanClient().GitHubConnection(ctx)
 			}
+		case "list_github_repositories":
+			query, _ := callParams.Arguments["query"].(string)
+			ownerFilter, _ := callParams.Arguments["owner"].(string)
+			orgFilter, _ := callParams.Arguments["org"].(string)
+			ownerFilter = strings.TrimSpace(ownerFilter)
+			orgFilter = strings.TrimSpace(orgFilter)
+			if ownerFilter != "" && orgFilter != "" && !strings.EqualFold(ownerFilter, orgFilter) {
+				toolErr = fmt.Errorf("specify either org or owner, not conflicting values")
+				break
+			}
+			if ownerFilter == "" {
+				ownerFilter = orgFilter
+			}
+			limit := 0
+			if rawLimit, ok := callParams.Arguments["limit"].(float64); ok {
+				limit = int(rawLimit)
+			}
+			page := 0
+			if rawPage, ok := callParams.Arguments["page"].(float64); ok {
+				page = int(rawPage)
+			}
+			toolResult, toolErr = GetCuanClient().ListGitHubRepositories(ctx, git.ListRepositoriesOptions{
+				Query: query,
+				Owner: ownerFilter,
+				Limit: limit,
+				Page:  page,
+			})
 		case "create_github_repository":
 			name, _ := callParams.Arguments["name"].(string)
 			desc, _ := callParams.Arguments["description"].(string)
