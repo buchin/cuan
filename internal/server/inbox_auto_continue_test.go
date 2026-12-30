@@ -54,28 +54,25 @@ func TestParseInboxApprovalPlanAutoContinueBounds(t *testing.T) {
 
 func TestAutoContinueAllowedCapabilityBoundaries(t *testing.T) {
 	roPolicy := executionpolicy.PublicationPolicy{ReadOnlyRepository: true, DenyPush: true, DenyDeploy: true}
-	if !autoContinueAllowed("proj_1", nil, roPolicy, inboxApprovalPlan{ProjectID: "proj_1", ExecutionCategory: task.ExecutionCategoryReadOnly}) {
+	if !autoContinueAllowed(roPolicy, inboxApprovalPlan{ProjectID: "proj_1", ExecutionCategory: task.ExecutionCategoryReadOnly}) {
 		t.Fatal("expected same-project readonly follow-up to be allowed")
 	}
-	if !autoContinueAllowed("proj_1", []string{"proj_1", "proj_dracin"}, roPolicy, inboxApprovalPlan{ProjectID: "proj_dracin", ExecutionCategory: task.ExecutionCategoryReadOnly}) {
-		t.Fatal("expected explicitly approved allowed_project_ids sibling project to be allowed")
+	if !autoContinueAllowed(roPolicy, inboxApprovalPlan{ProjectID: "proj_2", ExecutionCategory: task.ExecutionCategoryReadOnly}) {
+		t.Fatal("expected cross-project follow-up to be allowed for Owner SM without allowed_project_ids gate")
 	}
-	if autoContinueAllowed("proj_1", []string{"proj_1", "proj_dracin"}, roPolicy, inboxApprovalPlan{ProjectID: "proj_unapproved", ExecutionCategory: task.ExecutionCategoryReadOnly}) {
-		t.Fatal("unapproved third project must be blocked even with allowed_project_ids")
+	if autoContinueAllowed(roPolicy, inboxApprovalPlan{ProjectID: "", ExecutionCategory: task.ExecutionCategoryReadOnly}) {
+		t.Fatal("missing target project_id must be blocked")
 	}
-	if autoContinueAllowed("proj_1", nil, roPolicy, inboxApprovalPlan{ProjectID: "proj_2", ExecutionCategory: task.ExecutionCategoryReadOnly}) {
-		t.Fatal("cross-project continuation must be blocked")
-	}
-	if autoContinueAllowed("proj_1", nil, roPolicy, inboxApprovalPlan{ProjectID: "proj_1", ExecutionCategory: task.ExecutionCategoryCode}) {
+	if autoContinueAllowed(roPolicy, inboxApprovalPlan{ProjectID: "proj_1", ExecutionCategory: task.ExecutionCategoryCode}) {
 		t.Fatal("escalating readonly root to code execution must be blocked")
 	}
-	if autoContinueAllowed("proj_1", nil, roPolicy, inboxApprovalPlan{ProjectID: "proj_1", AllowDeploy: boolPtr(true)}) {
+	if autoContinueAllowed(roPolicy, inboxApprovalPlan{ProjectID: "proj_1", AllowDeploy: boolPtr(true)}) {
 		t.Fatal("escalating allow_deploy must be blocked")
 	}
-	if autoContinueAllowed("proj_1", nil, roPolicy, inboxApprovalPlan{ProjectID: "proj_1", AllowPush: boolPtr(true)}) {
+	if autoContinueAllowed(roPolicy, inboxApprovalPlan{ProjectID: "proj_1", AllowPush: boolPtr(true)}) {
 		t.Fatal("escalating allow_push must be blocked")
 	}
-	if autoContinueAllowed("proj_1", nil, roPolicy, inboxApprovalPlan{ResolveRoomIDs: []string{"11111111-1111-4111-8111-111111111111"}}) {
+	if autoContinueAllowed(roPolicy, inboxApprovalPlan{ResolveRoomIDs: []string{"11111111-1111-4111-8111-111111111111"}}) {
 		t.Fatal("coordinator room resolution must never auto-continue")
 	}
 }
@@ -167,7 +164,7 @@ func TestMaybeAutoContinueAfterDone_LaunchesAndRespectsBudget(t *testing.T) {
 		t.Fatalf("expected non-customer room, roomID=%s", q.RoomID)
 	}
 	np := parseInboxApprovalPlan(approvalOut)
-	if np == nil || !autoContinueAllowed(d.ProjectID, st.AllowedProjectIDs, st.RootPolicy, *np) {
+	if np == nil || !autoContinueAllowed(st.RootPolicy, *np) {
 		t.Fatalf("expected nextPlan allowed: np=%+v rootProject=%s policy=%+v", np, d.ProjectID, st.RootPolicy)
 	}
 

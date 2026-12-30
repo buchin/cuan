@@ -441,16 +441,16 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 }
 
 // autoContinueAllowed enforces structural capability boundaries on any
-// automatically chained follow-up step: target project must be explicitly
-// within the Owner-approved allowed_project_ids, no coordinator room
-// resolution, and no privilege escalation beyond the Owner-approved root plan.
-func autoContinueAllowed(rootProjectID string, allowedProjectIDs []string, rootPolicy executionpolicy.PublicationPolicy, next inboxApprovalPlan) bool {
+// automatically chained follow-up step: target must be a valid project, no
+// coordinator room resolution, and no privilege escalation beyond the
+// Owner-approved root plan. In Cuan's single-Owner workspace the SM already has
+// access to every registered project; allowed_project_ids is only progress
+// tracking metadata (for remaining_project_ids), never an access wall.
+func autoContinueAllowed(rootPolicy executionpolicy.PublicationPolicy, next inboxApprovalPlan) bool {
 	if next.coordinatorResolution() || next.Continuation != nil {
 		return false
 	}
-	targetProjectID := strings.TrimSpace(next.ProjectID)
-	allowed := resolveAllowedProjectIDs(rootProjectID, allowedProjectIDs)
-	if targetProjectID == "" || !containsString(allowed, targetProjectID) {
+	if strings.TrimSpace(next.ProjectID) == "" {
 		return false
 	}
 	// Never escalate push, deploy, or read-only repository boundaries.
@@ -496,12 +496,17 @@ func (s *Server) maybeAutoContinueAfterDone(ctx context.Context, q db.InboxReque
 			}
 		}
 	}
-	if !autoContinueAllowed(d.ProjectID, state.AllowedProjectIDs, state.RootPolicy, *nextPlan) {
+	if !autoContinueAllowed(state.RootPolicy, *nextPlan) {
 		return output, false
 	}
 	targetProjectID := strings.TrimSpace(nextPlan.ProjectID)
 	if targetProjectID == "" {
 		targetProjectID = d.ProjectID
+	}
+	if targetProjectID != d.ProjectID && s.projectSvc != nil {
+		if resolved, err := s.projectSvc.Get(ctx, targetProjectID); err != nil || resolved == nil {
+			return output, false
+		}
 	}
 	nextFP := autoContinueProposalFingerprint(targetProjectID, nextPlan.Title, nextPlan.Description)
 	if containsString(state.SeenFingerprints, nextFP) {
