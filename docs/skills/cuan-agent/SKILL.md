@@ -353,6 +353,19 @@ Use the same task read after an uncertain response before retrying. These tools
 are not advertised to ordinary Owner MCP sessions and never fall back to Owner
 credentials. The existing CLI remains available for the same reporting contract.
 
+Read-only task sessions can inspect the bound project's GitHub repository with
+`"$CUAN_TASK_EXECUTABLE" task inspect-repo`; the response includes non-secret
+repository metadata such as `created_at`, `default_branch`, visibility, language
+and size. For a different private repository, use
+`"$CUAN_TASK_EXECUTABLE" task inspect-repo --owner OWNER --name REPO`; this
+metadata read is also restricted to read-only task scopes. To download a private
+repository archive without placing the Owner's GitHub token in the worker
+environment, use
+`"$CUAN_TASK_EXECUTABLE" task archive --owner OWNER --repo REPO [--ref REF]
+--format tarball|zipball --output PATH`. The archive response is streamed to the
+workspace file. The server rejects this route for task sessions without a
+read-only repository scope and validates repository/ref inputs before access.
+
 ## Resend administration
 
 `cuan integration resend show`, `set --key-from-env NAME --from-email EMAIL --from-name NAME`,

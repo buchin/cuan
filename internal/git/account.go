@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
@@ -21,10 +23,116 @@ var (
 
 var validGitHubRepoName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 
+var validGitHubArchiveRef = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,255}$`)
+
+// OpenRepositoryArchive returns a streaming archive response from GitHub.
+// The Owner token is sent only to the configured API origin; redirects are
+// followed without credentials and only to GitHub's archive hosts.
+func (c *Client) OpenRepositoryArchive(ctx context.Context, owner, name, format, ref, token string) (*http.Response, error) {
+	owner, name = strings.TrimSpace(owner), strings.TrimSpace(name)
+	if !IsValidGitHubRepoName(owner) || !IsValidGitHubRepoName(name) {
+		return nil, ErrRepoInvalid
+	}
+	if format != "tarball" && format != "zipball" {
+		return nil, ErrRepoInvalid
+	}
+	ref = strings.TrimSpace(ref)
+	if ref != "" {
+		if !validGitHubArchiveRef.MatchString(ref) || strings.Contains(ref, "..") || strings.Contains(ref, "//") || strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") || strings.HasSuffix(ref, ".lock") || strings.Contains(ref, "@{") {
+			return nil, ErrRepoInvalid
+		}
+		for _, seg := range strings.Split(ref, "/") {
+			if seg == "" || seg == "." {
+				return nil, ErrRepoInvalid
+			}
+		}
+	}
+	if strings.TrimSpace(token) == "" {
+		return nil, ErrAccessDenied
+	}
+	if c == nil || c.apiBaseURL == "" {
+		return nil, errors.New("GitHub archive access is unavailable.")
+	}
+	archivePath := fmt.Sprintf("/repos/%s/%s/%s", url.PathEscape(owner), url.PathEscape(name), format)
+	escapedArchivePath := archivePath
+	if ref != "" {
+		segments := strings.Split(ref, "/")
+		escapedSegments := make([]string, len(segments))
+		for i, seg := range segments {
+			escapedSegments[i] = url.PathEscape(seg)
+		}
+		archivePath += "/" + ref
+		escapedArchivePath += "/" + strings.Join(escapedSegments, "/")
+	}
+	base, err := url.Parse(c.apiBaseURL)
+	if err != nil || base.Scheme != "https" && base.Scheme != "http" || base.Host == "" {
+		return nil, errors.New("GitHub archive access is unavailable.")
+	}
+	archiveURL := *base
+	archiveURL.Path = strings.TrimRight(base.Path, "/") + archivePath
+	archiveURL.RawPath = strings.TrimRight(base.EscapedPath(), "/") + escapedArchivePath
+	client := *c.httpClient
+	client.Timeout = 0 // The caller context bounds the operation; response body remains streamed.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	for redirects := 0; redirects <= 3; redirects++ {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL.String(), nil)
+		if reqErr != nil {
+			return nil, errors.New("GitHub archive request is invalid.")
+		}
+		if redirects == 0 {
+			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
+			req.Header.Set("Accept", "application/vnd.github+json")
+			req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+			req.Header.Set("User-Agent", "Cuan")
+		}
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			return nil, errors.New("Could not reach the GitHub repository archive.")
+		}
+		if resp.StatusCode < 300 || resp.StatusCode > 399 {
+			if resp.StatusCode == http.StatusOK {
+				return resp, nil
+			}
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				return nil, ErrAccessDenied
+			}
+			if resp.StatusCode == http.StatusNotFound {
+				return nil, ErrRepoNotFound
+			}
+			return nil, fmt.Errorf("GitHub could not provide the repository archive (HTTP %d).", resp.StatusCode)
+		}
+		location := strings.TrimSpace(resp.Header.Get("Location"))
+		resp.Body.Close()
+		if location == "" || redirects == 3 {
+			return nil, errors.New("GitHub returned an invalid archive redirect.")
+		}
+		next, parseErr := archiveURL.Parse(location)
+		if parseErr != nil || next.Scheme != "https" || next.User != nil || !isGitHubArchiveHost(next.Hostname()) {
+			return nil, errors.New("GitHub returned an unsafe archive redirect.")
+		}
+		archiveURL = *next
+	}
+	return nil, errors.New("GitHub archive redirect limit exceeded.")
+}
+
+func isGitHubArchiveHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	return host == "github.com" || host == "codeload.github.com"
+}
+
+// NewArchiveClient uses a bounded connection/header wait while preserving
+// streaming of large response bodies.
+func NewArchiveClient() *Client {
+	client := NewClient()
+	client.httpClient = &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second}}
+	return client
+}
+
 // IsValidGitHubRepoName reports whether name is a valid single GitHub owner or repository segment.
 func IsValidGitHubRepoName(name string) bool {
 	trimmed := strings.TrimSpace(name)
-	return trimmed != "" && trimmed != "." && trimmed != ".." && validGitHubRepoName.MatchString(trimmed)
+	return trimmed != "" && trimmed != "." && !strings.Contains(trimmed, "..") && validGitHubRepoName.MatchString(trimmed)
 }
 
 // RepositoryInspection summarizes the remote state of a GitHub repository and optional branch without exposing credentials.
@@ -35,6 +143,10 @@ type RepositoryInspection struct {
 	FullName      string `json:"full_name,omitempty"`
 	HTMLURL       string `json:"html_url,omitempty"`
 	DefaultBranch string `json:"default_branch,omitempty"`
+	Visibility    string `json:"visibility"`
+	Language      string `json:"language"`
+	Size          int    `json:"size"`
+	CreatedAt     string `json:"created_at"`
 	RemoteRef     string `json:"remote_ref,omitempty"`
 	RemoteHeadSHA string `json:"remote_head_sha,omitempty"`
 }
@@ -69,6 +181,10 @@ func (c *Client) InspectRepository(ctx context.Context, owner, name, branch, tok
 		FullName:      repo.FullName,
 		HTMLURL:       repo.HTMLURL,
 		DefaultBranch: repo.DefaultBranch,
+		Visibility:    repositoryVisibility(repo.Private, repo.Visibility),
+		Language:      repo.Language,
+		Size:          repo.Size,
+		CreatedAt:     repo.CreatedAt,
 	}
 	if targetBranch != "" && !strings.ContainsAny(targetBranch, " \t\r\n?#") && !strings.Contains(targetBranch, "..") {
 		out.RemoteRef = "refs/heads/" + targetBranch
@@ -119,7 +235,20 @@ type CreatedRepository struct {
 	CloneURL      string `json:"clone_url"`
 	DefaultBranch string `json:"default_branch"`
 	Private       bool   `json:"private"`
-	Size          int    `json:"size,omitempty"`
+	Visibility    string `json:"visibility"`
+	Language      string `json:"language"`
+	Size          int    `json:"size"`
+	CreatedAt     string `json:"created_at"`
+}
+
+func repositoryVisibility(private bool, visibility string) string {
+	if visibility = strings.TrimSpace(visibility); visibility != "" {
+		return visibility
+	}
+	if private {
+		return "private"
+	}
+	return "public"
 }
 
 // GetRepository inspects an existing GitHub repository through the saved token.
@@ -140,6 +269,7 @@ func (c *Client) GetRepository(ctx context.Context, owner, name, token string) (
 		if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&repo) != nil || repo.FullName == "" || repo.HTMLURL == "" {
 			return nil, fmt.Errorf("GitHub returned an unreadable repository response.")
 		}
+		repo.Visibility = repositoryVisibility(repo.Private, repo.Visibility)
 		return &repo, nil
 	case http.StatusUnauthorized:
 		return nil, ErrAccessDenied

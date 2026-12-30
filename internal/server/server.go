@@ -179,7 +179,17 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
-	r.Use(middleware.Timeout(60 * time.Second))
+	defaultTimeout := middleware.Timeout(60 * time.Second)
+	r.Use(func(next http.Handler) http.Handler {
+		timed := defaultTimeout(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if isTaskAgentArchiveRequest(req) {
+				next.ServeHTTP(w, req)
+				return
+			}
+			timed.ServeHTTP(w, req)
+		})
+	})
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -920,6 +930,8 @@ func (s *Server) routes() {
 	s.router.Get("/api/v1/task-agent/{id}/github/pulls", s.handleTaskAgentGitHubPulls)
 	s.router.Get("/api/v1/task-agent/{id}/github/issues", s.handleTaskAgentGitHubIssues)
 	s.router.Get("/api/v1/task-agent/{id}/github/repository", s.handleTaskAgentGitHubRepositoryInspect)
+	s.router.Get("/api/v1/task-agent/{id}/github/repository/{owner}/{repo}/metadata", s.handleTaskAgentGitHubRepositoryMetadata)
+	s.router.Get("/api/v1/task-agent/{id}/github/archive/{owner}/{repo}", s.handleTaskAgentGitHubArchive)
 	s.router.Post("/api/v1/task-agent/{id}/github/repository", s.handleTaskAgentGitHubRepositoryCreate)
 	s.router.Get("/api/v1/task-agent/{id}/github-git/{owner}/{repo}/info/refs", s.handleTaskAgentGitHubGitProxy)
 	s.router.Post("/api/v1/task-agent/{id}/github-git/{owner}/{repo}/git-upload-pack", s.handleTaskAgentGitHubGitProxy)

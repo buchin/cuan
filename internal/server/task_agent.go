@@ -1060,9 +1060,136 @@ func (s *Server) handleTaskAgentGitHubRepositoryInspect(w http.ResponseWriter, r
 		"full_name":       inspected.FullName,
 		"html_url":        inspected.HTMLURL,
 		"default_branch":  inspected.DefaultBranch,
+		"visibility":      inspected.Visibility,
+		"language":        inspected.Language,
+		"size":            inspected.Size,
+		"created_at":      inspected.CreatedAt,
 		"remote_ref":      inspected.RemoteRef,
 		"remote_head_sha": inspected.RemoteHeadSHA,
 	})
+}
+
+// handleTaskAgentGitHubRepositoryMetadata reads only public repository facts
+// through the Owner's connection, and only for an explicitly read-only task.
+func (s *Server) handleTaskAgentGitHubRepositoryMetadata(w http.ResponseWriter, r *http.Request) {
+	g, latest, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	policy, err := s.taskSvc.AttemptPublicationPolicy(r.Context(), g.TaskID, g.AttemptID)
+	if err != nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "Task access limits are unavailable.")
+		return
+	}
+	if latest.ExecutionCategory != task.ExecutionCategoryReadOnly && !policy.ReadOnlyRepository {
+		respondJSONError(w, http.StatusForbidden, "Repository metadata is available only to read-only task sessions.")
+		return
+	}
+	owner, repo := strings.TrimSpace(chi.URLParam(r, "owner")), strings.TrimSpace(chi.URLParam(r, "repo"))
+	if !git.IsValidGitHubRepoName(owner) || !git.IsValidGitHubRepoName(repo) || strings.Contains(owner, "..") || strings.Contains(repo, "..") {
+		respondJSONError(w, http.StatusBadRequest, "Invalid GitHub owner or repository name.")
+		return
+	}
+	ownerID, err := s.taskArtifactOwner(r.Context(), latest)
+	if err != nil {
+		respondJSONError(w, http.StatusConflict, "This task has no owner GitHub connection scope.")
+		return
+	}
+	_, token, client, status, err := s.loadSavedGitHubConnection(ownerID)
+	if err != nil {
+		respondJSONError(w, status, err.Error())
+		return
+	}
+	repoInfo, err := client.GetRepository(r.Context(), owner, repo, token)
+	if err != nil {
+		status := mapGitHubRepoHTTPStatus(err)
+		respondJSONError(w, status, err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{
+		"full_name": repoInfo.FullName, "default_branch": repoInfo.DefaultBranch,
+		"private": repoInfo.Private, "visibility": repoInfo.Visibility,
+		"language": repoInfo.Language, "size": repoInfo.Size, "created_at": repoInfo.CreatedAt,
+		"scope": "task_read_only",
+	})
+}
+
+const taskAgentArchiveTimeout = 10 * time.Minute
+
+func isTaskAgentArchiveRequest(r *http.Request) bool {
+	if r == nil || r.Method != http.MethodGet {
+		return false
+	}
+	trimmed := strings.TrimPrefix(r.URL.Path, "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) != 8 {
+		return false
+	}
+	return parts[0] == "api" && parts[1] == "v1" && parts[2] == "task-agent" && parts[3] != "" &&
+		parts[4] == "github" && parts[5] == "archive" && parts[6] != "" && parts[7] != ""
+}
+
+// handleTaskAgentGitHubArchive streams a private GitHub repository archive
+// through the Owner's saved connection for explicitly read-only task scopes.
+func (s *Server) handleTaskAgentGitHubArchive(w http.ResponseWriter, r *http.Request) {
+	g, latest, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
+		return
+	}
+	policy, err := s.taskSvc.AttemptPublicationPolicy(r.Context(), g.TaskID, g.AttemptID)
+	if err != nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "Task access limits are unavailable.")
+		return
+	}
+	if latest.ExecutionCategory != task.ExecutionCategoryReadOnly && !policy.ReadOnlyRepository {
+		respondJSONError(w, http.StatusForbidden, "Repository archives are available only to read-only task sessions.")
+		return
+	}
+	owner, repo := strings.TrimSpace(chi.URLParam(r, "owner")), strings.TrimSuffix(strings.TrimSpace(chi.URLParam(r, "repo")), ".git")
+	format := strings.TrimSpace(r.URL.Query().Get("format"))
+	if format == "" {
+		format = "tarball"
+	}
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	if !git.IsValidGitHubRepoName(owner) || !git.IsValidGitHubRepoName(repo) || (format != "tarball" && format != "zipball") || len(ref) > 255 {
+		respondJSONError(w, http.StatusBadRequest, "Invalid GitHub repository archive request.")
+		return
+	}
+	ownerID, err := s.taskArtifactOwner(r.Context(), latest)
+	if err != nil {
+		respondJSONError(w, http.StatusConflict, "This task has no owner GitHub connection scope.")
+		return
+	}
+	_, token, _, status, err := s.loadSavedGitHubConnection(ownerID)
+	if err != nil {
+		respondJSONError(w, status, err.Error())
+		return
+	}
+	client := git.NewArchiveClient()
+	client.SetAPIBaseURL(githubAPIBase)
+	ctx, cancel := context.WithTimeout(r.Context(), taskAgentArchiveTimeout)
+	defer cancel()
+	archive, err := client.OpenRepositoryArchive(ctx, owner, repo, format, ref, token)
+	if err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, git.ErrRepoInvalid) {
+			status = http.StatusBadRequest
+		} else if errors.Is(err, git.ErrAccessDenied) {
+			status = http.StatusForbidden
+		} else if errors.Is(err, git.ErrRepoNotFound) {
+			status = http.StatusNotFound
+		}
+		respondJSONError(w, status, err.Error())
+		return
+	}
+	defer archive.Body.Close()
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(taskAgentArchiveTimeout))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s-%s.%s", owner, repo, map[string]string{"tarball": "tar.gz", "zipball": "zip"}[format]))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, archive.Body)
 }
 
 // handleTaskAgentGitHubRepositoryCreate creates a repository under the Owner's
