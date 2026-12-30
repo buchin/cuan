@@ -371,3 +371,32 @@ func TestResolveFallbackNextOptions_BlockedBeforeBacklog(t *testing.T) {
 		t.Fatalf("expected blocked option %s to take precedence, got %+v", blockedTask.ID, opts)
 	}
 }
+
+func TestNormalizeStructuredDoD_TrimsDedupesAndCaps(t *testing.T) {
+	items := normalizeStructuredDoD([]string{
+		"  Verify   output file exists  ",
+		"",
+		"Verify output file exists",
+		"Kriteria selesai:",
+		"All unit tests pass",
+	})
+	if len(items) != 2 {
+		t.Fatalf("expected 2 cleaned items, got %d: %+v", len(items), items)
+	}
+	if items[0].Text != "Verify output file exists" || items[1].Text != "All unit tests pass" {
+		t.Fatalf("unexpected cleaned items: %+v", items)
+	}
+}
+
+func TestDecodeInboxApprovalMessage_PreservesStructuredDoDChecklist(t *testing.T) {
+	raw := "Rencana siap.\n\n```cuan-approval\n" +
+		`{"title":"Audit GC","description":"Background:\n- Disk 73% full\n- Prior audit found 52 dirs","project_id":"proj_1","execution_category":"readonly","dod_checklist":["Identify why stale locks remain","Produce concrete GC design"]}` +
+		"\n```"
+	_, plan := decodeInboxApprovalMessage("agent", raw)
+	if plan == nil {
+		t.Fatal("expected parsed approval plan")
+	}
+	if len(plan.DoDChecklist) != 2 || plan.DoDChecklist[0] != "Identify why stale locks remain" {
+		t.Fatalf("unexpected structured dod_checklist: %+v", plan.DoDChecklist)
+	}
+}

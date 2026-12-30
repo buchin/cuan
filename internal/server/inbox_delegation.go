@@ -57,6 +57,7 @@ type inboxDelegation struct {
 	// RequiredStages carries the approved acceptance stages from the plan.
 	// Nil means the approval did not declare them.
 	RequiredStages     []string `json:"required_stages,omitempty"`
+	DoDChecklist       []string `json:"dod_checklist,omitempty"`
 	AllowPush          *bool    `json:"allow_push,omitempty"`
 	AllowDeploy        *bool    `json:"allow_deploy,omitempty"`
 	ReadOnlyRepository *bool    `json:"read_only_repository,omitempty"`
@@ -749,7 +750,15 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		if d.Reconcile {
 			instructions += "\n\n" + inboxReconciliationExecutionContract
 		}
-		dodChecklist := extractDoDFromDescription(d.Description)
+		dodChecklist := normalizeStructuredDoD(d.DoDChecklist)
+		if approvedPlan != nil && len(approvedPlan.Plan.DoDChecklist) > 0 {
+			// Locked to the Owner-approved plan so delegation cannot alter or
+			// inject criteria after approval.
+			dodChecklist = normalizeStructuredDoD(approvedPlan.Plan.DoDChecklist)
+		}
+		if len(dodChecklist) == 0 {
+			dodChecklist = extractDoDFromDescription(d.Description)
+		}
 		taskTitle := truncateRunes(strings.TrimSpace(d.Title), 200)
 		if plan := approvedPlan; plan != nil {
 			if phase, outcome, ok := approvedPhaseStart(plan.Plan); ok {
@@ -1177,6 +1186,29 @@ func (s *Server) matchesApprovedPlanProject(ctx context.Context, d *inboxDelegat
 		}
 	}
 	return false
+}
+
+func normalizeStructuredDoD(raw []string) []task.DoDItem {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	items := make([]task.DoDItem, 0, min(len(raw), 25))
+	for _, entry := range raw {
+		text := truncateRunes(strings.Join(strings.Fields(strings.TrimSpace(entry)), " "), 500)
+		if text == "" || isDoDSectionHeader(text) {
+			continue
+		}
+		if _, dup := seen[text]; dup {
+			continue
+		}
+		seen[text] = struct{}{}
+		items = append(items, task.DoDItem{Text: text, Completed: false})
+		if len(items) == 25 {
+			break
+		}
+	}
+	return items
 }
 
 func extractDoDFromDescription(description string) []task.DoDItem {
