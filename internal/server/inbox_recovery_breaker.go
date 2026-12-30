@@ -180,7 +180,7 @@ func (s *Server) escalateRecoveryBreaker(ctx context.Context, d *task.TaskDetail
 			}
 		}
 	}
-	reason := recoveryCauseOwnerMessage(cause)
+	reason := recoveryCauseOwnerMessageForTask(d, cause)
 	content := fmt.Sprintf("%s\n\nCuan berhenti mencoba otomatis agar tidak mengulang kesalahan yang sama. Pekerjaan dan hasil yang sudah ada tetap tersimpan.\n\n%s\n\n[Lihat pekerjaan](%s)\n\n<!-- %s -->",
 		reason, recoveryCauseOwnerNextStep(cause, d.ProjectID), taskWebPath(d.ProjectID, d.ID), key)
 	if !s.isCustomerRoom(ctx, d.SourceRoomID) {
@@ -196,14 +196,29 @@ func (s *Server) escalateRecoveryBreaker(ctx context.Context, d *task.TaskDetail
 	log.Printf("[Watchdog] recovery breaker open for task %s cause %s", d.ID, cause)
 }
 
+func recoveryCauseOwnerMessageForTask(d *task.TaskDetailResponse, cause inboxRecoveryCause) string {
+	if cause == recoveryCausePublication && d != nil {
+		if assessment, found := reviewAssessment(d, ""); found && assessment.SourceReview == "pass" && assessment.RemainingWork == "publication" {
+			return "Hasil pekerjaan sudah lolos pemeriksaan, tetapi rilis otomatisnya belum berhasil setelah beberapa kali percobaan."
+		}
+		if assessment, found := reviewAssessment(d, ""); found {
+			if finding := strings.TrimSpace(enrichGenericPublicationGap(strings.TrimSpace(assessment.Finding), d)); finding != "" {
+				return finding
+			}
+		}
+		return "Pekerjaan belum bisa dirilis karena masih ada bagian yang perlu diverifikasi atau diperbaiki, dan percobaan otomatis belum berhasil."
+	}
+	return recoveryCauseOwnerMessage(cause)
+}
+
 // recoveryCauseOwnerMessage explains, in business language, why the system
 // stopped and what the owner can do. No stack traces, no internal jargon.
 func recoveryCauseOwnerMessage(cause inboxRecoveryCause) string {
 	switch cause {
 	case recoveryCausePublication:
-		return "Hasil pekerjaan sudah lolos pemeriksaan, tetapi rilisnya belum bisa diterapkan otomatis dan dua kali percobaan belum berhasil."
+		return "Pekerjaan belum bisa dirilis otomatis setelah beberapa kali percobaan."
 	case recoveryCauseInterruption:
-		return "Pekerjaan sempat terhenti karena gangguan sistem, dan dua kali percobaan otomatis belum berhasil."
+		return "Pekerjaan sempat terhenti karena gangguan sistem, dan percobaan otomatis belum berhasil."
 	case recoveryCauseStorage:
 		return "Penyimpanan server sempat penuh sehingga pekerjaan terhenti, dan percobaan otomatis belum berhasil."
 	case recoveryCauseCapacity:
@@ -221,13 +236,10 @@ func recoveryCauseOwnerMessage(cause inboxRecoveryCause) string {
 // notice — the task stayed blocked and its conversation stayed open with
 // nothing to tap or answer (production: a goal-loop task sat this way for
 // hours after two infrastructure interruptions).
-func recoveryCauseOwnerNextStep(cause inboxRecoveryCause, projectID string) string {
+func recoveryCauseOwnerNextStep(cause inboxRecoveryCause, _ string) string {
 	switch cause {
 	case recoveryCausePublication:
-		if projectID != "" {
-			return fmt.Sprintf("Balas di sini dengan keputusan Anda, atau atur target publikasi di [Pengaturan Proyek](/projects/%s/settings).", projectID)
-		}
-		return "Balas di sini dengan keputusan Anda untuk melanjutkan rilisnya."
+		return "Tekan **Lanjutkan** untuk mencoba lagi dari progres yang tersimpan, atau balas di sini kalau ingin mengubah lingkupnya."
 	case recoveryCauseCapacity:
 		return "Kalau kapasitas sudah kembali, balas `lanjutkan` untuk memulai satu percobaan baru dari progres yang tersimpan."
 	}

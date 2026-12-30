@@ -240,8 +240,8 @@ func TestRecoveryBreakerOffersAnOwnerNextStep(t *testing.T) {
 			t.Fatalf("%s next step must say how to continue: %q", cause, step)
 		}
 	}
-	if step := recoveryCauseOwnerNextStep(recoveryCausePublication, "proj_x"); !strings.Contains(step, "/projects/proj_x/settings") {
-		t.Fatalf("publication next step must point at the project settings: %q", step)
+	if step := recoveryCauseOwnerNextStep(recoveryCausePublication, "proj_x"); strings.Contains(step, "/settings") || !strings.Contains(step, "Lanjutkan") {
+		t.Fatalf("publication next step must offer Lanjutkan without blaming project settings: %q", step)
 	}
 }
 
