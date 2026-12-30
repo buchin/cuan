@@ -222,3 +222,42 @@ func TestMaybeAutoContinueAfterDone_LaunchesAndRespectsBudget(t *testing.T) {
 		t.Fatalf("expected Owner stop to disable auto-continue and keep approval card, continued=%v got=%q", contAfterStop, stoppedByOwner)
 	}
 }
+
+func TestResolveAutoContinueState_DirectDelegationEnabled(t *testing.T) {
+	ctx := context.Background()
+	s, d, q := stalledReviewFixture(t, "completed")
+	now := time.Now().UTC()
+	directMsgID := db.GenerateUUID()
+	directReqID := db.GenerateUUID()
+	msg := &db.ProjectMessage{
+		ID:         directMsgID,
+		RoomID:     q.RoomID,
+		AuthorType: "user",
+		AuthorID:   "operator_user",
+		AuthorName: "Owner",
+		Content:    "Perbaiki tab Project Activity yang nyangkut di branch lama",
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	reqStore := s.projectStudioRepo.(db.InboxRequestRepository)
+	if _, _, err := reqStore.AcceptInboxRequest(ctx, db.InboxRequest{
+		OwnerID:     q.OwnerID,
+		AgentID:     q.AgentID,
+		RoomID:      q.RoomID,
+		RequestID:   directReqID,
+		MessageID:   directMsgID,
+		ReplyID:     db.GenerateUUID(),
+		PayloadHash: directReqID,
+		State:       "completed",
+		CreatedAt:   now,
+		Deadline:    now.Add(time.Hour),
+	}, msg); err != nil {
+		t.Fatalf("seed direct owner message: %v", err)
+	}
+	d.SourceMessageID = directMsgID
+	d.Title = "Perbaiki tab Project Activity"
+	state := s.resolveAutoContinueState(ctx, d)
+	if !state.Enabled || state.RootPlan.Title != d.Title || state.MaxSteps != defaultMaxAutoContinueSteps || state.RootApprovalRequestID != directReqID {
+		t.Fatalf("expected direct delegation auto-continue enabled with root_goal, got %+v", state)
+	}
+}
