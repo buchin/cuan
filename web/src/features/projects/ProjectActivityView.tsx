@@ -99,6 +99,7 @@ export function ProjectActivityView({ project }: ProjectActivityViewProps) {
     setData(null)
     setLiveSha(null)
     setQuery('')
+    setSelectedSha(null)
     void loadLog()
     const timer = setInterval(() => {
       if (!document.hidden) void loadLog(true)

@@ -192,7 +192,7 @@ func (h *Handler) GetProjectGitLog(w http.ResponseWriter, r *http.Request) {
 	if fi, err := os.Stat(workDir); err != nil || !fi.IsDir() {
 		respondJSON(w, http.StatusOK, ProjectGitLogResponse{
 			ProjectID: id,
-			Branch:    defaultBranch,
+			Branch:    branch,
 			Commits:   []ProjectCommitItem{},
 			Total:     0,
 		})
