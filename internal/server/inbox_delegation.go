@@ -439,8 +439,19 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 				break
 			}
 		}
+		isReadOnlyLookup := d.TaskID == "" && strings.EqualFold(strings.TrimSpace(d.ExecutionCategory), "readonly")
 		if approvedPlan == nil && isTrailingQuestion(currentText) {
-			return fail("this message does not authorize starting or retrying work; I can explain the task status without launching it")
+			if !isReadOnlyLookup {
+				return fail("this message does not authorize starting or retrying work; I can explain the task status without launching it")
+			}
+			// Enforce a hard server-side read-only capability contract so a
+			// factual question lookup can never mutate, push, or deploy.
+			deny := false
+			allowReadOnly := true
+			d.ExecutionCategory = "readonly"
+			d.AllowPush = &deny
+			d.AllowDeploy = &deny
+			d.ReadOnlyRepository = &allowReadOnly
 		}
 	}
 	if d.Reconcile {
