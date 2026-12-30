@@ -18,7 +18,7 @@ import {
 import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import type { Project } from '../../api/types'
-import { PALETTE_THEME_OPTIONS, useTheme } from '../../context/ThemeContext'
+import { PALETTE_THEME_GROUPS, useTheme } from '../../context/ThemeContext'
 import { AppsSkillsView } from './AppsSkillsView'
 import { ExtensionsSettingsCard } from './ExtensionsSettingsCard'
 import { AgentSettingsView } from '../agents/AgentSettingsView'
@@ -196,29 +196,45 @@ export function SettingsView({
                 />
                 <GroupedRow
                   label={t('Theme')}
-                  controlClassName="sm:flex-1 sm:min-w-0 sm:shrink"
+                  className="sm:flex-col sm:items-stretch"
+                  controlClassName="sm:w-full"
                   control={
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      {PALETTE_THEME_OPTIONS.map((palette) => (
-                        <button
-                          key={palette.id}
-                          type="button"
-                          data-testid={`theme-palette-${palette.id}`}
-                          aria-pressed={theme === palette.id}
-                          onClick={() => setTheme(palette.id)}
-                          className={`action-secondary inline-flex items-center gap-1.5 text-xs px-2.5 py-1 ${
-                            theme === palette.id
-                              ? 'bg-accent font-semibold ring-2 ring-ring'
-                              : ''
-                          }`}
+                    <div className="flex w-full flex-col gap-3">
+                      {PALETTE_THEME_GROUPS.map((group) => (
+                        <div
+                          key={group.polarity}
+                          role="group"
+                          aria-label={t(group.label)}
+                          data-testid={`theme-group-${group.polarity}`}
+                          className="space-y-1.5"
                         >
-                          <span
-                            aria-hidden="true"
-                            className="inline-block h-3 w-3 shrink-0 rounded-full border border-border"
-                            style={{ backgroundColor: palette.swatch }}
-                          />
-                          <span>{t(palette.label)}</span>
-                        </button>
+                          <div className="text-[11px] font-medium text-muted-foreground">
+                            {t(group.label)}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {group.options.map((palette) => (
+                              <button
+                                key={palette.id}
+                                type="button"
+                                data-testid={`theme-palette-${palette.id}`}
+                                aria-pressed={theme === palette.id}
+                                onClick={() => setTheme(palette.id)}
+                                className={`action-secondary inline-flex items-center gap-1.5 text-xs px-2.5 py-1 ${
+                                  theme === palette.id
+                                    ? 'bg-accent font-semibold ring-2 ring-ring'
+                                    : ''
+                                }`}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="inline-block h-3 w-3 shrink-0 rounded-full border border-border"
+                                  style={{ backgroundColor: palette.swatch }}
+                                />
+                                <span>{t(palette.label)}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       ))}
                     </div>
                   }

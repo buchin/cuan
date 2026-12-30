@@ -147,6 +147,25 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
   },
 ] as const
 
+export interface PaletteThemeGroup {
+  polarity: 'light' | 'dark'
+  label: 'Light' | 'Dark'
+  options: readonly PaletteOption[]
+}
+
+export const PALETTE_THEME_GROUPS: readonly PaletteThemeGroup[] = [
+  {
+    polarity: 'light',
+    label: 'Light',
+    options: PALETTE_THEME_OPTIONS.filter((option) => option.polarity === 'light'),
+  },
+  {
+    polarity: 'dark',
+    label: 'Dark',
+    options: PALETTE_THEME_OPTIONS.filter((option) => option.polarity === 'dark'),
+  },
+] as const
+
 const PALETTE_BY_ID = new Map<string, PaletteOption>(
   PALETTE_THEME_OPTIONS.map((option) => [option.id, option]),
 )
