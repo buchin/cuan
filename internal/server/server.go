@@ -91,6 +91,7 @@ type Server struct {
 	obsAlertDispatcher            *observability.AlertDispatcher
 	projectStudioRepo             cuanDB.ProjectStudioRepository
 	mediaRepo                     cuanDB.MediaAttachmentRepository
+	mediaBackfillOwners           sync.Map
 	batchCampaignRepo             cuanDB.BatchCampaignRepository
 	agentRepo                     cuanDB.AgentRepository
 	blueprintEngine               *creator.BlueprintEngine
@@ -1020,6 +1021,7 @@ func (s *Server) routes() {
 			pr.Put("/integrations/github", s.handleGitHubConnection)
 			pr.Delete("/integrations/github", s.handleGitHubConnection)
 			pr.Get("/integrations/github/repositories", s.handleGitHubRepositories)
+			pr.Get("/integrations/github/repositories/search", s.handleGitHubRepositoriesList)
 			pr.Post("/integrations/github/repositories", s.handleGitHubRepositoryCreate)
 			pr.Post("/integrations/github/issues", s.handleGitHubIssue)
 			pr.Post("/integrations/github/issues/close", s.handleGitHubIssueClose)

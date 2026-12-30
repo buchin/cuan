@@ -173,6 +173,9 @@ func acceptInboxRequestTx(ctx context.Context, tx *sql.Tx, q InboxRequest, m *Pr
 	if err != nil {
 		return q, false, err
 	}
+	if err = insertMessageAttachmentLinks(ctx, tx, m.ID, m.RoomID, m.Content, m.CreatedAt); err != nil {
+		return q, false, err
+	}
 	return q, true, nil
 }
 
@@ -249,6 +252,9 @@ func (r *SQLProjectStudioRepository) finishInboxRequest(ctx context.Context, q I
 	if n > 0 && m != nil {
 		_, err = tx.ExecContext(ctx, `INSERT INTO project_messages(id,room_id,author_type,author_id,author_name,content,prompt_choices,reply_to_id,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)`, m.ID, m.RoomID, m.AuthorType, m.AuthorID, m.AuthorName, m.Content, nullableJSONParam(m.PromptChoices), q.MessageID, m.CreatedAt)
 		if err != nil {
+			return err
+		}
+		if err = insertMessageAttachmentLinks(ctx, tx, m.ID, m.RoomID, m.Content, m.CreatedAt); err != nil {
 			return err
 		}
 		if followMessage != nil {

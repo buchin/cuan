@@ -99,6 +99,8 @@ func (s *Server) projectTerminalCapabilityMiddleware(next http.Handler) http.Han
 			s.handleTestResendEmail(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/integrations/github/repositories":
 			s.listSavedGitHubRepositories(w, r, owner.ID)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/integrations/github/repositories/search":
+			s.listSavedGitHubRepositoriesSummary(w, r, owner.ID)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/integrations/github/pulls":
 			if ownerName, repoName, ok := githubReadTarget(w, r); ok {
 				s.listSavedGitHubPulls(w, r, owner.ID, ownerName, repoName)

@@ -115,6 +115,7 @@ var defaultCuanMCPToolNames = []string{
 	"probe_endpoint_health",
 	// GitHub
 	"get_github_connection",
+	"list_github_repositories",
 	"create_github_repository",
 	"create_github_issue",
 	"close_github_issue",
