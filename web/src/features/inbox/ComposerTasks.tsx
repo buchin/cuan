@@ -16,14 +16,16 @@ import { cn } from '../../lib/utils'
 import { sortComposerTasks } from './composer-tasks-order'
 
 // Key this component by conversation so disclosure choices never leak between rooms.
-export function ComposerTasks({ tasks, onDetails, onTerminal, modes, trailing }: {
+export function ComposerTasks({ tasks, onDetails, onTerminal, modes, trailing, rootGoal }: {
   tasks: Task[]
   onDetails: (task: Task) => void
   onTerminal: (task: Task) => void
   modes?: ReactNode
   trailing?: ReactNode
+  rootGoal?: string
 }) {
-  const { t } = useLanguage()
+  const { t, language } = useLanguage()
+  const isID = language === 'id'
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -147,6 +149,15 @@ export function ComposerTasks({ tasks, onDetails, onTerminal, modes, trailing }:
         size="md"
       >
         <div id={id} className="composer-tasks-panel">
+          {rootGoal && (
+            <p
+              data-testid="composer-tasks-root-goal"
+              className="pb-4 mb-4 border-b border-border/40 text-xs text-muted-foreground leading-relaxed"
+            >
+              <span className="font-medium text-foreground/80">{isID ? 'Gol: ' : 'Goal: '}</span>
+              {rootGoal}
+            </p>
+          )}
           <ol className="relative min-w-0 space-y-6 pb-2.5" data-timeline="linear-progress">
             {ordered.map((task, index) => {
               const status = workDisplayStatus(task)

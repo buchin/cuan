@@ -2860,6 +2860,7 @@ export function InboxView({
                 tasks={linkedTasks}
                 onDetails={task => handleOpenTaskDrawer(task)}
                 onTerminal={task => handleOpenTaskDrawer(task, 'terminal')}
+                rootGoal={autoContinue?.enabled ? autoContinue.root_goal : undefined}
                 trailing={
                   <AutoContinueBar
                     roomId={activeContact.conversation_id || activeContact.id}

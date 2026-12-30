@@ -35,6 +35,7 @@ export interface InboxThreadItem {
 export interface AutoContinueSummary {
   enabled: boolean
   root_task_id: string
+  root_goal?: string
   step: number
   max_steps: number
 }

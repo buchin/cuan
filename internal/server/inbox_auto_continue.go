@@ -208,6 +208,7 @@ func (s *Server) stopAutoContinueForTask(ctx context.Context, rootTaskID, actor 
 type autoContinueSummary struct {
 	Enabled    bool   `json:"enabled"`
 	RootTaskID string `json:"root_task_id"`
+	RootGoal   string `json:"root_goal,omitempty"`
 	Step       int    `json:"step"`
 	MaxSteps   int    `json:"max_steps"`
 }
@@ -255,6 +256,7 @@ func (s *Server) roomAutoContinueSummary(ctx context.Context, roomID string) *au
 			latest = &autoContinueSummary{
 				Enabled:    true,
 				RootTaskID: state.RootTaskID,
+				RootGoal:   strings.TrimSpace(state.RootPlan.Title),
 				Step:       state.Step,
 				MaxSteps:   state.MaxSteps,
 			}
