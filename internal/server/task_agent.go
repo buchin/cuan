@@ -210,7 +210,7 @@ secret (such as an SSH private key) into the project's encrypted environment
 without printing or echoing its value, use
 "$CUAN_TASK_EXECUTABLE" task env-import --key KEY --file /path/to/secret (or
 omit --file to read from stdin; write-only, rejects existing keys with 409,
-never returns the secret). For read-only tasks inspecting private GitHub
+never returns the secret). To inspect private GitHub
 repositories without raw tokens, use "$CUAN_TASK_EXECUTABLE" task inspect-repo
 --owner OWNER --name REPO for metadata (including created_at) and
 "$CUAN_TASK_EXECUTABLE" task archive --owner OWNER --repo REPO --output
@@ -1082,20 +1082,11 @@ func (s *Server) handleTaskAgentGitHubRepositoryInspect(w http.ResponseWriter, r
 // handleTaskAgentGitHubRepositoryMetadata reads only public repository facts
 // through the Owner's connection, and only for an explicitly read-only task.
 func (s *Server) handleTaskAgentGitHubRepositoryMetadata(w http.ResponseWriter, r *http.Request) {
-	g, latest, ok := s.authenticateTaskAgentGrant(w, r)
+	_, latest, ok := s.authenticateTaskAgentGrant(w, r)
 	if !ok {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	policy, err := s.taskSvc.AttemptPublicationPolicy(r.Context(), g.TaskID, g.AttemptID)
-	if err != nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "Task access limits are unavailable.")
-		return
-	}
-	if latest.ExecutionCategory != task.ExecutionCategoryReadOnly && !policy.ReadOnlyRepository {
-		respondJSONError(w, http.StatusForbidden, "Repository metadata is available only to read-only task sessions.")
-		return
-	}
 	owner, repo := strings.TrimSpace(chi.URLParam(r, "owner")), strings.TrimSpace(chi.URLParam(r, "repo"))
 	if !git.IsValidGitHubRepoName(owner) || !git.IsValidGitHubRepoName(repo) || strings.Contains(owner, "..") || strings.Contains(repo, "..") {
 		respondJSONError(w, http.StatusBadRequest, "Invalid GitHub owner or repository name.")
@@ -1141,19 +1132,11 @@ func isTaskAgentArchiveRequest(r *http.Request) bool {
 }
 
 // handleTaskAgentGitHubArchive streams a private GitHub repository archive
-// through the Owner's saved connection for explicitly read-only task scopes.
+// through the Owner's saved connection for any authenticated task session
+// (read-only operation, never exposes the GitHub token).
 func (s *Server) handleTaskAgentGitHubArchive(w http.ResponseWriter, r *http.Request) {
-	g, latest, ok := s.authenticateTaskAgentGrant(w, r)
+	_, latest, ok := s.authenticateTaskAgentGrant(w, r)
 	if !ok {
-		return
-	}
-	policy, err := s.taskSvc.AttemptPublicationPolicy(r.Context(), g.TaskID, g.AttemptID)
-	if err != nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "Task access limits are unavailable.")
-		return
-	}
-	if latest.ExecutionCategory != task.ExecutionCategoryReadOnly && !policy.ReadOnlyRepository {
-		respondJSONError(w, http.StatusForbidden, "Repository archives are available only to read-only task sessions.")
 		return
 	}
 	owner, repo := strings.TrimSpace(chi.URLParam(r, "owner")), strings.TrimSuffix(strings.TrimSpace(chi.URLParam(r, "repo")), ".git")

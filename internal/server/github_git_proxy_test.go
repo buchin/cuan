@@ -207,19 +207,19 @@ func TestTaskAgentGitHubGitProxy_ReadOnlyEnforcement(t *testing.T) {
 	if err := json.Unmarshal(rwRawCap, &rwCap); err != nil {
 		t.Fatal(err)
 	}
-	rwArchiveReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+rwTask.ID+"/github/archive/buchin/cuanaff", nil)
+	rwArchiveReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+rwTask.ID+"/github/archive/buchin/cuanaff?format=tarball&ref=78c91cb", nil)
 	rwArchiveReq.Header.Set("Authorization", "Bearer "+rwCap.Token)
 	rwArchiveRec := httptest.NewRecorder()
 	s.Router().ServeHTTP(rwArchiveRec, rwArchiveReq)
-	if rwArchiveRec.Code != http.StatusForbidden {
-		t.Fatalf("expected writable task archive access to be denied, got %d: %s", rwArchiveRec.Code, rwArchiveRec.Body.String())
+	if rwArchiveRec.Code != http.StatusOK {
+		t.Fatalf("expected authenticated task read-only archive access to succeed, got %d: %s", rwArchiveRec.Code, rwArchiveRec.Body.String())
 	}
 	rwMetadataReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+rwTask.ID+"/github/repository/buchin/cuanaff/metadata", nil)
 	rwMetadataReq.Header.Set("Authorization", "Bearer "+rwCap.Token)
 	rwMetadataRec := httptest.NewRecorder()
 	s.Router().ServeHTTP(rwMetadataRec, rwMetadataReq)
-	if rwMetadataRec.Code != http.StatusForbidden {
-		t.Fatalf("expected writable task metadata access to be denied, got %d", rwMetadataRec.Code)
+	if rwMetadataRec.Code != http.StatusOK {
+		t.Fatalf("expected authenticated task read-only metadata access to succeed, got %d", rwMetadataRec.Code)
 	}
 }
 
