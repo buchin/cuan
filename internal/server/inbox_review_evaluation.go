@@ -1044,7 +1044,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				queued = s.queueManagerAssessment(ctx, q, d)
 			}
 			if finding := strings.TrimSpace(decision.Finding); finding != "" && !strings.Contains(finding, "akan melanjutkan") {
-				content := finding + taskLink
+				content := enrichGenericPublicationGap(finding, d) + taskLink
 				if !s.isCustomerRoom(ctx, q.RoomID) {
 					content += s.formatTaskNextOptionsFence(ctx, d.ProjectID, d.ID, decision.NextOptions, decision.ResponseLanguage)
 				}
@@ -1105,14 +1105,38 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 		return "Hasil pekerjaan masih memerlukan peninjauan lebih lanjut. Catatan dan bukti tersimpan aman."
 	}
 	taskLink := "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
-	content := deduplicateWorkLinks(decision.Explanation)
-	if !strings.Contains(decision.Explanation, "/tasks/"+d.ID) {
-		content = deduplicateWorkLinks(decision.Explanation + taskLink)
+	explanation := enrichGenericPublicationGap(strings.TrimSpace(decision.Explanation), d)
+	content := deduplicateWorkLinks(explanation)
+	if !strings.Contains(explanation, "/tasks/"+d.ID) {
+		content = deduplicateWorkLinks(explanation + taskLink)
 	}
 	if !s.isCustomerRoom(ctx, q.RoomID) {
 		content += s.formatTaskNextOptionsFence(ctx, d.ProjectID, d.ID, decision.NextOptions, decision.ResponseLanguage)
 	}
 	return content
+}
+
+// enrichGenericPublicationGap appends concrete incomplete checklist items when
+// a blocked review message would otherwise show only the generic uncontained
+// publication finding. Exact constant match only; no prose heuristics.
+func enrichGenericPublicationGap(text string, d *task.TaskDetailResponse) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed != publicationGapUncontained || d == nil || len(d.DoDChecklist) == 0 {
+		return text
+	}
+	var pending []string
+	for _, item := range d.DoDChecklist {
+		if !item.Completed && strings.TrimSpace(item.Text) != "" {
+			pending = append(pending, "- "+strings.TrimSpace(item.Text))
+			if len(pending) == 3 {
+				break
+			}
+		}
+	}
+	if len(pending) == 0 {
+		return text
+	}
+	return trimmed + "\n\nYang belum tuntas:\n" + strings.Join(pending, "\n")
 }
 
 func (s *Server) formatAcceptedTaskDoneForInbox(ctx context.Context, roomID string, d *task.TaskDetailResponse, allowProposal bool) string {

@@ -414,3 +414,28 @@ func TestDecodeInboxApprovalMessage_PreservesStructuredDoDChecklist(t *testing.T
 		t.Fatalf("unexpected structured dod_checklist: %+v", plan.DoDChecklist)
 	}
 }
+
+func TestEnrichGenericPublicationGap_AppendsIncompleteChecklist(t *testing.T) {
+	detail := &task.TaskDetailResponse{
+		DoDChecklist: []task.DoDItem{
+			{Text: "Build frontend lulus", Completed: true},
+			{Text: "Verifikasi runtime Inbox", Completed: false},
+			{Text: "Cek kontras dark mode", Completed: false},
+			{Text: "Cek reload preferensi", Completed: false},
+			{Text: "Item keempat tidak dipotong", Completed: false},
+		},
+	}
+
+	got := enrichGenericPublicationGap(publicationGapUncontained, detail)
+	if !strings.Contains(got, "Verifikasi runtime Inbox") || !strings.Contains(got, "Cek kontras dark mode") || !strings.Contains(got, "Cek reload preferensi") {
+		t.Fatalf("expected up to 3 incomplete checklist items, got: %s", got)
+	}
+	if strings.Contains(got, "Build frontend lulus") || strings.Contains(got, "Item keempat") {
+		t.Fatalf("should skip completed items and cap at 3, got: %s", got)
+	}
+
+	custom := "Bukti screenshot belum terbaca."
+	if gotCustom := enrichGenericPublicationGap(custom, detail); gotCustom != custom {
+		t.Fatalf("expected non-generic message untouched, got: %s", gotCustom)
+	}
+}
