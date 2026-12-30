@@ -1244,25 +1244,19 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 }
 
 func writeTaskCompletionResults(sb *strings.Builder, summary, explanation string, deliverables []string) {
-	if explanation != "" && explanation != summary && !strings.Contains(summary, explanation) {
+	// Prefer the coordinator's concise, owner-facing explanation. Fall back to
+	// the worker summary only when no explanation exists so completion bubbles
+	// never repeat the same facts twice; full technical summary remains inside
+	// cuan-details and the task detail view.
+	if explanation != "" {
 		sb.WriteString(explanation)
 		sb.WriteString("\n\n")
-	}
-
-	if summary != "" && !strings.Contains(explanation, summary) {
-		sb.WriteString("### Ringkasan Hasil\n")
-		sb.WriteString(summary)
-		sb.WriteString("\n\n")
-	} else if summary != "" && explanation == summary && !strings.Contains(explanation, "Ringkasan Hasil") {
-		sb.WriteString("### Ringkasan Hasil\n")
+	} else if summary != "" {
 		sb.WriteString(summary)
 		sb.WriteString("\n\n")
 	}
 
 	if deliverablesBlock := formatTaskCompletionDeliverables(deliverables, sb.String()); deliverablesBlock != "" {
-		if summary == "" && explanation == "" && !strings.Contains(sb.String(), "### Ringkasan Hasil") {
-			sb.WriteString("### Ringkasan Hasil\n")
-		}
 		sb.WriteString(deliverablesBlock)
 		sb.WriteString("\n\n")
 	}
