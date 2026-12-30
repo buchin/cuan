@@ -156,6 +156,26 @@ func TestMaybeAutoContinueAfterDone_LaunchesAndRespectsBudget(t *testing.T) {
 		t.Fatalf("auto-continued reply must not leave pending approval fence: %s", got)
 	}
 
+	// Verify structural no-progress guard rejects identical outcome state even
+	// when the proposed follow-up has a brand-new title/description.
+	resultFP := autoContinueResultFingerprint(d)
+	if resultFP == "" {
+		t.Fatal("expected non-empty result fingerprint for fixture task")
+	}
+	dNoProgress := *d
+	dNoProgress.Activities = append(append([]*task.TaskActivity(nil), d.Activities...), &task.TaskActivity{
+		ID:           "act_step_1_repeat_result",
+		TaskID:       d.ID,
+		ActivityType: activityAutoContinueChain,
+		Author:       "coordinator",
+		Message:      `{"root_approval_message_id":"` + rootMsgID + `","root_task_id":"` + d.ID + `","parent_task_id":"parent","step":1,"max_steps":2,"project_id":"` + projectID + `","seen_result_fingerprints":["` + resultFP + `"],"completed_titles":["` + d.Title + `"]}`,
+		CreatedAt:    now,
+	})
+	freshProposalOut := "Cek ulang selesai.\n\n```cuan-approval\n" + `{"title":"Verifikasi ulang layanan","description":"Coba cek lagi dari awal","project_id":"` + projectID + `","execution_category":"ops"}` + "\n```"
+	if gotNP, contNP := s.maybeAutoContinueAfterDone(ctx, q, &dNoProgress, freshProposalOut); contNP || !strings.Contains(gotNP, "```cuan-approval") {
+		t.Fatalf("expected structural no-progress guard to stop auto-continue, continued=%v got=%q", contNP, gotNP)
+	}
+
 	// Verify step==max_steps stops cleanly and leaves approval card for PO.
 	d.Activities = append(d.Activities, &task.TaskActivity{
 		ID:           "act_step_2",

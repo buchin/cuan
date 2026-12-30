@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,33 +16,38 @@ import (
 
 const (
 	// High safety fuse only; real stopping signals are capability gates,
-	// Owner-only inputs, and duplicate-step loop detection.
+	// Owner-only inputs, and duplicate-step / no-progress loop detection.
 	defaultMaxAutoContinueSteps = 30
 	maxAllowedAutoContinueSteps = 100
+	maxTrackedAutoContinueItems = 30
 	activityAutoContinueChain   = "auto_continue_chain"
 )
 
 type autoContinueChainReceipt struct {
-	RootApprovalMessageID string   `json:"root_approval_message_id"`
-	RootApprovalRequestID string   `json:"root_approval_request_id,omitempty"`
-	RootTaskID            string   `json:"root_task_id"`
-	ParentTaskID          string   `json:"parent_task_id"`
-	Step                  int      `json:"step"`
-	MaxSteps              int      `json:"max_steps"`
-	ProjectID             string   `json:"project_id"`
-	SeenFingerprints      []string `json:"seen_fingerprints,omitempty"`
+	RootApprovalMessageID  string   `json:"root_approval_message_id"`
+	RootApprovalRequestID  string   `json:"root_approval_request_id,omitempty"`
+	RootTaskID             string   `json:"root_task_id"`
+	ParentTaskID           string   `json:"parent_task_id"`
+	Step                   int      `json:"step"`
+	MaxSteps               int      `json:"max_steps"`
+	ProjectID              string   `json:"project_id"`
+	SeenFingerprints       []string `json:"seen_fingerprints,omitempty"`
+	SeenResultFingerprints []string `json:"seen_result_fingerprints,omitempty"`
+	CompletedTitles        []string `json:"completed_titles,omitempty"`
 }
 
 type autoContinueState struct {
-	Enabled               bool
-	RootApprovalMessageID string
-	RootApprovalRequestID string
-	RootTaskID            string
-	Step                  int
-	MaxSteps              int
-	RootPlan              inboxApprovalPlan
-	RootPolicy            executionpolicy.PublicationPolicy
-	SeenFingerprints      []string
+	Enabled                bool
+	RootApprovalMessageID  string
+	RootApprovalRequestID  string
+	RootTaskID             string
+	Step                   int
+	MaxSteps               int
+	RootPlan               inboxApprovalPlan
+	RootPolicy             executionpolicy.PublicationPolicy
+	SeenFingerprints       []string
+	SeenResultFingerprints []string
+	CompletedTitles        []string
 }
 
 func autoContinueProposalFingerprint(projectID, title, description string) string {
@@ -51,6 +57,37 @@ func autoContinueProposalFingerprint(projectID, title, description string) strin
 	payload := norm(projectID) + "\x00" + norm(title) + "\x00" + norm(description)
 	sum := sha256.Sum256([]byte(payload))
 	return fmt.Sprintf("%x", sum[:8])
+}
+
+func autoContinueResultFingerprint(d *task.TaskDetailResponse) string {
+	if d == nil {
+		return ""
+	}
+	summary := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(d.Summary))), " ")
+	var deliverables []string
+	for _, item := range d.Deliverables {
+		if v := strings.ToLower(strings.TrimSpace(item)); v != "" {
+			deliverables = append(deliverables, v)
+		}
+	}
+	sort.Strings(deliverables)
+	if summary == "" && len(deliverables) == 0 {
+		return ""
+	}
+	payload := strings.TrimSpace(d.ProjectID) + "\x00" + string(d.Status) + "\x00" + strings.Join(deliverables, "\x1f") + "\x00" + summary
+	sum := sha256.Sum256([]byte(payload))
+	return fmt.Sprintf("%x", sum[:8])
+}
+
+func appendBoundedUnique(items []string, value string, limit int) []string {
+	out := append([]string(nil), items...)
+	if value != "" && !containsString(out, value) {
+		out = append(out, value)
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out
 }
 
 func containsString(items []string, target string) bool {
@@ -136,15 +173,17 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 			reqID = s.lookupApprovalRequestID(ctx, msg.RoomID, "", receipt.RootApprovalMessageID)
 		}
 		return autoContinueState{
-			Enabled:               true,
-			RootApprovalMessageID: receipt.RootApprovalMessageID,
-			RootApprovalRequestID: reqID,
-			RootTaskID:            receipt.RootTaskID,
-			Step:                  receipt.Step,
-			MaxSteps:              maxSteps,
-			RootPlan:              plan.Plan,
-			RootPolicy:            mergeRootPolicy(executionpolicy.FromInstructions(d.Instructions), plan.Plan),
-			SeenFingerprints:      append([]string(nil), receipt.SeenFingerprints...),
+			Enabled:                true,
+			RootApprovalMessageID:  receipt.RootApprovalMessageID,
+			RootApprovalRequestID:  reqID,
+			RootTaskID:             receipt.RootTaskID,
+			Step:                   receipt.Step,
+			MaxSteps:               maxSteps,
+			RootPlan:               plan.Plan,
+			RootPolicy:             mergeRootPolicy(executionpolicy.FromInstructions(d.Instructions), plan.Plan),
+			SeenFingerprints:       append([]string(nil), receipt.SeenFingerprints...),
+			SeenResultFingerprints: append([]string(nil), receipt.SeenResultFingerprints...),
+			CompletedTitles:        append([]string(nil), receipt.CompletedTitles...),
 		}
 	}
 	// Root task created directly from an Owner-approved plan.
@@ -238,7 +277,15 @@ func (s *Server) maybeAutoContinueAfterDone(ctx context.Context, q db.InboxReque
 		// No-progress loop guard: stop immediately if the exact same step is proposed again.
 		return output, false
 	}
-	nextSeen := append(append([]string(nil), state.SeenFingerprints...), nextFP)
+	resultFP := autoContinueResultFingerprint(d)
+	if resultFP != "" && containsString(state.SeenResultFingerprints, resultFP) {
+		// Structural no-progress guard: stop immediately if this step produced the
+		// exact same outcome state (summary + deliverables) as an earlier step.
+		return output, false
+	}
+	nextSeen := appendBoundedUnique(state.SeenFingerprints, nextFP, maxTrackedAutoContinueItems)
+	nextSeenResults := appendBoundedUnique(state.SeenResultFingerprints, resultFP, maxTrackedAutoContinueItems)
+	nextTitles := appendBoundedUnique(state.CompletedTitles, strings.TrimSpace(d.Title), maxTrackedAutoContinueItems)
 	store, ok := s.projectStudioRepo.(db.InboxRequestRepository)
 	if !ok {
 		return output, false
@@ -320,14 +367,16 @@ func (s *Server) maybeAutoContinueAfterDone(ctx context.Context, q db.InboxReque
 		return output, false
 	}
 	receiptBytes, _ := json.Marshal(autoContinueChainReceipt{
-		RootApprovalMessageID: state.RootApprovalMessageID,
-		RootApprovalRequestID: state.RootApprovalRequestID,
-		RootTaskID:            state.RootTaskID,
-		ParentTaskID:          d.ID,
-		Step:                  nextStep,
-		MaxSteps:              state.MaxSteps,
-		ProjectID:             d.ProjectID,
-		SeenFingerprints:      nextSeen,
+		RootApprovalMessageID:  state.RootApprovalMessageID,
+		RootApprovalRequestID:  state.RootApprovalRequestID,
+		RootTaskID:             state.RootTaskID,
+		ParentTaskID:           d.ID,
+		Step:                   nextStep,
+		MaxSteps:               state.MaxSteps,
+		ProjectID:              d.ProjectID,
+		SeenFingerprints:       nextSeen,
+		SeenResultFingerprints: nextSeenResults,
+		CompletedTitles:        nextTitles,
 	})
 	_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
 		ID:           delegationMessageID(key + ":lineage"),
