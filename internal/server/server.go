@@ -1059,6 +1059,11 @@ func (s *Server) routes() {
 			pr.Delete("/notifications/push", s.handlePushSubscription)
 			pr.Post("/auth/password", s.handleAuthPassword)
 
+			// Shared Owner-level encrypted environment (Single Source of Truth)
+			pr.With(auth.RequireOwner()).Get("/settings/shared-env", s.handleListSharedEnv)
+			pr.With(auth.RequireOwner()).Put("/settings/shared-env", s.handleUpsertSharedEnv)
+			pr.With(auth.RequireOwner()).Delete("/settings/shared-env/{key}", s.handleDeleteSharedEnv)
+
 			// Resend Email Integration & Notification Settings (Chat Idle)
 			pr.Get("/settings/resend", s.handleGetResendSettings)
 			pr.Post("/settings/resend", s.handleSaveResendSettings)

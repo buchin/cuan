@@ -371,6 +371,76 @@ func (s *Service) UpsertSharedEnvironmentSecrets(ctx context.Context, values map
 	return s.saveSettings(ctx, &next, current.UpdatedAt)
 }
 
+// ListSharedEnvironmentKeys returns sorted key names stored in the Owner's
+// shared encrypted environment without ever exposing plaintext values.
+func (s *Service) ListSharedEnvironmentKeys(ctx context.Context) ([]string, error) {
+	if s == nil || s.store == nil {
+		return nil, errors.New("project store is unavailable")
+	}
+	ops, err := s.store.GetProject(ctx, ProjectIDOps)
+	if err != nil {
+		if errors.Is(err, ErrProjectNotFound) {
+			return []string{}, nil
+		}
+		return nil, err
+	}
+	if ops == nil || len(ops.Metadata) == 0 {
+		return []string{}, nil
+	}
+	var root map[string]json.RawMessage
+	if json.Unmarshal(ops.Metadata, &root) != nil {
+		return nil, errors.New("shared environment metadata is invalid")
+	}
+	var values map[string]string
+	if raw := root["cuan_encrypted_environment"]; len(raw) > 0 && json.Unmarshal(raw, &values) != nil {
+		return nil, errors.New("shared environment storage is invalid")
+	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys, nil
+}
+
+// DeleteSharedEnvironmentSecret removes a single key from the Owner's shared
+// encrypted environment store.
+func (s *Service) DeleteSharedEnvironmentSecret(ctx context.Context, key string) error {
+	if !ValidEnvironmentKey(key) {
+		return errors.New("invalid shared environment key")
+	}
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	current, err := s.store.GetProject(ctx, ProjectIDOps)
+	if err != nil {
+		if errors.Is(err, ErrProjectNotFound) {
+			return nil
+		}
+		return err
+	}
+	metadata := map[string]json.RawMessage{}
+	if len(current.Metadata) > 0 && json.Unmarshal(current.Metadata, &metadata) != nil || metadata == nil {
+		return errors.New("shared environment metadata is invalid")
+	}
+	const encryptedEnvironmentKey = "cuan_encrypted_environment"
+	secrets := map[string]string{}
+	if raw := metadata[encryptedEnvironmentKey]; len(raw) > 0 && json.Unmarshal(raw, &secrets) != nil {
+		return errors.New("shared environment storage is invalid")
+	}
+	if _, exists := secrets[key]; !exists {
+		return nil
+	}
+	delete(secrets, key)
+	metadata[encryptedEnvironmentKey], _ = json.Marshal(secrets)
+	next := *current
+	next.Metadata, err = json.Marshal(metadata)
+	if err != nil {
+		return errors.New("shared environment could not be saved")
+	}
+	next.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
+	return s.saveSettings(ctx, &next, current.UpdatedAt)
+}
+
 func (s *Service) sharedSecretsForNewTask(currentID string) map[string]string {
 	if s == nil || s.store == nil || s.authSecret == "" || currentID == ProjectIDOps {
 		return nil
