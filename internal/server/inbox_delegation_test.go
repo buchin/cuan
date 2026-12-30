@@ -601,6 +601,7 @@ func TestInboxDelegation_CrossRoomTaskDelegationAllowedForOwnerAndTeam(t *testin
 		Action:          "save",
 		Title:           "Feature Implementation",
 		Description:     "Implement feature.\n- [ ] Task 1 done",
+		DoDChecklist:    []string{"Task 1 done"},
 		ProjectID:       "p1",
 		AuthorizationID: initMsgID,
 	}
@@ -713,7 +714,7 @@ func TestInboxDelegation_CrossRoomRevisionWithoutAuthorizationIDUsesCurrentMessa
 	initMsg := &db.ProjectMessage{ID: initMsgID, RoomID: room1ID, AuthorType: "user", Content: "Create base task", CreatedAt: now}
 	s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, initReq, initMsg)
 
-	initDelegation := inboxDelegation{Action: "save", Title: "Base Task", Description: "Initial scope\n- [ ] Initial DoD", ProjectID: "p1", AuthorizationID: initMsgID}
+	initDelegation := inboxDelegation{Action: "save", Title: "Base Task", Description: "Initial scope\n- [ ] Initial DoD", DoDChecklist: []string{"Initial DoD"}, ProjectID: "p1", AuthorizationID: initMsgID}
 	rawInit, _ := json.Marshal(initDelegation)
 	s.applyInboxDelegation(ctx, initReq, "```cuan-delegate\n"+string(rawInit)+"\n```")
 	tasks, _ := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: "p1"})
@@ -964,48 +965,6 @@ func TestInboxDelegation_ArchivedDefaultFallbackToActiveProject(t *testing.T) {
 	assertTaskLaunchPreview(t, s, out)
 }
 
-func TestExtractDoDFromDescription(t *testing.T) {
-	// Test numbered list
-	desc1 := `Revisi UI Tasks:
-1. Eliminasi ikon kaca pembesar di top bar
-2. Ganti dropdown select dengan horizontal scrollable filter chips
-3. Sederhanakan label Agent @sm
-4. Pastikan build lulus verifikasi`
-	items1 := extractDoDFromDescription(desc1)
-	if len(items1) != 4 {
-		t.Fatalf("expected 4 items from numbered list, got %d", len(items1))
-	}
-	if items1[0].Text != "Eliminasi ikon kaca pembesar di top bar" {
-		t.Errorf("unexpected item 0: %s", items1[0].Text)
-	}
-	if items1[0].Completed {
-		t.Errorf("expected item 0 to not be completed")
-	}
-
-	// Test markdown checkboxes
-	desc2 := `Checklist pengerjaan:
-- [ ] Task unit test passed
-- [x] Backend endpoint verified
-- [ ] Responsive design checked`
-	items2 := extractDoDFromDescription(desc2)
-	if len(items2) != 3 {
-		t.Fatalf("expected 3 items from checkboxes, got %d", len(items2))
-	}
-	if items2[1].Completed {
-		t.Errorf("requested checkbox state must not become verification")
-	}
-
-	// Test explicit DoD header with bullets
-	desc3 := `Implementation plan:
-DoD:
-- Verify API status 200
-- Run smoke tests`
-	items3 := extractDoDFromDescription(desc3)
-	if len(items3) != 2 {
-		t.Fatalf("expected 2 items from DoD block, got %d", len(items3))
-	}
-}
-
 func TestInboxDelegation_PopulatesDoDChecklist(t *testing.T) {
 	s, _, _, _ := inboxFixture(t)
 	ctx := context.Background()
@@ -1015,15 +974,22 @@ func TestInboxDelegation_PopulatesDoDChecklist(t *testing.T) {
 	resolved := s.resolveConversationContext(ctx, "agent_lifecycle", "")
 	now := time.Now().UTC()
 	q := db.InboxRequest{OwnerID: "owner", AgentID: "agent_lifecycle", RoomID: resolved.RoomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), State: "queued", PayloadHash: "approval", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	checklist := []string{
+		"Eliminasi ikon search",
+		"Ganti dropdown select dengan filter chips",
+		"Sederhanakan label Agent @sm",
+		"Pastikan build lulus verifikasi",
+	}
 	planPayload := attachmentMessage{
 		Text: "Approved: Tasks UI Mobile Cleanup",
 		Approval: &approvedInboxPlan{
 			Action:    "approve",
 			MessageID: db.GenerateUUID(),
 			Plan: inboxApprovalPlan{
-				Title:       "Tasks UI Mobile Cleanup",
-				Description: "Revisi UI Tasks:\n- [x] Eliminasi ikon search\n2. Ganti dropdown select dengan filter chips\n3. Sederhanakan label Agent @sm\n4. Pastikan build lulus verifikasi",
-				ProjectName: "Default",
+				Title:        "Tasks UI Mobile Cleanup",
+				Description:  "Revisi UI Tasks:\n- [x] Eliminasi ikon search\n2. Ganti dropdown select dengan filter chips\n3. Sederhanakan label Agent @sm\n4. Pastikan build lulus verifikasi",
+				DoDChecklist: checklist,
+				ProjectName:  "Default",
 			},
 		},
 	}
@@ -1037,6 +1003,7 @@ func TestInboxDelegation_PopulatesDoDChecklist(t *testing.T) {
 		Action:          "run",
 		Title:           "Tasks UI Mobile Cleanup",
 		Description:     "Revisi UI Tasks:\n- [x] Eliminasi ikon search\n2. Ganti dropdown select dengan filter chips\n3. Sederhanakan label Agent @sm\n4. Pastikan build lulus verifikasi",
+		DoDChecklist:    checklist,
 		ProjectName:     "Default",
 		AuthorizationID: q.MessageID,
 	}
@@ -1491,27 +1458,6 @@ func assertTaskLaunchPreview(t *testing.T, s *Server, output string) {
 	detail, err := s.taskSvc.GetTaskDetail(context.Background(), match[1])
 	if err != nil || detail.LatestAttempt == nil {
 		t.Fatalf("preview did not represent an actual execution: %v", err)
-	}
-}
-
-func TestExtractDoDUsesApprovedAcceptanceSectionInsteadOfInternalNotes(t *testing.T) {
-	description := "## Implementation\n- [x] Prepare internal notes\n## Acceptance Criteria\n- [x] Verify the requested outcome\n1) Verify the requested outcome\n## Notes\n- Follow reporting procedure"
-	criteria := extractDoDFromDescription(description)
-	if len(criteria) != 1 || criteria[0].Text != "Verify the requested outcome" || criteria[0].Completed || criteria[0].Evidence != "" {
-		t.Fatal("plan notes or checkbox state became verified criteria", criteria)
-	}
-}
-
-func TestDelegationDoDAbbreviationExcludesAccessDetails(t *testing.T) {
-	description := "Detail Akses & Target:\n- Domain: example.test\n- Kredensial root/SSH: fixture-only-value\n\nScope Investigasi:\n1. Inspect access logs\n\nDefinition of Done (DoD):\n- Report traffic breakdown\n- Explain evidence and limits\n- Recommend next steps"
-	items := extractDoDFromDescription(description)
-	if len(items) != 3 {
-		t.Fatalf("access details became criteria: %d", len(items))
-	}
-	for _, item := range items {
-		if strings.Contains(item.Text, "fixture-only-value") || item.Completed {
-			t.Fatal("invalid initial criterion")
-		}
 	}
 }
 

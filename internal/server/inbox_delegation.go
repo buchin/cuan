@@ -18,7 +18,6 @@ import (
 	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
-	"github.com/buchin/dodeval"
 )
 
 const inboxDelegationInstruction = `Execution is available through application-managed delegation, not native shell tools in chat.
@@ -756,9 +755,6 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			// inject criteria after approval.
 			dodChecklist = normalizeStructuredDoD(approvedPlan.Plan.DoDChecklist)
 		}
-		if len(dodChecklist) == 0 {
-			dodChecklist = extractDoDFromDescription(d.Description)
-		}
 		taskTitle := truncateRunes(strings.TrimSpace(d.Title), 200)
 		if plan := approvedPlan; plan != nil {
 			if phase, outcome, ok := approvedPhaseStart(plan.Plan); ok {
@@ -1203,24 +1199,6 @@ func normalizeStructuredDoD(raw []string) []task.DoDItem {
 			continue
 		}
 		seen[text] = struct{}{}
-		items = append(items, task.DoDItem{Text: text, Completed: false})
-		if len(items) == 25 {
-			break
-		}
-	}
-	return items
-}
-
-func extractDoDFromDescription(description string) []task.DoDItem {
-	var items []task.DoDItem
-	for _, criterion := range dodeval.ParseRequirements(description) {
-		if isDoDSectionHeader(criterion.Text) {
-			continue
-		}
-		text := truncateRunes(strings.TrimSpace(criterion.Text), 500)
-		if text == "" {
-			continue
-		}
 		items = append(items, task.DoDItem{Text: text, Completed: false})
 		if len(items) == 25 {
 			break
