@@ -86,7 +86,15 @@ const selection = selectVisualAreas({
 })
 const areas = selection.areas
 const mermaidCaptures = mermaidCaptureNamesForAreas(areas)
-const workflowCaptures = workflowCaptureNamesForAreas(areas).filter((name) =>
+const inboxAutoscrollOnlyRun = process.env.CUAN_INBOX_AUTOSCROLL_ONLY === '1'
+const workflowCaptures = inboxAutoscrollOnlyRun
+  ? [
+      'inbox-autoscroll-bottom-390.png',
+      'inbox-autoscroll-scrolled-up-390.png',
+      'inbox-autoscroll-bottom-1440.png',
+      'inbox-autoscroll-scrolled-up-1440.png',
+    ]
+  : workflowCaptureNamesForAreas(areas).filter((name) =>
   !name.startsWith('project-deployments-secret-') &&
   !name.startsWith('project-list-sort-count-') &&
   !name.startsWith('team-members-'))

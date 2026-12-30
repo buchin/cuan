@@ -587,3 +587,33 @@ func TestAgentLogsCompositeIndexMigration(t *testing.T) {
 		t.Errorf("unexpected 000059 DownSQL: %s", found.DownSQL)
 	}
 }
+
+func TestRepairMediaAttachmentsMigration(t *testing.T) {
+	migs, err := LoadMigrations()
+	if err != nil {
+		t.Fatalf("LoadMigrations() unexpected error: %v", err)
+	}
+	var found *Migration
+	for i := range migs {
+		if migs[i].Version == "000073" {
+			found = &migs[i]
+			break
+		}
+	}
+	if found == nil || found.Name != "repair_media_attachments" {
+		t.Fatalf("expected 000073 repair_media_attachments migration, got %+v", found)
+	}
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS attachments",
+		"REFERENCES owners(id) ON DELETE CASCADE",
+		"idx_attachments_owner_created",
+		"idx_attachments_owner_name",
+	} {
+		if !strings.Contains(found.UpSQL, want) {
+			t.Errorf("000073 UpSQL missing %q", want)
+		}
+	}
+	if strings.Contains(strings.ToUpper(found.DownSQL), "DROP TABLE") {
+		t.Errorf("000073 down must preserve the table owned by 000057: %s", found.DownSQL)
+	}
+}

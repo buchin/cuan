@@ -68,6 +68,27 @@ test('3. InboxView Component Structure, Accessibility & FAB Placement', () => {
     inboxViewSource.includes('BOTTOM_THRESHOLD = 80'),
     'BOTTOM_THRESHOLD must be defined as 80px'
   )
+  assert.ok(
+    inboxViewSource.includes('new ResizeObserver('),
+    'InboxView must observe stream content resizes so async images/cards keep followTail pinned'
+  )
+  assert.ok(
+    inboxViewSource.includes('workChatScroll.current = null'),
+    'InboxView must clear stale workChatScroll when switching conversations'
+  )
+  assert.ok(
+    inboxViewSource.includes('const scrolledUp = el.scrollTop < prevTop - 2'),
+    'handleScroll must only disengage followTail when the user actually scrolls up'
+  )
+  assert.ok(
+    inboxViewSource.includes('pinScrollToBottom('),
+    'InboxView must use pinScrollToBottom helper consistently across layout and resize effects'
+  )
+  assert.ok(
+    inboxViewSource.includes('olderAnchor.current = null') &&
+      inboxViewSource.includes('lastScrollTopRef.current = list.scrollTop'),
+    'InboxView must clear olderAnchor on empty/error pagination and sync lastScrollTopRef when restoring anchor'
+  )
 })
 
 test('4. Scroll State Machine & Behavior Verification', () => {
@@ -84,6 +105,7 @@ test('4. Scroll State Machine & Behavior Verification', () => {
       this.prevContactId = undefined
       this.prevMessageCount = 0
       this.scrollTop = 1000
+      this.lastScrollTop = 1000
       this.scrollHeight = 1600
       this.clientHeight = 600 // At bottom: 1600 - 1000 - 600 = 0
     }
@@ -92,16 +114,30 @@ test('4. Scroll State Machine & Behavior Verification', () => {
       return this.scrollHeight - this.scrollTop - this.clientHeight
     }
 
+    pinToBottom() {
+      this.scrollTop = Math.max(0, this.scrollHeight - this.clientHeight)
+      this.lastScrollTop = this.scrollTop
+    }
+
+    onContentResize(nextScrollHeight) {
+      this.scrollHeight = nextScrollHeight
+      if (this.followTail && !this.isScrollingToBottom) {
+        this.pinToBottom()
+      }
+    }
+
     handleScroll(scrollTop) {
+      const prevTop = this.lastScrollTop
       this.scrollTop = scrollTop
+      this.lastScrollTop = scrollTop
       const dist = this.distanceFromBottom
       const atBottom = dist <= this.BOTTOM_THRESHOLD
-
-      this.followTail = atBottom
+      const scrolledUp = scrollTop < prevTop - 2
 
       if (this.isScrollingToBottom) {
         if (atBottom) {
           this.isScrollingToBottom = false
+          this.followTail = true
           this.showScrollBottom = false
           this.hasNewMessages = false
           this.unreadCount = 0
@@ -110,13 +146,19 @@ test('4. Scroll State Machine & Behavior Verification', () => {
       }
 
       if (atBottom) {
+        this.followTail = true
         this.showScrollBottom = false
         this.hasNewMessages = false
         this.unreadCount = 0
-      } else if (dist > this.SCROLL_THRESHOLD) {
-        this.showScrollBottom = true
       } else {
-        this.showScrollBottom = this.hasNewMessages
+        if (scrolledUp) {
+          this.followTail = false
+        }
+        if (dist > this.SCROLL_THRESHOLD) {
+          this.showScrollBottom = true
+        } else {
+          this.showScrollBottom = this.hasNewMessages
+        }
       }
     }
 
@@ -226,4 +268,32 @@ test('4. Scroll State Machine & Behavior Verification', () => {
   assert.equal(state.showScrollBottom, false)
   assert.equal(state.hasNewMessages, false)
   assert.equal(state.unreadCount, 0)
+
+  // Case 9: Async content growth (image/card load) while parked at bottom keeps followTail true and stays pinned
+  state.followTail = true
+  state.pinToBottom()
+  state.handleScroll(state.scrollTop) // browser fires scroll with same scrollTop after height jump
+  state.onContentResize(2600)
+  assert.equal(state.followTail, true)
+  assert.equal(state.distanceFromBottom, 0)
+  assert.equal(state.showScrollBottom, false)
+  assert.equal(state.unreadCount, 0)
+
+  // Case 10: Once user scrolls up, async content growth does NOT pull them back down
+  state.handleScroll(400)
+  assert.equal(state.followTail, false)
+  state.onContentResize(3200)
+  assert.equal(state.scrollTop, 400)
+  assert.equal(state.showScrollBottom, true)
+
+  // Case 11: Loading older messages (pagination) preserves scroll anchor and keeps followTail false
+  const anchor = { top: state.scrollTop, height: state.scrollHeight }
+  const nextHeightAfterPrepend = 4100
+  state.scrollHeight = nextHeightAfterPrepend
+  state.scrollTop = anchor.top + (state.scrollHeight - anchor.height)
+  state.lastScrollTop = state.scrollTop
+  assert.equal(state.scrollTop, 1300)
+  assert.equal(state.followTail, false)
+  state.onContentResize(4300)
+  assert.equal(state.scrollTop, 1300)
 })

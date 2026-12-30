@@ -438,7 +438,12 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 			}
 			diagnostic := result.Stdout + "\n" + result.Stderr + "\n" + result.Error
 			shouldFailover := false
-			if agent.IsAuthRefusal(diagnostic) {
+			if agent.IsAntigravityEligibilityRefusal(diagnostic) {
+				_ = agent.RecordProviderUnavailable(claim.OwnerID, brain.ID, agent.AntigravityIneligibleMessage)
+				tried[brain.ID] = true
+				r.streamLogLine(routed, att.ID, "system", "Provider refused this account as ineligible; marking unavailable before trying available capacity.")
+				shouldFailover = true
+			} else if agent.IsAuthRefusal(diagnostic) {
 				_ = agent.RecordProviderAuthRequired(claim.OwnerID, brain.ID, "")
 				tried[brain.ID] = true
 				r.streamLogLine(routed, att.ID, "system", "Provider sign-in expired or was revoked; marking this account login_required before trying available capacity.")
@@ -949,6 +954,7 @@ func (r *Runner) executeHarnessInPTY(
 	defer sess.Unsubscribe(logSubID)
 
 	var quotaHit atomic.Bool
+	var ineligibleHit atomic.Bool
 	var quotaReset string
 	var diagnostics ptyDiagnosticCollector
 	// Harnesses render the submitted prompt into the transcript before the
@@ -1007,6 +1013,7 @@ func (r *Runner) executeHarnessInPTY(
 		logMu.Lock()
 		lines, quota := diagnostics.Feed(chunk)
 		progressed := diagnostics.Progressed()
+		ineligible := diagnostics.Ineligible()
 		if len(lines) > 0 {
 			pendingLogLines = append(pendingLogLines, lines...)
 		}
@@ -1017,6 +1024,13 @@ func (r *Runner) executeHarnessInPTY(
 			// why transcript lines must not latch the benching signal.
 			lastOutputProgress.Store(time.Now().UnixNano())
 			lastProgressActivity()
+		}
+		if ineligible && !ineligibleHit.Swap(true) {
+			flushPendingLogs(ctx)
+			r.streamLogLine(ctx, att.ID, "system", "Provider refused this account as ineligible. Stopping immediately so another available route can take over.")
+			cancelExec()
+			_ = sess.Close()
+			return
 		}
 		if quota != "" && !quotaHit.Swap(true) {
 			if _, reset, ok := agent.ParseProviderQuotaResetDuration(quota); ok {
@@ -1316,6 +1330,18 @@ func (r *Runner) executeHarnessInPTY(
 		return res, nil
 	}
 
+	if ineligibleHit.Load() && ctx.Err() == nil {
+		if (exitCode == 0 || (reportedStop.Load() && reportedStopExit(exitCode))) && reportReady() {
+			res.Status = "SUCCESS"
+			res.ExitCode = 0
+			res.Error = ""
+			return res, nil
+		}
+		res.Status = "FAILED"
+		res.ExitCode = 78
+		res.Error = agent.AntigravityIneligibleMessage
+		return res, nil
+	}
 	if quotaHit.Load() && ctx.Err() == nil {
 		if (exitCode == 0 || (reportedStop.Load() && reportedStopExit(exitCode))) && reportReady() {
 			res.Status = "SUCCESS"
