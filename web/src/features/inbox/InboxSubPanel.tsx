@@ -39,6 +39,31 @@ export function isFailedPreviewPlaceholder(message?: string): boolean {
   ))
 }
 
+const COMPLETION_INTRO_RE =
+  /^(?:(?:Pekerjaan|Tugas|Hasil pekerjaan)\b(?:\s+\*\*[^*]+\*\*)?\s+(?:telah|sudah)\s+(?:berhasil\s+)?(?:selesai|diselesaikan)\b(?:[\s,]*diverifikasi\b)?(?:[\s,]*dan\s+(?:seluruh\s+hasil\s+telah\s+)?diverifikasi\b)?(?:[\s,]*dan\s+kini\s+sudah\s+aktif\s+berjalan\s+di\s+produksi\b)?\.?|Hasil pekerjaan memenuhi kriteria(?: yang disepakati)?\.?|Pekerjaan ditandai selesai\.?|The work has been completed and verified\.?|Work is completed\.?)$/i
+const RESULT_HEADING_RE = /^#{1,6}\s*(?:Ringkasan Hasil|Result Summary)\s*:?$/i
+const LEADING_RESULT_HEADING_RE = /^#{1,6}\s*(?:Ringkasan Hasil|Result Summary)\s*:?[ \t]*\n?/i
+const TASK_LINK_LINE_RE = /^\[(?:View work|Lihat pekerjaan|Lihat rincian(?:\s+pekerjaan)?|Tinjau rincian(?:\s+pekerjaan)?)\]\((?:\/projects\/[^/]+\/tasks|\/tasks)\/[^)]*\)$/i
+
+function stripInlineMarkdown(value: string): string {
+  return value
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*|__|`/g, '')
+    .trim()
+}
+
+function stripCompletionEnvelope(value: string): string {
+  const paragraphs = value.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean)
+  const kept = paragraphs.filter(
+    (part) => !COMPLETION_INTRO_RE.test(part) && !RESULT_HEADING_RE.test(part) && !TASK_LINK_LINE_RE.test(part),
+  )
+  return (kept.length !== paragraphs.length ? kept.join('\n\n') : value)
+    .replace(LEADING_RESULT_HEADING_RE, '')
+    .trim()
+}
+
 export function conversationPreview(message?: string, counts?: ChatContact, t: (value: string) => string = value => value) {
   const resolved = resolveConversationStatus(counts, message)
   const { activeTasks, queuedTasks, reviewTasks, substage } = resolved
@@ -65,18 +90,13 @@ export function conversationPreview(message?: string, counts?: ChatContact, t: (
   if (resolved.status === 'failed') {
     const reason = message?.trim()
     if (reason && !isFailedPreviewPlaceholder(reason)) {
-      const firstLine = reason
+      const unwrapped = stripCompletionEnvelope(reason)
+      const firstLine = (unwrapped || reason)
         .split(/\r?\n/)
         .map(line => line.trim())
-        .find(line => line && !/^\s*\[(?:view work|lihat pekerjaan)\]/i.test(line))
+        .find(line => line && !TASK_LINK_LINE_RE.test(line))
       if (firstLine) {
-        const cleaned = firstLine
-          .replace(/^Pekerjaan\s+\*\*[^*]+\*\*\s+(?:telah|sudah)\s+(?:berhasil\s+)?(?:selesai|diselesaikan)[^.]*\.?\s*/i, '')
-          .replace(/\*\*([^*]+)\*\*/g, '$1')
-          .replace(/__([^_]+)__/g, '$1')
-          .replace(/`([^`]+)`/g, '$1')
-          .trim()
-        const display = cleaned || firstLine.replace(/\*\*|__|`/g, '').trim()
+        const display = stripInlineMarkdown(firstLine)
         if (display) return display.length > 112 ? `${display.slice(0, 109).trimEnd()}…` : display
       }
     }
@@ -94,23 +114,9 @@ export function conversationPreview(message?: string, counts?: ChatContact, t: (
   }
 
   // A completion envelope opens with a generic sentence ("Pekerjaan telah selesai
-  // dan diverifikasi.") and closes with a task link. Match whole paragraphs, not
-  // prefixes, so the real result survives while the envelope does not. The
-  // grammar is closed to the exact forms the server emits, so a first sentence
-  // that carries information (e.g. an unmet criterion) is never dropped.
-  const completionIntro =
-    /^(?:(?:Pekerjaan|Tugas|Hasil pekerjaan)\b(?:\s+\*\*[^*]+\*\*)?\s+(?:telah|sudah)\s+(?:berhasil\s+)?(?:selesai|diselesaikan)\b(?:[\s,]*diverifikasi\b)?(?:[\s,]*dan\s+(?:seluruh\s+hasil\s+telah\s+)?diverifikasi\b)?(?:[\s,]*dan\s+kini\s+sudah\s+aktif\s+berjalan\s+di\s+produksi\b)?\.?|Hasil pekerjaan memenuhi kriteria(?: yang disepakati)?\.?|Pekerjaan ditandai selesai\.?|The work has been completed and verified\.?|Work is completed\.?)$/i
-  const resultHeading = /^#{1,6}\s*(?:Ringkasan Hasil|Result Summary)\s*:?$/i
-  const leadingResultHeading = /^#{1,6}\s*(?:Ringkasan Hasil|Result Summary)\s*:?[ \t]*\n?/i
-  const taskLinkLine = /^\[(?:View work|Lihat pekerjaan|Lihat rincian(?:\s+pekerjaan)?|Tinjau rincian(?:\s+pekerjaan)?)\]\((?:\/projects\/[^/]+\/tasks|\/tasks)\/[^)]*\)$/i
-  const paragraphs = text.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean)
-  const keptParagraphs = paragraphs.filter(
-    (part) => !completionIntro.test(part) && !resultHeading.test(part) && !taskLinkLine.test(part),
-  )
-  if (keptParagraphs.length !== paragraphs.length) text = keptParagraphs.join('\n\n').trim()
-  // The result body is introduced by a "Ringkasan Hasil" heading; the heading
-  // itself carries no information, so only the summary below it should remain.
-  text = text.replace(leadingResultHeading, '').trim()
+  // dan diverifikasi.") and closes with a task link. Reuse the shared helper so
+  // failed and ordinary previews strip the exact same closed grammar.
+  text = stripCompletionEnvelope(text)
   if (!text) return t('Completed')
 
   // Strip repetitive robotic boilerplate prefixes so user sees the actual task summary / context
