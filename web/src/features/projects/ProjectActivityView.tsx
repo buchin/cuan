@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo, useRef } from 'react'
 import { Badge } from '../../components/ui/badge'
 import {
   GitCommit,
@@ -56,6 +56,8 @@ function formatDateHeader(dateStr: string, t: (key: string) => string): string {
 
 export function ProjectActivityView({ project }: ProjectActivityViewProps) {
   const { t } = useLanguage()
+  const activeProjectId = useRef(project.id)
+  activeProjectId.current = project.id
   const [data, setData] = useState<ProjectGitLogResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -67,13 +69,15 @@ export function ProjectActivityView({ project }: ProjectActivityViewProps) {
   const [copiedSha, setCopiedSha] = useState(false)
 
   const loadLog = async (silent = false) => {
+    const projectId = project.id
     if (!silent) setLoading(true)
     setError('')
     try {
       const [res, depRes] = await Promise.allSettled([
-        projectsApi.getGitLog(project.id, 50),
-        projectsApi.getDeployments(project.id, 10),
+        projectsApi.getGitLog(projectId, 50, project.default_branch || 'main'),
+        projectsApi.getDeployments(projectId, 10),
       ])
+      if (activeProjectId.current !== projectId) return
       if (res.status === 'fulfilled') {
         setData(res.value)
       } else {
@@ -83,13 +87,18 @@ export function ProjectActivityView({ project }: ProjectActivityViewProps) {
         setLiveSha(depRes.value.live_sha)
       }
     } catch (e: any) {
-      setError(e?.message || t('Gagal memuat riwayat Git proyek.'))
+      if (activeProjectId.current === projectId) {
+        setError(e?.message || t('Gagal memuat riwayat Git proyek.'))
+      }
     } finally {
-      if (!silent) setLoading(false)
+      if (!silent && activeProjectId.current === projectId) setLoading(false)
     }
   }
 
   useEffect(() => {
+    setData(null)
+    setLiveSha(null)
+    setQuery('')
     void loadLog()
     const timer = setInterval(() => {
       if (!document.hidden) void loadLog(true)
