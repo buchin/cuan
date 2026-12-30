@@ -36,6 +36,7 @@ type autoContinueChainReceipt struct {
 	MaxSteps               int      `json:"max_steps"`
 	ProjectID              string   `json:"project_id"`
 	AllowedProjectIDs      []string `json:"allowed_project_ids,omitempty"`
+	CompletedProjectIDs    []string `json:"completed_project_ids,omitempty"`
 	SeenFingerprints       []string `json:"seen_fingerprints,omitempty"`
 	SeenResultFingerprints []string `json:"seen_result_fingerprints,omitempty"`
 	CompletedTitles        []string `json:"completed_titles,omitempty"`
@@ -51,9 +52,20 @@ type autoContinueState struct {
 	RootPlan               inboxApprovalPlan
 	RootPolicy             executionpolicy.PublicationPolicy
 	AllowedProjectIDs      []string
+	CompletedProjectIDs    []string
 	SeenFingerprints       []string
 	SeenResultFingerprints []string
 	CompletedTitles        []string
+}
+
+func remainingProjectIDs(allowed, completed []string) []string {
+	out := make([]string, 0, len(allowed))
+	for _, id := range allowed {
+		if trimmed := strings.TrimSpace(id); trimmed != "" && !containsString(completed, trimmed) {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func resolveAllowedProjectIDs(rootProjectID string, declared []string) []string {
@@ -353,6 +365,7 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 			RootPlan:               plan.Plan,
 			RootPolicy:             mergeRootPolicy(executionpolicy.FromInstructions(d.Instructions), plan.Plan),
 			AllowedProjectIDs:      allowedProjects,
+			CompletedProjectIDs:    appendBoundedUnique(receipt.CompletedProjectIDs, strings.TrimSpace(d.ProjectID), maxTrackedAutoContinueItems),
 			SeenFingerprints:       append([]string(nil), receipt.SeenFingerprints...),
 			SeenResultFingerprints: append([]string(nil), receipt.SeenResultFingerprints...),
 			CompletedTitles:        append([]string(nil), receipt.CompletedTitles...),
@@ -385,6 +398,7 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 		RootPlan:              plan.Plan,
 		RootPolicy:            mergeRootPolicy(executionpolicy.FromInstructions(d.Instructions), plan.Plan),
 		AllowedProjectIDs:     resolveAllowedProjectIDs(d.ProjectID, plan.Plan.AllowedProjectIDs),
+		CompletedProjectIDs:   appendBoundedUnique(nil, strings.TrimSpace(d.ProjectID), maxTrackedAutoContinueItems),
 		SeenFingerprints:      []string{rootFP},
 	}
 }
@@ -555,6 +569,7 @@ func (s *Server) maybeAutoContinueAfterDone(ctx context.Context, q db.InboxReque
 		MaxSteps:               state.MaxSteps,
 		ProjectID:              targetProjectID,
 		AllowedProjectIDs:      state.AllowedProjectIDs,
+		CompletedProjectIDs:    appendBoundedUnique(state.CompletedProjectIDs, strings.TrimSpace(d.ProjectID), maxTrackedAutoContinueItems),
 		SeenFingerprints:       nextSeen,
 		SeenResultFingerprints: nextSeenResults,
 		CompletedTitles:        nextTitles,
