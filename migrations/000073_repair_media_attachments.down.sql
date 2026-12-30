@@ -1,0 +1,2 @@
+-- The attachments table is owned by migration 000057. This migration only
+-- repairs installations where version tracking skipped that schema change.

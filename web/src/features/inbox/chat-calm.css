@@ -756,10 +756,17 @@
   max-width: 100%;
 }
 
+/* Cap the outer .message-actions container rather than the inner bubble:
+   capping the inner bubble at 80% of a shrink-wrapped wrapper caused short
+   replies like "Approved: Lanjutkan publikasi" to wrap onto two lines even on
+   wide desktop viewports. */
 @media (min-width: 500px) {
+  .message-actions {
+    max-width: min(80%, 68ch);
+  }
   .message-actions .wa-message-bubble,
   .message-actions .calm-message-bubble {
-    max-width: min(80%, 68ch);
+    max-width: 100%;
   }
 }
 

@@ -217,9 +217,9 @@ func TestFormatNextOptionsOrStopFence_NeverLeavesDeadEnd(t *testing.T) {
 		lang string
 		want string
 	}{
-		{"nil options id", nil, "id", nextOptionsStopLabelID},
-		{"nil options en", nil, "en", nextOptionsStopLabelEN},
-		{"oversized label dropped", []InboxPromptOption{{ID: "long", Label: strings.Repeat("a", 90)}}, "id", nextOptionsStopLabelID},
+		{"nil options id", nil, "id", nextOptionsResolveLabelID},
+		{"nil options en", nil, "en", nextOptionsResolveLabelEN},
+		{"oversized label dropped", []InboxPromptOption{{ID: "long", Label: strings.Repeat("a", 90)}}, "id", nextOptionsResolveLabelID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fence := formatNextOptionsOrStopFence(tc.opts, tc.lang)
@@ -351,10 +351,24 @@ func TestResolveFallbackNextOptions_BlockedBeforeBacklog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Only backlog exists -> picks urgent/high, skips low.
+	// Only backlog exists -> orders high before low (no longer drops normal/low).
 	opts := srv.resolveFallbackNextOptions(ctx, "proj_fb", "")
-	if len(opts) != 1 || opts[0].ID != nextOptionsStartBacklogPrefix+highTask.ID {
-		t.Fatalf("expected high-priority backlog option %s (skipping low %s), got %+v", highTask.ID, lowTask.ID, opts)
+	if len(opts) != 2 || opts[0].ID != nextOptionsStartBacklogPrefix+highTask.ID || opts[1].ID != nextOptionsStartBacklogPrefix+lowTask.ID {
+		t.Fatalf("expected backlog options ordered high (%s) then low (%s), got %+v", highTask.ID, lowTask.ID, opts)
+	}
+
+	// formatTaskNextOptionsFence falls back when options are empty or stop_here-only.
+	fence := srv.formatTaskNextOptionsFence(ctx, "proj_fb", "", []InboxPromptOption{{ID: nextOptionsStopID}}, "id")
+	_, parsed := splitInboxPromptChoices("agent", "Selesai."+fence)
+	if parsed == nil || len(parsed.Options) != 4 || parsed.Options[0].ID != nextOptionsStartBacklogPrefix+highTask.ID || parsed.Options[2].ID != nextOptionsDoAllID {
+		t.Fatalf("expected fallback fence with high, low, do_all, stop_here, got %+v", parsed)
+	}
+
+	// formatTaskNextOptionsFence preserves explicit actionable options without replacing them.
+	explicit := srv.formatTaskNextOptionsFence(ctx, "proj_fb", "", []InboxPromptOption{{ID: "custom_1", Label: "Rapikan validasi OTP", Variant: "primary"}}, "id")
+	_, parsedExplicit := splitInboxPromptChoices("agent", "Selesai."+explicit)
+	if parsedExplicit == nil || len(parsedExplicit.Options) != 2 || parsedExplicit.Options[0].ID != "custom_1" {
+		t.Fatalf("expected explicit option preserved, got %+v", parsedExplicit)
 	}
 
 	// Add blocked task -> blocked takes priority over backlog.
@@ -369,5 +383,34 @@ func TestResolveFallbackNextOptions_BlockedBeforeBacklog(t *testing.T) {
 	opts = srv.resolveFallbackNextOptions(ctx, "proj_fb", "")
 	if len(opts) != 1 || opts[0].ID != nextOptionsOpenBlockedPrefix+blockedTask.ID {
 		t.Fatalf("expected blocked option %s to take precedence, got %+v", blockedTask.ID, opts)
+	}
+}
+
+func TestNormalizeStructuredDoD_TrimsDedupesAndCaps(t *testing.T) {
+	items := normalizeStructuredDoD([]string{
+		"  Verify   output file exists  ",
+		"",
+		"Verify output file exists",
+		"Kriteria selesai:",
+		"All unit tests pass",
+	})
+	if len(items) != 2 {
+		t.Fatalf("expected 2 cleaned items, got %d: %+v", len(items), items)
+	}
+	if items[0].Text != "Verify output file exists" || items[1].Text != "All unit tests pass" {
+		t.Fatalf("unexpected cleaned items: %+v", items)
+	}
+}
+
+func TestDecodeInboxApprovalMessage_PreservesStructuredDoDChecklist(t *testing.T) {
+	raw := "Rencana siap.\n\n```cuan-approval\n" +
+		`{"title":"Audit GC","description":"Background:\n- Disk 73% full\n- Prior audit found 52 dirs","project_id":"proj_1","execution_category":"readonly","dod_checklist":["Identify why stale locks remain","Produce concrete GC design"]}` +
+		"\n```"
+	_, plan := decodeInboxApprovalMessage("agent", raw)
+	if plan == nil {
+		t.Fatal("expected parsed approval plan")
+	}
+	if len(plan.DoDChecklist) != 2 || plan.DoDChecklist[0] != "Identify why stale locks remain" {
+		t.Fatalf("unexpected structured dod_checklist: %+v", plan.DoDChecklist)
 	}
 }

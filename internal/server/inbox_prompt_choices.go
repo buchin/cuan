@@ -227,6 +227,8 @@ const (
 	nextOptionsStopID             = "stop_here"
 	nextOptionsStopLabelID        = "Cukup, berhenti di sini"
 	nextOptionsStopLabelEN        = "That's enough, stop here"
+	nextOptionsResolveLabelID     = "Tandai selesai"
+	nextOptionsResolveLabelEN     = "Mark resolved"
 	nextOptionsDoAllID            = "do_all"
 	nextOptionsDoAllLabelID       = "Kerjakan semua"
 	nextOptionsDoAllLabelEN       = "Do all"
@@ -306,6 +308,12 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 	if isID {
 		stopLabel = nextOptionsStopLabelID
 	}
+	if len(cleaned) == 0 {
+		stopLabel = nextOptionsResolveLabelEN
+		if isID {
+			stopLabel = nextOptionsResolveLabelID
+		}
+	}
 	cleaned = append(cleaned, InboxPromptOption{
 		ID:      nextOptionsStopID,
 		Label:   stopLabel,
@@ -363,21 +371,46 @@ func truncatePromptLabel(prefix, title string) string {
 	return string(runes[:77]) + "..."
 }
 
+// formatTaskNextOptionsFence renders structured next_options into a cuan-prompt
+// fence with stop_here automatically appended, falling back to real project
+// board options (blocked tasks, then backlog tasks ordered by priority) when
+// no actionable options were supplied.
+func (s *Server) formatTaskNextOptionsFence(ctx context.Context, projectID, excludeTaskID string, options []InboxPromptOption, lang string) string {
+	hasActionable := false
+	for _, opt := range options {
+		id := strings.TrimSpace(opt.ID)
+		if id != "" && id != nextOptionsStopID {
+			hasActionable = true
+			break
+		}
+	}
+	if !hasActionable && s != nil {
+		if fallback := s.resolveFallbackNextOptions(ctx, projectID, excludeTaskID); len(fallback) > 0 {
+			return formatNextOptionsOrStopFence(fallback, lang)
+		}
+	}
+	return formatNextOptionsOrStopFence(options, lang)
+}
+
 func backlogPriorityRank(priority string) int {
 	switch strings.ToLower(strings.TrimSpace(priority)) {
 	case "urgent":
-		return 3
+		return 4
 	case "high":
+		return 3
+	case "normal", "":
 		return 2
+	case "low":
+		return 1
 	default:
-		return 0
+		return 2
 	}
 }
 
 // resolveFallbackNextOptions surfaces real, non-speculative next steps from the
 // project board when a completed task has no direct review/diff findings:
 //  1. Up to 2 active blocked tasks in the same project (open_blocked:<id>)
-//  2. Otherwise up to 2 urgent/high backlog tasks with no active attempts (start_backlog:<id>)
+//  2. Otherwise up to 2 backlog tasks with no active attempts, ordered urgent > high > normal > low (start_backlog:<id>)
 //  3. Otherwise nil (caller emits stop_here only).
 func (s *Server) resolveFallbackNextOptions(ctx context.Context, projectID, excludeTaskID string) []InboxPromptOption {
 	if s == nil || s.taskSvc == nil || strings.TrimSpace(projectID) == "" {
@@ -599,24 +632,20 @@ func (s *Server) handleDoAllBacklogChoice(ctx context.Context, q db.InboxRequest
 	return makeReply("Siap, semua item backlog pilihan langsung diproses:\n\n" + strings.Join(lines, "\n")), "", true
 }
 
-// applyFallbackNextOptionsToContent replaces a stop_here-only trailing fence
-// (or missing fence) with real project board fallback options (blocked tasks or
-// urgent/high backlog) when direct task findings returned none.
+// applyFallbackNextOptionsToContent ensures a terminal message's trailing
+// cuan-prompt fence includes real project board fallback options (blocked or
+// backlog tasks) when direct task findings returned none or stop_here only.
 func (s *Server) applyFallbackNextOptionsToContent(ctx context.Context, content, projectID, excludeTaskID, lang string) string {
 	if s == nil || strings.TrimSpace(projectID) == "" || strings.Contains(content, "```cuan-approval") {
 		return content
 	}
 	cleanBody, parsed := splitInboxPromptChoices("agent", content)
+	var existing []InboxPromptOption
 	if parsed != nil {
-		for _, opt := range parsed.Options {
-			if opt.ID != nextOptionsStopID && opt.ID != "" {
-				return content
-			}
+		if parsed.AllowOther || parsed.Input != nil {
+			return content
 		}
+		existing = parsed.Options
 	}
-	fallback := s.resolveFallbackNextOptions(ctx, projectID, excludeTaskID)
-	if len(fallback) == 0 {
-		return content
-	}
-	return strings.TrimSpace(cleanBody) + formatNextOptionsOrStopFence(fallback, lang)
+	return strings.TrimSpace(cleanBody) + s.formatTaskNextOptionsFence(ctx, projectID, excludeTaskID, existing, lang)
 }

@@ -2410,14 +2410,37 @@ try{
   await choices.waitFor({state:'visible'})
   assert.equal(await choices.getByRole('button',{name:'Lanjutkan pemeriksaan',exact:true}).count(),1)
   assert.equal(await choices.getByRole('button',{name:'Sesuaikan kebutuhan',exact:true}).count(),1)
+  const cssColorAlpha = (value) => {
+    const normalized = String(value || '').trim().toLowerCase()
+    if (!normalized || normalized === 'transparent') return 0
+    const slashMatch = normalized.match(/\/\s*([\d.]+)(%?)\s*\)$/)
+    if (slashMatch) {
+      const raw = Number(slashMatch[1])
+      return slashMatch[2] === '%' ? raw / 100 : raw
+    }
+    const rgbaMatch = normalized.match(/^rgba?\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/)
+    if (rgbaMatch) return Number(rgbaMatch[1])
+    return 1
+  }
   for(const button of await choices.getByRole('button').all()) {
    assert.ok((await button.boundingBox()).height>=44)
-   const style=await button.evaluate(el=>({testId:el.getAttribute('data-testid'),radius:getComputedStyle(el).borderRadius,background:getComputedStyle(el).backgroundColor}))
+   const style=await button.evaluate(el=>({
+     testId:el.getAttribute('data-testid'),
+     radius:getComputedStyle(el).borderRadius,
+     background:getComputedStyle(el).backgroundColor,
+   }))
    assert.equal(style.radius,'0px')
-   // Accept transparent or subtle translucent surfaces (reject solid opaque pills such as #ffffff).
-   const isQuietSurface = style.background === 'rgba(0, 0, 0, 0)' || style.background === 'transparent' || /\/\s*0?\.\d+\)$/.test(style.background) || /^rgba\([^)]*,\s*0?\.\d+\)$/.test(style.background)
-   assert.ok(isQuietSurface, JSON.stringify(style))
+   // Enforce PromptChoiceChips surface contract: "Others" stays transparent,
+   // while primary (bg-primary/12) and secondary (bg-muted/10) stay subtly translucent
+   // (reject opaque or heavy-alpha pills such as #ffffff or rgba(..., 0.9)).
+   const alpha = cssColorAlpha(style.background)
+   const maxAlpha = style.testId === 'prompt-choice-other' ? 0 : 0.25
+   assert.ok(
+     Number.isFinite(alpha) && alpha >= 0 && alpha <= maxAlpha,
+     `Choice button background too opaque: ${JSON.stringify({ ...style, alpha, maxAlpha })}`,
+   )
   }
+  await page.screenshot({ path: path.join(output, `inbox-prompt-choices-${width}.png`) })
   const rangeForm=page.getByTestId('prompt-input-form-datetime-range')
   await rangeForm.scrollIntoViewIfNeeded()
   await rangeForm.waitFor({state:'visible'})

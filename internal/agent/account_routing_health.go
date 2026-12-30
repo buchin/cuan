@@ -379,6 +379,34 @@ func RecordProviderAuthRequired(owner, id, message string) error {
 	return saveProviderAccount(a)
 }
 
+// RecordProviderUnavailable marks an account unavailable after the provider
+// refuses the account standing (e.g. Antigravity eligibility refusal). Unlike
+// RecordProviderAuthRequired, saved sign-in credentials remain valid.
+func RecordProviderUnavailable(owner, id, message string) error {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return err
+	}
+	if a.Legacy {
+		return nil
+	}
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		msg = AntigravityIneligibleMessage
+	}
+	now := time.Now().UTC()
+	a.State = "unavailable"
+	a.AuthRequired = false
+	a.VerifiedAt = nil
+	a.LastCheckedAt = &now
+	a.Message = msg
+	a.QuotaRetryAt = nil
+	delete(a.ModelCooldowns, "")
+	return saveProviderAccount(a)
+}
+
 // RecordProviderRouteSuccess clears an account-level quota state after real
 // inference succeeded on this account. A usage meter must never clear a live
 // provider refusal (it measures a different quota dimension), but a turn that

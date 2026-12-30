@@ -939,7 +939,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				return acceptedCustomerTaskResult(d, decision.Explanation, decision.CustomerReplyDraft)
 			}
 
-			return formatUnifiedTaskCompletionMessage(d, decision)
+			return s.applyFallbackNextOptionsToContent(ctx, formatUnifiedTaskCompletionMessage(d, decision), d.ProjectID, d.ID, decision.ResponseLanguage)
 		}
 	}
 	if d.Status == task.TaskStatusDone {
@@ -1046,7 +1046,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			if finding := strings.TrimSpace(decision.Finding); finding != "" && !strings.Contains(finding, "akan melanjutkan") {
 				content := finding + taskLink
 				if !s.isCustomerRoom(ctx, q.RoomID) {
-					content += formatNextOptionsOrStopFence(decision.NextOptions, decision.ResponseLanguage)
+					content += s.formatTaskNextOptionsFence(ctx, d.ProjectID, d.ID, decision.NextOptions, decision.ResponseLanguage)
 				}
 				return content
 			}
@@ -1110,7 +1110,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 		content = deduplicateWorkLinks(decision.Explanation + taskLink)
 	}
 	if !s.isCustomerRoom(ctx, q.RoomID) {
-		content += formatNextOptionsOrStopFence(decision.NextOptions, decision.ResponseLanguage)
+		content += s.formatTaskNextOptionsFence(ctx, d.ProjectID, d.ID, decision.NextOptions, decision.ResponseLanguage)
 	}
 	return content
 }
@@ -1122,7 +1122,7 @@ func (s *Server) formatAcceptedTaskDoneForInbox(ctx context.Context, roomID stri
 	if s.isCustomerRoom(ctx, roomID) {
 		return acceptedCustomerTaskResult(d, d.Summary)
 	}
-	return formatTaskCompletionForInboxWithOptions(d, false, allowProposal)
+	return s.applyFallbackNextOptionsToContent(ctx, formatTaskCompletionForInboxWithOptions(d, false, allowProposal), d.ProjectID, d.ID, "id")
 }
 
 func resolveAcceptedDeliverables(d *task.TaskDetailResponse, decision inboxReviewEvaluation) []string {

@@ -1231,5 +1231,8 @@
   "Download contacts as CSV": "Download contacts as CSV",
   "Contact label": "Label",
   "Last updated": "Last updated",
-  "Archived contact status": "Archived"
+  "Archived contact status": "Archived",
+  "Do all": "Do all",
+  "Mark resolved": "Mark resolved",
+  "That's enough, stop here": "That's enough, stop here"
 }

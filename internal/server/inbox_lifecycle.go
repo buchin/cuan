@@ -439,7 +439,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 				}
 			}
 			closing := "Siap, kita cukupkan di sini ya."
-			if strings.TrimSpace(opt.Label) == nextOptionsStopLabelEN {
+			if strings.TrimSpace(opt.Label) == nextOptionsStopLabelEN || strings.TrimSpace(opt.Label) == nextOptionsResolveLabelEN {
 				closing = "Got it, we'll stop here."
 			}
 			reply = &db.ProjectMessage{ID: q.ReplyID, RoomID: q.RoomID, AuthorType: "agent", AuthorID: q.AgentID, AuthorName: name, Content: closing, ReplyToID: &q.MessageID, CreatedAt: now, UpdatedAt: now}
