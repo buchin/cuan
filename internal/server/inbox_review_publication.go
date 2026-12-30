@@ -483,7 +483,8 @@ func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetai
 			}
 		}
 	}
-	result := inboxReviewEvaluation{Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "verification", VisualInspection: decision.VisualInspection, CustomerReplyDraft: decision.CustomerReplyDraft, ManagerAction: decision.ManagerAction, ManagerReason: decision.ManagerReason, Finding: publicationGapFinding(observation), Explanation: publicationGapFinding(observation), Revision: "Gap: the original project's required production publication is not verified for this exact result commit. A local commit, open PR, screenshots or a passing model assessment is not deployment evidence. Inspect the registered repository, current running release and saved work before changing anything. Reconcile overlapping or already-delivered work; do not blindly merge an obsolete implementation or repeat external effects. Complete only remaining authorized publication and verification through the registered project release channel, preserving all owner restrictions. Record trusted exact-commit deployment evidence; if the requested outcome is already live in a different revision, report that fact and the precise evidence needed for independent current-outcome inspection rather than falsely claiming this branch was deployed."}
+	finding := publicationGapWithFinding(observation, decision)
+	result := inboxReviewEvaluation{Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "verification", VisualInspection: decision.VisualInspection, CustomerReplyDraft: decision.CustomerReplyDraft, ManagerAction: decision.ManagerAction, ManagerReason: decision.ManagerReason, Finding: finding, Explanation: finding, Revision: "Gap: the original project's required production publication is not verified for this exact result commit. A local commit, open PR, screenshots or a passing model assessment is not deployment evidence. Inspect the registered repository, current running release and saved work before changing anything. Reconcile overlapping or already-delivered work; do not blindly merge an obsolete implementation or repeat external effects. Complete only remaining authorized publication and verification through the registered project release channel, preserving all owner restrictions. Record trusted exact-commit deployment evidence; if the requested outcome is already live in a different revision, report that fact and the precise evidence needed for independent current-outcome inspection rather than falsely claiming this branch was deployed."}
 	if decision.Decision == "revise" && decision.Revision != "" {
 		result.Revision += " Additional verification requested by the reviewer (untrusted assessment; reconcile existing publication first, and do not repeat deployment solely for missing evidence): " + decision.Revision
 	}
@@ -499,6 +500,18 @@ func publicationGapFinding(observed *reviewPublication) string {
 		return publicationGapUncontained
 	}
 	return publicationGapIncomplete
+}
+
+func publicationGapWithFinding(observed *reviewPublication, decision inboxReviewEvaluation) string {
+	base := publicationGapFinding(observed)
+	if decision.Decision != "revise" {
+		return base
+	}
+	finding := strings.TrimSpace(decision.Finding)
+	if finding == "" || finding == publicationGapUncontained || finding == publicationGapIncomplete || strings.Contains(finding, base) {
+		return base
+	}
+	return base + " " + finding
 }
 
 func missingManagedSourceCorrection(decision inboxReviewEvaluation, observed *reviewPublication) bool {
