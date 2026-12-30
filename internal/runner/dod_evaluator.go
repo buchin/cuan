@@ -153,8 +153,12 @@ func (e *DoDEvaluator) EvaluateDoD(ctx context.Context, req DoDValidationRequest
 	// File existence, keywords or wall-clock duration cannot prove those facts
 	// or introduce Cuan-specific requirements into another repository.
 
-	// 5. Check Criteria Acceptance & Markdown DoD Checklist via pkg/dodeval
-	if req.Instructions != "" {
+	// 5. Evaluate prose DoD checklist only when no structured DoDChecklist is
+	// present. Structured checklists are already verified by
+	// task.AcceptanceGapsFor above (respecting CoordinatorOwnsPublication);
+	// re-parsing raw Instructions created false-positive gaps on tasks whose
+	// checklist was already 5/5 completed.
+	if len(req.Checklist) == 0 && req.Instructions != "" {
 		criteria := dodeval.ParseRequirements(req.Instructions)
 		if len(criteria) > 0 {
 			evalEvidence := dodeval.Evidence{
