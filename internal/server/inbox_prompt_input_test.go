@@ -69,8 +69,11 @@ func TestFormatNextOptionsPromptFence(t *testing.T) {
 		if body != "Selesai." || parsed == nil {
 			t.Fatalf("failed to parse next_options fence: body=%q parsed=%+v fence=%q", body, parsed, fence)
 		}
-		if len(parsed.Options) != 4 {
-			t.Fatalf("expected 3 options + 1 stop option, got %d: %+v", len(parsed.Options), parsed.Options)
+		if len(parsed.Options) != 5 {
+			t.Fatalf("expected 3 options + do_all + 1 stop option, got %d: %+v", len(parsed.Options), parsed.Options)
+		}
+		if parsed.Options[3].ID != nextOptionsDoAllID || parsed.Options[3].Label != nextOptionsDoAllLabelID {
+			t.Fatalf("expected do_all before stop option, got %+v", parsed.Options[3])
 		}
 		if parsed.Options[0].Variant != "primary" || parsed.Options[1].Variant != "outline" {
 			t.Fatalf("expected only first option to stay primary, got %+v", parsed.Options)
@@ -295,5 +298,76 @@ func TestSplitMessagePromptChoices_PrefersStructuredColumn(t *testing.T) {
 	_, fallback := splitMessagePromptChoices("agent", legacy, nil)
 	if fallback == nil || len(fallback.Options) != 1 || fallback.Options[0].ID != "from_fence" {
 		t.Fatalf("expected legacy fence fallback when DB column empty, got %+v", fallback)
+	}
+}
+
+func TestFormatNextOptionsPromptFence_AddsDoAllForMultipleActions(t *testing.T) {
+	// Two concrete actions -> emits do_all before stop_here.
+	fence := formatNextOptionsPromptFence([]InboxPromptOption{
+		{ID: "opt_1", Label: "Rapikan validasi OTP", Variant: "primary"},
+		{ID: "opt_2", Label: "Tambahkan tes regresi", Variant: "outline"},
+	}, "id")
+	_, parsed := splitInboxPromptChoices("agent", "Selesai."+fence)
+	if parsed == nil || len(parsed.Options) != 4 {
+		t.Fatalf("expected 4 options (2 + do_all + stop_here), got %+v", parsed)
+	}
+	if parsed.Options[2].ID != nextOptionsDoAllID || parsed.Options[2].Label != nextOptionsDoAllLabelID {
+		t.Fatalf("expected do_all at index 2, got %+v", parsed.Options[2])
+	}
+	if parsed.Options[3].ID != nextOptionsStopID {
+		t.Fatalf("expected stop_here last, got %+v", parsed.Options[3])
+	}
+
+	// Single action -> no do_all.
+	single := formatNextOptionsPromptFence([]InboxPromptOption{
+		{ID: "opt_1", Label: "Rapikan validasi OTP", Variant: "primary"},
+	}, "id")
+	_, parsedSingle := splitInboxPromptChoices("agent", "Selesai."+single)
+	if parsedSingle == nil || len(parsedSingle.Options) != 2 || parsedSingle.Options[1].ID != nextOptionsStopID {
+		t.Fatalf("expected no do_all for single option, got %+v", parsedSingle)
+	}
+
+	// open_blocked options -> no do_all.
+	blocked := formatNextOptionsPromptFence([]InboxPromptOption{
+		{ID: nextOptionsOpenBlockedPrefix + "t1", Label: "Bereskan blocked: A", Variant: "outline"},
+		{ID: nextOptionsOpenBlockedPrefix + "t2", Label: "Bereskan blocked: B", Variant: "outline"},
+	}, "id")
+	_, parsedBlocked := splitInboxPromptChoices("agent", "Selesai."+blocked)
+	if parsedBlocked == nil || len(parsedBlocked.Options) != 3 || parsedBlocked.Options[2].ID != nextOptionsStopID {
+		t.Fatalf("expected no do_all for open_blocked options, got %+v", parsedBlocked)
+	}
+}
+
+func TestResolveFallbackNextOptions_BlockedBeforeBacklog(t *testing.T) {
+	ctx := context.Background()
+	svc := task.NewService(task.NewMemoryStore(), nil)
+	srv := &Server{taskSvc: svc}
+
+	lowTask, err := svc.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: "proj_fb", Title: "Minor cleanup", Priority: "low"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	highTask, err := svc.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: "proj_fb", Title: "Fix checkout bug", Priority: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only backlog exists -> picks urgent/high, skips low.
+	opts := srv.resolveFallbackNextOptions(ctx, "proj_fb", "")
+	if len(opts) != 1 || opts[0].ID != nextOptionsStartBacklogPrefix+highTask.ID {
+		t.Fatalf("expected high-priority backlog option %s (skipping low %s), got %+v", highTask.ID, lowTask.ID, opts)
+	}
+
+	// Add blocked task -> blocked takes priority over backlog.
+	blockedTask, err := svc.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: "proj_fb", Title: "Deploy lock stuck", Priority: "normal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockedStatus := "blocked"
+	if _, err := svc.UpdateTask(ctx, blockedTask.ID, "sys", task.UpdateTaskRequest{Status: &blockedStatus}); err != nil {
+		t.Fatal(err)
+	}
+	opts = srv.resolveFallbackNextOptions(ctx, "proj_fb", "")
+	if len(opts) != 1 || opts[0].ID != nextOptionsOpenBlockedPrefix+blockedTask.ID {
+		t.Fatalf("expected blocked option %s to take precedence, got %+v", blockedTask.ID, opts)
 	}
 }

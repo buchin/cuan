@@ -836,7 +836,8 @@ func (s *Server) PostTaskCompletionMessage(ctx context.Context, t *task.Task) er
 		content = encodeAttachmentMessage(acceptedCustomerTaskResult(detail, detail.Summary, savedDraft), imageIDs)
 	} else {
 		allowProposal := !hasExistingFollowupProposalInMessages(roomMsgs, detail)
-		content = encodeAttachmentMessage(formatTaskCompletionForInboxWithOptions(detail, len(imageIDs) > 0, allowProposal), imageIDs)
+		formatted := s.applyFallbackNextOptionsToContent(ctx, formatTaskCompletionForInboxWithOptions(detail, len(imageIDs) > 0, allowProposal), detail.ProjectID, detail.ID, "id")
+		content = encodeAttachmentMessage(formatted, imageIDs)
 	}
 
 	authorID := "agent_cuan"

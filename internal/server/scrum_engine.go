@@ -432,7 +432,7 @@ func (s *Server) ensureTaskCompletionDelivered(ctx context.Context, detail *task
 		// evidence and it drifted from PostTaskCompletionMessage every time
 		// that formatter grew a case (DevNull, approval plan, post-investigation
 		// proposal). Route it through the same formatter instead.
-		content = formatTaskCompletionForInboxWithOptions(detail, len(imageIDs) > 0, !hasExistingFollowupProposalInMessages(msgs, detail))
+		content = s.applyFallbackNextOptionsToContent(ctx, formatTaskCompletionForInboxWithOptions(detail, len(imageIDs) > 0, !hasExistingFollowupProposalInMessages(msgs, detail)), detail.ProjectID, detail.ID, "id")
 	}
 	content = encodeAttachmentMessage(content, imageIDs)
 	authorID := "agent_cuan"

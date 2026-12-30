@@ -444,6 +444,11 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 			}
 			reply = &db.ProjectMessage{ID: q.ReplyID, RoomID: q.RoomID, AuthorType: "agent", AuthorID: q.AgentID, AuthorName: name, Content: closing, ReplyToID: &q.MessageID, CreatedAt: now, UpdatedAt: now}
 		}
+	} else if opt, ok := s.inboxSelectedPromptChoiceOption(ctx, q); ok && s.isStructuredPromptChoice(ctx, q, opt) {
+		if structuredReply, structuredErr, handled := s.handleStructuredPromptChoiceAction(ctx, q, opt); handled {
+			step("prompt_action", "Handled structured prompt option: "+opt.ID)
+			reply, q.SafeError = structuredReply, structuredErr
+		}
 	} else if saved, ok := s.acceptedCustomerReplyResult(ctx, q, s.inboxReviewedTask(ctx, q)); ok {
 		step("accepted_draft", "Using the customer reply from the accepted review.")
 		name := db.DefaultAgentHandle

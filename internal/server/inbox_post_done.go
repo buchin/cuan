@@ -429,7 +429,8 @@ func (s *Server) finalizeInboxPostDoneOutput(ctx context.Context, q db.InboxRequ
 		} else if assessment, found := latestPostReleaseNextOptionsAssessment(d); found {
 			output += formatNextOptionsOrStopFence(assessment.NextOptions, assessment.ResponseLanguage)
 		} else {
-			output += formatNextOptionsOrStopFence(nil, lang)
+			fallback := s.resolveFallbackNextOptions(ctx, d.ProjectID, d.ID)
+			output += formatNextOptionsOrStopFence(fallback, lang)
 		}
 	}
 	imageIDs := s.taskDeliveredImageAttachmentIDs(ctx, &d.Task, d)

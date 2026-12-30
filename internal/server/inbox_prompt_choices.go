@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/task"
 )
 
 // InboxPromptOption defines an individual choice button in a prompt card.
@@ -222,9 +224,14 @@ func (s *Server) inboxSelectedPromptChoiceOption(ctx context.Context, q db.Inbox
 }
 
 const (
-	nextOptionsStopID      = "stop_here"
-	nextOptionsStopLabelID = "Cukup, berhenti di sini"
-	nextOptionsStopLabelEN = "That's enough, stop here"
+	nextOptionsStopID             = "stop_here"
+	nextOptionsStopLabelID        = "Cukup, berhenti di sini"
+	nextOptionsStopLabelEN        = "That's enough, stop here"
+	nextOptionsDoAllID            = "do_all"
+	nextOptionsDoAllLabelID       = "Kerjakan semua"
+	nextOptionsDoAllLabelEN       = "Do all"
+	nextOptionsStartBacklogPrefix = "start_backlog:"
+	nextOptionsOpenBlockedPrefix  = "open_blocked:"
 )
 
 // nextOptionsQualityRule is the single source of truth shared by both
@@ -246,6 +253,9 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 		id := strings.TrimSpace(opt.ID)
 		if id == nextOptionsStopID {
 			hasStop = true
+			continue
+		}
+		if id == nextOptionsDoAllID {
 			continue
 		}
 		label := strings.TrimSpace(opt.Label)
@@ -273,8 +283,27 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 	if len(cleaned) == 0 && !hasStop {
 		return ""
 	}
+	isID := strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "id")
+	actionableCount := 0
+	for _, opt := range cleaned {
+		if opt.ID == "retry_task" || strings.HasPrefix(opt.ID, nextOptionsOpenBlockedPrefix) {
+			continue
+		}
+		actionableCount++
+	}
+	if actionableCount >= 2 {
+		doAllLabel := nextOptionsDoAllLabelEN
+		if isID {
+			doAllLabel = nextOptionsDoAllLabelID
+		}
+		cleaned = append(cleaned, InboxPromptOption{
+			ID:      nextOptionsDoAllID,
+			Label:   doAllLabel,
+			Variant: "outline",
+		})
+	}
 	stopLabel := nextOptionsStopLabelEN
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "id") {
+	if isID {
 		stopLabel = nextOptionsStopLabelID
 	}
 	cleaned = append(cleaned, InboxPromptOption{
@@ -319,4 +348,275 @@ func populateMessagePromptChoices(msg *db.ProjectMessage) {
 	if raw, err := json.Marshal(choices); err == nil {
 		msg.PromptChoices = raw
 	}
+}
+
+func truncatePromptLabel(prefix, title string) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(title)), " ")
+	if clean == "" {
+		return ""
+	}
+	full := prefix + clean
+	runes := []rune(full)
+	if len(runes) <= 80 {
+		return full
+	}
+	return string(runes[:77]) + "..."
+}
+
+func backlogPriorityRank(priority string) int {
+	switch strings.ToLower(strings.TrimSpace(priority)) {
+	case "urgent":
+		return 3
+	case "high":
+		return 2
+	default:
+		return 0
+	}
+}
+
+// resolveFallbackNextOptions surfaces real, non-speculative next steps from the
+// project board when a completed task has no direct review/diff findings:
+//  1. Up to 2 active blocked tasks in the same project (open_blocked:<id>)
+//  2. Otherwise up to 2 urgent/high backlog tasks with no active attempts (start_backlog:<id>)
+//  3. Otherwise nil (caller emits stop_here only).
+func (s *Server) resolveFallbackNextOptions(ctx context.Context, projectID, excludeTaskID string) []InboxPromptOption {
+	if s == nil || s.taskSvc == nil || strings.TrimSpace(projectID) == "" {
+		return nil
+	}
+	blocked, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: projectID, Status: "blocked"})
+	if err == nil && len(blocked) > 0 {
+		opts := make([]InboxPromptOption, 0, 2)
+		for _, t := range blocked {
+			if t.ID == "" || t.ID == excludeTaskID {
+				continue
+			}
+			label := truncatePromptLabel("Bereskan blocked: ", t.Title)
+			if label == "" {
+				continue
+			}
+			opts = append(opts, InboxPromptOption{
+				ID:      nextOptionsOpenBlockedPrefix + t.ID,
+				Label:   label,
+				Variant: "outline",
+			})
+			if len(opts) >= 2 {
+				break
+			}
+		}
+		if len(opts) > 0 {
+			return opts
+		}
+	}
+
+	backlog, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: projectID, Status: "backlog"})
+	if err != nil || len(backlog) == 0 {
+		return nil
+	}
+	candidates := make([]*task.TaskItemResponse, 0, len(backlog))
+	for _, t := range backlog {
+		if t.ID == "" || t.ID == excludeTaskID {
+			continue
+		}
+		if backlogPriorityRank(t.Priority) == 0 {
+			continue
+		}
+		candidates = append(candidates, t)
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		ri, rj := backlogPriorityRank(candidates[i].Priority), backlogPriorityRank(candidates[j].Priority)
+		if ri != rj {
+			return ri > rj
+		}
+		return candidates[i].UpdatedAt.After(candidates[j].UpdatedAt)
+	})
+	opts := make([]InboxPromptOption, 0, 2)
+	for _, t := range candidates {
+		if detail, derr := s.taskSvc.GetTaskDetail(ctx, t.ID); derr == nil && detail != nil {
+			if detail.Status != "backlog" || (detail.LatestAttempt != nil && (detail.LatestAttempt.Status == "queued" || detail.LatestAttempt.Status == "running")) {
+				continue
+			}
+		}
+		label := truncatePromptLabel("Lanjut backlog: ", t.Title)
+		if label == "" {
+			continue
+		}
+		opts = append(opts, InboxPromptOption{
+			ID:      nextOptionsStartBacklogPrefix + t.ID,
+			Label:   label,
+			Variant: "outline",
+		})
+		if len(opts) >= 2 {
+			break
+		}
+	}
+	return opts
+}
+
+func (s *Server) inboxAgentName(ctx context.Context, agentID string) string {
+	name := db.DefaultAgentHandle
+	if s.agentRepo != nil {
+		if registered, err := s.runtimeAgent(ctx, agentID); err == nil && registered != nil {
+			name = registered.Name
+		}
+	}
+	return name
+}
+
+func (s *Server) startBacklogTaskFromChoice(ctx context.Context, taskID, ownerID string) (string, bool) {
+	if s == nil || s.taskSvc == nil || taskID == "" {
+		return "Task backlog tidak ditemukan.", false
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil || detail == nil {
+		return "Task backlog tidak ditemukan.", false
+	}
+	if detail.Status != "backlog" {
+		return fmt.Sprintf("Task **%s** sudah berstatus `%s`.\n\n[Lihat pekerjaan](%s)", detail.Title, detail.Status, taskWebPath(detail.ProjectID, detail.ID)), false
+	}
+	if detail.LatestAttempt != nil && (detail.LatestAttempt.Status == "queued" || detail.LatestAttempt.Status == "running") {
+		return fmt.Sprintf("Task **%s** sudah masuk antrean/sedang dikerjakan.\n\n[Lihat pekerjaan](%s)", detail.Title, taskWebPath(detail.ProjectID, detail.ID)), false
+	}
+	agentName := strings.TrimSpace(detail.AssignedAgent)
+	if agentName == "" {
+		agentName = "agent_cuan"
+	}
+	if _, err := s.taskSvc.CreateAttempt(ctx, detail.ID, ownerID, task.CreateAttemptRequest{
+		RunnerID:  "cuan-runner",
+		AgentName: agentName,
+	}); err != nil {
+		return fmt.Sprintf("Gagal memulai task **%s**: %v", detail.Title, err), false
+	}
+	return fmt.Sprintf("Siap, task backlog **%s** langsung dimasukkan ke antrean.\n\n[Lihat pekerjaan](%s)", detail.Title, taskWebPath(detail.ProjectID, detail.ID)), true
+}
+
+func (s *Server) handleStructuredPromptChoiceAction(ctx context.Context, q db.InboxRequest, opt InboxPromptOption) (*db.ProjectMessage, string, bool) {
+	now := time.Now().UTC()
+	name := s.inboxAgentName(ctx, q.AgentID)
+	makeReply := func(content string) *db.ProjectMessage {
+		return &db.ProjectMessage{
+			ID:         q.ReplyID,
+			RoomID:     q.RoomID,
+			AuthorType: "agent",
+			AuthorID:   q.AgentID,
+			AuthorName: name,
+			Content:    content,
+			ReplyToID:  &q.MessageID,
+			CreatedAt:  now,
+			UpdatedAt:  now,
+		}
+	}
+
+	if strings.HasPrefix(opt.ID, nextOptionsStartBacklogPrefix) {
+		taskID := strings.TrimPrefix(opt.ID, nextOptionsStartBacklogPrefix)
+		body, _ := s.startBacklogTaskFromChoice(ctx, taskID, q.OwnerID)
+		return makeReply(body), "", true
+	}
+
+	if strings.HasPrefix(opt.ID, nextOptionsOpenBlockedPrefix) {
+		taskID := strings.TrimPrefix(opt.ID, nextOptionsOpenBlockedPrefix)
+		if s.taskSvc == nil {
+			return makeReply("Daftar task belum tersedia."), "", true
+		}
+		detail, err := s.taskSvc.GetTaskDetail(ctx, taskID)
+		if err != nil || detail == nil {
+			return makeReply("Task blocked tidak ditemukan."), "", true
+		}
+		summary := strings.TrimSpace(detail.ReviewFinding)
+		if summary == "" {
+			summary = strings.TrimSpace(detail.Summary)
+		}
+		body := fmt.Sprintf("Task **%s** berstatus `%s`.", detail.Title, detail.Status)
+		if summary != "" {
+			body += "\n\n" + summary
+		}
+		body += fmt.Sprintf("\n\n[Lihat pekerjaan](%s)", taskWebPath(detail.ProjectID, detail.ID))
+		return makeReply(body), "", true
+	}
+
+	if opt.ID == nextOptionsDoAllID {
+		return s.handleDoAllBacklogChoice(ctx, q, makeReply)
+	}
+
+	return nil, "", false
+}
+
+func (s *Server) isStructuredPromptChoice(ctx context.Context, q db.InboxRequest, opt InboxPromptOption) bool {
+	if strings.HasPrefix(opt.ID, nextOptionsStartBacklogPrefix) || strings.HasPrefix(opt.ID, nextOptionsOpenBlockedPrefix) {
+		return true
+	}
+	if opt.ID == nextOptionsDoAllID {
+		backlogIDs, ok := s.previousBacklogOptionIDs(ctx, q.RoomID, q.MessageID)
+		return ok && len(backlogIDs) > 0
+	}
+	return false
+}
+
+func (s *Server) previousBacklogOptionIDs(ctx context.Context, roomID, excludeMessageID string) ([]string, bool) {
+	if s == nil || s.projectStudioRepo == nil {
+		return nil, false
+	}
+	msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		return nil, false
+	}
+	var prevOptions []InboxPromptOption
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].ID == excludeMessageID {
+			continue
+		}
+		_, parsed := splitMessagePromptChoices(msgs[i].AuthorType, msgs[i].Content, msgs[i].PromptChoices)
+		if parsed != nil && len(parsed.Options) > 0 {
+			prevOptions = parsed.Options
+			break
+		}
+	}
+	if len(prevOptions) == 0 {
+		return nil, false
+	}
+	backlogIDs := make([]string, 0, len(prevOptions))
+	for _, po := range prevOptions {
+		if po.ID == nextOptionsStopID || po.ID == nextOptionsDoAllID {
+			continue
+		}
+		if !strings.HasPrefix(po.ID, nextOptionsStartBacklogPrefix) {
+			return nil, false
+		}
+		backlogIDs = append(backlogIDs, strings.TrimPrefix(po.ID, nextOptionsStartBacklogPrefix))
+	}
+	return backlogIDs, len(backlogIDs) > 0
+}
+
+func (s *Server) handleDoAllBacklogChoice(ctx context.Context, q db.InboxRequest, makeReply func(string) *db.ProjectMessage) (*db.ProjectMessage, string, bool) {
+	backlogIDs, ok := s.previousBacklogOptionIDs(ctx, q.RoomID, q.MessageID)
+	if !ok || len(backlogIDs) == 0 {
+		return nil, "", false
+	}
+	lines := make([]string, 0, len(backlogIDs))
+	for _, id := range backlogIDs {
+		body, _ := s.startBacklogTaskFromChoice(ctx, id, q.OwnerID)
+		lines = append(lines, "- "+strings.ReplaceAll(body, "\n\n", " "))
+	}
+	return makeReply("Siap, semua item backlog pilihan langsung diproses:\n\n" + strings.Join(lines, "\n")), "", true
+}
+
+// applyFallbackNextOptionsToContent replaces a stop_here-only trailing fence
+// (or missing fence) with real project board fallback options (blocked tasks or
+// urgent/high backlog) when direct task findings returned none.
+func (s *Server) applyFallbackNextOptionsToContent(ctx context.Context, content, projectID, excludeTaskID, lang string) string {
+	if s == nil || strings.TrimSpace(projectID) == "" || strings.Contains(content, "```cuan-approval") {
+		return content
+	}
+	cleanBody, parsed := splitInboxPromptChoices("agent", content)
+	if parsed != nil {
+		for _, opt := range parsed.Options {
+			if opt.ID != nextOptionsStopID && opt.ID != "" {
+				return content
+			}
+		}
+	}
+	fallback := s.resolveFallbackNextOptions(ctx, projectID, excludeTaskID)
+	if len(fallback) == 0 {
+		return content
+	}
+	return strings.TrimSpace(cleanBody) + formatNextOptionsOrStopFence(fallback, lang)
 }
