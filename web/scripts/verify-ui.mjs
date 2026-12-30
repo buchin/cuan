@@ -87,7 +87,18 @@ const selection = selectVisualAreas({
 const areas = selection.areas
 const mermaidCaptures = mermaidCaptureNamesForAreas(areas)
 const inboxAutoscrollOnlyRun = process.env.CUAN_INBOX_AUTOSCROLL_ONLY === '1'
-const workflowCaptures = inboxAutoscrollOnlyRun
+const inboxHeaderOnlyRun = process.env.CUAN_INBOX_HEADER_ONLY === '1'
+const inboxErrorsOnlyRun = process.env.CUAN_INBOX_ERRORS_ONLY === '1'
+const workflowCaptures = inboxErrorsOnlyRun
+  ? ['inbox-gallery-error-3of4-390.png']
+  : inboxHeaderOnlyRun
+  ? [
+      'chat-room-project-header-390.png',
+      'chat-room-project-header-1440.png',
+      'chat-room-unbound-header-390.png',
+      'chat-room-unbound-header-1440.png',
+    ]
+  : inboxAutoscrollOnlyRun
   ? [
       'inbox-autoscroll-bottom-390.png',
       'inbox-autoscroll-scrolled-up-390.png',
@@ -171,6 +182,8 @@ try {
            CUAN_UI_SELECTED_AREAS: selection.full ? '' : areas.join(','),
            ...(inboxTabsOnlyRun ? { CUAN_INBOX_TABS_ONLY: '1' } : {}),
            ...(inboxTerminalOnlyRun ? { CUAN_INBOX_TERMINAL_ONLY: '1' } : {}),
+           ...(inboxHeaderOnlyRun ? { CUAN_INBOX_HEADER_ONLY: '1' } : {}),
+           ...(inboxErrorsOnlyRun ? { CUAN_INBOX_ERRORS_ONLY: '1' } : {}),
            ...(schedulesOnlyRun ? { CUAN_SCHEDULES_ONLY: '1' } : {}),
          } })
     if (workflow.error || workflow.status !== 0)

@@ -383,7 +383,7 @@ function AppFixture(){
   const isSession=(parts[0]==='tasks' && Boolean(parts[1]) && parts[2]==='sessions')||(parts[0]==='projects' && parts[2]==='tasks' && Boolean(parts[3]) && parts[4]==='sessions');
   const isPopout=new URLSearchParams(location.search).get('popout')==='true';
   const [inboxProjectFilter,setInboxProjectFilter]=React.useState('');
-  const inboxProjectsFixture=[{id:'project',name:'Website'}];
+  const inboxProjectsFixture=[{id:'project',name:'cuan'}];
   if(isPopout && isSession){
     return React.createElement('main',{className:'h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col'},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter,contactTab,onContactTabChange:handleContactTabChange,onSelectContact:handleSelectContact,onBackToContacts:handleBackToContacts}));
   }
@@ -433,6 +433,8 @@ try{
  const inboxTabsOnly=process.env.CUAN_INBOX_TABS_ONLY==='1'
  const inboxTerminalOnly=process.env.CUAN_INBOX_TERMINAL_ONLY==='1'
  const inboxAutoscrollOnly=process.env.CUAN_INBOX_AUTOSCROLL_ONLY==='1'
+ const inboxHeaderOnly=process.env.CUAN_INBOX_HEADER_ONLY==='1'
+ const inboxErrorsOnly=process.env.CUAN_INBOX_ERRORS_ONLY==='1'
  const rawSelectedAreas=process.env.CUAN_UI_SELECTED_AREAS
    ? process.env.CUAN_UI_SELECTED_AREAS.split(',').map(s=>s.trim()).filter(Boolean)
    : null
@@ -444,7 +446,7 @@ try{
    ? process.env.CUAN_UI_WANTED_CAPTURES.split(',').map(s=>s.trim()).filter(Boolean)
    : []
  const wants1920Capture=wantedCaptures.some(name=>name.startsWith('media-')&&name.includes('-1920'))
- for(const width of ((projectTerminalOnly||schedulesOnly||resolutionApprovalOnly||inboxTabsOnly||inboxTerminalOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
+ for(const width of (inboxHeaderOnly?[390,1440]:inboxErrorsOnly?[390]:((projectTerminalOnly||schedulesOnly||resolutionApprovalOnly||inboxTabsOnly||inboxTerminalOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920]))){
   // Each viewport starts with the same task state. The completion scenario
   // only changes the responses for its own browser context.
   let workTaskOverride=null
@@ -469,8 +471,22 @@ try{
    window.__cuanFlushToastTimers=()=>{const pending=window.__cuanToastTimers.splice(0);for(const handler of pending)handler()}
    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{}}})
   })
-  const page=await context.newPage(),errors=[],domNestingWarnings=[]
+  const page=await context.newPage(),errors=[],domNestingWarnings=[],expectedHttpErrors=[],observedHttpErrors=[],consoleErrors=[]
+  const expectedErrorRequests=new Map()
+  const fulfillExpectedError=(route,response,reason)=>{
+    const request=route.request(),key=`${request.method()} ${new URL(request.url()).pathname}`
+    const expected=expectedErrorRequests.get(key)||[]
+    expected.push({status:response.status,reason})
+    expectedErrorRequests.set(key,expected)
+    return route.fulfill(response)
+  }
+  page.on('response',response=>{
+    if(response.status()>=400)observedHttpErrors.push({status:response.status(),method:response.request().method(),url:new URL(response.url()).pathname})
+    const request=response.request(),key=`${request.method()} ${new URL(response.url()).pathname}`,expected=expectedErrorRequests.get(key)?.shift()
+    if(expected)expectedHttpErrors.push({status:response.status(),expected_status:expected.status,reason:expected.reason,url:new URL(response.url()).pathname})
+  })
   page.on('console',message=>{
+    if(message.type()==='error')consoleErrors.push(message.text())
     if(['warning','error'].includes(message.type())&&message.text().includes('validateDOMNesting'))domNestingWarnings.push(message.text())
   })
   const rawPageScreenshot=page.screenshot.bind(page)
@@ -598,8 +614,8 @@ try{
    {id:'term-qr-test',shortcut:'test',title:'Jalankan test',content:'Jalankan test terkait dan tampilkan hasilnya.',created_at:now,updated_at:now}
   ]
   page.on('pageerror',error=>errors.push(error.stack || error.message))
-  page.on('console',message=>{if(message.type()==='error')console.log(message.text())})
   const conversationSnapshotFor=(reqId,activeRequests=[],beforeId=null)=>{
+   if(inboxHeaderOnly&&(reqId==='c-agent'||reqId==='c-review'))return {messages:[],tasks:[],requests:[]}
    if(reqId==='c-qa-isolated'){
     return {messages:[
      message('qa-msg-1','Halo @cuan, uji percakapan terisolasi.',{room_id:'c-qa-isolated',sender_type:'visitor',author_type:'user',author_id:'task_cuan:work',author_name:'@cuan',actor_type:'task_session',actor_handle:'@cuan',source_task_id:'work',is_internal:false}),
@@ -879,7 +895,7 @@ try{
      return route.fulfill({status:200,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#f4f4f5"/><rect x="40" y="40" width="300" height="120" rx="12" fill="#0f766e"/><text x="60" y="112" font-family="sans-serif" font-size="28" fill="#ffffff">Diagram SVG</text><circle cx="520" cy="230" r="70" fill="#f59e0b"/></svg>'})
    }
    else if(pathname==='/api/v1/chat/attachments/mix-broken'){
-     return route.fulfill({status:500,contentType:'text/plain',body:'preview unavailable'})
+     return fulfillExpectedError(route,{status:500,contentType:'text/plain',body:'preview unavailable'},'gallery preview failure state')
    }
    else if(pathname==='/api/v1/chat/attachments/mix-1'||pathname==='/api/v1/chat/attachments/mix-4'){
      return route.fulfill({status:200,contentType:'image/png',body:devnullPreviewPng})
@@ -895,7 +911,7 @@ try{
      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(mediaFixtureList(route.request().url()))})
     }
     else if(pathname==='/api/v1/chat/attachments/media-orphan-1'){
-     return route.fulfill({status:503,contentType:'text/plain',body:'download unavailable'})
+     return fulfillExpectedError(route,{status:503,contentType:'text/plain',body:'download unavailable'},'media download failure state')
     }
     else if(pathname.startsWith('/api/v1/chat/attachments/media-')){
      return route.fulfill({status:200,contentType:'application/octet-stream',body:'fixture download'})
@@ -953,7 +969,7 @@ try{
      if(resolutionSceneActive && pathname.endsWith('/conversations/c-agent/messages') && body.message===`/verifikasi-arsip ${resolutionTaskID}`)resolutionRequested=true
      if(body?.approve_message_id==='resolve-room-proposal')resolutionApproved=true
      if(body?.approve_message_id==='proposal-expired'){
-       return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'This recommendation is no longer current. Check the latest task result before approving.'})})
+       return fulfillExpectedError(route,{status:409,contentType:'application/json',body:JSON.stringify({error:'This recommendation is no longer current. Check the latest task result before approving.'})},'stale approval conflict state')
      }
      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true})})
    }
@@ -1158,7 +1174,7 @@ try{
    }
    else if(pathname==='/api/v1/contacts/search'){
     const q=new URL(route.request().url()).searchParams.get('q')
-    if(q==='fixture-error')return route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:'Fixture search failed'})})
+    if(q==='fixture-error')return fulfillExpectedError(route,{status:500,contentType:'application/json',body:JSON.stringify({error:'Fixture search failed'})},'search API failure state')
     if(q==='slow-fixture')await new Promise(resolve=>setTimeout(resolve,600))
     const haystack=value=>[value.name,value.email,...(value.tags||[])].join(' ').toLowerCase()
     data={contacts:contactsCsvFixture.filter(c=>haystack(c).includes(q.toLowerCase())),has_more:false}
@@ -1242,6 +1258,65 @@ try{
    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)})
   }
   await page.route('**/api/**',handleApiRoute)
+  if(inboxHeaderOnly){
+   await page.goto(new URL('/inbox/c-agent',origin).href,{waitUntil:'domcontentloaded'})
+   const boundHeader=page.locator('[data-testid="chat-room-project-name"]')
+   await boundHeader.waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.equal((await boundHeader.innerText()).trim(),'cuan',`Bound Chat Room header must use the consistent project label (${width}px)`)
+   const headerName=page.locator('.wa-chat-header h2').first()
+   await headerName.waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.equal((await headerName.innerText()).trim(),'@cuan',`Agent Chat Room header must show its agent label (${width}px)`)
+   await page.evaluate(()=>window.__cuanFlushToastTimers?.())
+   await page.locator('[data-testid="system-update-toast"]').waitFor({state:'hidden',timeout:setupTimeoutMs})
+   await assertAgentAvatarsUseBot(page.locator('.wa-chat-header'),`Bound agent chat header ${width}px`)
+   await page.screenshot({path:path.join(output,`chat-room-project-header-${width}.png`)})
+   await page.goto(new URL('/inbox/c-review',origin).href,{waitUntil:'domcontentloaded'})
+   await page.locator('.wa-chat-header h2').first().waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.equal(await page.locator('[data-testid="chat-room-project-name"]').count(),0,`Unbound Chat Room header must not render a project label (${width}px)`)
+   await page.screenshot({path:path.join(output,`chat-room-unbound-header-${width}.png`)})
+   assert.deepEqual(errors,[],`Inbox header fixture must mount without browser exceptions (${width}px)`)
+   assert.deepEqual(consoleErrors,[],`Inbox header fixture must not produce browser console errors (${width}px): ${JSON.stringify(observedHttpErrors)}`)
+   checks.push({width,inbox_bound_and_unbound_headers:true,project_label:'cuan',agent_label:'@cuan'})
+   await context.close()
+   await browser.close()
+   browser=null
+   continue
+  }
+  if(inboxErrorsOnly){
+   await page.goto(new URL('/inbox/c-agent',origin).href,{waitUntil:'domcontentloaded'})
+   console.log(`Inbox negative-response fixture opened at ${width}px`)
+   const mixedGallery=page.locator('[data-testid="attachment-gallery"]:has(button[aria-label*="mix-art.svg"])')
+   await mixedGallery.waitFor({state:'visible',timeout:setupTimeoutMs})
+   console.log('Inbox mixed attachment gallery is visible')
+   await mixedGallery.locator('button').first().click()
+   const previewDialog=page.locator('dialog[open]')
+   await previewDialog.waitFor({state:'visible',timeout:setupTimeoutMs})
+   const mixNext=previewDialog.getByTestId('gallery-next')
+   await mixNext.click()
+   await mixNext.click()
+   await previewDialog.locator('div[role="alert"]').filter({hasText:'Gagal memuat pratinjau file'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+   console.log('Expected broken-image preview state is visible')
+   await page.screenshot({path:path.join(output,`inbox-gallery-error-3of4-${width}.png`)})
+   await previewDialog.locator('button[aria-label="Tutup"], button[aria-label="Close"]').first().click()
+   await previewDialog.waitFor({state:'hidden',timeout:setupTimeoutMs})
+   const expiredCard=page.locator('[data-testid="approval-card"]').filter({hasText:'Lanjutkan pemeriksaan berkala'})
+   await expiredCard.waitFor({state:'visible',timeout:setupTimeoutMs})
+   await expiredCard.getByRole('button',{name:/Approve|Setujui/i}).click()
+   await page.getByText('Rekomendasi persetujuan ini sudah tidak berlaku karena status tugas telah diperbarui.').waitFor({state:'visible',timeout:setupTimeoutMs})
+   console.log('Expected stale-approval response state is visible')
+   const consoleErrorStatuses=consoleErrors.map(text=>text.match(/status of (\d{3})/)?.[1]).filter(Boolean).map(Number).sort((a,b)=>a-b)
+   const expectedErrorStatuses=expectedHttpErrors.map(response=>response.status).sort((a,b)=>a-b)
+   assert.equal(consoleErrorStatuses.length,consoleErrors.length,'Every browser console error must identify an HTTP response status')
+   assert.ok(expectedHttpErrors.every(response=>response.status===response.expected_status),'Expected negative fixture responses must return their declared HTTP status')
+   assert.ok([...expectedErrorRequests.values()].every(requests=>requests.length===0),'Every expected negative fixture response must be observed by the browser')
+   assert.deepEqual(consoleErrorStatuses,expectedErrorStatuses,'Browser console HTTP errors must match only explicitly expected negative fixture responses')
+   assert.deepEqual(errors,[],`Inbox negative response states must not cause browser exceptions (${width}px)`)
+   checks.push({width,inbox_expected_error_responses:expectedHttpErrors})
+   await context.close()
+   await browser.close()
+   browser=null
+   continue
+  }
   if(wantsArea('notifications')){
    await page.goto(new URL('/notifications',origin).href,{waitUntil:'domcontentloaded'})
    const search=page.getByRole('searchbox',{name:/Search notifications|Cari notifikasi/})
@@ -3237,8 +3312,15 @@ try{
    const peekText=await page.locator('body').innerText()
    assert.ok(peekText.includes('tidak menghasilkan perubahan kode'),`not-applicable criteria must show its recorded reason; visible text: ${peekText.slice(-2400)}`)
   }
+  const consoleErrorStatuses=consoleErrors.map(text=>text.match(/status of (\d{3})/)?.[1]).filter(Boolean).map(Number).sort((a,b)=>a-b)
+  const expectedErrorStatuses=expectedHttpErrors.map(response=>response.status).sort((a,b)=>a-b)
+  assert.ok(expectedHttpErrors.every(response=>response.status===response.expected_status),'Expected negative fixture responses must return their declared HTTP status')
+  assert.ok([...expectedErrorRequests.values()].every(requests=>requests.length===0),'Every expected negative fixture response must be observed by the browser')
+  assert.equal(consoleErrorStatuses.length,consoleErrors.length,'Every browser console error must identify an HTTP response status')
+  assert.deepEqual(consoleErrorStatuses,expectedErrorStatuses,'Browser console HTTP errors must match only explicitly expected negative fixture responses')
   checks.push({
    width,
+   expected_fixture_http_errors:expectedHttpErrors,
    ...(box ? {
     composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,
     full_terminal_height:terminalBox?.height,panel_width:box.width,
