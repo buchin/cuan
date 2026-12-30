@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -308,12 +309,64 @@ func (s *Server) handleSubmitInboxSecret(w http.ResponseWriter, r *http.Request)
 	if s.roomEventBroker != nil {
 		s.roomEventBroker.Broadcast(roomID, "inbox.updated", nil)
 	}
+	s.resumeInboxAfterSecretSubmission(r.Context(), roomID, messageID, owner, confirmation)
 
 	respondJSON(w, http.StatusOK, map[string]any{
 		"status":    "ok",
 		"submitted": true,
 		"message":   confirmation,
 	})
+}
+
+// resumeInboxAfterSecretSubmission wakes the room coordinator once a secret
+// form is saved so blocked work continues automatically without forcing the
+// Owner to send a manual "lanjut" reply. Never includes any secret value.
+func (s *Server) resumeInboxAfterSecretSubmission(ctx context.Context, roomID, messageID, ownerID, confirmation string) {
+	if s == nil || s.projectStudioRepo == nil || ownerID == "" || s.isCustomerRoom(ctx, roomID) {
+		return
+	}
+	store, ok := s.projectStudioRepo.(db.InboxRequestRepository)
+	if !ok {
+		return
+	}
+	room, err := s.projectStudioRepo.GetRoomByID(ctx, roomID)
+	if err != nil || room == nil {
+		return
+	}
+	agentID := roomAgentID(room.Topic)
+	if agentID == "" {
+		agentID = db.AgentIDCuan
+	}
+	resumeText := strings.TrimSpace(confirmation) + " Lanjutkan pekerjaan yang tadi tertahan karena kredensial ini tanpa meminta ulang nilai rahasia tersebut."
+	requestID := delegationMessageID("secret-resume:" + roomID + ":" + messageID)
+	now := time.Now().UTC()
+	q := db.InboxRequest{
+		RoomID:      roomID,
+		RequestID:   requestID,
+		PayloadHash: fmt.Sprintf("%x", sha256.Sum256([]byte(resumeText))),
+		MessageID:   db.GenerateUUID(),
+		ReplyID:     db.GenerateUUID(),
+		OwnerID:     ownerID,
+		AgentID:     agentID,
+		State:       "queued",
+		CreatedAt:   now,
+		Deadline:    now.Add(24 * time.Hour),
+	}
+	msg := &db.ProjectMessage{
+		ID:         q.MessageID,
+		RoomID:     roomID,
+		AuthorType: "system",
+		AuthorID:   "cuan_secret_resume",
+		AuthorName: "Cuan",
+		Content:    resumeText,
+		ReplyToID:  &messageID,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if _, fresh, err := store.AcceptInboxRequest(ctx, q, msg); err == nil && fresh {
+		s.publishInbox(roomID)
+		s.kickInboxRoom(roomID)
+	}
 }
 
 func (s *Server) processInboxSecretFieldsTarget(ctx context.Context, roomID, messageID string, input *InboxSecretInput, values map[string]string) (string, int, error) {
