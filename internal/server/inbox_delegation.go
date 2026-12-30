@@ -403,20 +403,22 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		approvedPlan = nil
 	}
 	if d.ProposalID != "" {
-		if !authenticatedCurrentTurn || d.AuthorizationID != q.MessageID || approvedPlan == nil || approvedPlan.MessageID != d.ProposalID || approvedPlan.Plan.Continuation != nil {
+		if !authenticatedCurrentTurn || d.AuthorizationID != q.MessageID || approvedPlan == nil || approvedPlan.MessageID != d.ProposalID {
 			return fail("the proposal reference does not match this owner's current saved plan")
 		}
-		*d = inboxDelegation{
-			Title:              approvedPlan.Plan.Title,
-			Description:        approvedPlan.Plan.Description,
-			ProjectID:          approvedPlan.Plan.ProjectID,
-			ProjectName:        approvedPlan.Plan.ProjectName,
-			AuthorizationID:    q.MessageID,
-			ExecutionCategory:  approvedPlan.Plan.ExecutionCategory,
-			RequiredStages:     approvedPlan.Plan.RequiredStages,
-			AllowPush:          approvedPlan.Plan.AllowPush,
-			AllowDeploy:        approvedPlan.Plan.AllowDeploy,
-			ReadOnlyRepository: approvedPlan.Plan.ReadOnlyRepository,
+		if approvedPlan.Plan.Continuation == nil {
+			*d = inboxDelegation{
+				Title:              approvedPlan.Plan.Title,
+				Description:        approvedPlan.Plan.Description,
+				ProjectID:          approvedPlan.Plan.ProjectID,
+				ProjectName:        approvedPlan.Plan.ProjectName,
+				AuthorizationID:    q.MessageID,
+				ExecutionCategory:  approvedPlan.Plan.ExecutionCategory,
+				RequiredStages:     approvedPlan.Plan.RequiredStages,
+				AllowPush:          approvedPlan.Plan.AllowPush,
+				AllowDeploy:        approvedPlan.Plan.AllowDeploy,
+				ReadOnlyRepository: approvedPlan.Plan.ReadOnlyRepository,
+			}
 		}
 	}
 	if plan := approvedPlan; plan != nil && plan.Plan.Continuation != nil {
