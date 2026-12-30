@@ -46,6 +46,7 @@ func TestPlatformMCPToolsList(t *testing.T) {
 
 	expectedTools := []string{
 		"get_github_connection",
+		"list_github_repositories",
 		"create_github_repository",
 		"create_github_issue",
 		"close_github_issue",
