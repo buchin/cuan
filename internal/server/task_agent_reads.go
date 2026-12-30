@@ -123,9 +123,9 @@ func (s *Server) handleTaskAgentReadTasks(w http.ResponseWriter, r *http.Request
 	boundIDs := boundTaskProjectIDs(latest)
 	effectiveIDs := boundIDs
 	if requested := strings.TrimSpace(r.URL.Query().Get("project_id")); requested != "" {
-		resolved, ok := s.resolveBoundProjectID(r.Context(), boundIDs, requested)
+		resolved, ok := s.resolveWorkspaceProjectID(r.Context(), requested)
 		if !ok {
-			respondJSONError(w, http.StatusForbidden, "A bound task session can only read tasks in its own project")
+			respondJSONError(w, http.StatusNotFound, "Project not found")
 			return
 		}
 		effectiveIDs = []string{resolved}
@@ -225,7 +225,7 @@ func firstNonEmpty(values ...string) string {
 
 // GET /api/v1/task-agent/{id}/reads/tasks/{otherID}
 func (s *Server) handleTaskAgentReadTask(w http.ResponseWriter, r *http.Request) {
-	_, latest, ok := s.authenticateTaskAgentGrant(w, r)
+	_, _, ok := s.authenticateTaskAgentGrant(w, r)
 	if !ok {
 		return
 	}
@@ -233,18 +233,10 @@ func (s *Server) handleTaskAgentReadTask(w http.ResponseWriter, r *http.Request)
 		respondJSONError(w, http.StatusServiceUnavailable, "Task reads are unavailable")
 		return
 	}
-	bound := map[string]bool{}
-	for _, id := range boundTaskProjectIDs(latest) {
-		bound[id] = true
-	}
 	otherID := strings.TrimSpace(chi.URLParam(r, "otherID"))
 	other, err := s.taskSvc.GetTaskDetail(r.Context(), otherID)
 	if err != nil || other == nil {
 		respondJSONError(w, http.StatusNotFound, "Task not found")
-		return
-	}
-	if !taskInBoundProjects(&other.Task, bound) {
-		respondJSONError(w, http.StatusForbidden, "A bound task session can only read tasks in its own project")
 		return
 	}
 	item := boundTaskReadItemFrom(&task.TaskItemResponse{Task: other.Task, LatestAttempt: other.LatestAttempt})

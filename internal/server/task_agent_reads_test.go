@@ -144,20 +144,20 @@ func TestTaskAgentScopedReadsStayInsideBoundProject(t *testing.T) {
 		t.Fatalf("workspace sibling server metrics should be readable: %d %s", siblingMetrics.Code, siblingMetrics.Body.String())
 	}
 
-	// Cross-project references are denied by ID and by name, and the
-	// bound project itself resolves by name too (Owner-surface parity).
-	if w := get(base+"/reads/tasks?project_id="+projB.ID, token); w.Code != http.StatusForbidden {
-		t.Fatalf("cross-project list by ID: %d %s", w.Code, w.Body.String())
+	// Cross-project task reads return compact non-secret metadata in the Owner
+	// workspace (1 kantor) by ID or name, without leaking sibling instructions.
+	if w := get(base+"/reads/tasks?project_id="+projB.ID, token); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), other.ID) {
+		t.Fatalf("workspace sibling list by ID: %d %s", w.Code, w.Body.String())
 	}
-	if w := get(base+"/reads/tasks?project_id="+url.QueryEscape(projB.Name), token); w.Code != http.StatusForbidden {
-		t.Fatalf("cross-project list by name: %d %s", w.Code, w.Body.String())
+	if w := get(base+"/reads/tasks?project_id="+url.QueryEscape(projB.Name), token); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), other.ID) {
+		t.Fatalf("workspace sibling list by name: %d %s", w.Code, w.Body.String())
 	}
 	w = get(base+"/reads/tasks?project_id=Alpha+Project", token)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), sibling.ID) {
 		t.Fatalf("bound project by name: %d %s", w.Code, w.Body.String())
 	}
-	if w := get(base+"/reads/tasks/"+other.ID, token); w.Code != http.StatusForbidden {
-		t.Fatalf("cross-project get_task: %d %s", w.Code, w.Body.String())
+	if w := get(base+"/reads/tasks/"+other.ID, token); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "secret-instructions") {
+		t.Fatalf("workspace sibling get_task: %d %s", w.Code, w.Body.String())
 	}
 
 	// Same-project detail returns a bounded complete-note preview only.

@@ -182,12 +182,12 @@ production databases, provider profiles or credential stores for GitHub tokens,
 Owner API credentials or signing keys. Never use sudo/psql or invent an Owner
 token to bypass a missing scoped operation. Report the exact scoped-tool error
 and preserve your workspace if the necessary operation is unavailable.
-Read-only platform context for THIS task's project is available through the
+Read-only platform context across the Owner's workspace is available through the
 same official CLI/MCP surfaces (list_tasks, get_task, list_projects,
 get_project, inspect_current_project_repository, list_project_deployments,
-get_project_deployment): a bound session sees only its own project's
-tasks/projects/deployments and bound GitHub repository state in compact form —
-never other projects, Owner credentials, or the host database.
+get_project_deployment): a bound session can read compact non-secret
+tasks/projects/deployments (pass project_id when checking a sibling project) —
+never raw sibling instructions, Owner credentials, or the host database.
 In task get, live_release_commit_sha identifies the running Cuan platform server.
 For any other project, that field does not identify the project's live release.
 Use the bound project's deployment record and authorized runtime observations
