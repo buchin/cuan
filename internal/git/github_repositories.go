@@ -73,17 +73,17 @@ type ListRepositoriesResult struct {
 }
 
 type githubRepoWire struct {
-	Name        string `json:"name"`
-	FullName    string `json:"full_name"`
-	HTMLURL     string `json:"html_url"`
-	Private     bool   `json:"private"`
-	Visibility  string `json:"visibility"`
-	Description string `json:"description"`
-	Language    string `json:"language"`
-	DefaultBr   string `json:"default_branch"`
+	Name        string    `json:"name"`
+	FullName    string    `json:"full_name"`
+	HTMLURL     string    `json:"html_url"`
+	Private     bool      `json:"private"`
+	Visibility  string    `json:"visibility"`
+	Description string    `json:"description"`
+	Language    string    `json:"language"`
+	DefaultBr   string    `json:"default_branch"`
 	UpdatedAt   time.Time `json:"updated_at"`
-	Archived    bool   `json:"archived"`
-	Fork        bool   `json:"fork"`
+	Archived    bool      `json:"archived"`
+	Fork        bool      `json:"fork"`
 	Owner       struct {
 		Login string `json:"login"`
 		Type  string `json:"type"`
@@ -305,29 +305,43 @@ func (c *Client) ListRepositories(ctx context.Context, token string, opts ListRe
 			}
 		}
 		if ownerMatches == 0 {
-			orgEndpoint := fmt.Sprintf("%s/orgs/%s/repos?per_page=100&page=1&sort=updated", c.apiBaseURL, url.PathEscape(ownerFilter))
-			orgBody, _, orgErr := c.fetchGitHubListPageWithHeaders(ctx, orgEndpoint, trimmedToken)
-			if orgErr != nil {
-				status, code, msg, note := classifyGitHubOrgError(orgErr, trimmedToken)
-				orgAccess.Status = status
-				orgAccess.HTTPStatus = code
-				orgAccess.Message = msg
-				orgAccess.Note = note
-			} else {
+			orgNext := fmt.Sprintf("%s/orgs/%s/repos?per_page=100&page=1&sort=updated", c.apiBaseURL, url.PathEscape(ownerFilter))
+			orgRepoCount := 0
+			for p := 1; p <= maxGitHubListPages && orgNext != ""; p++ {
+				orgBody, orgHeaders, orgErr := c.fetchGitHubListPageWithHeaders(ctx, orgNext, trimmedToken)
+				if orgErr != nil {
+					status, code, msg, note := classifyGitHubOrgError(orgErr, trimmedToken)
+					orgAccess.Status = status
+					orgAccess.HTTPStatus = code
+					orgAccess.Message = msg
+					orgAccess.Note = note
+					break
+				}
 				var orgWire []githubRepoWire
 				if err := json.Unmarshal(orgBody, &orgWire); err != nil {
 					orgAccess.Status = "error"
 					orgAccess.Note = "GitHub returned an unreadable organization repository response."
-				} else if len(orgWire) == 0 {
-					orgAccess.Status = "ok"
+					break
+				}
+				orgRepoCount += len(orgWire)
+				for _, item := range orgWire {
+					addRepo(item)
+				}
+				link := ""
+				if orgHeaders != nil {
+					link = orgHeaders.Get("Link")
+				}
+				orgNext = nextGitHubPageURL(link, base)
+				if orgNext != "" && p == maxGitHubListPages {
+					truncated = true
+				}
+			}
+			if orgAccess.Status == "ok" {
+				if orgRepoCount == 0 {
 					orgAccess.Note = "Organization is accessible and returned no repositories for this token."
 					orgSet[ownerFilter] = true
 				} else {
-					for _, item := range orgWire {
-						addRepo(item)
-					}
 					mergedExtra = true
-					orgAccess.Status = "ok"
 					orgAccess.Note = "Repositories loaded from organization endpoint."
 				}
 			}

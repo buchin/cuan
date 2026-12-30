@@ -107,6 +107,54 @@ func TestListRepositoriesFiltersByQueryAndOwner(t *testing.T) {
 	}
 }
 
+func TestListRepositoriesOwnerFallbackFollowsNextPage(t *testing.T) {
+	unsetAmbientGitHubEnv(t)
+	orgRepos := make([]map[string]any, 100)
+	for i := range orgRepos {
+		name := fmt.Sprintf("repo-%03d", i+1)
+		orgRepos[i] = map[string]any{
+			"name": name, "full_name": "acme/" + name,
+			"html_url": "https://github.com/acme/" + name,
+			"owner":    map[string]any{"login": "acme", "type": "Organization"},
+		}
+	}
+	orgPageRequests := 0
+	client := listClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/user/repos":
+			w.Header().Set("X-OAuth-Scopes", "repo, read:org")
+			_ = json.NewEncoder(w).Encode([]map[string]any{})
+		case "/orgs/acme/repos":
+			orgPageRequests++
+			if r.URL.Query().Get("page") == "1" {
+				w.Header().Set("Link", fmt.Sprintf(`<%s/orgs/acme/repos?per_page=100&page=2&sort=updated>; rel="next"`, "http://"+r.Host))
+				_ = json.NewEncoder(w).Encode(orgRepos)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"name": "repo-101", "full_name": "acme/repo-101",
+				"html_url": "https://github.com/acme/repo-101",
+				"owner":    map[string]any{"login": "acme", "type": "Organization"},
+			}})
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+
+	res, err := client.ListRepositories(context.Background(), "saved-token", ListRepositoriesOptions{Owner: "acme", Limit: 100, Page: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if orgPageRequests != 2 {
+		t.Fatalf("expected fallback to fetch both pages, got %d requests", orgPageRequests)
+	}
+	if res.TotalMatched != 101 || res.Count != 1 || len(res.Repositories) != 1 || res.Repositories[0].FullName != "acme/repo-101" {
+		t.Fatalf("expected second page to contain repo 101 of 101, got %+v", res)
+	}
+}
+
 func TestListRepositoriesOrgAccessErrorsAndEmptyDistinction(t *testing.T) {
 	const secretToken = "ghp_leak_guard_456"
 	cases := []struct {
