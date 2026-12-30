@@ -60,11 +60,17 @@ test('2. index.css and chat-calm.css define matching blocks for every palette', 
   }
 })
 
-test('3. SettingsView exposes palette picker using shared PALETTE_THEME_OPTIONS and complete locales', () => {
+test('3. Theme presets bundle curated fonts, and SettingsView exposes the translated Theme picker', () => {
   assert.ok(settingsViewSrc.includes('PALETTE_THEME_OPTIONS.map('), 'SettingsView must render PALETTE_THEME_OPTIONS')
   assert.ok(settingsViewSrc.includes('data-testid={`theme-palette-${palette.id}`}'), 'SettingsView must expose semantic testid')
-  for (const key of ['Color palette', 'Optional calm themes tuned for comfortable long reading.', ...expectedPalettes.map((p) => p.label)]) {
+  assert.ok(themeContextSrc.includes("font: 'geist' | 'archivo'"), 'Theme presets must use a curated font set')
+  assert.ok(themeContextSrc.includes("root.style.setProperty('--font-sans', PALETTE_FONT_FAMILIES[palette.font])"), 'Selected theme must apply its font through the app font token')
+  assert.ok(themeContextSrc.includes("root.style.removeProperty('--font-sans')"), 'Default themes must restore the base font token')
+  assert.ok(settingsViewSrc.includes("label={t('Theme')}"), 'Settings must label the palette control Theme')
+  for (const key of ['Theme', ...expectedPalettes.map((p) => p.label)]) {
     assert.ok(idLocale[key], `id.json missing "${key}"`)
     assert.ok(enLocale[key], `en.json missing "${key}"`)
   }
+  assert.equal(idLocale.Theme, 'Tema')
+  assert.ok(!('Color palette' in idLocale) && !('Color palette' in enLocale), 'Old palette label must be removed from both locales')
 })

@@ -22,15 +22,22 @@ export interface PaletteOption {
   id: PaletteTheme
   label: string
   polarity: 'light' | 'dark'
+  font: 'geist' | 'archivo'
   swatch: string
   canvas: string
 }
+
+const PALETTE_FONT_FAMILIES = {
+  geist: "'Geist Variable', ui-sans-serif, system-ui, sans-serif",
+  archivo: "'Archivo Variable', 'Geist Variable', ui-sans-serif, system-ui, sans-serif",
+} as const
 
 export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
   {
     id: 'warm-paper',
     label: 'Warm Paper',
     polarity: 'light',
+    font: 'archivo',
     swatch: '#e3d9c6',
     canvas: '#faf6ee',
   },
@@ -38,6 +45,7 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     id: 'evergreen-mist',
     label: 'Evergreen Mist',
     polarity: 'light',
+    font: 'geist',
     swatch: '#d4e2d7',
     canvas: '#f5f8f5',
   },
@@ -45,6 +53,7 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     id: 'nordic-slate',
     label: 'Nordic Slate',
     polarity: 'light',
+    font: 'archivo',
     swatch: '#d7e2f0',
     canvas: '#f7f9fc',
   },
@@ -52,6 +61,7 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     id: 'midnight-espresso',
     label: 'Midnight Espresso',
     polarity: 'dark',
+    font: 'geist',
     swatch: '#372e28',
     canvas: '#151210',
   },
@@ -59,6 +69,7 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     id: 'catppuccin-mocha',
     label: 'Catppuccin Mocha',
     polarity: 'dark',
+    font: 'geist',
     swatch: '#89b4fa',
     canvas: '#1e1e2e',
   },
@@ -66,6 +77,7 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     id: 'tokyo-night',
     label: 'Tokyo Night',
     polarity: 'dark',
+    font: 'archivo',
     swatch: '#7aa2f7',
     canvas: '#1a1b26',
   },
@@ -73,6 +85,7 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     id: 'gruvbox-dark',
     label: 'Gruvbox Dark',
     polarity: 'dark',
+    font: 'archivo',
     swatch: '#d79921',
     canvas: '#282828',
   },
@@ -80,6 +93,7 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     id: 'dracula',
     label: 'Dracula',
     polarity: 'dark',
+    font: 'geist',
     swatch: '#bd93f9',
     canvas: '#282a36',
   },
@@ -87,6 +101,7 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     id: 'solarized-light',
     label: 'Solarized Light',
     polarity: 'light',
+    font: 'archivo',
     swatch: '#1c6fa8',
     canvas: '#fdf6e3',
   },
@@ -94,6 +109,7 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     id: 'monokai',
     label: 'Monokai',
     polarity: 'dark',
+    font: 'geist',
     swatch: '#a6e22e',
     canvas: '#272822',
   },
@@ -101,6 +117,7 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     id: 'one-dark-pro',
     label: 'One Dark Pro',
     polarity: 'dark',
+    font: 'archivo',
     swatch: '#61afef',
     canvas: '#282c34',
   },
@@ -108,6 +125,7 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     id: 'nord',
     label: 'Nord',
     polarity: 'dark',
+    font: 'geist',
     swatch: '#88c0d0',
     canvas: '#2e3440',
   },
@@ -115,6 +133,7 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     id: 'rose-pine',
     label: 'Rose Pine',
     polarity: 'dark',
+    font: 'archivo',
     swatch: '#ebbcba',
     canvas: '#191724',
   },
@@ -122,6 +141,7 @@ export const PALETTE_THEME_OPTIONS: readonly PaletteOption[] = [
     id: 'github-light',
     label: 'GitHub Light',
     polarity: 'light',
+    font: 'geist',
     swatch: '#0969da',
     canvas: '#ffffff',
   },
@@ -172,8 +192,14 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const applyTheme = () => {
       const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
       const active = resolveThemePolarity(theme, prefersDark)
+      const palette = PALETTE_BY_ID.get(theme)
 
       setResolvedTheme(active)
+      if (palette) {
+        root.style.setProperty('--font-sans', PALETTE_FONT_FAMILIES[palette.font])
+      } else {
+        root.style.removeProperty('--font-sans')
+      }
       if (active === 'dark') {
         root.classList.add('dark')
       } else {
