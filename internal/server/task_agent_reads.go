@@ -281,9 +281,30 @@ func boundProjectReadItemFrom(p *project.ProjectResponse) boundProjectReadItem {
 	}
 }
 
+func (s *Server) resolveWorkspaceProjectID(ctx context.Context, requested string) (string, bool) {
+	if s.projectSvc == nil {
+		return "", false
+	}
+	want := strings.TrimSpace(requested)
+	if want == "" {
+		return "", false
+	}
+	if p, err := s.projectSvc.Get(ctx, want); err == nil && p != nil {
+		return p.ID, true
+	}
+	if list, err := s.projectSvc.List(ctx); err == nil {
+		for _, p := range list {
+			if strings.EqualFold(want, strings.TrimSpace(p.ID)) || strings.EqualFold(want, strings.TrimSpace(p.Name)) {
+				return p.ID, true
+			}
+		}
+	}
+	return "", false
+}
+
 // GET /api/v1/task-agent/{id}/reads/projects
 func (s *Server) handleTaskAgentReadProjects(w http.ResponseWriter, r *http.Request) {
-	_, latest, ok := s.authenticateTaskAgentGrant(w, r)
+	_, _, ok := s.authenticateTaskAgentGrant(w, r)
 	if !ok {
 		return
 	}
@@ -291,13 +312,13 @@ func (s *Server) handleTaskAgentReadProjects(w http.ResponseWriter, r *http.Requ
 		respondJSONError(w, http.StatusServiceUnavailable, "Project reads are unavailable")
 		return
 	}
-	boundIDs := boundTaskProjectIDs(latest)
-	projects := []boundProjectReadItem{}
-	for _, pid := range boundIDs {
-		p, err := s.projectSvc.Get(r.Context(), pid)
-		if err != nil || p == nil {
-			continue
-		}
+	list, err := s.projectSvc.List(r.Context())
+	if err != nil {
+		respondJSONError(w, http.StatusInternalServerError, "Could not list projects")
+		return
+	}
+	projects := make([]boundProjectReadItem, 0, len(list))
+	for _, p := range list {
 		projects = append(projects, boundProjectReadItemFrom(p))
 	}
 	resp := map[string]any{"projects": projects, "total": len(projects), "scope": "bound_project"}
@@ -309,7 +330,7 @@ func (s *Server) handleTaskAgentReadProjects(w http.ResponseWriter, r *http.Requ
 
 // GET /api/v1/task-agent/{id}/reads/projects/{projectID}
 func (s *Server) handleTaskAgentReadProject(w http.ResponseWriter, r *http.Request) {
-	_, latest, ok := s.authenticateTaskAgentGrant(w, r)
+	_, _, ok := s.authenticateTaskAgentGrant(w, r)
 	if !ok {
 		return
 	}
@@ -317,10 +338,9 @@ func (s *Server) handleTaskAgentReadProject(w http.ResponseWriter, r *http.Reque
 		respondJSONError(w, http.StatusServiceUnavailable, "Project reads are unavailable")
 		return
 	}
-	boundIDs := boundTaskProjectIDs(latest)
-	projectID, ok := s.resolveBoundProjectID(r.Context(), boundIDs, chi.URLParam(r, "projectID"))
+	projectID, ok := s.resolveWorkspaceProjectID(r.Context(), chi.URLParam(r, "projectID"))
 	if !ok {
-		respondJSONError(w, http.StatusForbidden, "A bound task session can only read its own project")
+		respondJSONError(w, http.StatusNotFound, "Project not found")
 		return
 	}
 	p, err := s.projectSvc.Get(r.Context(), projectID)
@@ -380,17 +400,17 @@ func boundDeploymentReadItemFrom(d *cuanDB.ProjectDeployment) boundDeploymentRea
 }
 
 func (s *Server) boundDeploymentProjectID(w http.ResponseWriter, r *http.Request, boundIDs []string) (string, bool) {
-	if len(boundIDs) == 0 {
-		respondJSONError(w, http.StatusForbidden, "A bound task session can only read deployments in its own project")
-		return "", false
-	}
 	if requested := strings.TrimSpace(r.URL.Query().Get("project_id")); requested != "" {
-		resolved, ok := s.resolveBoundProjectID(r.Context(), boundIDs, requested)
+		resolved, ok := s.resolveWorkspaceProjectID(r.Context(), requested)
 		if !ok {
-			respondJSONError(w, http.StatusForbidden, "A bound task session can only read deployments in its own project")
+			respondJSONError(w, http.StatusNotFound, "Project not found")
 			return "", false
 		}
 		return resolved, true
+	}
+	if len(boundIDs) == 0 {
+		respondJSONError(w, http.StatusBadRequest, "project_id is required")
+		return "", false
 	}
 	return boundIDs[0], true
 }

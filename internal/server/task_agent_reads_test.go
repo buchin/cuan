@@ -140,8 +140,8 @@ func TestTaskAgentScopedReadsStayInsideBoundProject(t *testing.T) {
 	if !strings.Contains(metricsResp.Body.String(), `"server_id":"srv_alpha"`) || !strings.Contains(metricsResp.Body.String(), `"cpu_percent":12.5`) || strings.Contains(metricsResp.Body.String(), "srv_beta") {
 		t.Fatalf("project server metrics leaked or lost its bound server data: %s", metricsResp.Body.String())
 	}
-	if forbidden := get(base+"/reads/server-metrics?project_id="+url.QueryEscape(projB.ID), token); forbidden.Code != http.StatusForbidden {
-		t.Fatalf("cross-project server metrics should be denied: %d %s", forbidden.Code, forbidden.Body.String())
+	if siblingMetrics := get(base+"/reads/server-metrics?project_id="+url.QueryEscape(projB.ID), token); siblingMetrics.Code != http.StatusOK || !strings.Contains(siblingMetrics.Body.String(), `"server_id":"srv_beta"`) {
+		t.Fatalf("workspace sibling server metrics should be readable: %d %s", siblingMetrics.Code, siblingMetrics.Body.String())
 	}
 
 	// Cross-project references are denied by ID and by name, and the
@@ -182,13 +182,13 @@ func TestTaskAgentScopedReadsStayInsideBoundProject(t *testing.T) {
 		t.Fatal("detail leaked sibling instructions", w.Body.String())
 	}
 
-	// Projects: only the bound project, by ID or name.
+	// Projects: compact non-secret metadata across the Owner workspace (1 kantor), by ID or name.
 	w = get(base+"/reads/projects", token)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), projA.ID) || strings.Contains(w.Body.String(), projB.ID) {
-		t.Fatalf("scoped project list: %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), projA.ID) || !strings.Contains(w.Body.String(), projB.ID) {
+		t.Fatalf("workspace project list: %d %s", w.Code, w.Body.String())
 	}
-	if w := get(base+"/reads/projects/"+projB.ID, token); w.Code != http.StatusForbidden {
-		t.Fatalf("cross-project get_project: %d %s", w.Code, w.Body.String())
+	if w := get(base+"/reads/projects/"+projB.ID, token); w.Code != http.StatusOK {
+		t.Fatalf("sibling workspace get_project: %d %s", w.Code, w.Body.String())
 	}
 	if w := get(base+"/reads/projects/"+projA.ID, token); w.Code != http.StatusOK {
 		t.Fatalf("bound get_project: %d %s", w.Code, w.Body.String())
@@ -235,11 +235,11 @@ func TestTaskAgentScopedReadsStayInsideBoundProject(t *testing.T) {
 		strings.Contains(w.Body.String(), `"live_release_commit_sha"`) {
 		t.Fatal("scoped deployment evidence is missing or ambiguous", w.Body.String())
 	}
-	if w := get(base+"/reads/deployments?project_id="+projB.ID, token); w.Code != http.StatusForbidden {
-		t.Fatalf("cross-project deployments list: %d %s", w.Code, w.Body.String())
+	if w := get(base+"/reads/deployments?project_id="+projB.ID, token); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "dep_beta1") {
+		t.Fatalf("workspace sibling deployments list: %d %s", w.Code, w.Body.String())
 	}
-	if w := get(base+"/reads/deployments/dep_beta1", token); w.Code != http.StatusNotFound {
-		t.Fatalf("cross-project deployment detail: %d %s", w.Code, w.Body.String())
+	if w := get(base+"/reads/deployments/dep_beta1?project_id="+projB.ID, token); w.Code != http.StatusOK {
+		t.Fatalf("workspace sibling deployment detail: %d %s", w.Code, w.Body.String())
 	}
 	w = get(base+"/reads/deployments/dep_alpha1", token)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Checked out commit") || strings.Contains(w.Body.String(), "raw log must not leak") {
