@@ -706,6 +706,9 @@ func (r *SQLProjectStudioRepository) CreateMessage(ctx context.Context, msg *Pro
 		}
 		return fmt.Errorf("create project message: %w", err)
 	}
+	if err := insertMessageAttachmentLinks(ctx, r.db, msg.ID, msg.RoomID, msg.Content, msg.CreatedAt); err != nil {
+		return fmt.Errorf("index message attachment links: %w", err)
+	}
 	return nil
 }
 
@@ -1026,17 +1029,19 @@ func (r *SQLProjectStudioRepository) UpdateMessage(ctx context.Context, msg *Pro
 		UPDATE project_messages
 		SET content = $2, updated_at = $3
 		WHERE id = $1
+		RETURNING room_id, created_at
 	`
-	res, err := r.db.ExecContext(ctx, query, msg.ID, msg.Content, msg.UpdatedAt)
+	var roomID string
+	var createdAt time.Time
+	err := r.db.QueryRowContext(ctx, query, msg.ID, msg.Content, msg.UpdatedAt).Scan(&roomID, &createdAt)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrMessageNotFound
+		}
 		return fmt.Errorf("update project message: %w", err)
 	}
-	rowsAffected, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("update project message rows affected: %w", err)
-	}
-	if rowsAffected == 0 {
-		return ErrMessageNotFound
+	if err := replaceMessageAttachmentLinks(ctx, r.db, msg.ID, roomID, msg.Content, createdAt); err != nil {
+		return fmt.Errorf("reindex message attachment links: %w", err)
 	}
 	return nil
 }

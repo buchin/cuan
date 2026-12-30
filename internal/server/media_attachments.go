@@ -5,12 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -65,6 +68,7 @@ func (s *Server) backfillMediaAttachments(ctx context.Context, owner string) err
 	if owner != "visitor" {
 		sources = append(sources, "visitor")
 	}
+	var readErrs []error
 	for _, dirOwner := range sources {
 		root, err := attachmentRoot(dirOwner)
 		if err != nil {
@@ -81,8 +85,13 @@ func (s *Server) backfillMediaAttachments(ctx context.Context, owner string) err
 			if !entry.IsDir() || !db.IsValidUUID(entry.Name()) {
 				continue
 			}
-			raw, err := os.ReadFile(filepath.Join(root, entry.Name(), "metadata.json"))
+			metaPath := filepath.Join(root, entry.Name(), "metadata.json")
+			raw, err := os.ReadFile(metaPath)
 			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				readErrs = append(readErrs, fmt.Errorf("read %s: %w", metaPath, err))
 				continue
 			}
 			var a conversationAttachment
@@ -98,7 +107,68 @@ func (s *Server) backfillMediaAttachments(ctx context.Context, owner string) err
 			}
 		}
 	}
-	return nil
+	return errors.Join(readErrs...)
+}
+
+// mediaBackfillEntry tracks one owner's legacy import lifecycle so a completed
+// backfill never repeats a full disk walk on later reads. Transient errors
+// wait for retryCooldown before trying again.
+type mediaBackfillEntry struct {
+	mu      sync.Mutex
+	running bool
+	done    bool
+	retryAt time.Time
+}
+
+const mediaBackfillRetryCooldown = 5 * time.Minute
+
+func (s *Server) scheduleBackgroundOnce(key string, label string, fn func(context.Context) error) {
+	val, _ := s.mediaBackfillOwners.LoadOrStore(key, &mediaBackfillEntry{})
+	entry := val.(*mediaBackfillEntry)
+	now := time.Now()
+	entry.mu.Lock()
+	if entry.done || entry.running || (!entry.retryAt.IsZero() && now.Before(entry.retryAt)) {
+		entry.mu.Unlock()
+		return
+	}
+	entry.running = true
+	entry.mu.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		err := fn(ctx)
+		entry.mu.Lock()
+		entry.running = false
+		if err != nil {
+			entry.retryAt = time.Now().Add(mediaBackfillRetryCooldown)
+			entry.mu.Unlock()
+			log.Printf("%s error=%q", label, err)
+			return
+		}
+		entry.done = true
+		entry.retryAt = time.Time{}
+		entry.mu.Unlock()
+	}()
+}
+
+// queueMediaBackfill schedules one idempotent legacy import per owner. It is
+// deliberately detached from the request deadline: reads always use the
+// inventory, while startup-era files become visible as the worker catches up.
+// Once an owner's backfill succeeds, it stays marked complete for the process
+// lifetime so subsequent GET /api/v1/media and universal search calls never
+// repeat a full disk scan.
+func (s *Server) queueMediaBackfill(owner string) {
+	if owner == "" {
+		return
+	}
+	s.scheduleBackgroundOnce("owner:"+owner, "media_backfill owner="+strconv.Quote(owner), func(ctx context.Context) error {
+		return s.backfillMediaAttachments(ctx, owner)
+	})
+	if s.db != nil {
+		s.scheduleBackgroundOnce("message_links", "media_message_links_backfill", func(ctx context.Context) error {
+			return db.BackfillAttachmentMessageLinks(ctx, s.db, 500)
+		})
+	}
 }
 
 type mediaRoomRef struct {
@@ -107,18 +177,18 @@ type mediaRoomRef struct {
 }
 
 type mediaItem struct {
-	ID        string     `json:"id"`
-	Name      string     `json:"name"`
-	Type      string     `json:"type"`
-	Size      int64      `json:"size"`
-	URL       string     `json:"url"`
-	PublicURL string     `json:"public_url,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
-	Source    string     `json:"source"`
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	Type      string       `json:"type"`
+	Size      int64        `json:"size"`
+	URL       string       `json:"url"`
+	PublicURL string       `json:"public_url,omitempty"`
+	CreatedAt time.Time    `json:"created_at"`
+	Source    string       `json:"source"`
 	Room      mediaRoomRef `json:"room"`
-	MessageID string     `json:"message_id,omitempty"`
-	Sender    string     `json:"sender,omitempty"`
-	ProjectID string     `json:"project_id,omitempty"`
+	MessageID string       `json:"message_id,omitempty"`
+	Sender    string       `json:"sender,omitempty"`
+	ProjectID string       `json:"project_id,omitempty"`
 }
 
 // attachmentMessageContext resolves, for each attachment id, the first
@@ -132,6 +202,9 @@ func (s *Server) attachmentMessageContext(ctx context.Context, ids []string) map
 	want := map[string]bool{}
 	for _, id := range ids {
 		want[strings.ToLower(id)] = true
+	}
+	if s.db != nil {
+		return s.attachmentMessageContextSQL(ctx, ids, want)
 	}
 	rooms, err := s.projectStudioRepo.ListAllRooms(ctx)
 	if err != nil {
@@ -171,6 +244,34 @@ func (s *Server) attachmentMessageContext(ctx context.Context, ids []string) map
 		}
 		if len(out) == len(want) {
 			break
+		}
+	}
+	return out
+}
+
+// attachmentMessageContextSQL resolves the earliest room/message context for
+// the current page's attachment IDs through the indexed
+// attachment_message_links table. It never scans project_messages.content.
+func (s *Server) attachmentMessageContextSQL(ctx context.Context, ids []string, want map[string]bool) map[string]mediaItem {
+	out := map[string]mediaItem{}
+	found, err := db.LookupAttachmentMessageContexts(ctx, s.db, ids)
+	if err != nil {
+		log.Printf("media_context_lookup error=%q page_items=%d", err, len(ids))
+		return out
+	}
+	for key, c := range found {
+		if !want[key] {
+			continue
+		}
+		sender := c.AuthorName
+		if sender == "" {
+			sender = c.AuthorID
+		}
+		out[key] = mediaItem{
+			Room:      mediaRoomRef{ID: c.RoomID, Title: c.RoomTitle},
+			MessageID: c.MessageID,
+			Sender:    sender,
+			ProjectID: c.ProjectID,
 		}
 	}
 	return out
@@ -254,10 +355,7 @@ func (s *Server) handleListMedia(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	if err := s.backfillMediaAttachments(ctx, owner); err != nil {
-		respondJSONError(w, 503, "Media is temporarily unavailable")
-		return
-	}
+	s.queueMediaBackfill(owner)
 
 	filter := db.MediaAttachmentFilter{
 		OwnerID: owner,
@@ -292,6 +390,7 @@ func (s *Server) handleListMedia(w http.ResponseWriter, r *http.Request) {
 
 	rows, total, err := s.mediaStore().ListMediaAttachments(ctx, filter)
 	if err != nil {
+		log.Printf("media_list_failed owner=%q error=%q", owner, err)
 		respondJSONError(w, 503, "Media is temporarily unavailable")
 		return
 	}
