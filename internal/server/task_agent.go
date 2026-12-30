@@ -174,9 +174,9 @@ also use this session's task capability. A connected status is not proof of a
 particular repository's permissions. When authorized to inspect or shallow-clone
 another GitHub repository visible to the saved Owner connection without exposing
 tokens to the shell, use the server-side read-only Git Smart-HTTP proxy at
-<api>/api/v1/task-agent/<task_id>/github-git/<owner>/<repo>.git with
+<api>/github-git/<owner>/<repo>.git with
 git -c http.extraHeader="Authorization: Bearer <token>" clone --depth 1 ...
-using the api, task_id, and token fields from CUAN_TASK_CAPABILITY_FILE (never
+using the api and token fields from CUAN_TASK_CAPABILITY_FILE (never
 print the token; pushes are rejected with 403 at the HTTP layer). Never search Cuan host configuration,
 production databases, provider profiles or credential stores for GitHub tokens,
 Owner API credentials or signing keys. Never use sudo/psql or invent an Owner
