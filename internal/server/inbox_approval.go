@@ -159,17 +159,19 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 	if p.autoContinueEnabled() && p.MaxAutoSteps == 0 {
 		p.MaxAutoSteps = defaultMaxAutoContinueSteps
 	}
-	if (p.ProjectID == "") == (p.ProjectName == "") {
-		return nil
-	} else if p.ProjectID == "" && project.IsOpsProjectName(p.ProjectName) {
-		p.ProjectID = project.ProjectIDOps
-		p.ProjectName = ""
-	} else if p.ProjectID != "" && project.IsOpsProjectName(p.ProjectID) {
-		p.ProjectID = project.ProjectIDOps
-	} else if p.ProjectID != "" && strings.EqualFold(p.ProjectID, project.ProjectIDDefault) {
-		p.ProjectID = project.ProjectIDDefault
-	} else if p.ProjectID == "" && strings.EqualFold(p.ProjectName, project.ProjectIDDefault) {
-		p.ProjectName = project.ProjectIDDefault
+	if !p.coordinatorResolution() {
+		if (p.ProjectID == "") == (p.ProjectName == "") {
+			return nil
+		} else if p.ProjectID == "" && project.IsOpsProjectName(p.ProjectName) {
+			p.ProjectID = project.ProjectIDOps
+			p.ProjectName = ""
+		} else if p.ProjectID != "" && project.IsOpsProjectName(p.ProjectID) {
+			p.ProjectID = project.ProjectIDOps
+		} else if p.ProjectID != "" && strings.EqualFold(p.ProjectID, project.ProjectIDDefault) {
+			p.ProjectID = project.ProjectIDDefault
+		} else if p.ProjectID == "" && strings.EqualFold(p.ProjectName, project.ProjectIDDefault) {
+			p.ProjectName = project.ProjectIDDefault
+		}
 	}
 	if p.ResolutionTaskID != "" && (!p.coordinatorResolution() || !strings.HasPrefix(p.ResolutionTaskID, "msg_") ||
 		!db.IsValidUUID(strings.TrimPrefix(p.ResolutionTaskID, "msg_"))) {
