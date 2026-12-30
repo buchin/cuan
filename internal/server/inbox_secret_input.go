@@ -23,14 +23,34 @@ const (
 	secretReceiptMarker = "```cuan-secret-receipt\n"
 )
 
-// InboxSecretInput represents an interactive masked password input rendered inside an assistant chat bubble.
+// InboxSecretInputField describes one field inside a multi-field chat input form.
+type InboxSecretInputField struct {
+	Name        string `json:"name"`
+	Label       string `json:"label"`
+	Placeholder string `json:"placeholder,omitempty"`
+	Secret      *bool  `json:"secret,omitempty"`   // defaults to true; false renders plain text (e.g. IP, username)
+	Required    *bool  `json:"required,omitempty"` // defaults to true
+}
+
+func (f InboxSecretInputField) isSecret() bool {
+	return f.Secret == nil || *f.Secret
+}
+
+func (f InboxSecretInputField) isRequired() bool {
+	return f.Required == nil || *f.Required
+}
+
+// InboxSecretInput represents an interactive single- or multi-field input form
+// (masked for secrets, plain text for non-secret fields like IP/username)
+// rendered inside an assistant chat bubble.
 type InboxSecretInput struct {
-	Label       string            `json:"label"`
-	Placeholder string            `json:"placeholder,omitempty"`
-	SubmitLabel string            `json:"submit_label,omitempty"`
-	Target      string            `json:"target,omitempty"` // "mcp_connect", "brain_configure", "project_env", "vault"
-	Params      map[string]string `json:"params,omitempty"`
-	Submitted   bool              `json:"submitted,omitempty"`
+	Label       string                  `json:"label"`
+	Placeholder string                  `json:"placeholder,omitempty"`
+	SubmitLabel string                  `json:"submit_label,omitempty"`
+	Target      string                  `json:"target,omitempty"` // "mcp_connect", "brain_configure", "project_env", "vault"
+	Params      map[string]string       `json:"params,omitempty"`
+	Fields      []InboxSecretInputField `json:"fields,omitempty"`
+	Submitted   bool                    `json:"submitted,omitempty"`
 }
 
 type inboxSecretReceipt struct {
@@ -76,21 +96,55 @@ func parseInboxSecretInput(content string) (string, *InboxSecretInput, error) {
 	if s.Target == "" {
 		s.Target = "vault"
 	}
+	if len(s.Fields) > 10 {
+		return "", nil, errors.New("Secret input supports at most 10 fields.")
+	}
+	seenFieldNames := make(map[string]bool, len(s.Fields))
+	for i := range s.Fields {
+		f := &s.Fields[i]
+		f.Name = strings.TrimSpace(f.Name)
+		f.Label = strings.TrimSpace(f.Label)
+		f.Placeholder = strings.TrimSpace(f.Placeholder)
+		if f.Name == "" || len([]rune(f.Name)) > 120 || seenFieldNames[f.Name] {
+			return "", nil, errors.New("Each secret_input field requires a unique name (max 120 characters).")
+		}
+		seenFieldNames[f.Name] = true
+		if f.Label == "" || len([]rune(f.Label)) > 120 {
+			return "", nil, errors.New("Each secret_input field requires a label (max 120 characters).")
+		}
+		if len([]rune(f.Placeholder)) > 120 {
+			return "", nil, errors.New("Secret input field placeholder exceeds 120 characters.")
+		}
+		if s.Target == "project_env" && !project.ValidEnvironmentKey(f.Name) {
+			return "", nil, errors.New("invalid environment variable name")
+		}
+	}
 	switch s.Target {
 	case "mcp_connect":
+		if len(s.Fields) > 0 {
+			return "", nil, errors.New("Multi-field secret_input is not supported for mcp_connect.")
+		}
 		if strings.TrimSpace(s.Params["url"]) == "" {
 			return "", nil, errors.New("params.url is required for mcp_connect secret input.")
 		}
 	case "brain_configure":
+		if len(s.Fields) > 0 {
+			return "", nil, errors.New("Multi-field secret_input is not supported for brain_configure.")
+		}
 		if strings.TrimSpace(s.Params["provider"]) == "" {
 			return "", nil, errors.New("params.provider is required for brain_configure secret input.")
 		}
 	case "project_env":
-		if strings.TrimSpace(s.Params["project_id"]) == "" || strings.TrimSpace(s.Params["env_key"]) == "" {
-			return "", nil, errors.New("params.project_id and params.env_key are required for project_env secret input.")
+		if strings.TrimSpace(s.Params["project_id"]) == "" {
+			return "", nil, errors.New("params.project_id is required for project_env secret input.")
 		}
-		if !project.ValidEnvironmentKey(strings.TrimSpace(s.Params["env_key"])) {
-			return "", nil, errors.New("invalid environment variable name")
+		if len(s.Fields) == 0 {
+			if strings.TrimSpace(s.Params["env_key"]) == "" {
+				return "", nil, errors.New("params.env_key or fields is required for project_env secret input.")
+			}
+			if !project.ValidEnvironmentKey(strings.TrimSpace(s.Params["env_key"])) {
+				return "", nil, errors.New("invalid environment variable name")
+			}
 		}
 	case "vault":
 		// General encrypted storage; no required params
@@ -126,7 +180,8 @@ func splitInboxSecretReceipt(content string) (string, string) {
 }
 
 type submitInboxSecretRequest struct {
-	Value string `json:"value"`
+	Value  string            `json:"value,omitempty"`
+	Values map[string]string `json:"values,omitempty"`
 }
 
 // handleSubmitInboxSecret handles POST /api/v1/chat/conversations/{id}/messages/{messageID}/secret.
@@ -165,11 +220,6 @@ func (s *Server) handleSubmitInboxSecret(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	secretValue := strings.TrimSpace(req.Value)
-	if secretValue == "" {
-		respondJSONError(w, http.StatusBadRequest, "Nilai rahasia tidak boleh kosong")
-		return
-	}
-
 	rawMsgs, err := s.projectStudioRepo.ListMessagesByRoomID(r.Context(), roomID)
 	if err != nil {
 		respondJSONError(w, http.StatusInternalServerError, "Gagal memuat pesan percakapan")
@@ -205,7 +255,33 @@ func (s *Server) handleSubmitInboxSecret(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	confirmation, statusCode, processErr := s.processInboxSecretTarget(r.Context(), roomID, messageID, secretInput, secretValue)
+	var confirmation string
+	var statusCode int
+	var processErr error
+	if len(secretInput.Fields) > 0 {
+		cleaned := make(map[string]string, len(secretInput.Fields))
+		for _, f := range secretInput.Fields {
+			val := strings.TrimSpace(req.Values[f.Name])
+			if val == "" && f.isRequired() {
+				respondJSONError(w, http.StatusBadRequest, fmt.Sprintf("Kolom %s tidak boleh kosong", f.Label))
+				return
+			}
+			if val != "" {
+				cleaned[f.Name] = val
+			}
+		}
+		if len(cleaned) == 0 {
+			respondJSONError(w, http.StatusBadRequest, "Minimal satu kolom harus diisi")
+			return
+		}
+		confirmation, statusCode, processErr = s.processInboxSecretFieldsTarget(r.Context(), roomID, messageID, secretInput, cleaned)
+	} else {
+		if secretValue == "" {
+			respondJSONError(w, http.StatusBadRequest, "Nilai rahasia tidak boleh kosong")
+			return
+		}
+		confirmation, statusCode, processErr = s.processInboxSecretTarget(r.Context(), roomID, messageID, secretInput, secretValue)
+	}
 	if processErr != nil {
 		respondJSONError(w, statusCode, processErr.Error())
 		return
@@ -238,6 +314,70 @@ func (s *Server) handleSubmitInboxSecret(w http.ResponseWriter, r *http.Request)
 		"submitted": true,
 		"message":   confirmation,
 	})
+}
+
+func (s *Server) processInboxSecretFieldsTarget(ctx context.Context, roomID, messageID string, input *InboxSecretInput, values map[string]string) (string, int, error) {
+	savedNames := make([]string, 0, len(input.Fields))
+	for _, f := range input.Fields {
+		if _, ok := values[f.Name]; ok {
+			savedNames = append(savedNames, "`"+f.Name+"`")
+		}
+	}
+	switch input.Target {
+	case "project_env":
+		if s.projectSvc == nil {
+			return "", http.StatusServiceUnavailable, errors.New("Project service tidak tersedia")
+		}
+		projID := strings.TrimSpace(input.Params["project_id"])
+		for _, f := range input.Fields {
+			if val, ok := values[f.Name]; ok {
+				if err := project.ValidateEnvironmentEntry(f.Name, val); err != nil {
+					return "", http.StatusBadRequest, err
+				}
+			}
+		}
+		curr, err := s.projectSvc.Get(ctx, projID)
+		if err != nil || curr == nil {
+			return "", http.StatusNotFound, errors.New("Project tidak ditemukan")
+		}
+		settings := project.SettingsFromMetadata(curr.Metadata)
+		envMap := parseEnvLines(settings.Environment)
+		for k, v := range values {
+			envMap[k] = v
+		}
+		_, err = s.projectSvc.UpdateSettings(ctx, curr.ID, project.UpdateSettingsRequest{
+			Name:              curr.Name,
+			RepoURL:           curr.RepoURL,
+			DefaultBranch:     curr.DefaultBranch,
+			Goal:              settings.Goal,
+			Instructions:      settings.Instructions,
+			DeployBranch:      settings.DeployBranch,
+			DeployScript:      settings.DeployScript,
+			AutoDeploy:        settings.AutoDeploy,
+			Environment:       serializeEnvLines(envMap),
+			ExpectedUpdatedAt: curr.UpdatedAt,
+		})
+		if err != nil {
+			return "", http.StatusInternalServerError, fmt.Errorf("Gagal menyimpan environment variable: %v", err)
+		}
+		return fmt.Sprintf("✓ Environment variable %s untuk project **%s** berhasil disimpan dengan aman.", strings.Join(savedNames, ", "), curr.Name), http.StatusOK, nil
+
+	default:
+		secret, err := s.remoteMCPSecret()
+		if err != nil {
+			return "", http.StatusInternalServerError, fmt.Errorf("Gagal mengenkripsi kredensial: %v", err)
+		}
+		encoded, err := json.Marshal(values)
+		if err != nil {
+			return "", http.StatusInternalServerError, fmt.Errorf("Gagal mengenkripsi kredensial: %v", err)
+		}
+		encrypted, err := crypto.EncryptStringAES256GCM(string(encoded), secret)
+		if err != nil {
+			return "", http.StatusInternalServerError, fmt.Errorf("Gagal mengenkripsi kredensial: %v", err)
+		}
+		s.secretVault.Store(roomID+":"+messageID, encrypted)
+		return fmt.Sprintf("✓ **%s** (%s) berhasil dikirim dan disimpan secara terenkripsi.", input.Label, strings.Join(savedNames, ", ")), http.StatusOK, nil
+	}
 }
 
 func (s *Server) processInboxSecretTarget(ctx context.Context, roomID, messageID string, input *InboxSecretInput, secretValue string) (string, int, error) {

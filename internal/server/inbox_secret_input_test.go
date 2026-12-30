@@ -292,3 +292,60 @@ func TestHandleSubmitInboxSecret_BrainAndVault(t *testing.T) {
 		}
 	}
 }
+
+func TestMultiFieldSecretInput_ProjectEnv(t *testing.T) {
+	raw := "Masukkan akses VPS baru:\n```cuan-secret\n" +
+		`{"label":"Akses VPS Baru","target":"project_env","params":{"project_id":"proj_vps"},"fields":[{"name":"NEW_VPS_IP","label":"IP VPS","secret":false},{"name":"NEW_VPS_USER","label":"Username","secret":false},{"name":"NEW_VPS_SSH_PASSWORD","label":"Password SSH","secret":true}]}` +
+		"\n```"
+	clean, sec := splitInboxSecretInput("agent", raw)
+	if sec == nil || len(sec.Fields) != 3 {
+		t.Fatalf("expected 3 fields, got %+v (clean=%q)", sec, clean)
+	}
+	if sec.Fields[0].isSecret() || sec.Fields[1].isSecret() || !sec.Fields[2].isSecret() {
+		t.Fatalf("unexpected secret flags: %+v", sec.Fields)
+	}
+
+	// Reject duplicate field names
+	dup := "```cuan-secret\n" +
+		`{"label":"Dup","target":"vault","fields":[{"name":"A","label":"One"},{"name":"A","label":"Two"}]}` +
+		"\n```"
+	if _, parsed := splitInboxSecretInput("agent", dup); parsed != nil {
+		t.Fatalf("expected duplicate field names rejected, got %+v", parsed)
+	}
+
+	// Reject invalid env key on project_env
+	badKey := "```cuan-secret\n" +
+		`{"label":"Bad","target":"project_env","params":{"project_id":"proj_vps"},"fields":[{"name":"BAD-KEY","label":"Bad"}]}` +
+		"\n```"
+	if _, parsed := splitInboxSecretInput("agent", badKey); parsed != nil {
+		t.Fatalf("expected invalid env key rejected, got %+v", parsed)
+	}
+
+	// Atomic multi-field save via processInboxSecretFieldsTarget
+	s, _ := setupTestChatServer(t)
+	store := project.NewMemoryStore()
+	const projectID = "proj_vps"
+	if err := store.CreateProject(context.Background(), &project.Project{ID: projectID, Name: "Cuan", DefaultBranch: "dev", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	s.projectSvc = project.NewService(store, nil, "test-auth-secret", t.TempDir())
+	confirmation, code, err := s.processInboxSecretFieldsTarget(context.Background(), "room", "msg", sec, map[string]string{
+		"NEW_VPS_IP":           "203.0.113.10",
+		"NEW_VPS_USER":         "ubuntu",
+		"NEW_VPS_SSH_PASSWORD": "super-secret-password",
+	})
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("multi-field project_env save failed: code=%d err=%v", code, err)
+	}
+	if strings.Contains(confirmation, "super-secret-password") {
+		t.Fatalf("SECURITY VIOLATION: password leaked in confirmation: %q", confirmation)
+	}
+	saved, err := s.projectSvc.Get(context.Background(), projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := project.ParseEnvironment(project.SettingsFromMetadata(saved.Metadata).Environment)
+	if got["NEW_VPS_IP"] != "203.0.113.10" || got["NEW_VPS_USER"] != "ubuntu" || got["NEW_VPS_SSH_PASSWORD"] != "super-secret-password" {
+		t.Fatalf("unexpected saved env map: %#v", got)
+	}
+}

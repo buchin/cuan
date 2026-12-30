@@ -111,12 +111,21 @@ export interface PromptChoices {
   input?: PromptInput
 }
 
+export interface SecretInputField {
+  name: string
+  label: string
+  placeholder?: string
+  secret?: boolean
+  required?: boolean
+}
+
 export interface SecretInput {
   label: string
   placeholder?: string
   submit_label?: string
   target?: 'mcp_connect' | 'brain_configure' | 'project_env' | 'vault' | string
   params?: Record<string, string>
+  fields?: SecretInputField[]
   submitted?: boolean
 }
 
@@ -428,13 +437,16 @@ export const chatApi = {
   submitSecret: async (
     conversationId: string,
     messageId: string,
-    value: string,
+    valueOrValues: string | Record<string, string>,
   ): Promise<{ status: string; submitted: boolean; message?: string }> => {
+    const payload = typeof valueOrValues === 'string'
+      ? { value: valueOrValues }
+      : { values: valueOrValues }
     return apiFetch<{ status: string; submitted: boolean; message?: string }>(
       `/api/v1/chat/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/secret`,
       {
         method: 'POST',
-        body: JSON.stringify({ value }),
+        body: JSON.stringify(payload),
       },
     )
   },
