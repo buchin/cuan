@@ -16,11 +16,12 @@ import { cn } from '../../lib/utils'
 import { sortComposerTasks } from './composer-tasks-order'
 
 // Key this component by conversation so disclosure choices never leak between rooms.
-export function ComposerTasks({ tasks, onDetails, onTerminal, modes }: {
+export function ComposerTasks({ tasks, onDetails, onTerminal, modes, trailing }: {
   tasks: Task[]
   onDetails: (task: Task) => void
   onTerminal: (task: Task) => void
   modes?: ReactNode
+  trailing?: ReactNode
 }) {
   const { t } = useLanguage()
   const id = useId()
@@ -119,6 +120,7 @@ export function ComposerTasks({ tasks, onDetails, onTerminal, modes }: {
           </span>
         </div>
       </button>}
+      {trailing}
     </div>
     {tasks.length > 0 && (
       <SlideDrawer

@@ -2860,20 +2860,22 @@ export function InboxView({
                 tasks={linkedTasks}
                 onDetails={task => handleOpenTaskDrawer(task)}
                 onTerminal={task => handleOpenTaskDrawer(task, 'terminal')}
+                trailing={
+                  <AutoContinueBar
+                    roomId={activeContact.conversation_id || activeContact.id}
+                    summary={autoContinue}
+                    onStopped={() => {
+                      const convId = activeContact.conversation_id || activeContact.id
+                      setAutoContinue(null)
+                      void loadConversation(convId)
+                    }}
+                  />
+                }
               />
             )}
 
             {/* ── Main Chat Stream (WhatsApp/Telegram Style) ── */}
             <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
-              <AutoContinueBar
-                roomId={activeContact.conversation_id || activeContact.id}
-                summary={autoContinue}
-                onStopped={() => {
-                  const convId = activeContact.conversation_id || activeContact.id
-                  setAutoContinue(null)
-                  void loadConversation(convId)
-                }}
-              />
               <div
                 ref={messageListRef}
                 onScroll={handleScroll}
