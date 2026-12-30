@@ -132,4 +132,89 @@ func TestTaskAgentGitHubGitProxy_ReadOnlyEnforcement(t *testing.T) {
 	if recBad.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid owner, got %d: %s", recBad.Code, recBad.Body.String())
 	}
+
+	archiveAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+ownerToken {
+			t.Errorf("unexpected archive upstream request %s auth=%q", r.URL.Path, r.Header.Get("Authorization"))
+		}
+		switch r.URL.Path {
+		case "/repos/buchin/cuanaff/tarball/78c91cb":
+			_, _ = w.Write([]byte("private archive payload"))
+		case "/repos/buchin/cuanaff":
+			_, _ = w.Write([]byte(`{"full_name":"buchin/cuanaff","html_url":"https://github.com/buchin/cuanaff","private":true,"visibility":"private","language":"Go","size":214,"created_at":"2018-03-04T05:06:07Z","default_branch":"main"}`))
+		default:
+			t.Errorf("unexpected GitHub API path %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer archiveAPI.Close()
+	prevAPI := githubAPIBase
+	githubAPIBase = archiveAPI.URL
+	defer func() { githubAPIBase = prevAPI }()
+	archiveReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+tk.ID+"/github/archive/buchin/cuanaff?format=tarball&ref=78c91cb", nil)
+	archiveReq.Header.Set("Authorization", "Bearer "+capObj.Token)
+	archiveRec := httptest.NewRecorder()
+	s.Router().ServeHTTP(archiveRec, archiveReq)
+	if archiveRec.Code != http.StatusOK || archiveRec.Body.String() != "private archive payload" || strings.Contains(archiveRec.Body.String(), ownerToken) {
+		t.Fatalf("expected streamed archive response without credentials, got %d %q", archiveRec.Code, archiveRec.Body.String())
+	}
+	if strings.Contains(strings.Join(env, "\n"), ownerToken) {
+		t.Fatal("GitHub Owner credential appeared in the worker environment")
+	}
+	metadataReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+tk.ID+"/github/repository/buchin/cuanaff/metadata", nil)
+	metadataReq.Header.Set("Authorization", "Bearer "+capObj.Token)
+	metadataRec := httptest.NewRecorder()
+	s.Router().ServeHTTP(metadataRec, metadataReq)
+	if metadataRec.Code != http.StatusOK || !strings.Contains(metadataRec.Body.String(), `"created_at":"2018-03-04T05:06:07Z"`) || !strings.Contains(metadataRec.Body.String(), `"language":"Go"`) || strings.Contains(metadataRec.Body.String(), ownerToken) {
+		t.Fatalf("expected private repository metadata without credentials, got %d %s", metadataRec.Code, metadataRec.Body.String())
+	}
+	noGrant := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+tk.ID+"/github/archive/buchin/cuanaff", nil)
+	noGrantRec := httptest.NewRecorder()
+	s.Router().ServeHTTP(noGrantRec, noGrant)
+	if noGrantRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected archive access without task grant to be denied, got %d", noGrantRec.Code)
+	}
+	rwTask, err := s.taskSvc.CreateTask(ctx, ownerID, task.CreateTaskRequest{
+		ProjectID: "default", Title: "Writable task archive denial",
+		Instructions:      "Publication policy contract: allow_push=true allow_deploy=true read_only_repository=false",
+		ExecutionCategory: task.ExecutionCategoryCode, SourceRoomID: roomID, SourceMessageID: msgID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rwAttempt, err := s.taskSvc.CreateAttempt(ctx, rwTask.ID, ownerID, task.CreateAttemptRequest{AgentName: "agent_cuan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rwAttempt.Status = task.AttemptStatusRunning
+	if err := s.taskSvc.Store().UpdateAttempt(ctx, rwAttempt); err != nil {
+		t.Fatal(err)
+	}
+	rwEnv, _, _, rwCleanup, err := s.issueTaskAgent(ctx, rwTask.ID, rwAttempt.ID, "agent_cuan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rwCleanup()
+	rwRawCap, err := os.ReadFile(strings.TrimPrefix(rwEnv[0], "CUAN_TASK_CAPABILITY_FILE="))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rwCap taskcli.Capability
+	if err := json.Unmarshal(rwRawCap, &rwCap); err != nil {
+		t.Fatal(err)
+	}
+	rwArchiveReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+rwTask.ID+"/github/archive/buchin/cuanaff", nil)
+	rwArchiveReq.Header.Set("Authorization", "Bearer "+rwCap.Token)
+	rwArchiveRec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rwArchiveRec, rwArchiveReq)
+	if rwArchiveRec.Code != http.StatusForbidden {
+		t.Fatalf("expected writable task archive access to be denied, got %d: %s", rwArchiveRec.Code, rwArchiveRec.Body.String())
+	}
+	rwMetadataReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+rwTask.ID+"/github/repository/buchin/cuanaff/metadata", nil)
+	rwMetadataReq.Header.Set("Authorization", "Bearer "+rwCap.Token)
+	rwMetadataRec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rwMetadataRec, rwMetadataReq)
+	if rwMetadataRec.Code != http.StatusForbidden {
+		t.Fatalf("expected writable task metadata access to be denied, got %d", rwMetadataRec.Code)
+	}
 }

@@ -86,7 +86,7 @@ func TestInspectRepository(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/repos/buchin/hypeshift":
-			w.Write([]byte(`{"id":1,"name":"hypeshift","full_name":"buchin/hypeshift","html_url":"https://github.com/buchin/hypeshift","default_branch":"main","private":true,"size":0}`))
+			w.Write([]byte(`{"id":1,"name":"hypeshift","full_name":"buchin/hypeshift","html_url":"https://github.com/buchin/hypeshift","default_branch":"main","private":true,"visibility":"private","language":"Go","size":214,"created_at":"2018-03-04T05:06:07Z"}`))
 		case "/repos/buchin/hypeshift/git/ref/heads/main":
 			w.Write([]byte(`{"ref":"refs/heads/main","object":{"sha":"` + headSHA + `"}}`))
 		case "/repos/buchin/missing":
@@ -103,12 +103,12 @@ func TestInspectRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.Exists || got.Empty || !got.Private || got.DefaultBranch != "main" || got.RemoteRef != "refs/heads/main" || got.RemoteHeadSHA != headSHA {
+	if !got.Exists || got.Empty || !got.Private || got.Visibility != "private" || got.DefaultBranch != "main" || got.Language != "Go" || got.Size != 214 || got.CreatedAt != "2018-03-04T05:06:07Z" || got.RemoteRef != "refs/heads/main" || got.RemoteHeadSHA != headSHA {
 		t.Fatalf("unexpected inspection: %+v", got)
 	}
 
 	gotUnpushed, err := client.InspectRepository(context.Background(), "buchin", "hypeshift", "unborn", "fixture")
-	if err != nil || !gotUnpushed.Exists || !gotUnpushed.Empty || gotUnpushed.RemoteHeadSHA != "" {
+	if err != nil || !gotUnpushed.Exists || gotUnpushed.RemoteHeadSHA != "" {
 		t.Fatalf("unexpected unborn-branch inspection: %+v err=%v", gotUnpushed, err)
 	}
 

@@ -920,6 +920,8 @@ func (s *Server) routes() {
 	s.router.Get("/api/v1/task-agent/{id}/github/pulls", s.handleTaskAgentGitHubPulls)
 	s.router.Get("/api/v1/task-agent/{id}/github/issues", s.handleTaskAgentGitHubIssues)
 	s.router.Get("/api/v1/task-agent/{id}/github/repository", s.handleTaskAgentGitHubRepositoryInspect)
+	s.router.Get("/api/v1/task-agent/{id}/github/repository/{owner}/{repo}/metadata", s.handleTaskAgentGitHubRepositoryMetadata)
+	s.router.Get("/api/v1/task-agent/{id}/github/archive/{owner}/{repo}", s.handleTaskAgentGitHubArchive)
 	s.router.Post("/api/v1/task-agent/{id}/github/repository", s.handleTaskAgentGitHubRepositoryCreate)
 	s.router.Get("/api/v1/task-agent/{id}/github-git/{owner}/{repo}/info/refs", s.handleTaskAgentGitHubGitProxy)
 	s.router.Post("/api/v1/task-agent/{id}/github-git/{owner}/{repo}/git-upload-pack", s.handleTaskAgentGitHubGitProxy)
