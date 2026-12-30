@@ -4,13 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
+	"log"
 	"mime/multipart"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/db"
 )
@@ -61,6 +66,26 @@ func TestMediaList_EmptyInventory(t *testing.T) {
 	}
 	if list.Items == nil || len(list.Items) != 0 || list.Total != 0 || list.HasMore {
 		t.Fatalf("empty media response must be an empty list: %+v", list)
+	}
+}
+
+func TestMediaList_LargeInventoryReturnsBoundedPage(t *testing.T) {
+	s, token := setupTestChatServer(t)
+	owner := s.visitorAttachmentOwner(context.Background())
+	store := s.mediaStore()
+	for i := 0; i < 6716; i++ {
+		id := db.GenerateUUID()
+		if err := store.InsertMediaAttachment(context.Background(), &db.MediaAttachment{
+			ID: id, OwnerID: owner, Name: "inventory-file.pdf", MimeType: "application/pdf",
+			Size: int64(i + 1), StoragePath: id + "/content.pdf", Source: db.AttachmentSourceChat,
+			CreatedAt: time.Date(2026, 1, 1, 0, 0, i%60, 0, time.UTC).Add(time.Duration(i) * time.Second),
+		}); err != nil {
+			t.Fatalf("seed inventory row %d: %v", i, err)
+		}
+	}
+	page, w := getMedia(t, s, token, "/api/v1/media?limit=50&offset=6666")
+	if w.Code != 200 || page.Total != 6716 || len(page.Items) != 50 || page.HasMore {
+		t.Fatalf("large inventory page: status=%d total=%d items=%d has_more=%t body=%s", w.Code, page.Total, len(page.Items), page.HasMore, w.Body.String())
 	}
 }
 
@@ -246,8 +271,21 @@ func TestMediaList_BackfillIsIdempotent(t *testing.T) {
 	}
 
 	first, w := getMedia(t, s, token, "/api/v1/media?q=legacy")
-	if w.Code != 200 || first.Total != 1 {
-		t.Fatalf("first backfill list: %d %+v %s", w.Code, first, w.Body.String())
+	if w.Code != 200 {
+		t.Fatalf("first backfill list must not wait or fail: %d %+v %s", w.Code, first, w.Body.String())
+	}
+	// The request reads only the current inventory. Legacy rows appear after
+	// the queued worker completes, and subsequent requests remain idempotent.
+	deadline := time.Now().Add(2 * time.Second)
+	for first.Total == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		first, w = getMedia(t, s, token, "/api/v1/media?q=legacy")
+		if w.Code != 200 {
+			t.Fatalf("backfill follow-up list: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if first.Total != 1 {
+		t.Fatalf("background backfill did not index the legacy file: %+v", first)
 	}
 	if first.Items[0].Source != "visitor" {
 		t.Fatalf("legacy visitor file source: %q", first.Items[0].Source)
@@ -259,6 +297,229 @@ func TestMediaList_BackfillIsIdempotent(t *testing.T) {
 	rows, total, err := s.mediaStore().ListMediaAttachments(context.Background(), db.MediaAttachmentFilter{OwnerID: owner, Query: "legacy", Limit: 10})
 	if err != nil || total != 1 || len(rows) != 1 {
 		t.Fatalf("inventory rows after double backfill: total=%d err=%v", total, err)
+	}
+}
+
+func TestMediaList_BackfillRunsOncePerOwnerAcrossReadsAndSearch(t *testing.T) {
+	s, token := setupTestChatServer(t)
+	owner := s.visitorAttachmentOwner(context.Background())
+	var runs atomic.Int32
+	done := make(chan struct{})
+	trigger := func() {
+		s.scheduleBackgroundOnce("owner:"+owner, "media_backfill", func(context.Context) error {
+			if runs.Add(1) == 1 {
+				close(done)
+			}
+			return nil
+		})
+	}
+	// First read runs the backfill once and marks the owner complete.
+	trigger()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial backfill did not run")
+	}
+	// Wait briefly for the completion flag to be recorded.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		val, _ := s.mediaBackfillOwners.Load("owner:" + owner)
+		entry := val.(*mediaBackfillEntry)
+		entry.mu.Lock()
+		finished := entry.done && !entry.running
+		entry.mu.Unlock()
+		if finished {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Subsequent Media and Universal Search requests must never re-queue backfill.
+	for i := 0; i < 3; i++ {
+		if _, w := getMedia(t, s, token, "/api/v1/media"); w.Code != 200 {
+			t.Fatalf("repeat media list %d: %d %s", i, w.Code, w.Body.String())
+		}
+		if _, w := getMedia(t, s, token, "/api/v1/search?q=legacy"); w.Code != 200 {
+			t.Fatalf("repeat universal search %d: %d %s", i, w.Code, w.Body.String())
+		}
+		trigger()
+	}
+	time.Sleep(30 * time.Millisecond)
+	if got := runs.Load(); got != 1 {
+		t.Fatalf("backfill must run exactly once per owner, ran %d times", got)
+	}
+}
+
+func TestMediaList_BackfillFailureCoolsDownInsteadOfStorming(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	var runs atomic.Int32
+	failed := make(chan struct{})
+	run := func() {
+		s.scheduleBackgroundOnce("owner:cooldown-test", "media_backfill", func(context.Context) error {
+			if runs.Add(1) == 1 {
+				close(failed)
+			}
+			return errors.New("temporary disk error")
+		})
+	}
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+
+	run()
+	select {
+	case <-failed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial failing backfill did not run")
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		val, _ := s.mediaBackfillOwners.Load("owner:cooldown-test")
+		entry := val.(*mediaBackfillEntry)
+		entry.mu.Lock()
+		cooling := !entry.running && !entry.done && !entry.retryAt.IsZero()
+		entry.mu.Unlock()
+		if cooling {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	run()
+	run()
+	time.Sleep(30 * time.Millisecond)
+	if got := runs.Load(); got != 1 {
+		t.Fatalf("failing backfill must respect cooldown instead of storming, ran %d times", got)
+	}
+}
+
+func TestMediaList_BackfillMetadataReadErrorTriggersRetryCooldown(t *testing.T) {
+	s, token := setupTestChatServer(t)
+	owner := s.visitorAttachmentOwner(context.Background())
+	if owner == "" {
+		t.Fatal("fixture owner unresolved")
+	}
+
+	// Make metadata.json a directory so os.ReadFile fails with a non-NotExist
+	// error reliably even when tests run as root.
+	badID := db.GenerateUUID()
+	badDir, err := attachmentDirectory(owner, badID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaPath := filepath.Join(badDir, "metadata.json")
+	if err := os.MkdirAll(metaPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+
+	// GET /api/v1/media must still return 200 immediately without blocking on backfill.
+	list, w := getMedia(t, s, token, "/api/v1/media")
+	if w.Code != 200 {
+		t.Fatalf("media list must succeed despite background metadata read error: %d %+v %s", w.Code, list, w.Body.String())
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var entry *mediaBackfillEntry
+	for time.Now().Before(deadline) {
+		if val, ok := s.mediaBackfillOwners.Load("owner:" + owner); ok {
+			e := val.(*mediaBackfillEntry)
+			e.mu.Lock()
+			settled := !e.running && (e.done || !e.retryAt.IsZero())
+			e.mu.Unlock()
+			if settled {
+				entry = e
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if entry == nil {
+		t.Fatal("background backfill did not settle")
+	}
+	entry.mu.Lock()
+	done, retryAt := entry.done, entry.retryAt
+	entry.mu.Unlock()
+	if done {
+		t.Fatal("owner must not be marked done permanently when metadata.json read fails")
+	}
+	if retryAt.IsZero() || !retryAt.After(time.Now()) {
+		t.Fatalf("expected future retry cooldown after metadata.json read failure, got %v", retryAt)
+	}
+	if !strings.Contains(logs.String(), "media_backfill") || !strings.Contains(logs.String(), "metadata.json") {
+		t.Fatalf("expected metadata.json read failure in server log, got: %s", logs.String())
+	}
+
+	// Simulate cooldown expiry after the read issue resolves: the next read
+	// retries, indexes the file, and marks the owner done.
+	if err := os.Remove(metaPath); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := json.Marshal(conversationAttachment{
+		ID: badID, Name: "recovered-legacy.pdf", Type: "application/pdf", Size: 14,
+		URL: "/api/v1/chat/attachments/" + badID,
+	})
+	if err := os.WriteFile(metaPath, meta, 0600); err != nil {
+		t.Fatal(err)
+	}
+	entry.mu.Lock()
+	entry.retryAt = time.Now().Add(-time.Second)
+	entry.mu.Unlock()
+
+	if _, w := getMedia(t, s, token, "/api/v1/media"); w.Code != 200 {
+		t.Fatalf("retry media list: %d %s", w.Code, w.Body.String())
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		entry.mu.Lock()
+		finished := !entry.running && entry.done
+		entry.mu.Unlock()
+		if finished {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	entry.mu.Lock()
+	done = entry.done
+	entry.mu.Unlock()
+	if !done {
+		t.Fatal("expected owner backfill to complete once metadata.json becomes readable")
+	}
+	recovered, w := getMedia(t, s, token, "/api/v1/media?q=recovered")
+	if w.Code != 200 || recovered.Total != 1 || recovered.Items[0].ID != badID {
+		t.Fatalf("expected recovered legacy file in inventory, got status=%d %+v", w.Code, recovered)
+	}
+}
+
+type failingMediaRepository struct{ err error }
+
+func (r failingMediaRepository) InsertMediaAttachment(context.Context, *db.MediaAttachment) error {
+	return nil
+}
+func (r failingMediaRepository) ListMediaAttachments(context.Context, db.MediaAttachmentFilter) ([]db.MediaAttachment, int, error) {
+	return nil, 0, r.err
+}
+
+func TestMediaList_LogsOriginalListErrorWithoutExposingIt(t *testing.T) {
+	s, token := setupTestChatServer(t)
+	s.mediaRepo = failingMediaRepository{err: errors.New("sensitive database connection detail")}
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+
+	_, w := getMedia(t, s, token, "/api/v1/media")
+	if w.Code != 503 {
+		t.Fatalf("list failure status=%d body=%s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "sensitive database connection detail") {
+		t.Fatalf("internal error leaked to user: %s", w.Body.String())
+	}
+	if !strings.Contains(logs.String(), `media_list_failed`) || !strings.Contains(logs.String(), `sensitive database connection detail`) {
+		t.Fatalf("original failure not present in structured server log: %s", logs.String())
 	}
 }
 
