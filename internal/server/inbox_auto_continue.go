@@ -413,8 +413,12 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 	} else if msg.AuthorType != "user" || s.isCustomerRoom(ctx, msg.RoomID) {
 		return autoContinueState{}
 	} else {
+		goalTitle := strings.TrimSpace(d.Title)
+		if content := strings.TrimSpace(msg.Content); content != "" {
+			goalTitle = truncateProjectText(content, 200)
+		}
 		rootPlan = inboxApprovalPlan{
-			Title:             strings.TrimSpace(d.Title),
+			Title:             goalTitle,
 			Description:       strings.TrimSpace(d.Summary),
 			ProjectID:         d.ProjectID,
 			ExecutionCategory: d.ExecutionCategory,

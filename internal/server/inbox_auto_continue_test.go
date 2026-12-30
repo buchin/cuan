@@ -257,7 +257,7 @@ func TestResolveAutoContinueState_DirectDelegationEnabled(t *testing.T) {
 	d.SourceMessageID = directMsgID
 	d.Title = "Perbaiki tab Project Activity"
 	state := s.resolveAutoContinueState(ctx, d)
-	if !state.Enabled || state.RootPlan.Title != d.Title || state.MaxSteps != defaultMaxAutoContinueSteps || state.RootApprovalRequestID != directReqID {
-		t.Fatalf("expected direct delegation auto-continue enabled with root_goal, got %+v", state)
+	if !state.Enabled || state.RootPlan.Title != msg.Content || state.MaxSteps != defaultMaxAutoContinueSteps || state.RootApprovalRequestID != directReqID {
+		t.Fatalf("expected direct delegation auto-continue enabled with owner message root_goal, got %+v", state)
 	}
 }
