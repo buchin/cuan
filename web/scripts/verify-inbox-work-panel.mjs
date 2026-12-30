@@ -2356,11 +2356,9 @@ try{
    assert.ok((await button.boundingBox()).height>=44)
    const style=await button.evaluate(el=>({testId:el.getAttribute('data-testid'),radius:getComputedStyle(el).borderRadius,background:getComputedStyle(el).backgroundColor}))
    assert.equal(style.radius,'0px')
-   if(style.testId==='prompt-choice-other'){
-    assert.ok(style.background==='rgba(0, 0, 0, 0)' || style.background==='transparent',JSON.stringify(style))
-   }else{
-    assert.notEqual(style.background,'rgb(255, 255, 255)',`PromptChoiceChips option must not use solid white pill background: ${JSON.stringify(style)}`)
-   }
+   // Accept transparent or subtle translucent surfaces (reject solid opaque pills such as #ffffff).
+   const isQuietSurface = style.background === 'rgba(0, 0, 0, 0)' || style.background === 'transparent' || /\/\s*0?\.\d+\)$/.test(style.background) || /^rgba\([^)]*,\s*0?\.\d+\)$/.test(style.background)
+   assert.ok(isQuietSurface, JSON.stringify(style))
   }
   const rangeForm=page.getByTestId('prompt-input-form-datetime-range')
   await rangeForm.scrollIntoViewIfNeeded()
