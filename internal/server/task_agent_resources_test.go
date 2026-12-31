@@ -139,8 +139,8 @@ func TestTaskAgentResourceSearchReturnsOnlyMetadata(t *testing.T) {
 		t.Fatal("resource search returned protected credential material")
 	}
 	shared := payload.Resources[1]
-	if shared.Name != "OWNER_SHARED_SENTINEL" || shared.Scope != "shared" || shared.Authorized {
-		t.Fatalf("shared credential discovery must expose metadata only and remain ungranted: %+v", shared)
+	if shared.Name != "OWNER_SHARED_SENTINEL" || shared.Scope != "shared" || shared.AccessMode != "pull" || !shared.Authorized {
+		t.Fatalf("shared credential stored by Owner should default to pull metadata without leaking value: %+v", shared)
 	}
 }
 
@@ -334,7 +334,7 @@ func TestResourceBrokerContextGrantRevokeAndAudit(t *testing.T) {
 	for _, item := range catalog {
 		if item.ID == "secret:CF_API_TOKEN" {
 			foundCF = true
-			if item.Scope != "shared" || item.RiskLevel != "high" || item.AccessMode != "approval" {
+			if item.Scope != "shared" || item.RiskLevel != "high" || item.AccessMode != "pull" {
 				t.Fatalf("unexpected CF_API_TOKEN metadata: %+v", item)
 			}
 		}

@@ -110,15 +110,11 @@ func IsBroadScopeCredential(key string) bool {
 	return false
 }
 
-// DefaultSecretAccessMode returns "approval" for broad-scope/high-risk
-// credentials and "pull" for ordinary project-scoped credentials so assigned
-// workers can lease them server-side (audited and redacted) without a second
-// manual approval click per task. Explicit per-resource modes and revocations
-// always take precedence.
-func DefaultSecretAccessMode(key string) string {
-	if IsBroadScopeCredential(key) {
-		return "approval"
-	}
+// DefaultSecretAccessMode returns "pull" for Owner-saved credentials so small
+// teams do not hit repeated per-task approval friction. Secrets remain
+// server-side leased, redacted, and audited; explicit per-resource "approval"
+// policies and revocations always take precedence.
+func DefaultSecretAccessMode(_ string) string {
 	return "pull"
 }
 

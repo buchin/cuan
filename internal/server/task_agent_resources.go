@@ -125,7 +125,7 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 						continue
 					}
 					id := "secret:" + key
-					mode := "approval"
+					mode := project.DefaultSecretAccessMode(key)
 					authorized, resolvedMode, _, grant := project.EvaluateResourceAccess(settings, id, g.TaskID, mode, now)
 					risk, riskLevel := "sensitive_credential", "medium"
 					if project.IsBroadScopeCredential(key) {
