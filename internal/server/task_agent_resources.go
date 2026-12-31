@@ -125,7 +125,7 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 						continue
 					}
 					id := "secret:" + key
-					mode := project.DefaultSecretAccessMode(key)
+					mode := "approval"
 					authorized, resolvedMode, _, grant := project.EvaluateResourceAccess(settings, id, g.TaskID, mode, now)
 					risk, riskLevel := "sensitive_credential", "medium"
 					if project.IsBroadScopeCredential(key) {
@@ -170,6 +170,24 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 			cliItem.GrantStatus, cliItem.ExpiresAt = cliGrant.Status, cliGrant.ExpiresAt
 		}
 		add(cliItem)
+		sshID := "tool:" + builtinSSHExecToolName
+		sshOK, sshResolved, _, sshGrant := project.EvaluateResourceAccess(settings, sshID, g.TaskID, "pull", now)
+		sshItem := taskResource{
+			ID:            sshID,
+			Category:      "tool",
+			Name:          builtinSSHExecToolName,
+			Summary:       "Server-side SSH command runner using leased SSH key credentials",
+			Scope:         "project",
+			AccessMode:    sshResolved,
+			Risk:          "remote_ssh",
+			RiskLevel:     "high",
+			Authorized:    sshOK,
+			PolicyVersion: settings.ResourcePolicyVersion,
+		}
+		if sshGrant != nil {
+			sshItem.GrantStatus, sshItem.ExpiresAt = sshGrant.Status, sshGrant.ExpiresAt
+		}
+		add(sshItem)
 		for _, tool := range s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(agentID, detail.ProjectID).Tools {
 			id := "tool:" + tool.Name
 			mode, configured := remoteToolConfiguredAccessMode(settings.ResourceAccessModes, tool)
@@ -517,6 +535,16 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 	}
 	if strings.HasPrefix(req.ID, "tool:") {
 		name := strings.TrimPrefix(req.ID, "tool:")
+		if name == builtinSSHExecToolName {
+			evalOK, _, reason, _ := project.EvaluateResourceAccess(settings, req.ID, g.TaskID, "pull", now)
+			if !evalOK {
+				recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "tool", ResourceName: name, Operation: "read", Decision: "approval_required", ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion})
+				respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
+				return
+			}
+			respondJSON(w, http.StatusOK, map[string]any{"id": req.ID, "schema": builtinSSHExecToolSchema()})
+			return
+		}
 		for _, tool := range s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(s.taskAgentGrantEffectiveID(g), detail.ProjectID).Tools {
 			if tool.Name == name {
 				evalOK, _, reason, _ := project.EvaluateResourceAccess(settings, req.ID, g.TaskID, "pull", now)
@@ -607,6 +635,10 @@ func (s *Server) handleTaskAgentResourceInvoke(w http.ResponseWriter, r *http.Re
 		}
 	}
 	now := time.Now().UTC()
+	if req.Name == builtinSSHExecToolName {
+		s.handleTaskAgentBuiltinSSHExec(w, r, g, detail, settings, req.InvocationID, req.Arguments)
+		return
+	}
 	resolvedMode, configured := s.remoteMCPAccessPolicy(r.Context(), detail.ProjectID, s.taskAgentGrantEffectiveID(g), req.Name)
 	if !configured {
 		resolvedMode = "auto"

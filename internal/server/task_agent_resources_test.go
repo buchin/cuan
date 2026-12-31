@@ -132,8 +132,8 @@ func TestTaskAgentResourceSearchReturnsOnlyMetadata(t *testing.T) {
 		t.Fatalf("project and shared credential metadata should be discoverable: %+v", payload.Resources)
 	}
 	item := payload.Resources[0]
-	if item.Category != "secret" || item.Name != "PROJECT_TOKEN" || item.AccessMode != "approval" || item.Authorized {
-		t.Fatalf("credential discovery must remain approval-gated metadata: %+v", item)
+	if item.Category != "secret" || item.Name != "PROJECT_TOKEN" || item.AccessMode != "pull" || !item.Authorized {
+		t.Fatalf("ordinary project-local credential should default to pull metadata: %+v", item)
 	}
 	if strings.Contains(response.Body.String(), "encrypted:v1:") || strings.Contains(response.Body.String(), "fixture-secret-value") || strings.Contains(response.Body.String(), "fixture-shared-secret") {
 		t.Fatal("resource search returned protected credential material")

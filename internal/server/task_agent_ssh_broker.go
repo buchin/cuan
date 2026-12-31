@@ -1,0 +1,168 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/buchin/cuan/internal/deployer"
+	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/task"
+)
+
+const (
+	builtinSSHExecToolName  = "cuan__ssh_exec"
+	builtinSSHExecMaxOutput = 32 * 1024
+	builtinSSHExecMaxCmdLen = 4096
+	builtinSSHExecTimeout   = 30 * time.Second
+)
+
+func builtinSSHExecToolSchema() map[string]any {
+	return map[string]any{
+		"name":        builtinSSHExecToolName,
+		"description": "Execute a bounded SSH command on a remote VPS using a server-side leased SSH private key credential (key bytes never leave the server; output is redacted and audited).",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"host":     map[string]any{"type": "string", "description": "Target remote VPS hostname or public IP (loopback rejected)."},
+				"port":     map[string]any{"type": "integer", "description": "SSH port (default 22)."},
+				"username": map[string]any{"type": "string", "description": "SSH username (default ubuntu)."},
+				"command":  map[string]any{"type": "string", "description": "Shell command to run (max 4096 chars)."},
+				"key_ref":  map[string]any{"type": "string", "description": "Resource ID of the SSH private key credential (default secret:SSH_PRIVATE_KEY)."},
+			},
+			"required":             []string{"host", "command"},
+			"additionalProperties": false,
+		},
+	}
+}
+
+func isLoopbackSSHHost(host string) bool {
+	h := strings.TrimSpace(strings.Trim(host, "[]"))
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func truncateSSHOutput(s string) string {
+	if len(s) <= builtinSSHExecMaxOutput {
+		return s
+	}
+	return s[:builtinSSHExecMaxOutput] + "\n...[truncated]"
+}
+
+func (s *Server) handleTaskAgentBuiltinSSHExec(
+	w http.ResponseWriter,
+	r *http.Request,
+	g taskAgentGrant,
+	detail *task.TaskDetailResponse,
+	settings project.Settings,
+	invocationID string,
+	arguments map[string]any,
+) {
+	now := time.Now().UTC()
+	resourceID := "tool:" + builtinSSHExecToolName
+	evalOK, evalMode, reason, _ := project.EvaluateResourceAccess(settings, resourceID, g.TaskID, "pull", now)
+	if !evalOK {
+		decision := "deny"
+		if evalMode == "approval" {
+			decision = "approval_required"
+		}
+		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: resourceID, Category: "tool", ResourceName: builtinSSHExecToolName, Operation: "invoke", Decision: decision, ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID})
+		respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
+		return
+	}
+
+	host, _ := arguments["host"].(string)
+	host = strings.TrimSpace(host)
+	command, _ := arguments["command"].(string)
+	command = strings.TrimSpace(command)
+	username, _ := arguments["username"].(string)
+	username = strings.TrimSpace(username)
+	keyRef, _ := arguments["key_ref"].(string)
+	keyRef = strings.TrimSpace(keyRef)
+	if keyRef == "" {
+		keyRef = "secret:SSH_PRIVATE_KEY"
+	}
+	port := deployer.DefaultSSHPort
+	if rawPort, ok := arguments["port"].(float64); ok && int(rawPort) > 0 && int(rawPort) <= 65535 {
+		port = int(rawPort)
+	}
+
+	if host == "" || command == "" {
+		respondJSONError(w, http.StatusBadRequest, "host and command are required")
+		return
+	}
+	if len(command) > builtinSSHExecMaxCmdLen {
+		respondJSONError(w, http.StatusBadRequest, "command exceeds maximum length")
+		return
+	}
+	if isLoopbackSSHHost(host) {
+		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: resourceID, Category: "tool", ResourceName: builtinSSHExecToolName, Operation: "invoke", Decision: "deny", ReasonCode: "loopback_rejected", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID})
+		respondJSONError(w, http.StatusForbidden, "loopback SSH targets are not allowed")
+		return
+	}
+	if !strings.HasPrefix(keyRef, "secret:") {
+		respondJSONError(w, http.StatusBadRequest, "key_ref must reference a secret: resource")
+		return
+	}
+
+	secrets := &taskResourceSecretLeases{byKey: map[string]string{}, byMarker: map[string]string{}}
+	keyName := strings.TrimPrefix(keyRef, "secret:")
+	if _, err := s.resolveResourceSecretReferences(r.Context(), settings, detail.ProjectID, g.TaskID, map[string]any{"key": map[string]any{"$cuan_secret": keyRef}}, secrets); err != nil || secrets.byKey[keyName] == "" {
+		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: keyRef, Category: "secret", ResourceName: keyName, Operation: "lease", Decision: "deny", ReasonCode: "grant_or_credential_unavailable", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID})
+		respondJSONError(w, http.StatusForbidden, "SSH credential access is not granted or the credential is unavailable")
+		return
+	}
+	if err := recordResourceAuditErr(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: keyRef, Category: "secret", ResourceName: keyName, Operation: "lease", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID}); err != nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "audit log is unavailable; refusing secret lease")
+		return
+	}
+
+	execCtx, cancel := context.WithTimeout(r.Context(), builtinSSHExecTimeout)
+	defer cancel()
+	client, err := deployer.DialSSH(execCtx, deployer.SSHConfig{
+		Host:       host,
+		Port:       port,
+		Username:   username,
+		PrivateKey: []byte(secrets.byKey[keyName]),
+		Timeout:    10 * time.Second,
+	})
+	if err != nil {
+		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: resourceID, Category: "tool", ResourceName: builtinSSHExecToolName, Operation: "invoke", Decision: "deny", ReasonCode: "ssh_dial_failed", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID})
+		respondJSONError(w, http.StatusBadGateway, redactResourceSecretValues("SSH connection failed: "+err.Error(), secrets.byKey))
+		return
+	}
+	defer client.Close()
+
+	stdout, stderr, runErr := client.RunCommandWithInput(execCtx, command, nil)
+	stdout = redactResourceSecretValues(truncateSSHOutput(stdout), secrets.byKey)
+	stderr = redactResourceSecretValues(truncateSSHOutput(stderr), secrets.byKey)
+	decision := "allow"
+	errMsg := ""
+	if runErr != nil {
+		decision = "error"
+		errMsg = redactResourceSecretValues(runErr.Error(), secrets.byKey)
+	}
+	recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: resourceID, Category: "tool", ResourceName: builtinSSHExecToolName, Operation: "invoke", Decision: decision, ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID})
+
+	resp := map[string]any{
+		"host":   host,
+		"stdout": stdout,
+		"stderr": stderr,
+		"ok":     runErr == nil,
+	}
+	if errMsg != "" {
+		resp["error"] = errMsg
+	}
+	raw, _ := json.Marshal(resp)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
