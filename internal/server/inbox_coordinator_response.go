@@ -33,6 +33,7 @@ var inboxActionMarkerByKind = map[string]string{
 	"task_reopen":    "cuan-task-reopen",
 	"task_close":     "cuan-task-close",
 	"task_link":      "cuan-task-link",
+	"resource_grant": "cuan-resource-grant",
 	"prompt_choices": "cuan-prompt",
 	"secret_input":   "cuan-secret",
 	"mcp_input":      "cuan-mcp-input",
@@ -54,7 +55,7 @@ var inboxActionKindAliases = map[string]string{
 	"task":          "task_draft",
 }
 
-var inboxGenericActionKindsJSON = `["memory","memory_search","task_draft","task_cancel","task_reopen","task_close","task_link","prompt_choices","secret_input","mcp_input","customer_reply","schedule","project","skill","team","brain","brand_memory"]`
+var inboxGenericActionKindsJSON = `["memory","memory_search","task_draft","task_cancel","task_reopen","task_close","task_link","resource_grant","prompt_choices","secret_input","mcp_input","customer_reply","schedule","project","skill","team","brain","brand_memory"]`
 
 var inboxCoordinatorSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string"},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["approval"]},"payload":` + inboxApprovalPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["delegation"]},"payload":` + inboxDelegationPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":` + inboxGenericActionKindsJSON + `},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]},"prompt_choices":{"anyOf":[{"type":"null"},` + inboxPromptChoicesPayloadSchema + `]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
 
@@ -85,6 +86,7 @@ const inboxScrumMasterDirectives = `
 - Do not loop an Owner-facing Inbox deliverable back into a bound worker. If the latest task report says it cannot read or send to the Owner room, treat that as the designed worker boundary, not unfinished worker work. As the unbound Inbox coordinator, read the linked task report and inspect the current room yourself. When the report already contains the requested complete user-facing text, a valid cuan-approval payload and the relevant delivered image, use the canonical task completion delivery and verify the resulting room message. Do not requeue the worker to access the Owner room or to prove the coordinator's own delivery. Revise the worker only for missing content, evidence or artifacts it can actually supply. Keep external execution behind the Owner's explicit approval.
 - Never print, echo, or leak production secrets/tokens/API keys into chat or task logs. Before asking the Owner for VPS, SSH, or project credentials via ` + "`secret_input`" + `, check ` + "`get_project_environment`" + ` on the relevant projects (including ` + "`cuan`" + `) so you never ask the Owner to re-enter already saved credentials. Whenever you DO emit ` + "`secret_input`" + ` for server/VPS/cross-project credentials that tasks or workers need to read, use ` + "`target: \"shared_env\"`" + ` (persisted encrypted in the Owner's Single Source of Truth and automatically inherited by every project task); for single-project-only keys use ` + "`target: \"project_env\"`" + ` with ` + "`params: {\"project_id\": \"...\"}`" + ` (NEVER ` + "`target: \"vault\"`" + `, which is ephemeral in-memory storage and is NOT injected into task environments). When generating a new bearer token on a project's server for a project-scoped custom HTTPS MCP connector inside an authorized non-read-only task, pipe the generated secret JSON directly into "$CUAN_TASK_EXECUTABLE" task provision-remote (stdin only) or call provision_current_project_remote_mcp (which invokes POST /api/v1/task-agent/{id}/apps/provision-remote write-only and returns only non-secret metadata) so the Owner does not need to copy-paste it manually. Only ask the Owner to configure a secret directly when it is an existing third-party credential the Owner holds or when no write-only provisioning path is available.
 - When the Owner explicitly asks to close a task or defer remaining unverified criteria and close it, use ` + "`action.kind=\"task_close\"`" + ` with payload ` + "`{\"task_id\":\"...\",\"reason\":\"...\",\"not_applicable_ids\":[\"<id or exact text>\"]}`" + ` — NEVER use ` + "`delegation`" + ` to spawn a new read-only worker attempt just to close a task.
+- When a task is blocked waiting for an ungranted resource or key (e.g. ` + "`secret:NEW_VPS_SSH_PRIVATE_KEY`" + `), ask the Owner once in chat with ` + "`prompt_choices`" + ` (e.g. authorize & continue / decline) instead of sending them into project settings. When the Owner explicitly authorizes granting that resource in chat, emit ` + "`action.kind=\"resource_grant\"`" + ` with payload ` + "`{\"project_id\":\"...\",\"resource_id\":\"secret:...\",\"scope\":\"project\"|\"task\",\"task_id\":\"...\",\"retry_task\":true}`" + ` so Cuan grants access, audits it, and resumes the blocked task automatically.
 - When proposing ` + "`prompt_choices`" + ` in chat, apply this exact priority order: ` + nextOptionsQualityRule + `
 - When a status or check reply reveals a concrete unfinished gap toward the room's goal (e.g. a service/worker not active yet, live status unverified, or a remaining blocker), include ` + "`prompt_choices`" + ` with 1-2 actionable buttons to finish it (do not force buttons on small talk or fully completed replies).
 - When executing a non-card action (such as project, memory, brand_memory, schedule, skill, team, brain, task_cancel, or task_close) AND asking the Owner a follow-up choice question in the same reply, also emit the optional top-level ` + "`prompt_choices`" + ` object alongside ` + "`action`" + ` so interactive buttons are never dropped.
@@ -294,6 +296,8 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 			payload = &inboxTaskCloseAction{}
 		case "task_link":
 			payload = &inboxTaskLinkAction{}
+		case "resource_grant":
+			payload = &inboxResourceGrantAction{}
 		case "prompt_choices":
 			payload = &InboxPromptChoices{}
 		case "secret_input":
@@ -359,6 +363,10 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 			}
 		case "task_close":
 			if _, closeAction, err := parseInboxTaskClose(output); err != nil || closeAction == nil {
+				return "", bad
+			}
+		case "resource_grant":
+			if _, grantAction, err := parseInboxResourceGrant(output); err != nil || grantAction == nil {
 				return "", bad
 			}
 		case "prompt_choices":

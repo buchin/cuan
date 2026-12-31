@@ -286,3 +286,44 @@ func TestApplyInboxTaskClose_DefersRemainingUnverifiedItemsWhenOwnerClosesWithRe
 		t.Fatalf("expected c1 completed and c2/c3 not_applicable, got %+v", detail.DoDChecklist)
 	}
 }
+
+func TestApplyInboxResourceGrant_GrantsAndRejectsUnauthenticated(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	ctx := context.Background()
+	room := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: room, ProjectID: "default", Title: "Grant test"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unauthenticated conversation must fail closed.
+	unauth := db.InboxRequest{RoomID: room, MessageID: db.GenerateUUID(), OwnerID: "", CreatedAt: time.Now()}
+	denied := s.applyInboxResourceGrant(ctx, unauth, "Oke.\n```cuan-resource-grant\n{\"project_id\":\"default\",\"resource_id\":\"secret:NEW_VPS_SSH_PRIVATE_KEY\",\"scope\":\"project\"}\n```")
+	if !strings.Contains(denied, "Only an authenticated Owner") {
+		t.Fatalf("expected unauthenticated denial, got: %s", denied)
+	}
+
+	// Authenticated Owner grant must record grant and strip fence.
+	auth := db.InboxRequest{RoomID: room, MessageID: db.GenerateUUID(), OwnerID: "owner", CreatedAt: time.Now()}
+	reply := s.applyInboxResourceGrant(ctx, auth, "Siap, akses SSH VPS baru sudah diizinkan.\n```cuan-resource-grant\n{\"project_id\":\"default\",\"resource_id\":\"secret:NEW_VPS_SSH_PRIVATE_KEY\",\"scope\":\"project\"}\n```")
+	if strings.Contains(reply, "cuan-resource-grant") || strings.Contains(reply, "⚠️") {
+		t.Fatalf("expected clean grant reply without fence or warning, got: %s", reply)
+	}
+	if !strings.Contains(reply, "sudah diizinkan") {
+		t.Fatalf("expected confirmation text, got: %s", reply)
+	}
+
+	// Invalid resource identifier must fail closed.
+	invalid := s.applyInboxResourceGrant(ctx, auth, "Oke.\n```cuan-resource-grant\n{\"project_id\":\"default\",\"resource_id\":\"secret:bad key!\",\"scope\":\"project\"}\n```")
+	if !strings.Contains(invalid, "Could not grant access") {
+		t.Fatalf("expected invalid resource rejection, got: %s", invalid)
+	}
+
+	// Coordinator response parser must accept resource_grant.
+	parsed, err := decodeInboxCoordinatorResponse(`{"reply":"Siap, akses diizinkan.","topic_title":"","action":{"kind":"resource_grant","payload":{"project_id":"default","resource_id":"secret:NEW_VPS_SSH_PRIVATE_KEY","scope":"project","retry_task":true}}}`)
+	if err != nil {
+		t.Fatalf("expected resource_grant schema to validate, got: %v", err)
+	}
+	if !strings.Contains(parsed, "```cuan-resource-grant") {
+		t.Fatalf("expected canonical fence marker in normalized output, got: %s", parsed)
+	}
+}

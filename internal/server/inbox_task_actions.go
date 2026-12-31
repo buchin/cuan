@@ -37,6 +37,43 @@ type inboxTaskLinkAction struct {
 	RoomID string `json:"room_id,omitempty"`
 }
 
+type inboxResourceGrantAction struct {
+	ProjectID       string `json:"project_id"`
+	ResourceID      string `json:"resource_id"`
+	Scope           string `json:"scope,omitempty"`
+	TaskID          string `json:"task_id,omitempty"`
+	TTLMinutes      int    `json:"ttl_minutes,omitempty"`
+	RetryTask       bool   `json:"retry_task,omitempty"`
+	AuthorizationID string `json:"authorization_message_id,omitempty"`
+}
+
+func parseInboxResourceGrant(content string) (string, *inboxResourceGrantAction, error) {
+	const marker = "```cuan-resource-grant\n"
+	normalized := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
+	start := strings.Index(normalized, marker)
+	if start < 0 {
+		return content, nil, nil
+	}
+	bad := errors.New("Invalid resource grant action.")
+	if strings.Count(normalized, marker) != 1 || !strings.HasSuffix(normalized, "```") {
+		return "", nil, bad
+	}
+	raw := normalized[start+len(marker) : len(normalized)-3]
+	var a inboxResourceGrantAction
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if len(raw) > 32000 || decoder.Decode(&a) != nil {
+		return "", nil, bad
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return "", nil, bad
+	}
+	if strings.TrimSpace(a.ProjectID) == "" || strings.TrimSpace(a.ResourceID) == "" {
+		return "", nil, bad
+	}
+	return strings.TrimSpace(normalized[:start]), &a, nil
+}
+
 func parseInboxTaskCancel(content string) (string, *inboxTaskCancelAction, error) {
 	const marker = "```cuan-task-cancel\n"
 	normalized := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
@@ -213,6 +250,70 @@ func (s *Server) applyInboxTaskClose(ctx context.Context, q db.InboxRequest, con
 		s.publishInbox(q.RoomID)
 	}
 	return cleanText + fmt.Sprintf("\n\n*Task [%s] (%s) has been closed as Done.*", detail.ID, detail.Title)
+}
+
+func (s *Server) applyInboxResourceGrant(ctx context.Context, q db.InboxRequest, content string) string {
+	cleanText, action, err := parseInboxResourceGrant(content)
+	if err != nil {
+		return err.Error()
+	}
+	if action == nil {
+		return content
+	}
+	if s.projectSvc == nil {
+		return cleanText + "\n\n⚠️ Resource grant is unavailable: project service is unconfigured."
+	}
+	if strings.TrimSpace(q.OwnerID) == "" {
+		return cleanText + "\n\n⚠️ Only an authenticated Owner conversation can grant resource access."
+	}
+	projectID := strings.TrimSpace(action.ProjectID)
+	resourceID := strings.TrimSpace(action.ResourceID)
+	scope := strings.TrimSpace(action.Scope)
+	if scope == "" {
+		if strings.TrimSpace(action.TaskID) != "" {
+			scope = "task"
+		} else {
+			scope = "project"
+		}
+	}
+	ttl := time.Duration(0)
+	if action.TTLMinutes > 0 {
+		ttl = time.Duration(action.TTLMinutes) * time.Minute
+	}
+	_, grant, err := s.projectSvc.GrantResourceAccess(ctx, projectID, resourceID, scope, strings.TrimSpace(action.TaskID), q.OwnerID, ttl)
+	if err != nil {
+		return cleanText + fmt.Sprintf("\n\n⚠️ Could not grant access to %s: %v", resourceID, err)
+	}
+	parts := strings.SplitN(resourceID, ":", 2)
+	category, resourceName := parts[0], ""
+	if len(parts) > 1 {
+		resourceName = parts[1]
+	}
+	recordResourceAudit(ResourceAuditEvent{
+		TaskID:        grant.TaskID,
+		ProjectID:     projectID,
+		ActorID:       q.OwnerID,
+		ResourceID:    resourceID,
+		Category:      category,
+		ResourceName:  resourceName,
+		Operation:     "grant",
+		Decision:      "allow",
+		ReasonCode:    "owner_chat_approved",
+		PolicyVersion: grant.PolicyVersion,
+	})
+	if action.RetryTask && strings.TrimSpace(action.TaskID) != "" && s.taskSvc != nil {
+		taskID := strings.TrimSpace(action.TaskID)
+		if detail, getErr := s.taskSvc.GetTaskDetail(ctx, taskID); getErr == nil && detail != nil && detail.Status == task.TaskStatusBlocked {
+			if _, retryErr := s.taskSvc.RetryTask(ctx, taskID, q.OwnerID, "", "", "Resumed after Owner granted "+resourceID+" in chat."); retryErr != nil {
+				return cleanText + fmt.Sprintf("\n\n⚠️ Access granted to %s, but could not resume task %s: %v", resourceID, taskID, retryErr)
+			}
+			s.kickTaskLaunches()
+		}
+	}
+	if cleanText == "" {
+		return fmt.Sprintf("Akses `%s` sudah diizinkan (%s).", resourceID, scope)
+	}
+	return cleanText
 }
 
 func (s *Server) applyInboxTaskCancel(ctx context.Context, q db.InboxRequest, content string) string {

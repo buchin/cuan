@@ -308,6 +308,8 @@ func (s *Server) applyInboxReplyActions(ctx context.Context, q db.InboxRequest, 
 		return s.applyInboxTaskReopen(ctx, q, output)
 	} else if strings.Contains(output, "```cuan-task-close") {
 		return s.applyInboxTaskClose(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-resource-grant") {
+		return s.applyInboxResourceGrant(ctx, q, output)
 	} else if strings.Contains(output, "```cuan-task-link") {
 		return s.applyInboxTaskLink(ctx, q, output)
 	} else if strings.Contains(output, "```cuan-schedule") {
