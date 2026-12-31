@@ -4,11 +4,10 @@ import { GitHubRepositoryPicker } from './GitHubRepositoryPicker'
 import { Link, useLocation } from 'react-router-dom'
 import type { Project } from '../../api/types'
 import { ApiError } from '../../api/client'
-import { projectsApi, ProjectResource, PromptSizeInventory, ResourceAccessMode, ResourceAuditEvent } from '../../api/projects'
+import { projectsApi } from '../../api/projects'
 import { useLanguage } from '../../context/LanguageContext'
 import { FormField, Input, Textarea } from '../../components/ui/forms'
 import { NotificationChannelsCard } from './NotificationChannelsCard'
-import { ProjectResourceAccess } from './ProjectResourceAccess'
 
 function CollapsibleSummary({ label }: { label: string }) {
   return (
@@ -27,7 +26,8 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
 }) {
   const { t } = useLanguage()
   const isDefault = project.id === 'default'
-  const pathSegments = useLocation().pathname.split('/').filter(Boolean)
+  const location = useLocation()
+  const pathSegments = location.pathname.split('/').filter(Boolean)
   const legacySection = pathSegments[2] === 'repository' || pathSegments[2] === 'environment' ? pathSegments[2] : null
   const values = (p: Project) => ({
     name: p.name, goal: String(p.metadata?.cuan_settings?.goal || ''),
@@ -43,16 +43,9 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
   baselineRef.current = baseline
   const [form, setForm] = useState(baseline)
   const [version, setVersion] = useState(project.updated_at)
-  const [activeTab, setActiveTab] = useState<'general' | 'access'>(legacySection === 'environment' ? 'access' : 'general')
   const [conflict, setConflict] = useState(false)
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('')
   const [showSecrets, setShowSecrets] = useState(false)
-  const [resources, setResources] = useState<ProjectResource[]>([])
-  const [promptInventory, setPromptInventory] = useState<PromptSizeInventory | undefined>(undefined)
-  const [auditEvents, setAuditEvents] = useState<ResourceAuditEvent[]>([])
-  const [resourceError, setResourceError] = useState('')
-  const [resourcesLoaded, setResourcesLoaded] = useState(false)
-  const [resourceBusy, setResourceBusy] = useState(false)
   const dirty = JSON.stringify(form) !== JSON.stringify(baseline)
   useEffect(() => {
     let active = true
@@ -85,37 +78,6 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
       setVersion(project.updated_at)
     }
   }, [project])
-  const reloadResources = async () => {
-    const result = await projectsApi.listResources(project.id)
-    setResources(result.resources || [])
-    setPromptInventory(result.prompt_inventory)
-    setAuditEvents(result.audit_events || [])
-    setResourceError('')
-    setResourcesLoaded(true)
-  }
-  useEffect(() => {
-    let active = true
-    setResourcesLoaded(false)
-    setResources([])
-    setPromptInventory(undefined)
-    setAuditEvents([])
-    setResourceError('')
-    projectsApi.listResources(project.id).then(result => {
-      if (active) {
-        setResources(result.resources || [])
-        setPromptInventory(result.prompt_inventory)
-        setAuditEvents(result.audit_events || [])
-        setResourceError('')
-        setResourcesLoaded(true)
-      }
-    }).catch(() => {
-      if (active) {
-        setResourceError(t('Could not load project resources.'))
-        setResourcesLoaded(true)
-      }
-    })
-    return () => { active = false }
-  }, [project.id, t])
   useEffect(() => {
     if (!dirty) return
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
@@ -127,41 +89,12 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
     setNotice('')
     setError('')
   }
-  const changeResourceMode = async (id: string, mode: ResourceAccessMode) => {
-    setResourceBusy(true)
-    try {
-      const saved = await projectsApi.setResourceAccessMode(project.id, id, mode)
-      setVersion(saved.updated_at)
-      await reloadResources()
-    } finally {
-      setResourceBusy(false)
-    }
-  }
-  const grantResource = async (id: string, scope: 'project' | 'task') => {
-    setResourceBusy(true)
-    try {
-      const saved = await projectsApi.grantResourceAccess(project.id, id, scope)
-      setVersion(saved.updated_at)
-      await reloadResources()
-    } finally {
-      setResourceBusy(false)
-    }
-  }
-  const revokeResource = async (id: string) => {
-    setResourceBusy(true)
-    try {
-      const saved = await projectsApi.revokeResourceAccess(project.id, id)
-      setVersion(saved.updated_at)
-      await reloadResources()
-    } finally {
-      setResourceBusy(false)
-    }
-  }
   useEffect(() => {
-    if (!legacySection) return
-    const targetId = legacySection === 'repository' ? 'project-settings-repository' : 'project-settings-environment'
+    const hashId = location.hash ? location.hash.slice(1) : ''
+    const targetId = hashId || (legacySection === 'repository' ? 'project-settings-repository' : legacySection === 'environment' ? 'project-settings-environment' : '')
+    if (!targetId) return
     document.getElementById(targetId)?.scrollIntoView({ block: 'start' })
-  }, [legacySection, project.id])
+  }, [legacySection, location.hash, project.id])
   return <section className={`mx-auto w-full max-w-2xl space-y-6 ${embedded ? 'px-4 py-5 sm:px-5' : 'page-content'}`}>
     {!embedded && <Link to={'/projects/' + encodeURIComponent(project.id) + '/tasks'} className="inline-flex min-h-11 items-center text-sm text-muted-foreground hover:text-foreground">{t('← Back to project')}</Link>}
     <form noValidate aria-label={t('Project settings')} className="space-y-6" onSubmit={async event => {
@@ -182,30 +115,7 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
       } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save changes. Try again.'); setConflict(cause instanceof ApiError && cause.status === 409) }
       finally { setBusy(false) }
     }}>
-      <div role="tablist" aria-label={t('Project settings sections')} className="flex items-center gap-6 border-b border-border/40">
-        {([
-          { id: 'general' as const, label: t('General') },
-          { id: 'access' as const, label: t('Access & materials') },
-        ]).map(tab => {
-          const active = activeTab === tab.id
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              data-testid={`project-settings-tab-${tab.id}`}
-              onClick={() => setActiveTab(tab.id)}
-              className={`relative min-h-11 px-0.5 text-sm transition-colors cursor-pointer ${active ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
-            >
-              {tab.label}
-              {active && <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-foreground/80" />}
-            </button>
-          )
-        })}
-      </div>
-
-      <div hidden={activeTab !== 'general'} className="space-y-6">
+      <div className="space-y-6">
       <section className="space-y-4">
         <h2 className="text-sm font-semibold">{t('General')}</h2>
         <FormField label={t('Project name')} htmlFor="project-name" required>
@@ -341,7 +251,7 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
             />
           </FormField>
         )}
-        <details className="group border-t border-border/40 pt-2" open={legacySection === 'environment' ? true : undefined}>
+        <details className="group border-t border-border/40 pt-2" open={legacySection === 'environment' || location.hash === '#project-settings-environment' ? true : undefined}>
           <CollapsibleSummary label={t('.env Configuration')} />
           <div className="space-y-3 pb-2 pt-2">
             <div className="flex items-center justify-between gap-2">
@@ -376,20 +286,6 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
         </details>
       </section>
       </div>
-
-      {activeTab === 'access' && (
-        <ProjectResourceAccess
-          resources={resources}
-          loaded={resourcesLoaded}
-          busy={busy || resourceBusy}
-          loadError={resourceError}
-          promptInventory={promptInventory}
-          auditEvents={auditEvents}
-          onModeChange={changeResourceMode}
-          onGrant={grantResource}
-          onRevoke={revokeResource}
-        />
-      )}
 
       {error && <div role="alert" className="text-sm text-destructive">{t(error)}
         {conflict && <button type="button" className="action-secondary mt-2" disabled={busy} onClick={async () => {

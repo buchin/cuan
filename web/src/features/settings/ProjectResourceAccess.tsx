@@ -41,6 +41,7 @@ export function ProjectResourceAccess({
   loadError,
   promptInventory,
   auditEvents = [],
+  settingsHref = '',
   onModeChange,
   onGrant,
   onRevoke,
@@ -51,6 +52,7 @@ export function ProjectResourceAccess({
   loadError: string
   promptInventory?: PromptSizeInventory
   auditEvents?: ResourceAuditEvent[]
+  settingsHref?: string
   onModeChange: (id: string, mode: ResourceAccessMode) => Promise<void>
   onGrant?: (id: string, scope: 'project' | 'task') => Promise<void>
   onRevoke?: (id: string) => Promise<void>
@@ -407,7 +409,7 @@ export function ProjectResourceAccess({
 
           <div className="border-t border-border/40 pt-4">
             {addKind === 'secret' && (
-              <Link to="#project-settings-environment" onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 w-full items-center justify-center px-3.5 text-sm" data-testid="resource-add-secret-link">
+              <Link to={`${settingsHref}#project-settings-environment`} onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 w-full items-center justify-center px-3.5 text-sm" data-testid="resource-add-secret-link">
                 {t('Open project environment')}
               </Link>
             )}
@@ -417,7 +419,7 @@ export function ProjectResourceAccess({
               </Link>
             )}
             {addKind === 'context' && (
-              <Link to="#project-instructions" onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 w-full items-center justify-center px-3.5 text-sm" data-testid="resource-add-context-link">
+              <Link to={`${settingsHref}#project-instructions`} onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 w-full items-center justify-center px-3.5 text-sm" data-testid="resource-add-context-link">
                 {t('Edit project instructions')}
               </Link>
             )}

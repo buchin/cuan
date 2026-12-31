@@ -14,6 +14,7 @@ import { ProjectIcon } from './ProjectIcon'
 import { ProjectWorkView } from './ProjectWorkView'
 import { ProjectActivityView } from './ProjectActivityView'
 import { ProjectDeploymentsView } from './ProjectDeploymentsView'
+import { ProjectAccessView } from './ProjectAccessView'
 import { sortProjects, type ProjectSort } from './project-sorting'
 
 function formatProjectActivity(item: Project, language: string): string {
@@ -67,6 +68,7 @@ export function ProjectsWorkspace({
   const location = useLocation()
   const pathSegments = location.pathname.split('/').filter(Boolean)
   const deploymentsView = pathSegments[2] === 'deployments'
+  const accessView = pathSegments[2] === 'access'
   const activityView = pathSegments[2] === 'tasks' || pathSegments[2] === 'activity'
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<ProjectSort>('active')
@@ -457,9 +459,10 @@ export function ProjectsWorkspace({
             </div>}
             {!taskId && <nav aria-label={t('Project navigation')} className="flex shrink-0 gap-5 border-b bg-transparent px-4 sm:px-5 overflow-x-auto no-scrollbar scrollbar-none">
               {[
-                {label: 'Activity', path: 'tasks', active: activityView || (!settingsContent && !deploymentsView)},
+                {label: 'Activity', path: 'tasks', active: activityView || (!settingsContent && !deploymentsView && !accessView)},
                 {label: 'Deployments', path: 'deployments', active: deploymentsView},
-                {label: 'Settings', path: 'settings', active: !!settingsContent && !deploymentsView}
+                {label: 'Access & materials', path: 'access', active: accessView},
+                {label: 'Settings', path: 'settings', active: !!settingsContent && !deploymentsView && !accessView}
               ].map(item => <Link
                 key={item.path}
                 to={`/projects/${encodeURIComponent(project.id)}/${item.path}`}
@@ -472,8 +475,10 @@ export function ProjectsWorkspace({
                 {t(saveError)}
               </p>
             )}
-            <div className={`min-h-0 flex-1 ${settingsContent ? 'overflow-y-auto' : 'overflow-hidden'}`}>
-              {settingsContent || (deploymentsView ? (
+            <div className={`min-h-0 flex-1 ${settingsContent || accessView ? 'overflow-y-auto' : 'overflow-hidden'}`}>
+              {settingsContent || (accessView ? (
+                <ProjectAccessView project={project} />
+              ) : deploymentsView ? (
                 <ProjectDeploymentsView
                   project={project}
                   onRetry={onRetry}
