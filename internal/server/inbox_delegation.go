@@ -472,9 +472,9 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			// The Owner is explicitly revising a different task, not approving
 			// this older task's continuation card.
 			approvedPlan = nil
-		} else if d.TaskID == c.TaskID && currentUserTurn && authenticatedCurrentTurn && len(d.DoDChecklist) > 0 {
+		} else if d.TaskID == c.TaskID && currentUserTurn && authenticatedCurrentTurn && d.Action != "save" && d.ProposalID == "" {
 			// An authenticated Owner turn explicitly revising the same task
-			// with an updated checklist supersedes the stale continuation card.
+			// supersedes the stale continuation card even if the SM omits dod_checklist.
 			approvedPlan = nil
 		} else if d.Action == "save" || d.TaskID != c.TaskID || d.ProjectID != plan.Plan.ProjectID || d.Revision != c.Revision {
 			return fail("the continuation differs from the approved recommendation")
