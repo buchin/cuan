@@ -47,7 +47,7 @@ func TestImportEnvironmentSecretEncryptsAndDoesNotOverwrite(t *testing.T) {
 	}
 }
 
-func TestEncryptedEnvironmentImportEntersNewTaskContextOnlyEncryptedInSnapshot(t *testing.T) {
+func TestEncryptedEnvironmentImportStaysOutOfNewTaskContextByDefault(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryStore()
 	if err := store.CreateProject(ctx, &Project{ID: "proj_snapshot_secret", Name: "Snapshot", DefaultBranch: "main", Metadata: json.RawMessage(`{"cuan_settings":{"environment":"KEEP=existing"}}`), UpdatedAt: time.Now().UTC()}); err != nil {
@@ -72,7 +72,7 @@ func TestEncryptedEnvironmentImportEntersNewTaskContextOnlyEncryptedInSnapshot(t
 	}
 	environment := SettingsFromMetadata(contextProject.Metadata).Environment
 	parsed := ParseEnvironment(environment)
-	if parsed["IMPORTED_SECRET"] != secret || parsed["KEEP"] != "existing" {
-		t.Fatal("encrypted project environment was not restored for task execution")
+	if _, included := parsed["IMPORTED_SECRET"]; included || parsed["KEEP"] != "existing" {
+		t.Fatal("approval-gated encrypted credential entered a new task context")
 	}
 }

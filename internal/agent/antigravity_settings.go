@@ -21,6 +21,10 @@ var defaultCuanMCPServers = []string{
 // pre-approved across terminal (cuan-inspect / cuan-platform-mcp) and Owner
 // chat (cuan-owner-inbox) harnesses so the three server namespaces never drift.
 var defaultCuanMCPToolNames = []string{
+	// Stable task-scoped resource broker primitives.
+	"resource_search",
+	"resource_read",
+	"resource_invoke",
 	// Git & local workspace diagnostics
 	"inspect_git_status",
 	"inspect_git_log",

@@ -362,7 +362,15 @@ capability file. Need structured metadata? task --help documents --report-file.
 		// Entry points supply the actual repository guidance once. This private
 		// guide carries reporting/workflow context, never the API host's AGENTS.
 		instructions = workflow.Developer + "\n\n" + instructions
-		if techTaste := s.formatTechnicalTastePrompt(ctx); techTaste != "" {
+		techTasteMode := ""
+		if s.projectSvc != nil && detail.ProjectID != "" {
+			if p, projErr := s.projectSvc.Get(ctx, detail.ProjectID); projErr == nil && p != nil {
+				techTasteMode = project.SettingsFromMetadata(p.Metadata).ResourceAccessModes["context:taste:technical"]
+			}
+		}
+		if techTasteMode == "pull" || techTasteMode == "approval" {
+			instructions += "\n\nTechnical Taste is available on demand via the Resource Broker (`context:taste:technical`).\n"
+		} else if techTaste := s.formatTechnicalTastePrompt(ctx); techTaste != "" {
 			instructions += "\n\n" + techTaste + "\n"
 		}
 	}
@@ -804,7 +812,21 @@ func (s *Server) handleTaskAgentRemoteMCPTools(w http.ResponseWriter, r *http.Re
 		respondJSONError(w, http.StatusNotFound, "task project is unavailable")
 		return
 	}
-	respondJSON(w, http.StatusOK, s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(s.taskAgentGrantEffectiveID(g), detail.ProjectID))
+	discovery := s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(s.taskAgentGrantEffectiveID(g), detail.ProjectID)
+	if s.projectSvc != nil {
+		if p, projectErr := s.projectSvc.Get(r.Context(), detail.ProjectID); projectErr == nil && p != nil {
+			modes := project.SettingsFromMetadata(p.Metadata).ResourceAccessModes
+			filtered := discovery.Tools[:0]
+			for _, tool := range discovery.Tools {
+				mode, configured := remoteToolConfiguredAccessMode(modes, tool)
+				if !configured || mode == "auto" {
+					filtered = append(filtered, tool)
+				}
+			}
+			discovery.Tools = filtered
+		}
+	}
+	respondJSON(w, http.StatusOK, discovery)
 }
 
 func (s *Server) handleTaskAgentRemoteMCPContext(w http.ResponseWriter, r *http.Request) {
@@ -898,6 +920,9 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if isTaskResourceBrokerCall(r.Context()) {
+		req.Arguments = applyTaskResourceSecretLeases(r.Context(), req.Arguments)
+	}
 	toolName := strings.TrimSpace(req.Name)
 	if toolName == "" {
 		respondJSONError(w, http.StatusBadRequest, "tool name is required")
@@ -920,6 +945,16 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 	agentID := s.taskAgentGrantEffectiveID(g)
 	projectID := detail.ProjectID
 	s.syncMCPRegistryState(r.Context())
+	mode, policyConfigured := s.remoteMCPAccessPolicy(r.Context(), projectID, agentID, toolName)
+	if policyConfigured && (mode == "approval" || mode == "pull" && !isTaskResourceBrokerCall(r.Context())) {
+		resourceAudit(g.TaskID, projectID, "invoke", "tool", "", "approval_required")
+		if mode == "approval" {
+			respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
+		} else {
+			respondJSONError(w, http.StatusForbidden, "resource must be invoked through the task resource broker")
+		}
+		return
+	}
 	if err := s.MCPRegistry().ValidateRemoteMCPToolForAgentInProject(agentID, projectID, toolName); err != nil {
 		writeRemoteMCPContextError(w, err)
 		return

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
 	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/mcp"
 	"github.com/buchin/cuan/internal/task"
@@ -41,10 +42,13 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 		resp.Result = map[string]any{}
 
 	case "tools/list":
-		tools := make([]mcpToolDefinition, 0, len(nativeMCPTools)+len(gtdMCPToolDefinitions))
+		tools := make([]mcpToolDefinition, 0, len(nativeMCPTools)+len(gtdMCPToolDefinitions)+len(taskResourceBrokerMCPTools))
 		var discoveryWarnings []any
 		tools = append(tools, nativeMCPTools...)
 		tools = append(tools, gtdMCPToolDefinitions...)
+		if boundTaskSession() {
+			tools = append(tools, taskResourceBrokerMCPTools...)
+		}
 		if projectTerminalID() != "" {
 			tools = append(tools, projectTerminalPushDefinition)
 		}
@@ -213,6 +217,18 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 		var toolErr error
 
 		switch callParams.Name {
+		case "resource_search":
+			query, _ := callParams.Arguments["query"].(string)
+			category, _ := callParams.Arguments["category"].(string)
+			toolResult, toolErr = searchTaskResources(ctx, query, category)
+		case "resource_read":
+			id, _ := callParams.Arguments["resource_id"].(string)
+			toolResult, toolErr = readTaskResource(ctx, id)
+		case "resource_invoke":
+			name, _ := callParams.Arguments["name"].(string)
+			invocationID, _ := callParams.Arguments["invocation_id"].(string)
+			arguments, _ := callParams.Arguments["arguments"].(map[string]any)
+			toolResult, toolErr = invokeTaskResource(ctx, name, invocationID, arguments)
 		case "get_current_task", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository", "provision_current_project_remote_mcp":
 			toolResult, toolErr = callTaskSessionTool(callParams.Name, callParams.Arguments)
 		case "inspect_git_status":
@@ -834,4 +850,3 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 
 	sendResponse(out, resp)
 }
-

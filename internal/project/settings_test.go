@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -476,6 +477,171 @@ func TestProjectSettingsEnvironment(t *testing.T) {
 	upgraded, err := service.SnapshotTaskGuidance(legacy, saved)
 	if err != nil || strings.Contains(upgraded, "legacy-fixture-value") || HasPlaintextEnvironmentSnapshot(upgraded) {
 		t.Fatal("legacy task environment was not protected", err)
+	}
+}
+
+func TestEnvironmentKeyNamesReturnsOnlyProjectCredentialMetadata(t *testing.T) {
+	metadata := json.RawMessage(`{"cuan_settings":{"environment":"ZED=fixture-value\nALPHA=another-value"},"cuan_encrypted_environment":{"MID":"ciphertext","INVALID-NAME":"ignored"}}`)
+	want := []string{"ALPHA", "MID", "ZED"}
+	got := EnvironmentKeyNames(metadata)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("EnvironmentKeyNames() = %#v, want %#v", got, want)
+	}
+	if strings.Contains(strings.Join(got, ","), "fixture-value") || strings.Contains(strings.Join(got, ","), "ciphertext") {
+		t.Fatal("credential names included credential material")
+	}
+}
+
+func TestSetResourceAccessModePersistsScopedPolicy(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	initial := &Project{ID: "proj_resource_policy", Name: "Resource policy", Metadata: json.RawMessage(`{"cuan_settings":{"environment":"PROJECT_TOKEN=fixture-value"}}`), UpdatedAt: time.Now().UTC()}
+	if err := store.CreateProject(ctx, initial); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(store, nil, "fixture-secret", t.TempDir())
+	if _, err := service.SetResourceAccessMode(ctx, initial.ID, "context:project-guide", "pull"); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := service.Get(ctx, initial.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := SettingsFromMetadata(saved.Metadata).ResourceAccessModes["context:project-guide"]; got != "pull" {
+		t.Fatalf("saved resource access mode = %q, want pull", got)
+	}
+	if got := SettingsFromMetadata(saved.Metadata).ResourcePolicyVersion; got != 1 {
+		t.Fatalf("policy version = %d, want 1", got)
+	}
+	if _, err := service.SetResourceAccessMode(ctx, initial.ID, "context:project-guide", "unrestricted"); err == nil {
+		t.Fatal("invalid access mode was accepted")
+	}
+	if _, err := service.SetResourceAccessMode(ctx, initial.ID, "secret:PROJECT_TOKEN", "approval"); err != nil {
+		t.Fatalf("valid secret access mode rejected: %v", err)
+	}
+	if _, err := service.SetResourceAccessMode(ctx, initial.ID, "secret:bad key!", "approval"); err == nil {
+		t.Fatal("invalid secret key name was accepted")
+	}
+	saved, err = service.Get(ctx, initial.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := SettingsFromMetadata(saved.Metadata).ResourceAccessModes["secret:PROJECT_TOKEN"]; got != "approval" {
+		t.Fatalf("saved secret access mode = %q, want approval", got)
+	}
+	if got := SettingsFromMetadata(saved.Metadata).ResourcePolicyVersion; got != 2 {
+		t.Fatalf("policy version = %d, want 2", got)
+	}
+}
+
+func TestSharedAndBroadScopeSecretsIsolatedFromNewTaskSnapshot(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	if err := store.CreateProject(ctx, &Project{ID: ProjectIDOps, Name: "Ops", Metadata: json.RawMessage(`{}`), UpdatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	proj := &Project{ID: "proj_isolated", Name: "Isolated", Metadata: json.RawMessage(`{"cuan_settings":{"environment":"CF_API_TOKEN=broad-fixture\nAPP_MODE=staging"}}`), UpdatedAt: time.Now().UTC()}
+	if err := store.CreateProject(ctx, proj); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(store, nil, "fixture-secret", t.TempDir())
+	if err := service.UpsertSharedEnvironmentSecrets(ctx, map[string]string{"CF_API_TOKEN": "shared-broad-fixture", "SHARED_GLOBAL_KEY": "shared-fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ImportEnvironmentSecret(ctx, proj.ID, "PROJ_ENCRYPTED_SECRET", "enc-fixture"); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := service.Get(ctx, proj.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := service.SnapshotTaskGuidance("Build feature", latest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskView, err := service.TaskContext(ctx, proj.ID, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := ParseEnvironment(SettingsFromMetadata(taskView.Metadata).Environment)
+	if env["APP_MODE"] != "staging" {
+		t.Fatalf("expected non-secret project env APP_MODE=staging, got %q", env["APP_MODE"])
+	}
+	for _, forbidden := range []string{"CF_API_TOKEN", "SHARED_GLOBAL_KEY", "PROJ_ENCRYPTED_SECRET"} {
+		if _, leaked := env[forbidden]; leaked {
+			t.Fatalf("isolated credential %s leaked into new task snapshot", forbidden)
+		}
+	}
+}
+
+func TestResourceGrantRevokeAndImmediateEvaluation(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	proj := &Project{ID: "proj_grants", Name: "Grants", Metadata: json.RawMessage(`{"cuan_settings":{"environment":"PROJECT_TOKEN=fixture"}}`), UpdatedAt: time.Now().UTC()}
+	if err := store.CreateProject(ctx, proj); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(store, nil, "fixture-secret", t.TempDir())
+	now := time.Now().UTC()
+
+	// Set approval mode: denied without grant.
+	updated, err := service.SetResourceAccessMode(ctx, proj.ID, "secret:PROJECT_TOKEN", "approval")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, reason, _ := EvaluateResourceAccess(SettingsFromMetadata(updated.Metadata), "secret:PROJECT_TOKEN", "task_1", "approval", now); ok || reason != "approval_required" {
+		t.Fatalf("expected deny approval_required, got ok=%v reason=%s", ok, reason)
+	}
+
+	// Grant scoped to task_1: allowed for task_1, denied for task_2.
+	updated, grant, err := service.GrantResourceAccess(ctx, proj.ID, "secret:PROJECT_TOKEN", "task", "task_1", "owner", 15*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grant.Status != "approved" || grant.Scope != "task" || grant.TaskID != "task_1" {
+		t.Fatalf("unexpected grant: %+v", grant)
+	}
+	if ok, _, _, _ := EvaluateResourceAccess(SettingsFromMetadata(updated.Metadata), "secret:PROJECT_TOKEN", "task_1", "approval", now); !ok {
+		t.Fatal("expected task_1 grant to be authorized")
+	}
+	if ok, _, reason, _ := EvaluateResourceAccess(SettingsFromMetadata(updated.Metadata), "secret:PROJECT_TOKEN", "task_2", "approval", now); ok || reason != "task_scope_mismatch" {
+		t.Fatalf("expected task_2 mismatch denial, got ok=%v reason=%s", ok, reason)
+	}
+	if ok, _, reason, _ := EvaluateResourceAccess(SettingsFromMetadata(updated.Metadata), "secret:PROJECT_TOKEN", "task_1", "approval", now.Add(20*time.Minute)); ok || reason != "expired" {
+		t.Fatalf("expected expired denial, got ok=%v reason=%s", ok, reason)
+	}
+
+	// Revoke immediately blocks task_1 on the very next check.
+	updated, err = service.RevokeResourceAccess(ctx, proj.ID, "secret:PROJECT_TOKEN", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, reason, _ := EvaluateResourceAccess(SettingsFromMetadata(updated.Metadata), "secret:PROJECT_TOKEN", "task_1", "approval", now); ok || reason != "revoked" {
+		t.Fatalf("expected immediate revoked denial, got ok=%v reason=%s", ok, reason)
+	}
+
+	// Safe migration dry-run vs apply never broadens existing policies.
+	preview, err := service.MigrateResourceAccessDefaults(ctx, proj.ID, []string{"secret:PROJECT_TOKEN", "tool:dns_list", "context:brand-taste"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Applied || len(preview.Changes) != 2 {
+		t.Fatalf("expected dry-run with 2 unconfigured changes, got %+v", preview)
+	}
+	applied, err := service.MigrateResourceAccessDefaults(ctx, proj.ID, []string{"secret:PROJECT_TOKEN", "tool:dns_list", "context:brand-taste"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !applied.Applied || len(applied.Changes) != 2 {
+		t.Fatalf("expected applied migration with 2 changes, got %+v", applied)
+	}
+	after, err := service.Get(ctx, proj.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modes := SettingsFromMetadata(after.Metadata).ResourceAccessModes
+	if modes["secret:PROJECT_TOKEN"] != "approval" || modes["tool:dns_list"] != "pull" || modes["context:brand-taste"] != "pull" {
+		t.Fatalf("unexpected migrated modes: %+v", modes)
 	}
 }
 

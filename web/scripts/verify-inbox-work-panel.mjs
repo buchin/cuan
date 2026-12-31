@@ -475,10 +475,17 @@ try{
   const expectedErrorRequests=new Map()
   const fulfillExpectedError=(route,response,reason)=>{
     const request=route.request(),key=`${request.method()} ${new URL(request.url()).pathname}`
-    const expected=expectedErrorRequests.get(key)||[]
-    expected.push({status:response.status,reason})
-    expectedErrorRequests.set(key,expected)
+    expectedErrorRequests.set(request,{key,status:response.status,reason})
     return route.fulfill(response)
+  }
+  const assertExpectedErrorsObserved=()=>{
+    // Match by exact Request identity so a duplicate background fetch dropped
+    // silently by Chromium during navigation/unmount (emitting neither
+    // 'response' nor 'requestfailed' nor a console error) never shifts FIFO
+    // expectations or masks an unexercised negative fixture.
+    const observedKeys=new Set(expectedHttpErrors.map(({method,url,expected_status,reason})=>`${method} ${url} ${expected_status} ${reason}`))
+    const unobserved=[...expectedErrorRequests.values()].filter(({key,status,reason})=>!observedKeys.has(`${key} ${status} ${reason}`))
+    assert.deepEqual(unobserved,[],`Every expected negative fixture response must be observed by the browser: ${JSON.stringify(unobserved)}`)
   }
   const assertExpectedHttpErrors=()=>{
     const responseKey=({status,method,url})=>`${method} ${url} ${status}`
@@ -490,8 +497,11 @@ try{
   }
   page.on('response',response=>{
     if(response.status()>=400)observedHttpErrors.push({status:response.status(),method:response.request().method(),url:new URL(response.url()).pathname})
-    const request=response.request(),key=`${request.method()} ${new URL(response.url()).pathname}`,expected=expectedErrorRequests.get(key)?.shift()
-    if(expected)expectedHttpErrors.push({status:response.status(),expected_status:expected.status,reason:expected.reason,method:request.method(),url:new URL(response.url()).pathname})
+    const request=response.request(),expected=expectedErrorRequests.get(request)
+    if(expected){
+      expectedErrorRequests.delete(request)
+      expectedHttpErrors.push({status:response.status(),expected_status:expected.status,reason:expected.reason,method:request.method(),url:new URL(response.url()).pathname})
+    }
   })
   page.on('console',message=>{
     if(message.type()==='error')consoleErrors.push(message.text())
@@ -1317,7 +1327,7 @@ try{
    const expectedErrorStatuses=expectedHttpErrors.map(response=>response.status).sort((a,b)=>a-b)
    assert.equal(consoleErrorStatuses.length,consoleErrors.length,'Every browser console error must identify an HTTP response status')
    assert.ok(expectedHttpErrors.every(response=>response.status===response.expected_status),'Expected negative fixture responses must return their declared HTTP status')
-   assert.ok([...expectedErrorRequests.values()].every(requests=>requests.length===0),`Every expected negative fixture response must be observed by the browser: ${JSON.stringify([...expectedErrorRequests].flatMap(([key,requests])=>requests.map(request=>({key,...request}))))}`)
+   assertExpectedErrorsObserved()
    assertExpectedHttpErrors()
    assert.deepEqual(consoleErrorStatuses,expectedErrorStatuses,'Browser console HTTP errors must match only explicitly expected negative fixture responses')
    assert.deepEqual(errors,[],`Inbox negative response states must not cause browser exceptions (${width}px)`)
@@ -3325,7 +3335,7 @@ try{
   const consoleErrorStatuses=consoleErrors.map(text=>text.match(/status of (\d{3})/)?.[1]).filter(Boolean).map(Number).sort((a,b)=>a-b)
   const expectedErrorStatuses=expectedHttpErrors.map(response=>response.status).sort((a,b)=>a-b)
   assert.ok(expectedHttpErrors.every(response=>response.status===response.expected_status),'Expected negative fixture responses must return their declared HTTP status')
-  assert.ok([...expectedErrorRequests.values()].every(requests=>requests.length===0),`Every expected negative fixture response must be observed by the browser: ${JSON.stringify([...expectedErrorRequests].flatMap(([key,requests])=>requests.map(request=>({key,...request}))))}`)
+  assertExpectedErrorsObserved()
   assert.equal(consoleErrorStatuses.length,consoleErrors.length,'Every browser console error must identify an HTTP response status')
   assertExpectedHttpErrors()
   assert.deepEqual(consoleErrorStatuses,expectedErrorStatuses,'Browser console HTTP errors must match only explicitly expected negative fixture responses')

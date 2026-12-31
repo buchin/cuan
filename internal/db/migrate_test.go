@@ -494,6 +494,41 @@ func TestLoadMigrations(t *testing.T) {
 	}
 }
 
+func TestResourceAuditEventsMigrationCreatesPersistentAppendOnlyRecords(t *testing.T) {
+	migrations, err := LoadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range migrations {
+		if migration.Version != "000075" {
+			continue
+		}
+		for _, want := range []string{
+			"CREATE TABLE IF NOT EXISTS resource_audit_events",
+			"event_json JSONB NOT NULL",
+			"idx_resource_audit_project_requested",
+			"prevent_resource_audit_events_mutation()",
+			"BEFORE UPDATE OR DELETE ON resource_audit_events",
+			"RAISE EXCEPTION 'resource_audit_events is append-only'",
+		} {
+			if !strings.Contains(migration.UpSQL, want) {
+				t.Fatalf("resource audit migration is missing %q", want)
+			}
+		}
+		for _, want := range []string{
+			"DROP TRIGGER IF EXISTS trg_resource_audit_events_append_only ON resource_audit_events",
+			"DROP FUNCTION IF EXISTS prevent_resource_audit_events_mutation()",
+			"DROP TABLE IF EXISTS resource_audit_events",
+		} {
+			if !strings.Contains(migration.DownSQL, want) {
+				t.Fatalf("resource audit down migration is missing %q", want)
+			}
+		}
+		return
+	}
+	t.Fatal("resource audit persistence migration 000075 is missing")
+}
+
 // TestMigrationVersionsUnique pins the loader invariant the 000057 collision
 // broke: two migration files sharing one version silently shadow each other in
 // the version-keyed loader (media_attachments won, archive_legacy_personas

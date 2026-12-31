@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -208,6 +209,65 @@ func executeTaskSessionRemoteMCPTool(ctx context.Context, name string, args map[
 		return nil, fmt.Errorf("unmarshal remote mcp tool response: %w", err)
 	}
 	return &callResp, nil
+}
+
+func searchTaskResources(ctx context.Context, query, category string) (map[string]any, error) {
+	if !boundTaskSession() {
+		return nil, errors.New("resource broker is available only in a bound task session")
+	}
+	capData, err := loadTaskSessionCapability()
+	if err != nil {
+		return nil, err
+	}
+	values := url.Values{}
+	if strings.TrimSpace(query) != "" {
+		values.Set("q", strings.TrimSpace(query))
+	}
+	if strings.TrimSpace(category) != "" {
+		values.Set("category", strings.TrimSpace(category))
+	}
+	path := "/resources/search"
+	if encoded := values.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	return taskResourceRequest(ctx, capData, http.MethodGet, path, nil)
+}
+
+func readTaskResource(ctx context.Context, id string) (map[string]any, error) {
+	if !boundTaskSession() {
+		return nil, errors.New("resource broker is available only in a bound task session")
+	}
+	capData, err := loadTaskSessionCapability()
+	if err != nil {
+		return nil, err
+	}
+	return taskResourceRequest(ctx, capData, http.MethodPost, "/resources/read", map[string]any{"id": id})
+}
+
+func invokeTaskResource(ctx context.Context, name, invocationID string, arguments map[string]any) (map[string]any, error) {
+	if !boundTaskSession() {
+		return nil, errors.New("resource broker is available only in a bound task session")
+	}
+	capData, err := loadTaskSessionCapability()
+	if err != nil {
+		return nil, err
+	}
+	return taskResourceRequest(ctx, capData, http.MethodPost, "/resources/invoke", map[string]any{"name": name, "invocation_id": invocationID, "arguments": arguments})
+}
+
+func taskResourceRequest(ctx context.Context, capData taskcli.Capability, method, path string, payload any) (map[string]any, error) {
+	status, raw, err := doTaskSessionCapabilityRequest(ctx, capData, method, path, payload)
+	if err != nil {
+		return nil, fmt.Errorf("task resource broker request: %w", err)
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("task resource broker request failed (status %d): %s", status, strings.TrimSpace(string(raw)))
+	}
+	var result map[string]any
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("unmarshal task resource broker result: %w", err)
+	}
+	return result, nil
 }
 
 func createTaskSessionConversation(ctx context.Context, agentID, projectID, title string) (any, error) {

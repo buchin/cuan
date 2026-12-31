@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -268,6 +269,11 @@ func TestCodexTaskApprovedMCPToolsIncludesReadOnlyInspectAndGatesPush(t *testing
 		return false
 	}
 	ro := codexTaskApprovedMCPTools(executionpolicy.PublicationPolicy{ReadOnlyRepository: true})
+	for _, name := range []string{"resource_search", "resource_read", "resource_invoke"} {
+		if !slices.Contains(ro, name) {
+			t.Fatalf("read-only task did not pre-approve stable broker primitive %q", name)
+		}
+	}
 	for _, want := range []string{"get_current_task", "inspect_current_project_repository", "report_current_task", "inspect_deployment_status", "browser_fetch", "verify_project_ui", "list_contacts", "get_contact"} {
 		if !contains(ro, want) {
 			t.Fatalf("read-only tool list missing %q", want)

@@ -221,7 +221,7 @@ func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconcilia
 			}
 		}
 		if sharedKeys, err := s.projectSvc.ListSharedEnvironmentKeys(ctx); err == nil && len(sharedKeys) > 0 {
-			b.WriteString("\nSaved Owner shared credentials (key names only, automatically inherited by every project task — never ask the Owner to re-enter these):\n")
+			b.WriteString("\nSaved Owner shared credentials (key names only, isolated from new task snapshots — request scoped access via Resource Broker when needed):\n")
 			b.WriteString(strings.Join(sharedKeys, ", "))
 			b.WriteByte('\n')
 		}
@@ -390,11 +390,18 @@ func (s *Server) inboxActiveProjectAndTaskContext(ctx context.Context, q db.Inbo
 			if p.LocalPath != "" {
 				b.WriteString(fmt.Sprintf("- Local Workspace: %s\n", p.LocalPath))
 			}
-			if settings.Goal != "" {
-				b.WriteString(fmt.Sprintf("- Standing Goal: %s\n", settings.Goal))
-			}
-			if settings.Instructions != "" {
-				b.WriteString(fmt.Sprintf("- Standing Project Instructions: %s\n", settings.Instructions))
+			instrMode := settings.ResourceAccessModes["context:project:instructions"]
+			if instrMode == "pull" || instrMode == "approval" {
+				if strings.TrimSpace(settings.Goal) != "" || strings.TrimSpace(settings.Instructions) != "" {
+					b.WriteString("- Standing Project Instructions: available on demand via Resource Broker (`context:project:instructions`)\n")
+				}
+			} else {
+				if settings.Goal != "" {
+					b.WriteString(fmt.Sprintf("- Standing Goal: %s\n", settings.Goal))
+				}
+				if settings.Instructions != "" {
+					b.WriteString(fmt.Sprintf("- Standing Project Instructions: %s\n", settings.Instructions))
+				}
 			}
 			if env := strings.TrimSpace(settings.Environment); env != "" {
 				keys := extractEnvKeys(env)
@@ -564,9 +571,20 @@ func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) s
 	if agentID == "" {
 		agentID = "agent_cuan"
 	}
+	var resourceModes map[string]string
+	if s.projectSvc != nil && strings.TrimSpace(projectID) != "" {
+		if p, err := s.projectSvc.Get(ctx, projectID); err == nil && p != nil {
+			resourceModes = project.SettingsFromMetadata(p.Metadata).ResourceAccessModes
+		}
+	}
 	remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgentInProject(agentID, projectID)
 	toolsByApp := make(map[string][]mcp.ToolDefinition)
+	deferredByApp := make(map[string]int)
 	for _, t := range remoteTools {
+		if mode, configured := remoteToolConfiguredAccessMode(resourceModes, t); configured && mode != "auto" {
+			deferredByApp[t.AppID]++
+			continue
+		}
 		toolsByApp[t.AppID] = append(toolsByApp[t.AppID], t)
 	}
 
@@ -576,7 +594,8 @@ func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) s
 	for _, c := range custom {
 		skillID := "skill_" + c.id
 		permittedTools := toolsByApp[c.id]
-		allowedCount := len(permittedTools)
+		deferredCount := deferredByApp[c.id]
+		allowedCount := len(permittedTools) + deferredCount
 		access := "enabled_for_current_agent"
 		if c.status != "connected" {
 			access = "unavailable_" + c.status
@@ -585,6 +604,9 @@ func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) s
 		}
 		b.WriteString(fmt.Sprintf("- %s (app_id: %s, skill_id: %s, status: %s, access: %s, transport: %s, url: %s, tools: %d)\n",
 			c.name, c.id, skillID, c.status, access, c.transport, c.baseURL, len(c.tools)))
+		if deferredCount > 0 {
+			b.WriteString(fmt.Sprintf("  on-demand tools via broker: %d\n", deferredCount))
+		}
 		if access == "enabled_for_current_agent" && len(permittedTools) > 0 && remainingToolBudget > 0 {
 			perAppBudget := 3500
 			if remainingToolBudget < perAppBudget {
@@ -632,10 +654,28 @@ func (s *Server) inboxActiveSkillsContext(ctx context.Context, q db.InboxRequest
 	if agentID == "" {
 		agentID = "agent_cuan"
 	}
+	resourceModes := map[string]string(nil)
+	projectID := ""
+	if s.projectStudioRepo != nil && strings.TrimSpace(q.RoomID) != "" {
+		if room, err := s.projectStudioRepo.GetRoomByID(ctx, q.RoomID); err == nil && room != nil {
+			projectID = room.ProjectID
+		}
+	}
+	if s.projectSvc != nil && strings.TrimSpace(projectID) != "" {
+		if p, err := s.projectSvc.Get(ctx, projectID); err == nil && p != nil {
+			resourceModes = project.SettingsFromMetadata(p.Metadata).ResourceAccessModes
+		}
+	}
 	skills := s.MCPRegistry().ActiveSkillsForAgent(agentID)
 	var activeWithContent []*mcp.Skill
 	for _, sk := range skills {
 		if sk != nil && strings.TrimSpace(sk.Content) != "" {
+			// Preserve historical injection unless an owner explicitly chose a
+			// pull-based policy. Explicit pull keeps the prompt lean and leaves the
+			// skill available through the live task resource broker.
+			if mode, configured := resourceModes["context:"+sk.ID]; configured && mode != "auto" {
+				continue
+			}
 			activeWithContent = append(activeWithContent, sk)
 		}
 	}

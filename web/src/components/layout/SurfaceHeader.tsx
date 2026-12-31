@@ -22,7 +22,7 @@ export function SurfaceHeader({ title, description, badge, leading, actions, var
           {title && <Title className={cn('min-w-0 truncate', variant === 'panel' ? 'text-base font-semibold leading-none tracking-tight text-foreground' : 'text-xs font-normal')}>{title}</Title>}
           {badge && <div className="shrink-0">{badge}</div>}
         </div>
-        {description && <p className="mt-1 truncate text-xs text-muted-foreground">{description}</p>}
+        {description && <p className={cn('mt-1 text-xs text-muted-foreground', variant === 'panel' ? 'leading-relaxed break-words' : 'truncate')}>{description}</p>}
       </div>
     </div>
     {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}

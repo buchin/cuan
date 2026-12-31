@@ -173,6 +173,7 @@ type Server struct {
 }
 
 func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server {
+	configureResourceAuditStore(db)
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
@@ -942,6 +943,10 @@ func (s *Server) routes() {
 	s.router.Patch("/api/v1/task-agent/{id}/chat/conversations/{roomID}/resolution", s.handleTaskAgentChatResolve)
 	s.router.Get("/api/v1/task-agent/{id}/mcp/remote-tools", s.handleTaskAgentRemoteMCPTools)
 	s.router.Post("/api/v1/task-agent/{id}/mcp/remote-tools/call", s.handleTaskAgentRemoteMCPToolCall)
+	s.router.Get("/api/v1/task-agent/{id}/resources/search", s.handleTaskAgentResourceSearch)
+	s.router.Post("/api/v1/task-agent/{id}/resources/read", s.handleTaskAgentResourceRead)
+	s.router.Post("/api/v1/task-agent/{id}/resources/invoke", s.handleTaskAgentResourceInvoke)
+	s.router.Get("/api/v1/task-agent/{id}/resources/grants", s.handleTaskAgentResourceGrants)
 	s.router.Post("/api/v1/task-agent/{id}/apps/provision-remote", s.handleTaskAgentProvisionRemoteApp)
 	s.router.Post("/api/v1/task-agent/{id}/project-environment/import", s.handleTaskAgentEnvironmentImport)
 	s.router.Post("/api/v1/task-agent/{id}/events/boundary", s.handleTaskAgentBoundaryEvent)
