@@ -347,6 +347,14 @@ capability file. Need structured metadata? task --help documents --report-file.
 			var dodBuilder strings.Builder
 			dodBuilder.WriteString("\n## Acceptance Criteria (Definition of Done)\nThe following criteria must be fulfilled and verified before reporting completion:\n")
 			for i, item := range detail.DoDChecklist {
+				if item.NotApplicable {
+					reason := strings.TrimSpace(item.Evidence)
+					if reason == "" {
+						reason = "deferred per Owner decision"
+					}
+					dodBuilder.WriteString(fmt.Sprintf("%d. [NOT APPLICABLE — %s] %s\n", i+1, reason, item.Text))
+					continue
+				}
 				dodBuilder.WriteString(fmt.Sprintf("%d. %s\n", i+1, item.Text))
 			}
 			instructions = dodBuilder.String() + "\n" + instructions
