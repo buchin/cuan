@@ -42,7 +42,7 @@ func (s *Server) resolveProjectDeployWebhookSecret(proj *project.ProjectResponse
 		authSecret = s.cfg.AuthSecret
 	}
 	if authSecret == "" {
-		authSecret = "cuan-default-deploy-webhook-secret"
+		return ""
 	}
 	mac := hmac.New(sha256.New, []byte(authSecret))
 	mac.Write([]byte(proj.ID))
@@ -119,8 +119,12 @@ func (s *Server) handleProjectDeployWebhook(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Verify webhook secret / signature
+	// Verify webhook secret / signature (fail closed when secret is unconfigured)
 	expectedSecret := s.resolveProjectDeployWebhookSecret(proj)
+	if strings.TrimSpace(expectedSecret) == "" {
+		respondJSONError(w, http.StatusUnauthorized, "webhook secret is not configured")
+		return
+	}
 	hubSig := r.Header.Get("X-Hub-Signature-256")
 	providedSecret := r.URL.Query().Get("secret")
 	if providedSecret == "" {

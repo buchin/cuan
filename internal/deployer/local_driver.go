@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,6 +19,10 @@ import (
 	"syscall"
 	"time"
 )
+
+// ErrUnsafeRuntimeCustom is returned when a deployment attempts to execute an
+// untrusted custom start.sh script directly on the host without sandbox isolation.
+var ErrUnsafeRuntimeCustom = errors.New("custom runtime start.sh execution is disabled without host sandbox isolation")
 
 // ManagedProcess tracks a live running process instance managed by LocalDriver.
 type ManagedProcess struct {
@@ -296,7 +301,12 @@ func (d *LocalDriver) Start(ctx context.Context, id string) error {
 
 	// Update deployment record in DB
 	if err := d.store.UpdateDeployment(ctx, dep); err != nil {
-		_ = cmd.Process.Kill()
+		if pgid, pgidErr := syscall.Getpgid(cmd.Process.Pid); pgidErr == nil {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		} else {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
 		d.portPool.Release(id)
 		return fmt.Errorf("update deployment record: %w", err)
 	}
@@ -448,7 +458,14 @@ func (d *LocalDriver) Stop(ctx context.Context, id string) error {
 		}
 	} else if dep.ProcessPID > 0 {
 		// Process is not in local memory (e.g. following daemon restart) but recorded in DB
-		if err := syscall.Kill(dep.ProcessPID, 0); err == nil {
+		pgid, pgidErr := syscall.Getpgid(dep.ProcessPID)
+		if pgidErr == nil && pgid > 0 {
+			_ = syscall.Kill(-pgid, syscall.SIGTERM)
+			time.Sleep(200 * time.Millisecond)
+			if err := syscall.Kill(-pgid, 0); err == nil {
+				_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			}
+		} else if err := syscall.Kill(dep.ProcessPID, 0); err == nil {
 			_ = syscall.Kill(dep.ProcessPID, syscall.SIGTERM)
 			time.Sleep(200 * time.Millisecond)
 			if err := syscall.Kill(dep.ProcessPID, 0); err == nil {
@@ -624,20 +641,20 @@ func (d *LocalDriver) buildProcessCommand(runtime, appDir string, port int, envV
 		}
 
 	case RuntimeCustom:
-		// Check for custom start script
+		// Fail closed: never execute untrusted custom start.sh directly on the
+		// host under the cuan.service user privilege boundary.
 		startScript := filepath.Join(appDir, "start.sh")
 		if FileExists(startScript) {
-			cmd = exec.Command("bash", "start.sh")
-		} else {
-			// Auto-fallback based on detected file types
-			if FileExists(filepath.Join(appDir, "index.php")) {
-				return d.buildProcessCommand(RuntimePHP, appDir, port, envVars)
-			}
-			if FileExists(filepath.Join(appDir, "package.json")) {
-				return d.buildProcessCommand(RuntimeNodeJS, appDir, port, envVars)
-			}
-			return d.buildProcessCommand(RuntimeStatic, appDir, port, envVars)
+			return nil, fmt.Errorf("%w: refusing to execute %s directly on host", ErrUnsafeRuntimeCustom, startScript)
 		}
+		// Auto-fallback based on detected safe managed runtime files
+		if FileExists(filepath.Join(appDir, "index.php")) {
+			return d.buildProcessCommand(RuntimePHP, appDir, port, envVars)
+		}
+		if FileExists(filepath.Join(appDir, "package.json")) {
+			return d.buildProcessCommand(RuntimeNodeJS, appDir, port, envVars)
+		}
+		return d.buildProcessCommand(RuntimeStatic, appDir, port, envVars)
 
 	default:
 		return d.buildProcessCommand(RuntimeStatic, appDir, port, envVars)
@@ -645,15 +662,8 @@ func (d *LocalDriver) buildProcessCommand(runtime, appDir string, port int, envV
 
 	cmd.Dir = appDir
 
-	// Prepare environment variables
-	cmd.Env = os.Environ()
-	cmd.Env = append(cmd.Env, fmt.Sprintf("PORT=%d", port))
-	cmd.Env = append(cmd.Env, "HOST=127.0.0.1")
-	cmd.Env = append(cmd.Env, fmt.Sprintf("CUAN_PORT=%d", port))
-
-	for k, v := range envVars {
-		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%v", k, v))
-	}
+	// Prepare minimal allowlisted environment variables (never inherit host os.Environ())
+	cmd.Env = buildDeploymentEnv(appDir, port, envVars)
 
 	return cmd, nil
 }
@@ -800,21 +810,34 @@ func cloneGitRepository(ctx context.Context, repoURL, branch, targetDir string) 
 		return fmt.Errorf("git binary not found in PATH: %w", err)
 	}
 
-	actualURL := repoURL
-	actualBranch := branch
+	actualURL := strings.TrimSpace(repoURL)
+	actualBranch := strings.TrimSpace(branch)
 	if actualBranch == "" && strings.Contains(actualURL, "#") {
 		parts := strings.SplitN(actualURL, "#", 2)
-		actualURL = parts[0]
-		actualBranch = parts[1]
+		actualURL = strings.TrimSpace(parts[0])
+		actualBranch = strings.TrimSpace(parts[1])
 	}
 
-	args := []string{"clone", "--depth", "1"}
+	if actualURL == "" || strings.HasPrefix(actualURL, "-") {
+		return fmt.Errorf("invalid git repository URL: %q", repoURL)
+	}
+	lowerURL := strings.ToLower(actualURL)
+	if strings.HasPrefix(lowerURL, "ext::") {
+		return fmt.Errorf("disallowed git repository protocol: %q", repoURL)
+	}
+	if strings.HasPrefix(actualBranch, "-") {
+		return fmt.Errorf("invalid git branch name: %q", branch)
+	}
+
+	args := []string{"-c", "protocol.ext.allow=never", "clone", "--depth", "1"}
 	if actualBranch != "" {
 		args = append(args, "-b", actualBranch)
 	}
-	args = append(args, actualURL, targetDir)
+	args = append(args, "--", actualURL, targetDir)
 
 	cmd := exec.CommandContext(ctx, gitBin, args...)
+	cmd.Env = buildMinimalEnv(targetDir, []string{"GIT_TERMINAL_PROMPT=0"})
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

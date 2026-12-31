@@ -62,6 +62,51 @@ type inboxDelegation struct {
 	ReadOnlyRepository *bool    `json:"read_only_repository,omitempty"`
 }
 
+// mergeRevisedDoDChecklist aligns an active task's DoD checklist with an
+// Owner-approved scope split: matching items retain their verified state and
+// evidence, omitted items are marked not_applicable with a reason instead of
+// vanishing silently, and any new items are appended.
+func mergeRevisedDoDChecklist(existing []task.DoDItem, nextRaw []string) []task.DoDItem {
+	next := normalizeStructuredDoD(nextRaw)
+	if len(next) == 0 {
+		return existing
+	}
+	norm := func(s string) string {
+		return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(s)), " "))
+	}
+	keptKeys := make(map[string]bool, len(next))
+	for _, item := range next {
+		keptKeys[norm(item.Text)] = true
+	}
+	existingKeys := make(map[string]bool, len(existing))
+	out := make([]task.DoDItem, 0, len(existing)+len(next))
+	for _, item := range existing {
+		key := norm(item.Text)
+		existingKeys[key] = true
+		if keptKeys[key] {
+			out = append(out, item)
+			continue
+		}
+		if item.Completed {
+			// Never silently discard already verified criteria.
+			out = append(out, item)
+			continue
+		}
+		item.Completed = false
+		item.NotApplicable = true
+		if strings.TrimSpace(item.Evidence) == "" {
+			item.Evidence = "Deferred to follow-up task per Owner scope split."
+		}
+		out = append(out, item)
+	}
+	for _, item := range next {
+		if !existingKeys[norm(item.Text)] {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 // stripInboxActionFences removes machine-action fences (```cuan-... blocks)
 // from owner-visible prose. A reply carries a single application action, so
 // any other cuan-* fence beside the delegation block is not executed by this
@@ -427,6 +472,10 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			// The Owner is explicitly revising a different task, not approving
 			// this older task's continuation card.
 			approvedPlan = nil
+		} else if d.TaskID == c.TaskID && currentUserTurn && authenticatedCurrentTurn && d.Action != "save" && d.ProposalID == "" {
+			// An authenticated Owner turn explicitly revising the same task
+			// supersedes the stale continuation card even if the SM omits dod_checklist.
+			approvedPlan = nil
 		} else if d.Action == "save" || d.TaskID != c.TaskID || d.ProjectID != plan.Plan.ProjectID || d.Revision != c.Revision {
 			return fail("the continuation differs from the approved recommendation")
 		}
@@ -687,7 +736,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 				return fail("the task could not be returned for correction")
 			}
 		}
-		if currentUserTurn && authenticatedCurrentTurn && (d.AllowPush != nil || d.AllowDeploy != nil || d.ReadOnlyRepository != nil || d.RequiredStages != nil) {
+		if currentUserTurn && authenticatedCurrentTurn && (d.AllowPush != nil || d.AllowDeploy != nil || d.ReadOnlyRepository != nil || d.RequiredStages != nil || len(d.DoDChecklist) > 0) {
 			if invalid := task.InvalidStages(d.RequiredStages); len(invalid) > 0 {
 				return fail("the requested stages are invalid")
 			}
@@ -712,6 +761,10 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			if d.RequiredStages != nil {
 				normalized := task.NormalizeStages(d.RequiredStages)
 				pubReq.RequiredStages = &normalized
+			}
+			if len(d.DoDChecklist) > 0 {
+				merged := mergeRevisedDoDChecklist(t.DoDChecklist, d.DoDChecklist)
+				pubReq.DoDChecklist = &merged
 			}
 			if _, upErr := s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", pubReq); upErr != nil {
 				return fail("the task publication policy could not be updated")

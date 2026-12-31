@@ -61,7 +61,9 @@ func setupTestServerWithDomain(t *testing.T) (*server.Server, *domain.MockDNSRes
 		BaseDomain: "cuan.app",
 	}
 
-	srv := server.NewServer(cfg, nil)
+	authSvc, ownerToken := newTestOwnerAuth(t)
+	srv := server.NewServer(cfg, nil, authSvc)
+	registerTestOwnerToken(t, srv, ownerToken)
 
 	// Replace with memory store and mock drivers for fast, isolated test
 	domRepo := cuanDB.NewMemoryDomainRepository()
@@ -101,7 +103,7 @@ func TestDomainHandlers_CreateDeploymentDomain(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
-	srv.Router().ServeHTTP(w, req)
+	serveAuthed(srv, w, req)
 
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected status 201 Created, got %d: %s", w.Code, w.Body.String())
@@ -136,7 +138,7 @@ func TestDomainHandlers_CreateDeploymentDomain(t *testing.T) {
 	dupReq := httptest.NewRequest(http.MethodPost, "/api/deployments/dep_test_100/domains", bytes.NewReader(reqBody))
 	dupReq.Header.Set("Content-Type", "application/json")
 	dupW := httptest.NewRecorder()
-	srv.Router().ServeHTTP(dupW, dupReq)
+	serveAuthed(srv, dupW, dupReq)
 	if dupW.Code != http.StatusConflict {
 		t.Fatalf("expected status 409 Conflict for duplicate domain, got %d", dupW.Code)
 	}
@@ -145,7 +147,7 @@ func TestDomainHandlers_CreateDeploymentDomain(t *testing.T) {
 	notFoundReq := httptest.NewRequest(http.MethodPost, "/api/deployments/dep_nonexistent/domains", bytes.NewReader(reqBody))
 	notFoundReq.Header.Set("Content-Type", "application/json")
 	notFoundW := httptest.NewRecorder()
-	srv.Router().ServeHTTP(notFoundW, notFoundReq)
+	serveAuthed(srv, notFoundW, notFoundReq)
 	if notFoundW.Code != http.StatusNotFound {
 		t.Fatalf("expected status 404 Not Found for nonexistent deployment, got %d", notFoundW.Code)
 	}
@@ -155,7 +157,7 @@ func TestDomainHandlers_CreateDeploymentDomain(t *testing.T) {
 	badReq := httptest.NewRequest(http.MethodPost, "/api/deployments/dep_test_100/domains", bytes.NewReader(badReqBody))
 	badReq.Header.Set("Content-Type", "application/json")
 	badW := httptest.NewRecorder()
-	srv.Router().ServeHTTP(badW, badReq)
+	serveAuthed(srv, badW, badReq)
 	if badW.Code != http.StatusBadRequest {
 		t.Fatalf("expected status 400 Bad Request for invalid domain, got %d", badW.Code)
 	}
@@ -183,7 +185,7 @@ func TestDomainHandlers_ListDomains(t *testing.T) {
 	// 1. List by deployment: GET /api/deployments/dep_test_100/domains
 	req1 := httptest.NewRequest(http.MethodGet, "/api/deployments/dep_test_100/domains", nil)
 	w1 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w1, req1)
+	serveAuthed(srv, w1, req1)
 
 	if w1.Code != http.StatusOK {
 		t.Fatalf("expected status 200 OK, got %d: %s", w1.Code, w1.Body.String())
@@ -202,7 +204,7 @@ func TestDomainHandlers_ListDomains(t *testing.T) {
 	// 2. List all: GET /api/domains
 	req2 := httptest.NewRequest(http.MethodGet, "/api/domains", nil)
 	w2 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w2, req2)
+	serveAuthed(srv, w2, req2)
 	if w2.Code != http.StatusOK {
 		t.Fatalf("expected status 200 OK, got %d", w2.Code)
 	}
@@ -218,7 +220,7 @@ func TestDomainHandlers_ListDomains(t *testing.T) {
 	// 3. List with filter: GET /api/domains?deployment_id=dep_other_200
 	req3 := httptest.NewRequest(http.MethodGet, "/api/domains?deployment_id=dep_other_200", nil)
 	w3 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w3, req3)
+	serveAuthed(srv, w3, req3)
 	if w3.Code != http.StatusOK {
 		t.Fatalf("expected status 200 OK, got %d", w3.Code)
 	}
@@ -245,7 +247,7 @@ func TestDomainHandlers_GetDomain(t *testing.T) {
 	// 1. Success lookup
 	req := httptest.NewRequest(http.MethodGet, "/api/domains/dom_lookup_1", nil)
 	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
+	serveAuthed(srv, w, req)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d", w.Code)
@@ -262,7 +264,7 @@ func TestDomainHandlers_GetDomain(t *testing.T) {
 	// 2. Not found lookup
 	reqNotFound := httptest.NewRequest(http.MethodGet, "/api/domains/dom_unknown", nil)
 	wNotFound := httptest.NewRecorder()
-	srv.Router().ServeHTTP(wNotFound, reqNotFound)
+	serveAuthed(srv, wNotFound, reqNotFound)
 	if wNotFound.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 Not Found, got %d", wNotFound.Code)
 	}
@@ -284,7 +286,7 @@ func TestDomainHandlers_VerifyDomain_SuccessAndFailure(t *testing.T) {
 	// Case 1: Verification probe fails (no DNS record configured yet)
 	verifyReq1 := httptest.NewRequest(http.MethodPost, "/api/domains/dom_verify_test/verify", nil)
 	w1 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w1, verifyReq1)
+	serveAuthed(srv, w1, verifyReq1)
 
 	if w1.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK with failed verification status, got %d", w1.Code)
@@ -307,7 +309,7 @@ func TestDomainHandlers_VerifyDomain_SuccessAndFailure(t *testing.T) {
 
 	verifyReq2 := httptest.NewRequest(http.MethodPost, "/api/domains/dom_verify_test/verify", nil)
 	w2 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w2, verifyReq2)
+	serveAuthed(srv, w2, verifyReq2)
 
 	if w2.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d: %s", w2.Code, w2.Body.String())
@@ -359,7 +361,7 @@ func TestDomainHandlers_DeleteDomain(t *testing.T) {
 	// Delete domain
 	req := httptest.NewRequest(http.MethodDelete, "/api/domains/dom_del_1", nil)
 	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
+	serveAuthed(srv, w, req)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK on deletion, got %d: %s", w.Code, w.Body.String())
@@ -385,7 +387,7 @@ func TestDomainHandlers_EndToEndWithCaddyAsk(t *testing.T) {
 	regBody := []byte(`{"domain": "secure.myagency.com"}`)
 	regReq := httptest.NewRequest(http.MethodPost, "/api/deployments/dep_test_100/domains", bytes.NewReader(regBody))
 	regW := httptest.NewRecorder()
-	srv.Router().ServeHTTP(regW, regReq)
+	serveAuthed(srv, regW, regReq)
 	if regW.Code != http.StatusCreated {
 		t.Fatalf("expected 201 Created, got %d", regW.Code)
 	}
@@ -399,7 +401,7 @@ func TestDomainHandlers_EndToEndWithCaddyAsk(t *testing.T) {
 	// Step 2: Query /api/caddy/ask while domain is pending -> Must be HTTP 403 Forbidden
 	askReq1 := httptest.NewRequest(http.MethodGet, "/api/caddy/ask?domain=secure.myagency.com", nil)
 	askW1 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(askW1, askReq1)
+	serveAuthed(srv, askW1, askReq1)
 	if askW1.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden for pending domain, got %d", askW1.Code)
 	}
@@ -409,7 +411,7 @@ func TestDomainHandlers_EndToEndWithCaddyAsk(t *testing.T) {
 
 	verifyReq := httptest.NewRequest(http.MethodPost, "/api/domains/"+domainID+"/verify", nil)
 	verifyW := httptest.NewRecorder()
-	srv.Router().ServeHTTP(verifyW, verifyReq)
+	serveAuthed(srv, verifyW, verifyReq)
 	if verifyW.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK on verify, got %d", verifyW.Code)
 	}
@@ -426,7 +428,7 @@ func TestDomainHandlers_EndToEndWithCaddyAsk(t *testing.T) {
 	// Step 4: Query /api/caddy/ask now that domain is verified -> Must be HTTP 200 OK!
 	askReq2 := httptest.NewRequest(http.MethodGet, "/api/caddy/ask?domain=secure.myagency.com", nil)
 	askW2 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(askW2, askReq2)
+	serveAuthed(srv, askW2, askReq2)
 	if askW2.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK for verified domain, got %d: %s", askW2.Code, askW2.Body.String())
 	}
@@ -434,14 +436,14 @@ func TestDomainHandlers_EndToEndWithCaddyAsk(t *testing.T) {
 	// Step 5: Delete domain -> /api/caddy/ask must return 403 Forbidden again
 	delReq := httptest.NewRequest(http.MethodDelete, "/api/domains/"+domainID, nil)
 	delW := httptest.NewRecorder()
-	srv.Router().ServeHTTP(delW, delReq)
+	serveAuthed(srv, delW, delReq)
 	if delW.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK on delete, got %d", delW.Code)
 	}
 
 	askReq3 := httptest.NewRequest(http.MethodGet, "/api/caddy/ask?domain=secure.myagency.com", nil)
 	askW3 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(askW3, askReq3)
+	serveAuthed(srv, askW3, askReq3)
 	if askW3.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden after domain was deleted, got %d", askW3.Code)
 	}

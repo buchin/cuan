@@ -282,7 +282,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		if workspace == "" {
 			guidance += "\n\n" + cuanPrompt.NoWorkspaceGuidance
 		}
-		guidance += inboxScrumMasterDirectives
+		guidance += "\n\n" + cuanPrompt.SMSoul() + "\n" + inboxScrumMasterDirectives
 		system = inboxCoordinatorInstruction + "\n\nWhen delegating project work (inspect, audit, fix, or build), emit the delegation or approval action directly without reading repository source files first; leave source inspection to the task runner.\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + guidance + "\n\nYour display name: " + name + "\n\nContext data:\n" + prompt
 		if directCoordinator {
 			directGuidance := "DO NOT CALL ANY TOOLS (zero file/search tools)."

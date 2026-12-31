@@ -1092,6 +1092,9 @@ func (s *Server) routes() {
 			// Projects endpoints (T3)
 			s.registerProjectRoutes(pr)
 
+			// Deployer, BYOS, domain, alert, provisioner & script-deploy endpoints (Owner-only)
+			s.registerDeployerProtectedRoutes(pr)
+
 			// Sponsorship moderation endpoints (S02.4)
 			s.registerSponsorshipProtectedRoutes(pr)
 

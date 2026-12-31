@@ -41,11 +41,7 @@ func NewLocalCommandExecutor() *LocalCommandExecutor {
 func (e *LocalCommandExecutor) Execute(ctx context.Context, dir string, env []string, stdout io.Writer, stderr io.Writer, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
-	if len(env) > 0 {
-		cmd.Env = append(os.Environ(), env...)
-	} else {
-		cmd.Env = os.Environ()
-	}
+	cmd.Env = buildMinimalEnv(dir, env)
 
 	// Set process group to allow killing entire child process tree on cancel
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

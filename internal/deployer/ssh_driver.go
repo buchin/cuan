@@ -278,6 +278,9 @@ func StreamZipAsTarToSSH(ctx context.Context, client *SSHClient, id string, zipR
 		}
 	}()
 
+	if err := ValidateDeploymentID(id); err != nil {
+		return "", fmt.Errorf("invalid deployment id: %w", err)
+	}
 	remoteDir := fmt.Sprintf("cuan-apps/%s", id)
 	extractCmd := fmt.Sprintf("mkdir -p ~/%s && tar -xf - -C ~/%s", remoteDir, remoteDir)
 	_, stderr, err := client.RunCommandWithInput(ctx, extractCmd, pr)
@@ -479,6 +482,9 @@ func (d *RemoteSSHDriver) Start(ctx context.Context, id string) error {
 		dep.InternalPort = port
 	}
 
+	if err := ValidateDeploymentID(id); err != nil {
+		return fmt.Errorf("invalid deployment id: %w", err)
+	}
 	remoteDir := fmt.Sprintf("cuan-apps/%s", id)
 
 	// 3. Build runner command
@@ -496,9 +502,16 @@ func (d *RemoteSSHDriver) Start(ctx context.Context, id string) error {
 		runCmd = fmt.Sprintf("python3 -m http.server %d --bind 0.0.0.0 --directory ~/%s 2>/dev/null || php -S 0.0.0.0:%d -t ~/%s", dep.InternalPort, remoteDir, dep.InternalPort, remoteDir)
 	}
 
-	// 4. Build environment variables string
+	// 4. Build environment variables string (validate keys to prevent shell injection)
 	envPrefix := fmt.Sprintf("PORT=%d CUAN_PORT=%d HOST=0.0.0.0", dep.InternalPort, dep.InternalPort)
 	for k, v := range dep.EnvVars {
+		if !isValidEnvKey(k) || isBlockedEnvKey(k) {
+			continue
+		}
+		upper := strings.ToUpper(k)
+		if upper == "PORT" || upper == "CUAN_PORT" || upper == "HOST" {
+			continue
+		}
 		escapedVal := strings.ReplaceAll(fmt.Sprintf("%v", v), "'", "'\\''")
 		envPrefix += fmt.Sprintf(" %s='%s'", k, escapedVal)
 	}
@@ -585,7 +598,10 @@ func (d *RemoteSSHDriver) Stop(ctx context.Context, id string) error {
 		if decErr == nil {
 			client, clientErr := d.sshManager.GetClient(ctx, srv, decryptedKey)
 			if clientErr == nil {
-				remoteDir := fmt.Sprintf("cuan-apps/%s", id)
+				if err := ValidateDeploymentID(id); err != nil {
+		return fmt.Errorf("invalid deployment id: %w", err)
+	}
+	remoteDir := fmt.Sprintf("cuan-apps/%s", id)
 				stopScript := fmt.Sprintf(`PID=$(cat ~/%s/app.pid 2>/dev/null || echo %d)
 if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
     kill -15 "$PID" 2>/dev/null
@@ -838,7 +854,10 @@ func (d *RemoteSSHDriver) Delete(ctx context.Context, id string) error {
 		if decErr == nil {
 			client, clientErr := d.sshManager.GetClient(ctx, srv, decryptedKey)
 			if clientErr == nil {
-				remoteDir := fmt.Sprintf("cuan-apps/%s", id)
+				if err := ValidateDeploymentID(id); err != nil {
+		return fmt.Errorf("invalid deployment id: %w", err)
+	}
+	remoteDir := fmt.Sprintf("cuan-apps/%s", id)
 				_, _, _ = client.RunCommand(ctx, fmt.Sprintf("rm -rf ~/%s", remoteDir))
 			}
 		}
