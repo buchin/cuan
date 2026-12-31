@@ -118,6 +118,19 @@ func parseInboxTaskClose(content string) (string, *inboxTaskCloseAction, error) 
 	return strings.TrimSpace(normalized[:start]), &a, nil
 }
 
+func (s *Server) stopActiveTaskExecution(ctx context.Context, taskID string) {
+	if s.taskSvc != nil {
+		_, _ = s.taskSvc.CancelLaunches(ctx, taskID, time.Now().UTC())
+	}
+	if s.terminalManager != nil {
+		_ = s.terminalManager.CloseSession(taskID)
+	}
+	if s.taskSvc != nil {
+		_ = s.taskSvc.FinishTaskLaunches(ctx, taskID, "cancelled")
+	}
+	s.kickTaskLaunches()
+}
+
 func (s *Server) applyInboxTaskClose(ctx context.Context, q db.InboxRequest, content string) string {
 	cleanText, action, err := parseInboxTaskClose(content)
 	if err != nil {
@@ -135,6 +148,9 @@ func (s *Server) applyInboxTaskClose(ctx context.Context, q db.InboxRequest, con
 	detail, err := s.taskSvc.GetTaskDetail(ctx, action.TaskID)
 	if err != nil || detail == nil {
 		return cleanText + fmt.Sprintf("\n\n⚠️ Could not load task %s: %v", action.TaskID, err)
+	}
+	if detail.Status == task.TaskStatusDoing || detail.Status == task.TaskStatusQueued {
+		s.stopActiveTaskExecution(ctx, action.TaskID)
 	}
 	note := strings.TrimSpace(action.Reason)
 	if note == "" {
@@ -210,15 +226,7 @@ func (s *Server) applyInboxTaskCancel(ctx context.Context, q db.InboxRequest, co
 		author = "scrum_master"
 	}
 
-	// 1. Cancel queued launches
-	_, _ = s.taskSvc.CancelLaunches(ctx, action.TaskID, time.Now().UTC())
-
-	// 2. Cancel active running/queued attempt
-	if s.terminalManager != nil {
-		_ = s.terminalManager.CloseSession(action.TaskID)
-	}
-	_ = s.taskSvc.FinishTaskLaunches(ctx, action.TaskID, "cancelled")
-	s.kickTaskLaunches()
+	s.stopActiveTaskExecution(ctx, action.TaskID)
 	_, cancelErr := s.taskSvc.CancelTask(ctx, action.TaskID, author)
 	if cancelErr != nil {
 		// Nothing is running, so there is no attempt to cancel (e.g. a blocked or
