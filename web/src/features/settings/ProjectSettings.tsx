@@ -43,6 +43,7 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
   baselineRef.current = baseline
   const [form, setForm] = useState(baseline)
   const [version, setVersion] = useState(project.updated_at)
+  const [activeTab, setActiveTab] = useState<'general' | 'access'>(legacySection === 'environment' ? 'access' : 'general')
   const [conflict, setConflict] = useState(false)
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('')
   const [showSecrets, setShowSecrets] = useState(false)
@@ -181,6 +182,30 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
       } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save changes. Try again.'); setConflict(cause instanceof ApiError && cause.status === 409) }
       finally { setBusy(false) }
     }}>
+      <div role="tablist" aria-label={t('Project settings sections')} className="flex items-center gap-6 border-b border-border/40">
+        {([
+          { id: 'general' as const, label: t('General') },
+          { id: 'access' as const, label: t('Access & materials') },
+        ]).map(tab => {
+          const active = activeTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-testid={`project-settings-tab-${tab.id}`}
+              onClick={() => setActiveTab(tab.id)}
+              className={`relative min-h-11 px-0.5 text-sm transition-colors cursor-pointer ${active ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              {tab.label}
+              {active && <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-foreground/80" />}
+            </button>
+          )
+        })}
+      </div>
+
+      <div hidden={activeTab !== 'general'} className="space-y-6">
       <section className="space-y-4">
         <h2 className="text-sm font-semibold">{t('General')}</h2>
         <FormField label={t('Project name')} htmlFor="project-name" required>
@@ -350,18 +375,21 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
           </div>
         </details>
       </section>
+      </div>
 
-      <ProjectResourceAccess
-        resources={resources}
-        loaded={resourcesLoaded}
-        busy={busy || resourceBusy}
-        loadError={resourceError}
-        promptInventory={promptInventory}
-        auditEvents={auditEvents}
-        onModeChange={changeResourceMode}
-        onGrant={grantResource}
-        onRevoke={revokeResource}
-      />
+      {activeTab === 'access' && (
+        <ProjectResourceAccess
+          resources={resources}
+          loaded={resourcesLoaded}
+          busy={busy || resourceBusy}
+          loadError={resourceError}
+          promptInventory={promptInventory}
+          auditEvents={auditEvents}
+          onModeChange={changeResourceMode}
+          onGrant={grantResource}
+          onRevoke={revokeResource}
+        />
+      )}
 
       {error && <div role="alert" className="text-sm text-destructive">{t(error)}
         {conflict && <button type="button" className="action-secondary mt-2" disabled={busy} onClick={async () => {
