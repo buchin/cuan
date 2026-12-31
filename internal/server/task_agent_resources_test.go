@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -253,6 +254,20 @@ func TestResourceBrokerContextGrantRevokeAndAudit(t *testing.T) {
 	}
 	defer cleanup()
 
+	// An approval-gated document request must be denied before filesystem
+	// lookup, so a missing path cannot reveal whether a document exists.
+	const gatedDocID = "context:doc:private/missing.md"
+	if _, err := s.projectSvc.SetResourceAccessMode(ctx, "default", gatedDocID, "approval"); err != nil {
+		t.Fatal(err)
+	}
+	gatedDocReq := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/resources/read", strings.NewReader(`{"id":"`+gatedDocID+`"}`))
+	gatedDocReq.Header.Set("Authorization", "Bearer "+token)
+	gatedDocResp := httptest.NewRecorder()
+	s.Router().ServeHTTP(gatedDocResp, gatedDocReq)
+	if gatedDocResp.Code != http.StatusForbidden {
+		t.Fatalf("expected approval-gated document read to be denied before filesystem lookup, got %d body=%s", gatedDocResp.Code, gatedDocResp.Body.String())
+	}
+
 	// Project instructions are discoverable and readable on demand.
 	readReq := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/resources/read", strings.NewReader(`{"id":"context:project:instructions"}`))
 	readReq.Header.Set("Authorization", "Bearer "+token)
@@ -346,6 +361,16 @@ func TestPhase5TelemetryAndProjectDocsDiscovery(t *testing.T) {
 	if err := os.WriteFile(docsDir+"/guide.md", []byte("# Guide\nOn-demand content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	outsideDocs := filepath.Join(dir, "outside-docs")
+	if err := os.MkdirAll(outsideDocs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideDocs, "guide.md"), []byte("outside-docs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDocs, filepath.Join(docsDir, "linked")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(dir+"/secret.txt", []byte("outside-docs"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +385,7 @@ func TestPhase5TelemetryAndProjectDocsDiscovery(t *testing.T) {
 	if content, ok := readProjectDocResource(dir, "guide.md"); !ok || !strings.Contains(content, "On-demand content") {
 		t.Fatalf("expected safe doc read, got ok=%v content=%q", ok, content)
 	}
-	for _, bad := range []string{"../secret.txt", "/etc/passwd", ".hidden.md", "guide.sh"} {
+	for _, bad := range []string{"../secret.txt", "/etc/passwd", ".hidden.md", "guide.sh", "linked/guide.md"} {
 		if _, ok := readProjectDocResource(dir, bad); ok {
 			t.Fatalf("expected traversal/invalid doc path %q to be rejected", bad)
 		}

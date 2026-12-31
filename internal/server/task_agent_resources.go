@@ -468,16 +468,16 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 	}
 	if strings.HasPrefix(req.ID, "context:doc:") {
 		rel := strings.TrimPrefix(req.ID, "context:doc:")
-		content, ok := readProjectDocResource(projectLocalPath, rel)
-		if !ok {
-			resourceAudit(g.TaskID, detail.ProjectID, "read", "context", "", "deny")
-			respondJSONError(w, http.StatusNotFound, "document resource is unavailable")
-			return
-		}
 		allowed, _, reason, _ := project.EvaluateResourceAccess(settings, req.ID, g.TaskID, "pull", now)
 		if !allowed {
 			recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: filepath.Base(rel), Operation: "read", Decision: "approval_required", ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion})
 			respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
+			return
+		}
+		content, ok := readProjectDocResource(projectLocalPath, rel)
+		if !ok {
+			resourceAudit(g.TaskID, detail.ProjectID, "read", "context", "", "deny")
+			respondJSONError(w, http.StatusNotFound, "document resource is unavailable")
 			return
 		}
 		if err := recordResourceAuditErr(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: filepath.Base(rel), Operation: "read", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion}); err != nil {
@@ -943,9 +943,20 @@ func readProjectDocResource(localPath, rel string) (string, bool) {
 	if err != nil || !strings.HasPrefix(absFull, docsRoot+string(filepath.Separator)) {
 		return "", false
 	}
-	info, err := os.Lstat(absFull)
-	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return "", false
+	current := docsRoot
+	parts := strings.Split(filepath.FromSlash(rel), string(filepath.Separator))
+	for i, part := range parts {
+		current = filepath.Join(current, part)
+		info, statErr := os.Lstat(current)
+		if statErr != nil || info.Mode()&os.ModeSymlink != 0 {
+			return "", false
+		}
+		if i < len(parts)-1 && !info.IsDir() {
+			return "", false
+		}
+		if i == len(parts)-1 && info.IsDir() {
+			return "", false
+		}
 	}
 	data, err := os.ReadFile(absFull)
 	if err != nil {
