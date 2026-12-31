@@ -354,7 +354,15 @@ capability file. Need structured metadata? task --help documents --report-file.
 		// Entry points supply the actual repository guidance once. This private
 		// guide carries reporting/workflow context, never the API host's AGENTS.
 		instructions = workflow.Developer + "\n\n" + instructions
-		if techTaste := s.formatTechnicalTastePrompt(ctx); techTaste != "" {
+		techTasteMode := ""
+		if s.projectSvc != nil && detail.ProjectID != "" {
+			if p, projErr := s.projectSvc.Get(ctx, detail.ProjectID); projErr == nil && p != nil {
+				techTasteMode = project.SettingsFromMetadata(p.Metadata).ResourceAccessModes["context:taste:technical"]
+			}
+		}
+		if techTasteMode == "pull" || techTasteMode == "approval" {
+			instructions += "\n\nTechnical Taste is available on demand via the Resource Broker (`context:taste:technical`).\n"
+		} else if techTaste := s.formatTechnicalTastePrompt(ctx); techTaste != "" {
 			instructions += "\n\n" + techTaste + "\n"
 		}
 	}

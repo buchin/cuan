@@ -216,7 +216,7 @@ export function ProjectResourceAccess({
       </div>
 
       {promptInventory && (
-        <p className="text-xs text-muted-foreground tabular-nums">
+        <p className="hidden text-xs text-muted-foreground tabular-nums sm:block" data-testid="prompt-footprint-summary">
           {t('Prompt footprint')}: {t('Always available')} {formatBytes(promptInventory.total_auto_bytes)} ·{' '}
           {t('When requested')} {formatBytes(promptInventory.total_pull_bytes)}
         </p>
@@ -346,12 +346,14 @@ export function ProjectResourceAccess({
         title={t('Add access or material')}
         description={t('New resources default to safe on-demand or approval-gated access.')}
         size="sm"
+        data-testid="resource-add-drawer"
       >
-        <div className="space-y-4">
+        <div className="space-y-5">
           <div className="space-y-1.5">
             <span className="text-xs text-muted-foreground">{t('Category')}</span>
             <select
               aria-label={t('Category')}
+              data-testid="resource-add-category"
               className="field-control min-h-11 w-full"
               value={addKind}
               onChange={event => setAddKind(event.target.value as ProjectResource['category'])}
@@ -361,20 +363,71 @@ export function ProjectResourceAccess({
               <option value="context">{t('Guides & files')}</option>
             </select>
           </div>
-          {addKind === 'secret' && (
-            <Link to="#project-settings-environment" onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 items-center px-3.5 text-sm" data-testid="resource-add-secret-link">
-              {t('Open project environment')}
-            </Link>
+
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {addKind === 'secret' &&
+              t('Add project credentials in the Environment section above or store them centrally in Cuan. They are isolated from new task snapshots until approved.')}
+            {addKind === 'tool' &&
+              t('Connect external services in Settings > Integrations. New tools appear here automatically without restarting active sessions.')}
+            {addKind === 'context' &&
+              t('Manage Brand & Technical preferences in Settings > Taste, or edit Project instructions above. Set items to When requested to keep prompts light.')}
+          </p>
+
+          {resources.filter(item => item.category === addKind).length > 0 && (
+            <div className="space-y-1 border-t border-border/40 pt-4">
+              <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                {t(addKind === 'secret' ? 'Keys' : addKind === 'tool' ? 'Tools' : 'Guides & files')}
+              </h3>
+              <div className="divide-y divide-border/40">
+                {resources
+                  .filter(item => item.category === addKind)
+                  .map(item => (
+                    <div key={item.id} className="space-y-1.5 py-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-foreground">{item.name}</p>
+                        <p className="truncate text-xs text-muted-foreground">{scopeLabel(item)}</p>
+                      </div>
+                      <select
+                        aria-label={`${t('Access mode for')} ${item.name}`}
+                        data-testid={`resource-add-mode-${item.id}`}
+                        className="field-control min-h-10 w-full text-xs"
+                        value={item.access_mode}
+                        disabled={busy}
+                        onChange={event => handleMode(item.id, event.target.value as ResourceAccessMode)}
+                      >
+                        <option value="auto">{t('Always available')}</option>
+                        <option value="pull">{t('When requested')}</option>
+                        <option value="approval">{t('Approval required')}</option>
+                      </select>
+                    </div>
+                  ))}
+              </div>
+            </div>
           )}
-          {addKind === 'tool' && (
-            <Link to="/settings/integrations" onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 items-center px-3.5 text-sm" data-testid="resource-add-tool-link">
-              {t('Open integrations')}
-            </Link>
-          )}
-          {addKind === 'context' && (
-            <Link to="#project-instructions" onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 items-center px-3.5 text-sm" data-testid="resource-add-context-link">
-              {t('Edit project instructions')}
-            </Link>
+
+          <div className="border-t border-border/40 pt-4">
+            {addKind === 'secret' && (
+              <Link to="#project-settings-environment" onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 w-full items-center justify-center px-3.5 text-sm" data-testid="resource-add-secret-link">
+                {t('Open project environment')}
+              </Link>
+            )}
+            {addKind === 'tool' && (
+              <Link to="/settings/integrations" onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 w-full items-center justify-center px-3.5 text-sm" data-testid="resource-add-tool-link">
+                {t('Open integrations')}
+              </Link>
+            )}
+            {addKind === 'context' && (
+              <Link to="#project-instructions" onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 w-full items-center justify-center px-3.5 text-sm" data-testid="resource-add-context-link">
+                {t('Edit project instructions')}
+              </Link>
+            )}
+          </div>
+
+          {promptInventory && (
+            <p className="border-t border-border/40 pt-3 text-xs text-muted-foreground tabular-nums" data-testid="drawer-prompt-footprint">
+              {t('Prompt footprint')}: {t('Always available')} {formatBytes(promptInventory.total_auto_bytes)} ·{' '}
+              {t('When requested')} {formatBytes(promptInventory.total_pull_bytes)}
+            </p>
           )}
         </div>
       </SlideDrawer>

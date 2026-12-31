@@ -26,6 +26,47 @@ type PromptSizeInventory struct {
 	TotalPullBytes    int `json:"total_pull_bytes"`
 }
 
+// Phase5Telemetry tracks pull-based migration coverage and rollback readiness
+// before push inheritance is retired (Phase 5).
+type Phase5Telemetry struct {
+	TotalResources      int `json:"total_resources"`
+	PullOrApprovalCount int `json:"pull_or_approval_count"`
+	LegacyAutoCount     int `json:"legacy_auto_count"`
+	SecretKeysTotal     int `json:"secret_keys_total"`
+	SecretKeysProtected int `json:"secret_keys_protected"`
+	SharedKeysIsolated  int `json:"shared_keys_isolated"`
+	PullCoveragePercent int `json:"pull_coverage_percent"`
+	DecommissionReady   bool `json:"decommission_ready"`
+	AuditEventsCount    int `json:"audit_events_count"`
+}
+
+func computePhase5Telemetry(resources []taskResource, auditCount int) Phase5Telemetry {
+	var tel Phase5Telemetry
+	tel.TotalResources = len(resources)
+	tel.AuditEventsCount = auditCount
+	for _, r := range resources {
+		if r.AccessMode == "pull" || r.AccessMode == "approval" {
+			tel.PullOrApprovalCount++
+		} else if r.LegacyCompatibility {
+			tel.LegacyAutoCount++
+		}
+		if r.Category == "secret" {
+			tel.SecretKeysTotal++
+			if r.AccessMode == "pull" || r.AccessMode == "approval" {
+				tel.SecretKeysProtected++
+			}
+			if r.Scope == "shared" {
+				tel.SharedKeysIsolated++
+			}
+		}
+	}
+	if tel.TotalResources > 0 {
+		tel.PullCoveragePercent = (tel.PullOrApprovalCount * 100) / tel.TotalResources
+	}
+	tel.DecommissionReady = tel.SecretKeysTotal == tel.SecretKeysProtected
+	return tel
+}
+
 func (s *Server) projectResourceCatalogWithInventory(ctx context.Context, projectID string, metadata []byte) ([]taskResource, PromptSizeInventory) {
 	settings := project.SettingsFromMetadata(metadata)
 	now := time.Now().UTC()
@@ -293,11 +334,13 @@ func (s *Server) handleProjectResourceCatalog(w http.ResponseWriter, r *http.Req
 	}
 	settings := project.SettingsFromMetadata(p.Metadata)
 	resources, inventory := s.projectResourceCatalogWithInventory(r.Context(), p.ID, p.Metadata)
+	events := listResourceAuditEvents(p.ID, "", 30)
 	respondJSON(w, http.StatusOK, map[string]any{
 		"resources":        resources,
 		"policy_version":   settings.ResourcePolicyVersion,
 		"prompt_inventory": inventory,
-		"audit_events":     listResourceAuditEvents(p.ID, "", 30),
+		"audit_events":     events,
+		"phase5_telemetry": computePhase5Telemetry(resources, len(events)),
 	})
 }
 
@@ -493,4 +536,84 @@ func (s *Server) handleProjectResourceMigrate(w http.ResponseWriter, r *http.Req
 		})
 	}
 	respondJSON(w, http.StatusOK, preview)
+}
+
+func (s *Server) handleProjectResourceRollback(w http.ResponseWriter, r *http.Request) {
+	owner := s.accountOwner(w, r)
+	if owner == "" {
+		return
+	}
+	if s.projectSvc == nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "Project settings are unavailable.")
+		return
+	}
+	projectID := chi.URLParam(r, "id")
+	var request struct {
+		ID                string `json:"id"`
+		Mode              string `json:"mode"`
+		ConfirmBroadScope bool   `json:"confirm_broad_scope"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024)).Decode(&request); err != nil || strings.TrimSpace(request.ID) == "" {
+		respondJSONError(w, http.StatusBadRequest, "Choose a resource to roll back.")
+		return
+	}
+	targetMode := strings.TrimSpace(request.Mode)
+	if targetMode == "" {
+		targetMode = "auto"
+	}
+	if targetMode != "auto" && targetMode != "pull" && targetMode != "approval" {
+		respondJSONError(w, http.StatusBadRequest, "Invalid rollback access mode.")
+		return
+	}
+	p, err := s.projectSvc.Get(r.Context(), projectID)
+	if err != nil || p == nil {
+		respondJSONError(w, http.StatusNotFound, "Project not found.")
+		return
+	}
+	parts := strings.SplitN(request.ID, ":", 2)
+	if len(parts) != 2 || parts[1] == "" {
+		respondJSONError(w, http.StatusBadRequest, "Invalid resource ID.")
+		return
+	}
+	if parts[0] == "secret" && project.IsBroadScopeCredential(parts[1]) && targetMode == "auto" && !request.ConfirmBroadScope {
+		respondJSONError(w, http.StatusBadRequest, "Broad-scope credential rollback to auto requires explicit confirmation.")
+		return
+	}
+	found := false
+	for _, item := range s.projectResourceCatalog(r.Context(), p.ID, p.Metadata) {
+		if item.ID == request.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		respondJSONError(w, http.StatusNotFound, "Resource is unavailable for this project.")
+		return
+	}
+	if err := recordResourceAuditErr(ResourceAuditEvent{
+		ProjectID:    projectID,
+		ActorID:      owner,
+		ResourceID:   request.ID,
+		Category:     parts[0],
+		ResourceName: parts[1],
+		Operation:    "rollback",
+		Decision:     "allow",
+		ReasonCode:   "phase5_rollback_" + targetMode,
+	}); err != nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "audit log is unavailable")
+		return
+	}
+	updated, err := s.projectSvc.SetResourceAccessMode(r.Context(), projectID, request.ID, targetMode)
+	if err != nil {
+		respondJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	version := project.SettingsFromMetadata(updated.Metadata).ResourcePolicyVersion
+	respondJSON(w, http.StatusOK, map[string]any{
+		"project":        updated,
+		"id":             request.ID,
+		"mode":           targetMode,
+		"policy_version": version,
+		"rolled_back":    true,
+	})
 }

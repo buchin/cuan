@@ -50,9 +50,9 @@ createRoot(document.getElementById('root')).render(
           loadError=""
           promptInventory={promptInventory}
           auditEvents={auditEvents}
-          onModeChange={async () => {}}
-          onGrant={async () => {}}
-          onRevoke={async () => {}}
+          onModeChange={async (id, mode) => { window.__resourceActions.push(['mode', id, mode]) }}
+          onGrant={async (id, scope) => { window.__resourceActions.push(['grant', id, scope]) }}
+          onRevoke={async (id) => { window.__resourceActions.push(['revoke', id]) }}
         />
       </main>
       </BrowserRouter>
@@ -75,7 +75,10 @@ try {
   console.log('Project access fixture browser ready')
   for (const width of [390, 1440]) {
     const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 1000 }, hasTouch: width === 390 })
-    await context.addInitScript(() => localStorage.setItem('cuan-language', 'id'))
+    await context.addInitScript(() => {
+      localStorage.setItem('cuan-language', 'id')
+      window.__resourceActions = []
+    })
     const page = await context.newPage()
     const pageErrors = []
     page.on('pageerror', error => pageErrors.push(error.message))
@@ -91,17 +94,24 @@ try {
     assert.equal(await page.getByText(/Project ini/).count(), 3, 'Project scope labels must be visible')
     assert.equal(await page.getByText(/Akses luas/).count(), 1, 'Broad-scope risk indicator must be visible')
     assert.equal(await page.getByText(/Akses lama/).count(), 1, 'Legacy compatibility label must remain visible')
-    assert.equal(await page.getByText(/Ukuran prompt/).count(), 1, 'Prompt footprint inventory must be visible')
+    assert.equal(await page.getByTestId('prompt-footprint-summary').isVisible(), width >= 640, `Prompt footprint visibility mismatch at ${width}px`)
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `Project resource view overflowed at ${width}px`)
     await page.screenshot({ path: path.join(output, `project-access-${width}.png`), fullPage: true })
 
     await page.getByTestId('resource-add-button').click()
     await page.getByTestId('resource-add-secret-link').waitFor()
+    const drawerSubtitleTruncated = await page.getByTestId('resource-add-drawer').evaluate(el => {
+      const p = el.querySelector('header p')
+      return p ? p.scrollWidth > p.clientWidth + 1 : true
+    })
+    assert.equal(drawerSubtitleTruncated, false, `Add drawer subtitle must not truncate at ${width}px`)
+    assert.equal(await page.getByTestId('drawer-prompt-footprint').isVisible(), true, 'Prompt footprint must be accessible inside the add drawer')
     assert.equal((await page.getByTestId('resource-add-secret-link').getAttribute('href')).endsWith('#project-settings-environment'), true, 'Secret add action must open the project environment editor')
-    await page.getByRole('combobox').last().selectOption('tool')
+    await page.getByTestId('resource-add-category').selectOption('tool')
     assert.equal(await page.getByTestId('resource-add-tool-link').getAttribute('href'), '/settings/integrations', 'Tool add action must open integrations')
-    await page.getByRole('combobox').last().selectOption('context')
+    await page.getByTestId('resource-add-category').selectOption('context')
     assert.equal((await page.getByTestId('resource-add-context-link').getAttribute('href')).endsWith('#project-instructions'), true, 'Context add action must open project instructions')
+    await page.getByTestId('resource-add-mode-context:release-guide').selectOption('pull')
     await page.screenshot({ path: path.join(output, `project-access-add-${width}.png`), fullPage: true })
     await page.getByTestId('resource-add-context-link').waitFor()
     await page.keyboard.press('Escape')
@@ -111,6 +121,14 @@ try {
     await page.getByTestId('resource-row-secret:CF_API_TOKEN').click()
     await page.getByTestId('resource-revoke-button').waitFor()
     assert.equal(await page.getByTestId('resource-grant-button').count(), 1, 'Grant button must be visible in drawer')
+    await page.getByTestId('resource-grant-button').click()
+    await page.getByTestId('resource-revoke-button').click()
+    const actions = await page.evaluate(() => window.__resourceActions)
+    assert.deepEqual(actions, [
+      ['mode', 'context:release-guide', 'pull'],
+      ['grant', 'secret:CF_API_TOKEN', 'project'],
+      ['revoke', 'secret:CF_API_TOKEN'],
+    ], `Expected interactive resource actions at ${width}px`)
     assert.equal(await page.getByRole('heading', { name: 'Riwayat audit' }).count(), 1, 'Audit history heading must be visible in drawer')
     assert.equal(await page.getByText('read · deny').count(), 1, 'Structured audit event must be visible in drawer')
     await page.screenshot({ path: path.join(output, `project-access-drawer-${width}.png`), fullPage: true })

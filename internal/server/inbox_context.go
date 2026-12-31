@@ -221,7 +221,7 @@ func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconcilia
 			}
 		}
 		if sharedKeys, err := s.projectSvc.ListSharedEnvironmentKeys(ctx); err == nil && len(sharedKeys) > 0 {
-			b.WriteString("\nSaved Owner shared credentials (key names only, automatically inherited by every project task — never ask the Owner to re-enter these):\n")
+			b.WriteString("\nSaved Owner shared credentials (key names only, isolated from new task snapshots — request scoped access via Resource Broker when needed):\n")
 			b.WriteString(strings.Join(sharedKeys, ", "))
 			b.WriteByte('\n')
 		}
@@ -390,11 +390,18 @@ func (s *Server) inboxActiveProjectAndTaskContext(ctx context.Context, q db.Inbo
 			if p.LocalPath != "" {
 				b.WriteString(fmt.Sprintf("- Local Workspace: %s\n", p.LocalPath))
 			}
-			if settings.Goal != "" {
-				b.WriteString(fmt.Sprintf("- Standing Goal: %s\n", settings.Goal))
-			}
-			if settings.Instructions != "" {
-				b.WriteString(fmt.Sprintf("- Standing Project Instructions: %s\n", settings.Instructions))
+			instrMode := settings.ResourceAccessModes["context:project:instructions"]
+			if instrMode == "pull" || instrMode == "approval" {
+				if strings.TrimSpace(settings.Goal) != "" || strings.TrimSpace(settings.Instructions) != "" {
+					b.WriteString("- Standing Project Instructions: available on demand via Resource Broker (`context:project:instructions`)\n")
+				}
+			} else {
+				if settings.Goal != "" {
+					b.WriteString(fmt.Sprintf("- Standing Goal: %s\n", settings.Goal))
+				}
+				if settings.Instructions != "" {
+					b.WriteString(fmt.Sprintf("- Standing Project Instructions: %s\n", settings.Instructions))
+				}
 			}
 			if env := strings.TrimSpace(settings.Environment); env != "" {
 				keys := extractEnvKeys(env)

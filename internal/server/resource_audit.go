@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log"
 	"strconv"
 	"strings"
@@ -63,15 +64,16 @@ func newAuditEventID() string {
 	return "ra_" + hex.EncodeToString(b[:])
 }
 
-func recordResourceAudit(ev ResourceAuditEvent) {
+func recordResourceAuditErr(ev ResourceAuditEvent) error {
 	if ev.EventID == "" {
 		ev.EventID = newAuditEventID()
 	}
 	if ev.RequestedAt.IsZero() {
 		ev.RequestedAt = time.Now().UTC()
 	}
-	// Production writes append-only rows to SQL. The bounded memory copy remains
-	// only for database-free unit fixtures.
+	// Production writes append-only rows to SQL and fails closed on encode or
+	// persistence errors so sensitive operations never proceed unaudited. The
+	// bounded memory copy remains only for database-free unit fixtures.
 	defaultResourceAuditStore.mu.Lock()
 	db := defaultResourceAuditStore.db
 	if db != nil {
@@ -79,10 +81,11 @@ func recordResourceAudit(ev ResourceAuditEvent) {
 		encoded, err := json.Marshal(ev)
 		if err != nil {
 			log.Printf("resource audit encode failed")
-			return
+			return fmt.Errorf("resource audit encode failed: %w", err)
 		}
 		if _, err := db.Exec(`INSERT INTO resource_audit_events (event_id, project_id, resource_id, requested_at, event_json) VALUES ($1,$2,NULLIF($3,''),$4,$5::jsonb)`, ev.EventID, ev.ProjectID, ev.ResourceID, ev.RequestedAt, string(encoded)); err != nil {
 			log.Printf("resource audit persistence failed")
+			return fmt.Errorf("resource audit persistence failed: %w", err)
 		}
 	} else {
 		if ev.ProjectID != "" {
@@ -128,6 +131,11 @@ func recordResourceAudit(ev ResourceAuditEvent) {
 	if encoded, err := json.Marshal(entry); err == nil {
 		log.Printf("%s", encoded)
 	}
+	return nil
+}
+
+func recordResourceAudit(ev ResourceAuditEvent) {
+	_ = recordResourceAuditErr(ev)
 }
 
 func listResourceAuditEvents(projectID, resourceID string, limit int) []ResourceAuditEvent {

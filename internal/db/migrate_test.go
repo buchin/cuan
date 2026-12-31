@@ -503,13 +503,26 @@ func TestResourceAuditEventsMigrationCreatesPersistentAppendOnlyRecords(t *testi
 		if migration.Version != "000075" {
 			continue
 		}
-		for _, want := range []string{"CREATE TABLE IF NOT EXISTS resource_audit_events", "event_json JSONB NOT NULL", "idx_resource_audit_project_requested"} {
+		for _, want := range []string{
+			"CREATE TABLE IF NOT EXISTS resource_audit_events",
+			"event_json JSONB NOT NULL",
+			"idx_resource_audit_project_requested",
+			"prevent_resource_audit_events_mutation()",
+			"BEFORE UPDATE OR DELETE ON resource_audit_events",
+			"RAISE EXCEPTION 'resource_audit_events is append-only'",
+		} {
 			if !strings.Contains(migration.UpSQL, want) {
 				t.Fatalf("resource audit migration is missing %q", want)
 			}
 		}
-		if strings.Contains(strings.ToUpper(migration.UpSQL), "UPDATE RESOURCE_AUDIT_EVENTS") || strings.Contains(strings.ToUpper(migration.UpSQL), "DELETE FROM RESOURCE_AUDIT_EVENTS") {
-			t.Fatal("resource audit migration must create append-only storage")
+		for _, want := range []string{
+			"DROP TRIGGER IF EXISTS trg_resource_audit_events_append_only ON resource_audit_events",
+			"DROP FUNCTION IF EXISTS prevent_resource_audit_events_mutation()",
+			"DROP TABLE IF EXISTS resource_audit_events",
+		} {
+			if !strings.Contains(migration.DownSQL, want) {
+				t.Fatalf("resource audit down migration is missing %q", want)
+			}
 		}
 		return
 	}

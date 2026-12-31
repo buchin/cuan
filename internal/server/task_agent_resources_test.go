@@ -7,8 +7,10 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
@@ -332,5 +334,51 @@ func TestResourceBrokerContextGrantRevokeAndAudit(t *testing.T) {
 	rawAudit, _ := json.Marshal(events)
 	if strings.Contains(string(rawAudit), "fixture-cf-never-expose") || strings.Contains(string(rawAudit), "fixture-proj-key") {
 		t.Fatal("audit events leaked secret material")
+	}
+}
+
+func TestPhase5TelemetryAndProjectDocsDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	docsDir := dir + "/docs"
+	if err := os.MkdirAll(docsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(docsDir+"/guide.md", []byte("# Guide\nOn-demand content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/secret.txt", []byte("outside-docs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(docsDir+"/.hidden.md", []byte("hidden"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	docs := listProjectDocResources(dir, project.Settings{}, "task_1", time.Now().UTC())
+	if len(docs) != 1 || docs[0].ID != "context:doc:guide.md" || docs[0].AccessMode != "pull" {
+		t.Fatalf("expected only guide.md doc resource, got %+v", docs)
+	}
+	if content, ok := readProjectDocResource(dir, "guide.md"); !ok || !strings.Contains(content, "On-demand content") {
+		t.Fatalf("expected safe doc read, got ok=%v content=%q", ok, content)
+	}
+	for _, bad := range []string{"../secret.txt", "/etc/passwd", ".hidden.md", "guide.sh"} {
+		if _, ok := readProjectDocResource(dir, bad); ok {
+			t.Fatalf("expected traversal/invalid doc path %q to be rejected", bad)
+		}
+	}
+
+	tel := computePhase5Telemetry([]taskResource{
+		{ID: "secret:CF_API_TOKEN", Category: "secret", Scope: "shared", AccessMode: "approval"},
+		{ID: "secret:APP_KEY", Category: "secret", Scope: "project", AccessMode: "pull"},
+		{ID: "tool:cli:cuan", Category: "tool", Scope: "global", AccessMode: "auto", LegacyCompatibility: true},
+		{ID: "context:doc:guide.md", Category: "context", Scope: "project", AccessMode: "pull"},
+	}, 4)
+	if tel.TotalResources != 4 || tel.PullOrApprovalCount != 3 || tel.LegacyAutoCount != 1 {
+		t.Fatalf("unexpected telemetry counts: %+v", tel)
+	}
+	if tel.SecretKeysTotal != 2 || tel.SecretKeysProtected != 2 || tel.SharedKeysIsolated != 1 || !tel.DecommissionReady {
+		t.Fatalf("unexpected secret telemetry: %+v", tel)
+	}
+	if tel.PullCoveragePercent != 75 || tel.AuditEventsCount != 4 {
+		t.Fatalf("unexpected coverage/audit telemetry: %+v", tel)
 	}
 }

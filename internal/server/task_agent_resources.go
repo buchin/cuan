@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -50,10 +52,12 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 	agentID := s.taskAgentGrantEffectiveID(g)
 	settings := project.Settings{}
 	var projectMetadata []byte
+	var projectLocalPath string
 	if s.projectSvc != nil {
 		if p, projectErr := s.projectSvc.Get(r.Context(), detail.ProjectID); projectErr == nil && p != nil {
 			settings = project.SettingsFromMetadata(p.Metadata)
 			projectMetadata = p.Metadata
+			projectLocalPath = p.LocalPath
 		}
 	}
 	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
@@ -135,6 +139,32 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 	// Remote tool schemas stay out of discovery metadata and are loaded only by
 	// read after the current project/task policy check.
 	if category == "" || category == "tool" {
+		// Platform CLI fallback is always discoverable as a lightweight metadata
+		// entry so runtimes without dynamic native tool schemas know they can
+		// use the same brokered capabilities via `cuan`.
+		cliID := "tool:cli:cuan"
+		cliMode, cliConfigured := settings.ResourceAccessModes[cliID]
+		if cliMode != "auto" && cliMode != "pull" && cliMode != "approval" {
+			cliMode, cliConfigured = "auto", false
+		}
+		cliOK, cliResolved, _, cliGrant := project.EvaluateResourceAccess(settings, cliID, g.TaskID, cliMode, now)
+		cliItem := taskResource{
+			ID:                  cliID,
+			Category:            "tool",
+			Name:                "cuan CLI",
+			Summary:             "Scoped platform CLI fallback for task/resource operations",
+			Scope:               "global",
+			AccessMode:          cliResolved,
+			Risk:                "local_cli",
+			RiskLevel:           "low",
+			Authorized:          cliOK,
+			PolicyVersion:       settings.ResourcePolicyVersion,
+			LegacyCompatibility: !cliConfigured,
+		}
+		if cliGrant != nil {
+			cliItem.GrantStatus, cliItem.ExpiresAt = cliGrant.Status, cliGrant.ExpiresAt
+		}
+		add(cliItem)
 		for _, tool := range s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(agentID, detail.ProjectID).Tools {
 			id := "tool:" + tool.Name
 			mode, configured := remoteToolConfiguredAccessMode(settings.ResourceAccessModes, tool)
@@ -160,6 +190,9 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 				item.ExpiresAt = grant.ExpiresAt
 			}
 			add(item)
+		}
+		for _, doc := range listProjectDocResources(projectLocalPath, settings, g.TaskID, now) {
+			add(doc)
 		}
 	}
 	if category == "" || category == "context" {
@@ -289,6 +322,9 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 			}
 			add(item)
 		}
+		for _, doc := range listProjectDocResources(projectLocalPath, settings, g.TaskID, now) {
+			add(doc)
+		}
 	}
 	if len(resources) > 50 {
 		resources = resources[:50]
@@ -316,10 +352,12 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 	}
 	s.syncMCPRegistryState(r.Context())
 	settings := project.Settings{}
+	var projectLocalPath string
 	if s.projectSvc != nil {
 		p, projectErr := s.projectSvc.Get(r.Context(), detail.ProjectID)
 		if projectErr == nil && p != nil {
 			settings = project.SettingsFromMetadata(p.Metadata)
+			projectLocalPath = p.LocalPath
 		}
 	}
 	now := time.Now().UTC()
@@ -337,7 +375,10 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 			respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
 			return
 		}
-		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: "Project instructions", Operation: "read", Decision: "allow", ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion})
+		if err := recordResourceAuditErr(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: "Project instructions", Operation: "read", Decision: "allow", ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion}); err != nil {
+			respondJSONError(w, http.StatusServiceUnavailable, "audit log is unavailable")
+			return
+		}
 		content := strings.TrimSpace(strings.TrimSpace(settings.Goal) + "\n\n" + strings.TrimSpace(settings.Instructions))
 		if len(content) > 6000 {
 			content = truncateProjectText(content, 6000)
@@ -358,7 +399,10 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 			respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
 			return
 		}
-		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: name, Operation: "read", Decision: "allow", ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion})
+		if err := recordResourceAuditErr(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: name, Operation: "read", Decision: "allow", ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion}); err != nil {
+			respondJSONError(w, http.StatusServiceUnavailable, "audit log is unavailable")
+			return
+		}
 		content = strings.TrimSpace(content)
 		if len(content) > 6000 {
 			content = truncateProjectText(content, 6000)
@@ -385,7 +429,10 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 					if len(content) > 6000 {
 						content = truncateProjectText(content, 6000)
 					}
-					recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: "Contact note", Operation: "read", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion})
+					if err := recordResourceAuditErr(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: "Contact note", Operation: "read", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion}); err != nil {
+						respondJSONError(w, http.StatusServiceUnavailable, "audit log is unavailable")
+						return
+					}
 					respondJSON(w, http.StatusOK, map[string]any{"id": req.ID, "content": content, "untrusted": true})
 					return
 				}
@@ -411,10 +458,34 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 					}
 				}
 			}
-			recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: attachment.Name, Operation: "read", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion})
+			if err := recordResourceAuditErr(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: attachment.Name, Operation: "read", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion}); err != nil {
+				respondJSONError(w, http.StatusServiceUnavailable, "audit log is unavailable")
+				return
+			}
 			respondJSON(w, http.StatusOK, map[string]any{"id": req.ID, "name": attachment.Name, "type": attachment.Type, "content": content, "download_url": "/api/v1/task-agent/" + g.TaskID + "/attachments/" + attachmentID, "untrusted": true})
 			return
 		}
+	}
+	if strings.HasPrefix(req.ID, "context:doc:") {
+		rel := strings.TrimPrefix(req.ID, "context:doc:")
+		content, ok := readProjectDocResource(projectLocalPath, rel)
+		if !ok {
+			resourceAudit(g.TaskID, detail.ProjectID, "read", "context", "", "deny")
+			respondJSONError(w, http.StatusNotFound, "document resource is unavailable")
+			return
+		}
+		allowed, _, reason, _ := project.EvaluateResourceAccess(settings, req.ID, g.TaskID, "pull", now)
+		if !allowed {
+			recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: filepath.Base(rel), Operation: "read", Decision: "approval_required", ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion})
+			respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
+			return
+		}
+		if err := recordResourceAuditErr(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: filepath.Base(rel), Operation: "read", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion}); err != nil {
+			respondJSONError(w, http.StatusServiceUnavailable, "audit log is unavailable")
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"id": req.ID, "content": content, "untrusted": true})
+		return
 	}
 	if strings.HasPrefix(req.ID, "context:") {
 		id := strings.TrimPrefix(req.ID, "context:")
@@ -426,7 +497,10 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 					respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
 					return
 				}
-				recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: skill.Name, Operation: "read", Decision: "allow", ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion})
+				if err := recordResourceAuditErr(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: skill.Name, Operation: "read", Decision: "allow", ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion}); err != nil {
+					respondJSONError(w, http.StatusServiceUnavailable, "audit log is unavailable")
+					return
+				}
 				content := strings.TrimSpace(skill.Content)
 				if len(content) > 6000 {
 					content = truncateProjectText(content, 6000)
@@ -451,7 +525,10 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 				if authorized {
 					decision = "allow"
 				}
-				recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "tool", ResourceName: name, Operation: "read", Decision: decision, ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion})
+				if err := recordResourceAuditErr(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "tool", ResourceName: name, Operation: "read", Decision: decision, ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion}); err != nil {
+					respondJSONError(w, http.StatusServiceUnavailable, "audit log is unavailable")
+					return
+				}
 				if !authorized {
 					respondJSONError(w, http.StatusForbidden, "resource access is not granted")
 					return
@@ -572,7 +649,10 @@ func (s *Server) handleTaskAgentResourceInvoke(w http.ResponseWriter, r *http.Re
 	}
 	if len(secrets.byKey) > 0 {
 		for key := range secrets.byKey {
-			recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: "secret:" + key, Category: "secret", ResourceName: key, Operation: "lease", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: req.InvocationID})
+			if err := recordResourceAuditErr(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: "secret:" + key, Category: "secret", ResourceName: key, Operation: "lease", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: req.InvocationID}); err != nil {
+				respondJSONError(w, http.StatusServiceUnavailable, "audit log is unavailable; refusing secret lease")
+				return
+			}
 		}
 	}
 	// Reuse the existing invocation path so its policy recheck and checkpointing
@@ -758,4 +838,122 @@ func resourceAudit(taskID, projectID, operation, category, name, decision string
 		Operation:    operation,
 		Decision:     decision,
 	})
+}
+
+func safeProjectDocsRoot(localPath string) (string, bool) {
+	base := strings.TrimSpace(localPath)
+	if base == "" {
+		return "", false
+	}
+	docsDir := filepath.Join(base, "docs")
+	info, err := os.Lstat(docsDir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", false
+	}
+	absDocs, err := filepath.Abs(docsDir)
+	if err != nil {
+		return "", false
+	}
+	return absDocs, true
+}
+
+func listProjectDocResources(localPath string, settings project.Settings, taskID string, now time.Time) []taskResource {
+	docsRoot, ok := safeProjectDocsRoot(localPath)
+	if !ok {
+		return nil
+	}
+	const maxDocs = 30
+	out := make([]taskResource, 0, maxDocs)
+	_ = filepath.WalkDir(docsRoot, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || len(out) >= maxDocs {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, ".") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext != ".md" && ext != ".txt" {
+			return nil
+		}
+		rel, relErr := filepath.Rel(docsRoot, path)
+		if relErr != nil || strings.HasPrefix(rel, "..") {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return nil
+		}
+		id := "context:doc:" + rel
+		mode, configured := settings.ResourceAccessModes[id]
+		if mode != "auto" && mode != "pull" && mode != "approval" {
+			mode, configured = "pull", false
+		}
+		allowed, resolvedMode, _, grant := project.EvaluateResourceAccess(settings, id, taskID, mode, now)
+		item := taskResource{
+			ID:                  id,
+			Category:            "context",
+			Name:                rel,
+			Summary:             "Project documentation file (read on demand)",
+			Scope:               "project",
+			AccessMode:          resolvedMode,
+			Risk:                "read_only",
+			RiskLevel:           "low",
+			Authorized:          allowed,
+			SizeBytes:           int(info.Size()),
+			PolicyVersion:       settings.ResourcePolicyVersion,
+			LegacyCompatibility: !configured,
+		}
+		if grant != nil {
+			item.GrantStatus, item.ExpiresAt = grant.Status, grant.ExpiresAt
+		}
+		out = append(out, item)
+		return nil
+	})
+	return out
+}
+
+func readProjectDocResource(localPath, rel string) (string, bool) {
+	rel = strings.TrimSpace(filepath.ToSlash(rel))
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..") {
+		return "", false
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if part == "" || strings.HasPrefix(part, ".") {
+			return "", false
+		}
+	}
+	ext := strings.ToLower(filepath.Ext(rel))
+	if ext != ".md" && ext != ".txt" {
+		return "", false
+	}
+	docsRoot, ok := safeProjectDocsRoot(localPath)
+	if !ok {
+		return "", false
+	}
+	full := filepath.Join(docsRoot, filepath.FromSlash(rel))
+	absFull, err := filepath.Abs(full)
+	if err != nil || !strings.HasPrefix(absFull, docsRoot+string(filepath.Separator)) {
+		return "", false
+	}
+	info, err := os.Lstat(absFull)
+	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", false
+	}
+	data, err := os.ReadFile(absFull)
+	if err != nil {
+		return "", false
+	}
+	content := strings.TrimSpace(string(data))
+	if len(content) > 6000 {
+		content = truncateProjectText(content, 6000)
+	}
+	return content, true
 }
