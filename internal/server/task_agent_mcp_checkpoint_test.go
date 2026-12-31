@@ -258,6 +258,37 @@ func TestTaskAgentRemoteMCPReservesInvocationBeforeProviderCall(t *testing.T) {
 	if toolCalls.Load() != 1 {
 		t.Fatalf("provider received %d calls for one reserved invocation", toolCalls.Load())
 	}
+	if _, err := s.projectSvc.SetResourceAccessMode(ctx, "default", "tool:"+tools[0].Name, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	list := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+created.ID+"/mcp/remote-tools", nil)
+	list.Header.Set("Authorization", "Bearer "+token)
+	listResponse := httptest.NewRecorder()
+	s.Router().ServeHTTP(listResponse, list)
+	if listResponse.Code != http.StatusOK || strings.Contains(listResponse.Body.String(), tools[0].Name) {
+		t.Fatalf("pull-mode tool remained in the provider tool list: status=%d body=%s", listResponse.Code, listResponse.Body.String())
+	}
+	legacyCall := httptest.NewRecorder()
+	s.Router().ServeHTTP(legacyCall, makeRequest("jsonrpc-call-pull-direct"))
+	if legacyCall.Code != http.StatusForbidden || toolCalls.Load() != 1 {
+		t.Fatalf("pull-mode legacy MCP call status=%d calls=%d body=%s", legacyCall.Code, toolCalls.Load(), legacyCall.Body.String())
+	}
+	brokerBody, _ := json.Marshal(map[string]any{"name": tools[0].Name, "arguments": map[string]any{"to": "owner"}, "invocation_id": "broker-call-pull"})
+	brokerCall := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/resources/invoke", strings.NewReader(string(brokerBody)))
+	brokerCall.Header.Set("Authorization", "Bearer "+token)
+	brokerResult := httptest.NewRecorder()
+	s.Router().ServeHTTP(brokerResult, brokerCall)
+	if brokerResult.Code != http.StatusOK || toolCalls.Load() != 2 {
+		t.Fatalf("pull-mode broker invoke status=%d calls=%d body=%s", brokerResult.Code, toolCalls.Load(), brokerResult.Body.String())
+	}
+	if _, err := s.projectSvc.SetResourceAccessMode(ctx, "default", "tool:"+tools[0].Name, "approval"); err != nil {
+		t.Fatal(err)
+	}
+	approvalCall := httptest.NewRecorder()
+	s.Router().ServeHTTP(approvalCall, makeRequest("jsonrpc-call-approval"))
+	if approvalCall.Code != http.StatusForbidden || toolCalls.Load() != 2 {
+		t.Fatalf("approval-mode MCP call status=%d calls=%d body=%s", approvalCall.Code, toolCalls.Load(), approvalCall.Body.String())
+	}
 }
 
 func TestTaskAgentRemoteMCPPrerequisiteErrorDoesNotReserveInvocation(t *testing.T) {

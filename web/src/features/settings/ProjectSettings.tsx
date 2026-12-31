@@ -4,10 +4,11 @@ import { GitHubRepositoryPicker } from './GitHubRepositoryPicker'
 import { Link, useLocation } from 'react-router-dom'
 import type { Project } from '../../api/types'
 import { ApiError } from '../../api/client'
-import { projectsApi } from '../../api/projects'
+import { projectsApi, ProjectResource, ResourceAccessMode } from '../../api/projects'
 import { useLanguage } from '../../context/LanguageContext'
 import { FormField, Input, Textarea } from '../../components/ui/forms'
 import { NotificationChannelsCard } from './NotificationChannelsCard'
+import { ProjectResourceAccess } from './ProjectResourceAccess'
 
 function CollapsibleSummary({ label }: { label: string }) {
   return (
@@ -45,6 +46,10 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
   const [conflict, setConflict] = useState(false)
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('')
   const [showSecrets, setShowSecrets] = useState(false)
+  const [resources, setResources] = useState<ProjectResource[]>([])
+  const [resourceError, setResourceError] = useState('')
+  const [resourcesLoaded, setResourcesLoaded] = useState(false)
+  const [resourceBusy, setResourceBusy] = useState(false)
   const dirty = JSON.stringify(form) !== JSON.stringify(baseline)
   useEffect(() => {
     let active = true
@@ -78,6 +83,25 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
     }
   }, [project])
   useEffect(() => {
+    let active = true
+    setResourcesLoaded(false)
+    setResources([])
+    setResourceError('')
+    projectsApi.listResources(project.id).then(result => {
+      if (active) {
+        setResources(result.resources || [])
+        setResourceError('')
+        setResourcesLoaded(true)
+      }
+    }).catch(() => {
+      if (active) {
+        setResourceError(t('Could not load project resources.'))
+        setResourcesLoaded(true)
+      }
+    })
+    return () => { active = false }
+  }, [project.id, t])
+  useEffect(() => {
     if (!dirty) return
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
     window.addEventListener('beforeunload', warn)
@@ -87,6 +111,16 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
     setForm(old => ({ ...old, [key]: value }))
     setNotice('')
     setError('')
+  }
+  const changeResourceMode = async (id: string, mode: ResourceAccessMode) => {
+    setResourceBusy(true)
+    try {
+      const saved = await projectsApi.setResourceAccessMode(project.id, id, mode)
+      setVersion(saved.updated_at)
+      setResources(current => current.map(item => item.id === id ? { ...item, access_mode: mode } : item))
+    } finally {
+      setResourceBusy(false)
+    }
   }
   useEffect(() => {
     if (!legacySection) return
@@ -282,6 +316,8 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
           </div>
         </details>
       </section>
+
+      <ProjectResourceAccess resources={resources} loaded={resourcesLoaded} busy={busy || resourceBusy} loadError={resourceError} onModeChange={changeResourceMode} />
 
       {error && <div role="alert" className="text-sm text-destructive">{t(error)}
         {conflict && <button type="button" className="action-secondary mt-2" disabled={busy} onClick={async () => {

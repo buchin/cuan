@@ -24,6 +24,8 @@ func (s *Server) registerProjectRoutes(pr chi.Router) {
 	pr.Post("/projects", s.handleConnectProject)
 	pr.Get("/projects/{id}", s.handleGetProject)
 	pr.Patch("/projects/{id}/settings", s.handleProjectSettings)
+	pr.Get("/projects/{id}/resources", s.handleProjectResourceCatalog)
+	pr.Put("/projects/{id}/resource-access", s.handleProjectResourceAccessMode)
 	pr.Post("/projects/{id}/sync", s.handleSyncProject)
 	pr.Get("/projects/{id}/export", s.handleExportProject)
 	pr.Delete("/projects/{id}", s.handleDeleteProject)

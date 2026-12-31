@@ -55,6 +55,11 @@ const COMPONENTS_BY_AREA = {
     'web/src/features/agents/AgentSettingsView.tsx',
     'web/src/features/team/EditAgentModal.tsx',
   ],
+  'project-access': [
+    'web/src/features/settings/ProjectResourceAccess.tsx',
+    'web/src/features/settings/ProjectSettings.tsx',
+    'web/src/api/projects.ts',
+  ],
   schedules: ['web/src/features/schedules/SchedulesView.tsx'],
   account: ['web/src/features/settings/SettingsView.tsx'],
   navigation: ['web/src/components/layout/AppShell.tsx'],
@@ -108,6 +113,7 @@ const workflowCaptures = inboxErrorsOnlyRun
   : workflowCaptureNamesForAreas(areas).filter((name) =>
   !name.startsWith('project-deployments-secret-') &&
   !name.startsWith('project-list-sort-count-') &&
+  !name.startsWith('project-access-') &&
   !name.startsWith('team-members-'))
 const inboxTabsOnlyRun = areas.length === 1 && areas[0] === 'inbox-tabs'
 const inboxTerminalOnlyRun = areas.length === 1 && areas[0] === 'inbox-terminal'
@@ -122,7 +128,8 @@ const projectCaptures = captureNamesForAreas(areas).filter((name) =>
   name.startsWith('project-deployments-secret-') || name.startsWith('project-list-sort-count-'))
 const teamCaptures = captureNamesForAreas(areas).filter((name) => name.startsWith('team-members-'))
 const agentMemoryCaptures = captureNamesForAreas(areas).filter((name) => name.startsWith('agent-memory-'))
-if (mermaidCaptures.length + workflowCaptures.length > VISUAL_RECEIPT_BUDGET) {
+const projectAccessCaptures = captureNamesForAreas(areas).filter((name) => name.startsWith('project-access-'))
+if (mermaidCaptures.length + workflowCaptures.length + projectAccessCaptures.length > VISUAL_RECEIPT_BUDGET) {
   throw new Error(`Selected visual evidence exceeds the native receipt budget: ${areas.join(', ')}`)
 }
 
@@ -130,6 +137,13 @@ const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'cuan-ui-capture-'))
 const captures = []
 let server
 try {
+  if (projectAccessCaptures.length > 0) {
+    const check = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./verify-project-resource-access.mjs', import.meta.url)), output,
+    ], { cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: 'inherit', env: process.env })
+    if (check.error || check.status !== 0) throw new Error('Project access component verification failed', { cause: check.error })
+    captures.push(...projectAccessCaptures)
+  }
   if (mermaidCaptures.length > 0) {
     // Build first, then start the browser. Keeping the compiler and Chromium
     // active together needlessly exceeds small runner memory allocations.

@@ -66,11 +66,21 @@ func TestTaskAgentResourceReadNeverReturnsCredentialValues(t *testing.T) {
 	if strings.Contains(audit.String(), unknownMarker) {
 		t.Fatal("resource audit included an untrusted unknown resource ID")
 	}
+	categoryRequest := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+created.ID+"/resources/search?category="+unknownMarker, nil)
+	categoryRequest.Header.Set("Authorization", "Bearer "+token)
+	categoryResponse := httptest.NewRecorder()
+	s.Router().ServeHTTP(categoryResponse, categoryRequest)
+	if categoryResponse.Code != http.StatusBadRequest || strings.Contains(audit.String(), unknownMarker) {
+		t.Fatalf("unknown category status=%d or untrusted category reached audit: body=%s audit=%s", categoryResponse.Code, categoryResponse.Body.String(), audit.String())
+	}
 }
 
 func TestTaskAgentResourceSearchReturnsOnlyMetadata(t *testing.T) {
 	s, _, _, _ := inboxFixture(t)
 	ctx := context.Background()
+	if err := s.projectSvc.UpsertSharedEnvironmentSecrets(ctx, map[string]string{"OWNER_SHARED_SENTINEL": "fixture-shared-secret"}); err != nil {
+		t.Fatal(err)
+	}
 	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: "default", Title: "Broker search test", Instructions: "Find resources.", AssignedAgent: "agent_cuan"})
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +101,17 @@ func TestTaskAgentResourceSearchReturnsOnlyMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+created.ID+"/resources/search?q=CF_API_TOKEN", nil)
+	// Add a credential after the task grant/session already exists. Search must
+	// read the current project catalog instead of a start-time snapshot.
+	p, err := s.projectSvc.Store().GetProject(ctx, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Metadata = json.RawMessage(`{"cuan_settings":{"environment":"PROJECT_TOKEN=fixture-secret-value"}}`)
+	if err := s.projectSvc.Store().UpdateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+created.ID+"/resources/search?category=secret", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()
 	s.Router().ServeHTTP(response, request)
@@ -104,12 +124,14 @@ func TestTaskAgentResourceSearchReturnsOnlyMetadata(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	for _, item := range payload.Resources {
-		if item.Category == "secret" {
-			t.Fatalf("Owner-wide secret metadata leaked into a project task: %+v", item)
-		}
+	if len(payload.Resources) != 1 {
+		t.Fatalf("project credential metadata not discoverable: %+v", payload.Resources)
 	}
-	if strings.Contains(response.Body.String(), "encrypted:v1:") || strings.Contains(response.Body.String(), "secret-value") {
+	item := payload.Resources[0]
+	if item.Category != "secret" || item.Name != "PROJECT_TOKEN" || item.AccessMode != "approval" || item.Authorized {
+		t.Fatalf("credential discovery must remain approval-gated metadata: %+v", item)
+	}
+	if strings.Contains(response.Body.String(), "encrypted:v1:") || strings.Contains(response.Body.String(), "fixture-secret-value") || strings.Contains(response.Body.String(), "OWNER_SHARED_SENTINEL") || strings.Contains(response.Body.String(), "fixture-shared-secret") {
 		t.Fatal("resource search returned protected credential material")
 	}
 }

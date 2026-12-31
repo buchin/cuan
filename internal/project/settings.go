@@ -48,13 +48,14 @@ func ValidateEnvironmentEntry(key, value string) error {
 }
 
 type Settings struct {
-	Goal              string `json:"goal"`
-	Instructions      string `json:"instructions"`
-	WorkspaceRevision string `json:"workspace_revision,omitempty"`
-	AutoDeploy        *bool  `json:"auto_deploy,omitempty"`
-	DeployBranch      string `json:"deploy_branch,omitempty"`
-	DeployScript      string `json:"deploy_script,omitempty"`
-	Environment       string `json:"environment,omitempty"`
+	Goal                string            `json:"goal"`
+	Instructions        string            `json:"instructions"`
+	WorkspaceRevision   string            `json:"workspace_revision,omitempty"`
+	AutoDeploy          *bool             `json:"auto_deploy,omitempty"`
+	DeployBranch        string            `json:"deploy_branch,omitempty"`
+	DeployScript        string            `json:"deploy_script,omitempty"`
+	Environment         string            `json:"environment,omitempty"`
+	ResourceAccessModes map[string]string `json:"resource_access_modes,omitempty"`
 }
 
 func (s Settings) IsAutoDeployEnabled() bool {
@@ -162,6 +163,36 @@ func SettingsFromMetadata(raw json.RawMessage) Settings {
 		metadata.Settings.WorkspaceRevision = "initial"
 	}
 	return metadata.Settings
+}
+
+// EnvironmentKeyNames returns only the names of credentials scoped to one
+// project's settings. It deliberately excludes Owner-wide shared environment
+// values, whose names and values are not discoverable from project tasks.
+func EnvironmentKeyNames(metadata json.RawMessage) []string {
+	keys := make(map[string]struct{})
+	settings := SettingsFromMetadata(metadata)
+	for key := range ParseEnvironment(settings.Environment) {
+		if ValidEnvironmentKey(key) {
+			keys[key] = struct{}{}
+		}
+	}
+	var root map[string]json.RawMessage
+	if json.Unmarshal(metadata, &root) == nil {
+		var encrypted map[string]string
+		if json.Unmarshal(root["cuan_encrypted_environment"], &encrypted) == nil {
+			for key := range encrypted {
+				if ValidEnvironmentKey(key) {
+					keys[key] = struct{}{}
+				}
+			}
+		}
+	}
+	result := make([]string, 0, len(keys))
+	for key := range keys {
+		result = append(result, key)
+	}
+	sort.Strings(result)
+	return result
 }
 
 // EffectiveDeployScript returns the configured deploy_script or falls back to
@@ -822,6 +853,74 @@ func (s *Service) UpdateSettings(ctx context.Context, id string, req UpdateSetti
 	metadata[settingsSavedAtKey], _ = json.Marshal(next.UpdatedAt.Format(time.RFC3339Nano))
 	next.Metadata, _ = json.Marshal(metadata)
 	if err = s.saveSettings(ctx, &next, current.UpdatedAt); err != nil {
+		return nil, err
+	}
+	return next.ToResponse(), nil
+}
+
+func validResourceAccessMode(resourceID, mode string) bool {
+	if mode != "auto" && mode != "pull" && mode != "approval" {
+		return false
+	}
+	parts := strings.SplitN(resourceID, ":", 2)
+	if len(parts) != 2 || strings.TrimSpace(parts[1]) == "" {
+		return false
+	}
+	switch parts[0] {
+	case "secret":
+		// Secret delivery still uses the legacy encrypted task snapshot. Modes
+		// cannot safely switch that path until the scoped broker has a provider
+		// lease adapter, so do not persist a policy that runtime cannot honor.
+		return false
+	case "tool", "context":
+		return len(parts[1]) <= 240 && !strings.ContainsAny(parts[1], "\r\n\x00")
+	default:
+		return false
+	}
+}
+
+func cloneResourceAccessModes(modes map[string]string) map[string]string {
+	if modes == nil {
+		return nil
+	}
+	result := make(map[string]string, len(modes))
+	for id, mode := range modes {
+		result[id] = mode
+	}
+	return result
+}
+
+// SetResourceAccessMode updates one project-bound catalog policy without
+// rewriting the project's unrelated settings or environment values.
+func (s *Service) SetResourceAccessMode(ctx context.Context, id, resourceID, mode string) (*ProjectResponse, error) {
+	if !validResourceAccessMode(resourceID, mode) {
+		return nil, errors.New("Choose a valid resource and access mode.")
+	}
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	current, err := s.store.GetProject(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	metadata := map[string]json.RawMessage{}
+	if len(current.Metadata) > 0 && json.Unmarshal(current.Metadata, &metadata) != nil || metadata == nil {
+		return nil, errors.New("Project metadata is invalid; no changes were saved.")
+	}
+	settings := SettingsFromMetadata(current.Metadata)
+	settings.ResourceAccessModes = cloneResourceAccessModes(settings.ResourceAccessModes)
+	if settings.ResourceAccessModes == nil {
+		settings.ResourceAccessModes = map[string]string{}
+	}
+	settings.ResourceAccessModes[resourceID] = mode
+	metadata["cuan_settings"], _ = json.Marshal(settings)
+	next := *current
+	next.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
+	metadata[settingsSavedAtKey], _ = json.Marshal(next.UpdatedAt.Format(time.RFC3339Nano))
+	next.Metadata, err = json.Marshal(metadata)
+	if err != nil {
+		return nil, errors.New("Project settings could not be saved.")
+	}
+	if err := s.saveSettings(ctx, &next, current.UpdatedAt); err != nil {
 		return nil, err
 	}
 	return next.ToResponse(), nil

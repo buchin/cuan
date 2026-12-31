@@ -796,7 +796,21 @@ func (s *Server) handleTaskAgentRemoteMCPTools(w http.ResponseWriter, r *http.Re
 		respondJSONError(w, http.StatusNotFound, "task project is unavailable")
 		return
 	}
-	respondJSON(w, http.StatusOK, s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(s.taskAgentGrantEffectiveID(g), detail.ProjectID))
+	discovery := s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(s.taskAgentGrantEffectiveID(g), detail.ProjectID)
+	if s.projectSvc != nil {
+		if p, projectErr := s.projectSvc.Get(r.Context(), detail.ProjectID); projectErr == nil && p != nil {
+			modes := project.SettingsFromMetadata(p.Metadata).ResourceAccessModes
+			filtered := discovery.Tools[:0]
+			for _, tool := range discovery.Tools {
+				mode, configured := remoteToolConfiguredAccessMode(modes, tool)
+				if !configured || mode == "auto" {
+					filtered = append(filtered, tool)
+				}
+			}
+			discovery.Tools = filtered
+		}
+	}
+	respondJSON(w, http.StatusOK, discovery)
 }
 
 func (s *Server) handleTaskAgentRemoteMCPContext(w http.ResponseWriter, r *http.Request) {
@@ -912,6 +926,16 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 	agentID := s.taskAgentGrantEffectiveID(g)
 	projectID := detail.ProjectID
 	s.syncMCPRegistryState(r.Context())
+	mode, policyConfigured := s.remoteMCPAccessPolicy(r.Context(), projectID, agentID, toolName)
+	if policyConfigured && (mode == "approval" || mode == "pull" && !isTaskResourceBrokerCall(r.Context())) {
+		resourceAudit(g.TaskID, projectID, "invoke", "tool", "", "approval_required")
+		if mode == "approval" {
+			respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
+		} else {
+			respondJSONError(w, http.StatusForbidden, "resource must be invoked through the task resource broker")
+		}
+		return
+	}
 	if err := s.MCPRegistry().ValidateRemoteMCPToolForAgentInProject(agentID, projectID, toolName); err != nil {
 		writeRemoteMCPContextError(w, err)
 		return

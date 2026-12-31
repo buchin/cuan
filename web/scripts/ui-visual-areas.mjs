@@ -11,6 +11,7 @@ export const VISUAL_AREAS = [
   'session',
   'studio',
   'settings',
+  'project-access',
   'schedules',
   'account',
   'navigation',
@@ -61,6 +62,10 @@ const FULL_CAPTURE_NAMES = [
 // are bounded to a relevant subset inside captureNamesForAreas below instead
 // of expanding scope to unrelated areas.
 const AREA_CAPTURES = {
+  'project-access': [
+    'project-access-390.png',
+    'project-access-1440.png',
+  ],
   contacts: [
     'contacts-list-390.png',
     'contacts-list-1440.png',
@@ -385,7 +390,8 @@ function changedFileAreas(value) {
   // adding a broad navigation area that can crowd out focused settings shots.
   if (lower.startsWith('web/src/locales/')) return []
   if (lower === 'web/src/api/appsskills.ts') return ['settings']
-  if (lower === 'web/src/api/projects.ts') return ['projects']
+  if (lower === 'web/src/api/projects.ts') return ['project-access']
+  if (lower === 'web/src/features/settings/projectresourceaccess.tsx' || lower === 'web/src/features/settings/projectsettings.tsx') return ['project-access']
   if (lower.startsWith('web/src/features/projects/')) return ['projects']
   if (lower === 'web/src/features/team/editagentmodal.tsx') return ['settings']
   if (lower.startsWith('web/src/features/team/')) return ['team']

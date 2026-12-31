@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -476,6 +477,44 @@ func TestProjectSettingsEnvironment(t *testing.T) {
 	upgraded, err := service.SnapshotTaskGuidance(legacy, saved)
 	if err != nil || strings.Contains(upgraded, "legacy-fixture-value") || HasPlaintextEnvironmentSnapshot(upgraded) {
 		t.Fatal("legacy task environment was not protected", err)
+	}
+}
+
+func TestEnvironmentKeyNamesReturnsOnlyProjectCredentialMetadata(t *testing.T) {
+	metadata := json.RawMessage(`{"cuan_settings":{"environment":"ZED=fixture-value\nALPHA=another-value"},"cuan_encrypted_environment":{"MID":"ciphertext","INVALID-NAME":"ignored"}}`)
+	want := []string{"ALPHA", "MID", "ZED"}
+	got := EnvironmentKeyNames(metadata)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("EnvironmentKeyNames() = %#v, want %#v", got, want)
+	}
+	if strings.Contains(strings.Join(got, ","), "fixture-value") || strings.Contains(strings.Join(got, ","), "ciphertext") {
+		t.Fatal("credential names included credential material")
+	}
+}
+
+func TestSetResourceAccessModePersistsScopedPolicy(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	initial := &Project{ID: "proj_resource_policy", Name: "Resource policy", Metadata: json.RawMessage(`{"cuan_settings":{"environment":"PROJECT_TOKEN=fixture-value"}}`), UpdatedAt: time.Now().UTC()}
+	if err := store.CreateProject(ctx, initial); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(store, nil, "fixture-secret", t.TempDir())
+	if _, err := service.SetResourceAccessMode(ctx, initial.ID, "context:project-guide", "pull"); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := service.Get(ctx, initial.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := SettingsFromMetadata(saved.Metadata).ResourceAccessModes["context:project-guide"]; got != "pull" {
+		t.Fatalf("saved resource access mode = %q, want pull", got)
+	}
+	if _, err := service.SetResourceAccessMode(ctx, initial.ID, "context:project-guide", "unrestricted"); err == nil {
+		t.Fatal("invalid access mode was accepted")
+	}
+	if _, err := service.SetResourceAccessMode(ctx, initial.ID, "secret:PROJECT_TOKEN", "approval"); err == nil {
+		t.Fatal("unsupported secret access mode was accepted")
 	}
 }
 

@@ -632,10 +632,28 @@ func (s *Server) inboxActiveSkillsContext(ctx context.Context, q db.InboxRequest
 	if agentID == "" {
 		agentID = "agent_cuan"
 	}
+	resourceModes := map[string]string(nil)
+	projectID := ""
+	if s.projectStudioRepo != nil && strings.TrimSpace(q.RoomID) != "" {
+		if room, err := s.projectStudioRepo.GetRoomByID(ctx, q.RoomID); err == nil && room != nil {
+			projectID = room.ProjectID
+		}
+	}
+	if s.projectSvc != nil && strings.TrimSpace(projectID) != "" {
+		if p, err := s.projectSvc.Get(ctx, projectID); err == nil && p != nil {
+			resourceModes = project.SettingsFromMetadata(p.Metadata).ResourceAccessModes
+		}
+	}
 	skills := s.MCPRegistry().ActiveSkillsForAgent(agentID)
 	var activeWithContent []*mcp.Skill
 	for _, sk := range skills {
 		if sk != nil && strings.TrimSpace(sk.Content) != "" {
+			// Preserve historical injection unless an owner explicitly chose a
+			// pull-based policy. Explicit pull keeps the prompt lean and leaves the
+			// skill available through the live task resource broker.
+			if mode, configured := resourceModes["context:"+sk.ID]; configured && mode != "auto" {
+				continue
+			}
 			activeWithContent = append(activeWithContent, sk)
 		}
 	}

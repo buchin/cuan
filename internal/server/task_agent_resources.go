@@ -11,19 +11,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buchin/cuan/internal/mcp"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/go-chi/chi/v5"
 )
 
 // taskResource is deliberately a small metadata-only index. Provider schemas
 // and context bodies are returned only by read, after the task grant is checked.
 type taskResource struct {
-	ID         string `json:"id"`
-	Category   string `json:"category"`
-	Name       string `json:"name"`
-	Summary    string `json:"summary,omitempty"`
-	AccessMode string `json:"access_mode"`
-	Risk       string `json:"risk"`
-	Authorized bool   `json:"authorized"`
+	ID                  string `json:"id"`
+	Category            string `json:"category"`
+	Name                string `json:"name"`
+	Summary             string `json:"summary,omitempty"`
+	AccessMode          string `json:"access_mode"`
+	Risk                string `json:"risk"`
+	Authorized          bool   `json:"authorized"`
+	LegacyCompatibility bool   `json:"legacy_compatibility,omitempty"`
 }
 
 func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Request) {
@@ -38,8 +41,21 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 	}
 	s.syncMCPRegistryState(r.Context())
 	agentID := s.taskAgentGrantEffectiveID(g)
+	settings := project.Settings{}
+	var projectMetadata []byte
+	if s.projectSvc != nil {
+		if p, projectErr := s.projectSvc.Get(r.Context(), detail.ProjectID); projectErr == nil && p != nil {
+			settings = project.SettingsFromMetadata(p.Metadata)
+			projectMetadata = p.Metadata
+		}
+	}
 	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	category := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("category")))
+	if category != "" && category != "secret" && category != "tool" && category != "context" {
+		resourceAudit(g.TaskID, detail.ProjectID, "search", "unknown", "", "deny")
+		respondJSONError(w, http.StatusBadRequest, "resource category is invalid")
+		return
+	}
 	resources := make([]taskResource, 0)
 	add := func(item taskResource) {
 		if category != "" && category != item.Category {
@@ -50,12 +66,25 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 		}
 		resources = append(resources, item)
 	}
+	if category == "" || category == "secret" {
+		// Discover project-local credential metadata live. Values remain in the
+		// encrypted project store and are never returned to a task session.
+		for _, key := range project.EnvironmentKeyNames(projectMetadata) {
+			mode := resourceAccessMode(settings.ResourceAccessModes, "secret:"+key, "approval")
+			add(taskResource{ID: "secret:" + key, Category: "secret", Name: key, Summary: "Credential stored for this project", AccessMode: mode, Risk: "sensitive_credential", Authorized: false})
+		}
+	}
 	// Shared environment entries have Owner-wide legacy scope and no per-project
 	// grants yet. Do not disclose even their names to task sessions until a
 	// project-scoped catalog record exists.
 	if category == "" || category == "tool" {
 		for _, tool := range s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(agentID, detail.ProjectID).Tools {
-			add(taskResource{ID: "tool:" + tool.Name, Category: "tool", Name: tool.Name, Summary: truncateProjectText(tool.Description, 240), AccessMode: "pull", Risk: "external_action", Authorized: s.MCPRegistry().ValidateRemoteMCPToolForAgentInProject(agentID, detail.ProjectID, tool.Name) == nil})
+			id := "tool:" + tool.Name
+			mode, configured := remoteToolConfiguredAccessMode(settings.ResourceAccessModes, tool)
+			if !configured {
+				mode = "auto"
+			}
+			add(taskResource{ID: id, Category: "tool", Name: tool.Name, Summary: truncateProjectText(tool.Description, 240), AccessMode: mode, Risk: "external_action", Authorized: mode != "approval" && s.MCPRegistry().ValidateRemoteMCPToolForAgentInProject(agentID, detail.ProjectID, tool.Name) == nil, LegacyCompatibility: !configured})
 		}
 	}
 	if category == "" || category == "context" {
@@ -63,7 +92,12 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 			if skill == nil {
 				continue
 			}
-			add(taskResource{ID: "context:" + skill.ID, Category: "context", Name: skill.Name, Summary: skill.Description, AccessMode: "pull", Risk: "read_only", Authorized: true})
+			id := "context:" + skill.ID
+			mode, configured := settings.ResourceAccessModes[id]
+			if mode != "auto" && mode != "pull" && mode != "approval" {
+				mode, configured = "auto", false
+			}
+			add(taskResource{ID: id, Category: "context", Name: skill.Name, Summary: skill.Description, AccessMode: mode, Risk: "read_only", Authorized: mode != "approval", LegacyCompatibility: !configured})
 		}
 	}
 	if len(resources) > 50 {
@@ -91,6 +125,13 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.syncMCPRegistryState(r.Context())
+	settings := project.Settings{}
+	if s.projectSvc != nil {
+		p, projectErr := s.projectSvc.Get(r.Context(), detail.ProjectID)
+		if projectErr == nil && p != nil {
+			settings = project.SettingsFromMetadata(p.Metadata)
+		}
+	}
 	if strings.HasPrefix(req.ID, "secret:") {
 		// The identifier is caller supplied and may itself contain sensitive
 		// material. Audit the category and decision, never the untrusted suffix.
@@ -102,6 +143,11 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 		id := strings.TrimPrefix(req.ID, "context:")
 		for _, skill := range s.MCPRegistry().ActiveSkillsForAgent(s.taskAgentGrantEffectiveID(g)) {
 			if skill != nil && skill.ID == id {
+				if resourceAccessMode(settings.ResourceAccessModes, req.ID, "pull") == "approval" {
+					resourceAudit(g.TaskID, detail.ProjectID, "read", "context", skill.Name, "approval_required")
+					respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
+					return
+				}
 				resourceAudit(g.TaskID, detail.ProjectID, "read", "context", skill.Name, "allow")
 				content := strings.TrimSpace(skill.Content)
 				if len(content) > 6000 {
@@ -116,6 +162,11 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 		name := strings.TrimPrefix(req.ID, "tool:")
 		for _, tool := range s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(s.taskAgentGrantEffectiveID(g), detail.ProjectID).Tools {
 			if tool.Name == name {
+				if resourceAccessMode(settings.ResourceAccessModes, req.ID, "pull") == "approval" {
+					resourceAudit(g.TaskID, detail.ProjectID, "read", "tool", tool.Name, "approval_required")
+					respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
+					return
+				}
 				authorized := s.MCPRegistry().ValidateRemoteMCPToolForAgentInProject(s.taskAgentGrantEffectiveID(g), detail.ProjectID, name) == nil
 				resourceAudit(g.TaskID, detail.ProjectID, "read", "tool", name, map[bool]string{true: "allow", false: "deny"}[authorized])
 				if !authorized {
@@ -153,6 +204,11 @@ func (s *Server) handleTaskAgentResourceInvoke(w http.ResponseWriter, r *http.Re
 		return
 	}
 	s.syncMCPRegistryState(r.Context())
+	if s.remoteMCPAccessMode(r.Context(), detail.ProjectID, s.taskAgentGrantEffectiveID(g), req.Name) == "approval" {
+		resourceAudit(g.TaskID, detail.ProjectID, "invoke", "tool", "", "approval_required")
+		respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
+		return
+	}
 	if err := s.MCPRegistry().ValidateRemoteMCPToolForAgentInProject(s.taskAgentGrantEffectiveID(g), detail.ProjectID, req.Name); err != nil {
 		resourceAudit(g.TaskID, detail.ProjectID, "invoke", "tool", "", "deny")
 		writeRemoteMCPContextError(w, err)
@@ -169,7 +225,9 @@ func (s *Server) handleTaskAgentResourceInvoke(w http.ResponseWriter, r *http.Re
 	inner.ContentLength = int64(len(body))
 	routeContext := chi.NewRouteContext()
 	routeContext.URLParams.Add("id", g.TaskID)
-	inner = inner.WithContext(context.WithValue(inner.Context(), chi.RouteCtxKey, routeContext))
+	innerContext := context.WithValue(inner.Context(), chi.RouteCtxKey, routeContext)
+	innerContext = context.WithValue(innerContext, taskResourceBrokerCallKey{}, true)
+	inner = inner.WithContext(innerContext)
 	// Dispatch to the handler directly with the same authenticated task ID.
 	recorder := httptest.NewRecorder()
 	s.handleTaskAgentRemoteMCPToolCall(recorder, inner)
@@ -185,6 +243,52 @@ func (s *Server) handleTaskAgentResourceInvoke(w http.ResponseWriter, r *http.Re
 	}
 	w.WriteHeader(recorder.Code)
 	_, _ = w.Write(recorder.Body.Bytes())
+}
+
+func resourceAccessMode(modes map[string]string, id, fallback string) string {
+	if mode := modes[id]; mode == "auto" || mode == "pull" || mode == "approval" {
+		return mode
+	}
+	return fallback
+}
+
+func (s *Server) remoteMCPAccessPolicy(ctx context.Context, projectID, agentID, toolName string) (string, bool) {
+	resourceID := "tool:" + toolName
+	var resolved *mcp.ToolDefinition
+	for _, tool := range s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(agentID, projectID).Tools {
+		if tool.Name == toolName || tool.RemoteName == toolName {
+			resolved = &tool
+			break
+		}
+	}
+	if s.projectSvc == nil {
+		return "auto", false
+	}
+	p, err := s.projectSvc.Get(ctx, projectID)
+	if err != nil || p == nil {
+		return "auto", false
+	}
+	modes := project.SettingsFromMetadata(p.Metadata).ResourceAccessModes
+	if resolved != nil {
+		return remoteToolConfiguredAccessMode(modes, *resolved)
+	}
+	mode := modes[resourceID]
+	return mode, mode == "auto" || mode == "pull" || mode == "approval"
+}
+
+func (s *Server) remoteMCPAccessMode(ctx context.Context, projectID, agentID, toolName string) string {
+	mode, configured := s.remoteMCPAccessPolicy(ctx, projectID, agentID, toolName)
+	if configured {
+		return mode
+	}
+	return "auto"
+}
+
+type taskResourceBrokerCallKey struct{}
+
+func isTaskResourceBrokerCall(ctx context.Context) bool {
+	allowed, _ := ctx.Value(taskResourceBrokerCallKey{}).(bool)
+	return allowed
 }
 
 func resourceAudit(taskID, projectID, operation, category, name, decision string) {

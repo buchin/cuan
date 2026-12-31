@@ -16,6 +16,17 @@ export const projectsApi = {
     return apiFetch<Project>(`/api/v1/projects/${id}`)
   },
 
+  listResources: async (id: string): Promise<{ resources: ProjectResource[] }> =>
+    apiFetch<{ resources: ProjectResource[] }>(`/api/v1/projects/${encodeURIComponent(id)}/resources`),
+
+  setResourceAccessMode: async (projectId: string, id: string, mode: ResourceAccessMode): Promise<Project> => {
+    const result = await apiFetch<{ project: Project }>(`/api/v1/projects/${encodeURIComponent(projectId)}/resource-access`, {
+      method: 'PUT',
+      body: JSON.stringify({ id, mode }),
+    })
+    return result.project
+  },
+
   create: async (data: CreateProjectRequest): Promise<Project> => {
     return apiFetch<Project>('/api/v1/projects', {
       method: 'POST',
@@ -176,6 +187,18 @@ export const projectsApi = {
       body: JSON.stringify(data),
     })
   },
+}
+
+export type ResourceAccessMode = 'auto' | 'pull' | 'approval'
+export type ProjectResource = {
+  id: string
+  category: 'secret' | 'tool' | 'context'
+  name: string
+  summary?: string
+  access_mode: ResourceAccessMode
+  risk: string
+  authorized: boolean
+  legacy_compatibility?: boolean
 }
 
 export interface ProjectDeploymentStep {

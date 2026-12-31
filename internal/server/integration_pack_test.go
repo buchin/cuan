@@ -138,6 +138,16 @@ func TestServerStartup_LoadsDiskSkillsAndInjectsContext(t *testing.T) {
 	if !strings.Contains(prompt, "## Active Agent Skills") || !strings.Contains(prompt, "Selalu sertakan ringkasan singkat dan bukti cek.") {
 		t.Fatalf("expected active SKILL.md content in agent_cuan context, got:\n%s", prompt)
 	}
+	if _, err := s.projectSvc.SetResourceAccessMode(ctx, "default", "context:"+sk.ID, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	pullPrompt, err := s.inboxContext(ctx, cuanDB.InboxRequest{RoomID: roomID, MessageID: msg.ID, OwnerID: "owner-1", AgentID: "agent_cuan"})
+	if err != nil {
+		t.Fatalf("inboxContext with pull skill mode failed: %v", err)
+	}
+	if strings.Contains(pullPrompt, "Selalu sertakan ringkasan singkat dan bukti cek.") {
+		t.Fatal("pull-mode skill body remained in the prompt snapshot")
+	}
 
 	// Disable daily_ship_sop for agent_cc and verify it is excluded from agent_cc context.
 	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/agents/agent_cc/skills", strings.NewReader(`{"skills":[{"skill_id":"daily_ship_sop","enabled":false}]}`))
