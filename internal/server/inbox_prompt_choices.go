@@ -232,6 +232,10 @@ const (
 	nextOptionsDoAllID            = "do_all"
 	nextOptionsDoAllLabelID       = "Kerjakan semua"
 	nextOptionsDoAllLabelEN       = "Do all"
+	nextOptionsOpenBlockedLabelID = "Bereskan: "
+	nextOptionsOpenBlockedLabelEN = "Unblock: "
+	nextOptionsStartBacklogLabelID = "Kerjakan: "
+	nextOptionsStartBacklogLabelEN = "Start: "
 	nextOptionsStartBacklogPrefix = "start_backlog:"
 	nextOptionsOpenBlockedPrefix  = "open_blocked:"
 )
@@ -385,7 +389,7 @@ func (s *Server) formatTaskNextOptionsFence(ctx context.Context, projectID, excl
 		}
 	}
 	if !hasActionable && s != nil {
-		if fallback := s.resolveFallbackNextOptions(ctx, projectID, excludeTaskID); len(fallback) > 0 {
+		if fallback := s.resolveFallbackNextOptions(ctx, projectID, excludeTaskID, lang); len(fallback) > 0 {
 			return formatNextOptionsOrStopFence(fallback, lang)
 		}
 	}
@@ -412,9 +416,16 @@ func backlogPriorityRank(priority string) int {
 //  1. Up to 2 active blocked tasks in the same project (open_blocked:<id>)
 //  2. Otherwise up to 2 backlog tasks with no active attempts, ordered urgent > high > normal > low (start_backlog:<id>)
 //  3. Otherwise nil (caller emits stop_here only).
-func (s *Server) resolveFallbackNextOptions(ctx context.Context, projectID, excludeTaskID string) []InboxPromptOption {
+func (s *Server) resolveFallbackNextOptions(ctx context.Context, projectID, excludeTaskID, lang string) []InboxPromptOption {
 	if s == nil || s.taskSvc == nil || strings.TrimSpace(projectID) == "" {
 		return nil
+	}
+	isID := strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "id")
+	openBlockedPrefix := nextOptionsOpenBlockedLabelEN
+	startBacklogPrefix := nextOptionsStartBacklogLabelEN
+	if isID {
+		openBlockedPrefix = nextOptionsOpenBlockedLabelID
+		startBacklogPrefix = nextOptionsStartBacklogLabelID
 	}
 	blocked, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: projectID, Status: "blocked"})
 	if err == nil && len(blocked) > 0 {
@@ -423,7 +434,7 @@ func (s *Server) resolveFallbackNextOptions(ctx context.Context, projectID, excl
 			if t.ID == "" || t.ID == excludeTaskID {
 				continue
 			}
-			label := truncatePromptLabel("Bereskan: ", t.Title)
+			label := truncatePromptLabel(openBlockedPrefix, t.Title)
 			if label == "" {
 				continue
 			}
@@ -469,7 +480,7 @@ func (s *Server) resolveFallbackNextOptions(ctx context.Context, projectID, excl
 				continue
 			}
 		}
-		label := truncatePromptLabel("Kerjakan: ", t.Title)
+		label := truncatePromptLabel(startBacklogPrefix, t.Title)
 		if label == "" {
 			continue
 		}

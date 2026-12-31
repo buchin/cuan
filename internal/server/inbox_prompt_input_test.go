@@ -352,12 +352,16 @@ func TestResolveFallbackNextOptions_BlockedBeforeBacklog(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Only backlog exists -> orders high before low (no longer drops normal/low).
-	opts := srv.resolveFallbackNextOptions(ctx, "proj_fb", "")
+	opts := srv.resolveFallbackNextOptions(ctx, "proj_fb", "", "id")
 	if len(opts) != 2 || opts[0].ID != nextOptionsStartBacklogPrefix+highTask.ID || opts[1].ID != nextOptionsStartBacklogPrefix+lowTask.ID {
 		t.Fatalf("expected backlog options ordered high (%s) then low (%s), got %+v", highTask.ID, lowTask.ID, opts)
 	}
 	if opts[0].Label != "Kerjakan: Fix checkout bug" {
-		t.Fatalf("expected concise PO label for backlog fallback, got %q", opts[0].Label)
+		t.Fatalf("expected concise ID label for backlog fallback, got %q", opts[0].Label)
+	}
+	optsEN := srv.resolveFallbackNextOptions(ctx, "proj_fb", "", "en")
+	if len(optsEN) != 2 || optsEN[0].Label != "Start: Fix checkout bug" {
+		t.Fatalf("expected concise EN label for backlog fallback, got %+v", optsEN)
 	}
 
 	// formatTaskNextOptionsFence falls back when options are empty or stop_here-only.
@@ -383,7 +387,7 @@ func TestResolveFallbackNextOptions_BlockedBeforeBacklog(t *testing.T) {
 	if _, err := svc.UpdateTask(ctx, blockedTask.ID, "sys", task.UpdateTaskRequest{Status: &blockedStatus}); err != nil {
 		t.Fatal(err)
 	}
-	opts = srv.resolveFallbackNextOptions(ctx, "proj_fb", "")
+	opts = srv.resolveFallbackNextOptions(ctx, "proj_fb", "", "id")
 	if len(opts) != 1 || opts[0].ID != nextOptionsOpenBlockedPrefix+blockedTask.ID {
 		t.Fatalf("expected blocked option %s to take precedence, got %+v", blockedTask.ID, opts)
 	}
@@ -392,6 +396,10 @@ func TestResolveFallbackNextOptions_BlockedBeforeBacklog(t *testing.T) {
 	}
 	if len([]rune(opts[0].Label)) > 45 || !strings.HasSuffix(opts[0].Label, "...") {
 		t.Fatalf("expected blocked fallback label capped at 45 runes, got %d (%q)", len([]rune(opts[0].Label)), opts[0].Label)
+	}
+	optsEN = srv.resolveFallbackNextOptions(ctx, "proj_fb", "", "en")
+	if len(optsEN) != 1 || !strings.HasPrefix(optsEN[0].Label, "Unblock: ") {
+		t.Fatalf("expected EN blocked fallback label, got %+v", optsEN)
 	}
 }
 
