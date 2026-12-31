@@ -73,8 +73,13 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 		if category != "" && category != item.Category {
 			return
 		}
-		if query != "" && !strings.Contains(strings.ToLower(item.Name+" "+item.Summary), query) {
-			return
+		if query != "" {
+			haystack := strings.ToLower(item.ID + " " + item.Name + " " + item.Summary + " " + item.Category)
+			for _, token := range strings.Fields(query) {
+				if !strings.Contains(haystack, token) {
+					return
+				}
+			}
 		}
 		resources = append(resources, item)
 	}

@@ -110,9 +110,16 @@ func IsBroadScopeCredential(key string) bool {
 	return false
 }
 
-// DefaultSecretAccessMode returns the fail-closed access mode for credentials.
-func DefaultSecretAccessMode(_ string) string {
-	return "approval"
+// DefaultSecretAccessMode returns "approval" for broad-scope/high-risk
+// credentials and "pull" for ordinary project-scoped credentials so assigned
+// workers can lease them server-side (audited and redacted) without a second
+// manual approval click per task. Explicit per-resource modes and revocations
+// always take precedence.
+func DefaultSecretAccessMode(key string) string {
+	if IsBroadScopeCredential(key) {
+		return "approval"
+	}
+	return "pull"
 }
 
 // TaskEnvKeyIncluded reports whether a project-local environment key may be
