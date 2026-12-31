@@ -21,7 +21,7 @@ import { CheckCircle2, CheckCheck, Search, X, Clock3, SlidersHorizontal } from '
 import { cn } from '../../lib/utils'
 import { activePhaseDotStatus, TASK_STATUS_THEMES, taskExecutionActive, workDisplayStatus, workStatus } from '../tasks/task-ui'
 import { useActiveTerminals } from '../tasks/terminal/useActiveTerminals'
-import { getRoomActiveSubstage, setRoomActiveSubstage } from './task-substage'
+import { setRoomActiveSubstage } from './task-substage'
 import { resolveConversationStatus, resolveScopedSubstage, pickPriorityTask } from './conversation-status'
 import { conversationWorkflowTab, type InboxWorkflowTab } from './conversation-workflow'
 import { InboxTerminalShortcut } from './InboxTerminalShortcut'
@@ -444,10 +444,10 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
             >
               {isComplete ? (
                 <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
-              ) : isWorking ? (
-                <StatusDot status={activePhaseDotStatus(contact.active_substage ?? getRoomActiveSubstage(id) ?? '')} pulse size="md" className="m-0.5" />
               ) : convStatus === 'review' ? (
-                <StatusDot status={activePhaseDotStatus(contact.active_substage ?? getRoomActiveSubstage(id) ?? 'Checking result')} pulse size="md" className="m-0.5" label={t(contact.active_substage ?? getRoomActiveSubstage(id) ?? 'Ready for review')} />
+                <StatusDot status="review" pulse size="md" className="m-0.5" label={t(resolvedStatus.substage ?? 'Ready for review')} />
+              ) : isWorking || convStatus === 'active' ? (
+                <StatusDot status={activePhaseDotStatus(resolvedStatus.substage ?? '')} pulse size="md" className="m-0.5" />
               ) : isQueued ? (
                 <Clock3
                   className="h-3.5 w-3.5 rounded-full bg-background"
