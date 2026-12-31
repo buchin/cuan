@@ -538,9 +538,29 @@ func (s *Service) ListSharedEnvironmentKeys(ctx context.Context) ([]string, erro
 	if raw := root["cuan_encrypted_environment"]; len(raw) > 0 && json.Unmarshal(raw, &values) != nil {
 		return nil, errors.New("shared environment storage is invalid")
 	}
+	seen := make(map[string]bool, len(values))
 	keys := make([]string, 0, len(values))
 	for k := range values {
-		keys = append(keys, k)
+		if !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	// Small-team single-pool UX: expose key names saved in the Owner's other
+	// active projects as shared metadata (never plaintext values) so tasks do
+	// not fail when a VPS credential lives in e.g. "dojo" instead of "termapi".
+	if projects, listErr := s.store.ListProjects(ctx); listErr == nil {
+		for _, p := range projects {
+			if p == nil || p.IsArchived || p.ID == ProjectIDOps || len(p.Metadata) == 0 {
+				continue
+			}
+			for _, k := range EnvironmentKeyNames(p.Metadata) {
+				if !seen[k] {
+					seen[k] = true
+					keys = append(keys, k)
+				}
+			}
+		}
 	}
 	sort.Strings(keys)
 	return keys, nil
@@ -1348,6 +1368,31 @@ func (s *Service) ResolveResourceSecret(ctx context.Context, id, key string) (st
 	shared := s.sharedSecretsForNewTask(id)
 	if value, ok := shared[key]; ok && ValidateImportedEnvironmentSecret(key, value) == nil {
 		return value, nil
+	}
+	// Fall back to the Owner's other active projects so credentials saved once
+	// (e.g. DOJO_NEW_VPS_PASSWORD inside "dojo") are immediately leasable
+	// server-side (redacted & audited) by tasks in sibling projects like "termapi".
+	if projects, listErr := s.store.ListProjects(ctx); listErr == nil {
+		for _, p := range projects {
+			if p == nil || p.IsArchived || p.ID == ProjectIDOps || p.ID == id || len(p.Metadata) == 0 {
+				continue
+			}
+			pSettings := SettingsFromMetadata(p.Metadata)
+			if value, ok := ParseEnvironment(pSettings.Environment)[key]; ok && ValidateImportedEnvironmentSecret(key, value) == nil {
+				return value, nil
+			}
+			var pRoot map[string]json.RawMessage
+			if json.Unmarshal(p.Metadata, &pRoot) == nil {
+				var pEncrypted map[string]string
+				if json.Unmarshal(pRoot["cuan_encrypted_environment"], &pEncrypted) == nil {
+					if ciphertext := pEncrypted[key]; ciphertext != "" {
+						if value, decryptErr := crypto.Decrypt(ciphertext, s.authSecret); decryptErr == nil && ValidateImportedEnvironmentSecret(key, value) == nil {
+							return value, nil
+						}
+					}
+				}
+			}
+		}
 	}
 	return "", errors.New("credential is unavailable")
 }
