@@ -329,8 +329,8 @@ func TestFormatNextOptionsPromptFence_AddsDoAllForMultipleActions(t *testing.T) 
 
 	// open_blocked options -> no do_all.
 	blocked := formatNextOptionsPromptFence([]InboxPromptOption{
-		{ID: nextOptionsOpenBlockedPrefix + "t1", Label: "Bereskan blocked: A", Variant: "outline"},
-		{ID: nextOptionsOpenBlockedPrefix + "t2", Label: "Bereskan blocked: B", Variant: "outline"},
+		{ID: nextOptionsOpenBlockedPrefix + "t1", Label: "Bereskan: A", Variant: "outline"},
+		{ID: nextOptionsOpenBlockedPrefix + "t2", Label: "Bereskan: B", Variant: "outline"},
 	}, "id")
 	_, parsedBlocked := splitInboxPromptChoices("agent", "Selesai."+blocked)
 	if parsedBlocked == nil || len(parsedBlocked.Options) != 3 || parsedBlocked.Options[2].ID != nextOptionsStopID {
@@ -356,6 +356,9 @@ func TestResolveFallbackNextOptions_BlockedBeforeBacklog(t *testing.T) {
 	if len(opts) != 2 || opts[0].ID != nextOptionsStartBacklogPrefix+highTask.ID || opts[1].ID != nextOptionsStartBacklogPrefix+lowTask.ID {
 		t.Fatalf("expected backlog options ordered high (%s) then low (%s), got %+v", highTask.ID, lowTask.ID, opts)
 	}
+	if opts[0].Label != "Kerjakan: Fix checkout bug" {
+		t.Fatalf("expected concise PO label for backlog fallback, got %q", opts[0].Label)
+	}
 
 	// formatTaskNextOptionsFence falls back when options are empty or stop_here-only.
 	fence := srv.formatTaskNextOptionsFence(ctx, "proj_fb", "", []InboxPromptOption{{ID: nextOptionsStopID}}, "id")
@@ -371,8 +374,8 @@ func TestResolveFallbackNextOptions_BlockedBeforeBacklog(t *testing.T) {
 		t.Fatalf("expected explicit option preserved, got %+v", parsedExplicit)
 	}
 
-	// Add blocked task -> blocked takes priority over backlog.
-	blockedTask, err := svc.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: "proj_fb", Title: "Deploy lock stuck", Priority: "normal"})
+	// Add blocked task with long title -> blocked takes priority and label is concise PO copy capped at 45 runes.
+	blockedTask, err := svc.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: "proj_fb", Title: "Phase 2: Setup, migrasi, & verifikasi non-destruktif", Priority: "normal"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,6 +386,12 @@ func TestResolveFallbackNextOptions_BlockedBeforeBacklog(t *testing.T) {
 	opts = srv.resolveFallbackNextOptions(ctx, "proj_fb", "")
 	if len(opts) != 1 || opts[0].ID != nextOptionsOpenBlockedPrefix+blockedTask.ID {
 		t.Fatalf("expected blocked option %s to take precedence, got %+v", blockedTask.ID, opts)
+	}
+	if !strings.HasPrefix(opts[0].Label, "Bereskan: ") || strings.Contains(strings.ToLower(opts[0].Label), "blocked") {
+		t.Fatalf("expected PO-friendly blocked fallback label without jargon, got %q", opts[0].Label)
+	}
+	if len([]rune(opts[0].Label)) > 45 || !strings.HasSuffix(opts[0].Label, "...") {
+		t.Fatalf("expected blocked fallback label capped at 45 runes, got %d (%q)", len([]rune(opts[0].Label)), opts[0].Label)
 	}
 }
 
