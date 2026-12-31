@@ -265,3 +265,109 @@ func TestResolveAutoContinueState_DirectDelegationEnabled(t *testing.T) {
 		t.Fatalf("expected direct delegation auto-continue enabled with owner message root_goal, got %+v", state)
 	}
 }
+
+func TestResolveAutoContinueState_InheritsRoomRootGoalAcrossProjects(t *testing.T) {
+	ctx := context.Background()
+	s, rootTask, q := stalledReviewFixture(t, "completed")
+	now := time.Now().UTC()
+	rootMsgID := db.GenerateUUID()
+	rootReqID := db.GenerateUUID()
+	approved := &approvedInboxPlan{
+		Action:    "approve",
+		MessageID: "proposal_root",
+		Plan: inboxApprovalPlan{
+			Title:                 "Migrasi 3 app ke server baru",
+			Description:           "Pindahkan dracin-api, dracin, dan termapi",
+			ProjectID:             "proj_dracin_api",
+			ExecutionCategory:     task.ExecutionCategoryOps,
+			AutoContinueUntilGate: boolPtr(true),
+			MaxAutoSteps:          20,
+			AllowedProjectIDs:     []string{"proj_dracin_api", "proj_dracin", "proj_termapi"},
+		},
+	}
+	reqStore := s.projectStudioRepo.(db.InboxRequestRepository)
+	if _, _, err := reqStore.AcceptInboxRequest(ctx, db.InboxRequest{
+		OwnerID:     q.OwnerID,
+		AgentID:     q.AgentID,
+		RoomID:      q.RoomID,
+		RequestID:   rootReqID,
+		MessageID:   rootMsgID,
+		ReplyID:     db.GenerateUUID(),
+		PayloadHash: rootReqID,
+		State:       "completed",
+		CreatedAt:   now,
+		Deadline:    now.Add(time.Hour),
+	}, &db.ProjectMessage{
+		ID:         rootMsgID,
+		RoomID:     q.RoomID,
+		AuthorType: "user",
+		AuthorID:   "operator_user",
+		AuthorName: "Owner",
+		Content:    inboxPlanDecisionContent(approved, "Approved: Migrasi 3 app ke server baru"),
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatalf("seed root approval: %v", err)
+	}
+	rootTask.SourceRoomID = q.RoomID
+	rootTask.SourceMessageID = rootMsgID
+	rootTask.Status = task.TaskStatusDone
+	rootTask.ProjectID = "proj_dracin_api"
+	rootTask.CreatedAt = now
+	if err := s.taskSvc.Store().UpdateTask(ctx, &rootTask.Task); err != nil {
+		t.Fatalf("update root task: %v", err)
+	}
+
+	childMsgID := db.GenerateUUID()
+	childReqID := db.GenerateUUID()
+	if _, _, err := reqStore.AcceptInboxRequest(ctx, db.InboxRequest{
+		OwnerID:     q.OwnerID,
+		AgentID:     q.AgentID,
+		RoomID:      q.RoomID,
+		RequestID:   childReqID,
+		MessageID:   childMsgID,
+		ReplyID:     db.GenerateUUID(),
+		PayloadHash: childReqID,
+		State:       "completed",
+		CreatedAt:   now.Add(time.Minute),
+		Deadline:    now.Add(time.Hour),
+	}, &db.ProjectMessage{
+		ID:         childMsgID,
+		RoomID:     q.RoomID,
+		AuthorType: "user",
+		AuthorID:   "operator_user",
+		AuthorName: "Owner",
+		Content:    "Install dracin dari repo",
+		CreatedAt:  now.Add(time.Minute),
+		UpdatedAt:  now.Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("seed child msg: %v", err)
+	}
+	childTask, err := s.taskSvc.CreateTaskFromMessage(ctx, q.OwnerID, childMsgID, task.CreateTaskRequest{
+		SourceRoomID:      q.RoomID,
+		ProjectID:         "default",
+		Title:             "Install dracin dari repo",
+		Instructions:      "Cuan managed delegation v1.",
+		AssignedAgent:     q.AgentID,
+		ExecutionCategory: task.ExecutionCategoryOps,
+	})
+	if err != nil {
+		t.Fatalf("create child task: %v", err)
+	}
+	childTask.ProjectID = "proj_dracin"
+	if err := s.taskSvc.Store().UpdateTask(ctx, childTask); err != nil {
+		t.Fatalf("set child task project: %v", err)
+	}
+	childDetail, err := s.taskSvc.GetTaskDetail(ctx, childTask.ID)
+	if err != nil {
+		t.Fatalf("get child detail: %v", err)
+	}
+	state := s.resolveAutoContinueState(ctx, childDetail)
+	if !state.Enabled || state.RootTaskID != rootTask.ID || state.RootPlan.Title != "Migrasi 3 app ke server baru" || state.MaxSteps != 20 {
+		t.Fatalf("expected room root goal inherited across projects, got %+v", state)
+	}
+	rem := remainingProjectIDs(state.AllowedProjectIDs, state.CompletedProjectIDs)
+	if len(rem) != 1 || rem[0] != "proj_termapi" {
+		t.Fatalf("expected only proj_termapi remaining, got %+v (allowed=%v completed=%v)", rem, state.AllowedProjectIDs, state.CompletedProjectIDs)
+	}
+}

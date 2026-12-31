@@ -424,6 +424,13 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 			ExecutionCategory: d.ExecutionCategory,
 		}
 	}
+	// If this task was created separately inside a room that already has an
+	// active Owner-approved root goal (for example after switching projects
+	// dracin-api -> dracin -> termapi), inherit that room's root goal so
+	// auto-continue does not silently drop on project handoffs.
+	if inherited := s.resolveRoomRootAutoContinueState(ctx, d); inherited.Enabled {
+		return inherited
+	}
 	rootFP := autoContinueProposalFingerprint(d.ProjectID, rootPlan.Title, rootPlan.Description)
 	return autoContinueState{
 		Enabled:               true,
@@ -437,6 +444,84 @@ func (s *Server) resolveAutoContinueState(ctx context.Context, d *task.TaskDetai
 		AllowedProjectIDs:     resolveAllowedProjectIDs(d.ProjectID, rootPlan.AllowedProjectIDs),
 		CompletedProjectIDs:   appendBoundedUnique(nil, strings.TrimSpace(d.ProjectID), maxTrackedAutoContinueItems),
 		SeenFingerprints:      []string{rootFP},
+	}
+}
+
+func (s *Server) resolveRoomRootAutoContinueState(ctx context.Context, d *task.TaskDetailResponse) autoContinueState {
+	if s == nil || d == nil || s.taskSvc == nil || s.projectStudioRepo == nil {
+		return autoContinueState{}
+	}
+	roomID := strings.TrimSpace(d.SourceRoomID)
+	if roomID == "" || s.isCustomerRoom(ctx, roomID) {
+		return autoContinueState{}
+	}
+	rows, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: roomID})
+	if err != nil || len(rows) <= 1 {
+		return autoContinueState{}
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
+			return rows[i].CreatedAt.Before(rows[j].CreatedAt)
+		}
+		return rows[i].ID < rows[j].ID
+	})
+	var rootTask *task.TaskItemResponse
+	var rootPlan inboxApprovalPlan
+	var rootMsg *db.ProjectMessage
+	completedProjects := make([]string, 0, len(rows))
+	completedTitles := make([]string, 0, len(rows))
+	seenFPs := make([]string, 0, len(rows))
+	step := 0
+	for _, row := range rows {
+		if s.isAutoContinueStopped(ctx, row.ID) {
+			return autoContinueState{}
+		}
+		if row.Status == task.TaskStatusDone || row.ID == d.ID {
+			completedProjects = appendBoundedUnique(completedProjects, strings.TrimSpace(row.ProjectID), maxTrackedAutoContinueItems)
+		}
+		if row.Status == task.TaskStatusDone && strings.TrimSpace(row.Title) != "" {
+			completedTitles = appendBoundedUnique(completedTitles, strings.TrimSpace(row.Title), maxTrackedAutoContinueItems)
+		}
+		if row.Status == task.TaskStatusDone || row.Status == task.TaskStatusDoing || row.Status == task.TaskStatusReview || row.ID == d.ID {
+			step++
+		}
+		if rootTask == nil && row.SourceMessageID != "" {
+			msg, e := s.projectStudioRepo.GetMessageByID(ctx, row.SourceMessageID)
+			if e != nil || msg == nil {
+				continue
+			}
+			if plan := decodeApprovedInboxPlan(msg.Content); plan != nil && plan.Plan.autoContinueEnabled() {
+				rootTask = row
+				rootPlan = plan.Plan
+				rootMsg = msg
+			}
+		}
+	}
+	if rootTask == nil || rootTask.ID == d.ID || rootMsg == nil {
+		return autoContinueState{}
+	}
+	maxSteps := defaultMaxAutoContinueSteps
+	if rootPlan.MaxAutoSteps > 0 && rootPlan.MaxAutoSteps <= maxAllowedAutoContinueSteps {
+		maxSteps = rootPlan.MaxAutoSteps
+	}
+	if step < 1 {
+		step = 1
+	}
+	seenFPs = appendBoundedUnique(seenFPs, autoContinueProposalFingerprint(rootTask.ProjectID, rootPlan.Title, rootPlan.Description), maxTrackedAutoContinueItems)
+	seenFPs = appendBoundedUnique(seenFPs, autoContinueProposalFingerprint(d.ProjectID, d.Title, d.Summary), maxTrackedAutoContinueItems)
+	return autoContinueState{
+		Enabled:               true,
+		RootApprovalMessageID: rootTask.SourceMessageID,
+		RootApprovalRequestID: s.lookupApprovalRequestID(ctx, roomID, "", rootTask.SourceMessageID),
+		RootTaskID:            rootTask.ID,
+		Step:                  step,
+		MaxSteps:              maxSteps,
+		RootPlan:              rootPlan,
+		RootPolicy:            mergeRootPolicy(executionpolicy.FromInstructions(d.Instructions), rootPlan),
+		AllowedProjectIDs:     resolveAllowedProjectIDs(rootTask.ProjectID, rootPlan.AllowedProjectIDs),
+		CompletedProjectIDs:   completedProjects,
+		SeenFingerprints:      seenFPs,
+		CompletedTitles:       completedTitles,
 	}
 }
 
