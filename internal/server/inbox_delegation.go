@@ -943,12 +943,7 @@ func isTrailingQuestion(text string) bool {
 // non-delegation application action. A topic-title fence is metadata, not an
 // action, so it must not exempt a claim from the invariant.
 func inboxContentCarriesAction(content string) bool {
-	for _, marker := range []string{
-		"cuan-delegate", "cuan-approval", "cuan-memory", "cuan-search", "cuan-task",
-		"cuan-task-cancel", "cuan-task-reopen", "cuan-task-close", "cuan-task-link", "cuan-prompt",
-		"cuan-secret", "cuan-customer-reply", "cuan-schedule", "cuan-project",
-		"cuan-skill", "cuan-team", "cuan-brain", "cuan-brand-memory",
-	} {
+	for _, marker := range inboxActionMarkerByKind {
 		if strings.Contains(content, "```"+marker) {
 			return true
 		}

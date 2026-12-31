@@ -21,7 +21,50 @@ const inboxDelegationPayloadSchema = `{"type":"object","properties":{"proposal_m
 
 const inboxPromptChoicesPayloadSchema = `{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"},"variant":{"enum":["primary","outline","ghost"]}},"required":["id","label"],"additionalProperties":false}},"allow_other":{"type":"boolean"}},"additionalProperties":false}`
 
-const inboxCoordinatorSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string"},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["approval"]},"payload":` + inboxApprovalPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["delegation"]},"payload":` + inboxDelegationPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["memory","memory_search","task_draft","task_cancel","task_reopen","task_close","task_link","prompt_choices","secret_input","mcp_input","customer_reply","schedule","project","skill","team","brain","brand_memory"]},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]},"prompt_choices":{"anyOf":[{"type":"null"},` + inboxPromptChoicesPayloadSchema + `]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
+// inboxActionMarkerByKind is the single source of truth mapping every
+// structured coordinator action kind to its canonical fence marker.
+var inboxActionMarkerByKind = map[string]string{
+	"approval":       "cuan-approval",
+	"delegation":     "cuan-delegate",
+	"memory":         "cuan-memory",
+	"memory_search":  "cuan-search",
+	"task_draft":     "cuan-task",
+	"task_cancel":    "cuan-task-cancel",
+	"task_reopen":    "cuan-task-reopen",
+	"task_close":     "cuan-task-close",
+	"task_link":      "cuan-task-link",
+	"prompt_choices": "cuan-prompt",
+	"secret_input":   "cuan-secret",
+	"mcp_input":      "cuan-mcp-input",
+	"customer_reply": "cuan-customer-reply",
+	"schedule":       "cuan-schedule",
+	"project":        "cuan-project",
+	"skill":          "cuan-skill",
+	"team":           "cuan-team",
+	"brain":          "cuan-brain",
+	"brand_memory":   "cuan-brand-memory",
+}
+
+var inboxActionKindAliases = map[string]string{
+	"proposal":      "approval",
+	"plan":          "approval",
+	"task_proposal": "approval",
+	"delegate":      "delegation",
+	"search":        "memory_search",
+	"task":          "task_draft",
+}
+
+var inboxGenericActionKindsJSON = `["memory","memory_search","task_draft","task_cancel","task_reopen","task_close","task_link","prompt_choices","secret_input","mcp_input","customer_reply","schedule","project","skill","team","brain","brand_memory"]`
+
+var inboxCoordinatorSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string"},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["approval"]},"payload":` + inboxApprovalPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["delegation"]},"payload":` + inboxDelegationPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":` + inboxGenericActionKindsJSON + `},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]},"prompt_choices":{"anyOf":[{"type":"null"},` + inboxPromptChoicesPayloadSchema + `]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
+
+func lookupInboxActionMarker(kind string) string {
+	normalized := strings.ToLower(strings.TrimSpace(kind))
+	if canonical, ok := inboxActionKindAliases[normalized]; ok {
+		normalized = canonical
+	}
+	return inboxActionMarkerByKind[normalized]
+}
 
 const inboxAnalysisRecoverySchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string","maxLength":0},"action":{"type":"null"}},"required":["reply","topic_title","action"],"additionalProperties":false}`
 
@@ -228,47 +271,47 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 		if len(value.Action.Payload) == 0 || bytes.Equal(bytes.TrimSpace(value.Action.Payload), []byte("null")) {
 			return "", bad
 		}
-		var marker string
+		marker := inboxActionMarkerByKind[value.Action.Kind]
 		var payload any
 		switch value.Action.Kind {
 		case "approval":
-			marker, payload = "cuan-approval", &inboxApprovalPlan{}
+			payload = &inboxApprovalPlan{}
 		case "delegation":
-			marker, payload = "cuan-delegate", &inboxDelegation{}
+			payload = &inboxDelegation{}
 		case "memory":
-			marker, payload = "cuan-memory", &inboxMemoryAction{}
+			payload = &inboxMemoryAction{}
 		case "memory_search":
-			marker, payload = "cuan-search", &inboxMemorySearch{}
+			payload = &inboxMemorySearch{}
 		case "task_draft":
-			marker, payload = "cuan-task", &InboxTaskDraft{}
+			payload = &InboxTaskDraft{}
 		case "task_cancel":
-			marker, payload = "cuan-task-cancel", &inboxTaskCancelAction{}
+			payload = &inboxTaskCancelAction{}
 		case "task_reopen":
-			marker, payload = "cuan-task-reopen", &inboxTaskReopenAction{}
+			payload = &inboxTaskReopenAction{}
 		case "task_close":
-			marker, payload = "cuan-task-close", &inboxTaskCloseAction{}
+			payload = &inboxTaskCloseAction{}
 		case "task_link":
-			marker, payload = "cuan-task-link", &inboxTaskLinkAction{}
+			payload = &inboxTaskLinkAction{}
 		case "prompt_choices":
-			marker, payload = "cuan-prompt", &InboxPromptChoices{}
+			payload = &InboxPromptChoices{}
 		case "secret_input":
-			marker, payload = "cuan-secret", &InboxSecretInput{}
+			payload = &InboxSecretInput{}
 		case "mcp_input":
-			marker, payload = "cuan-mcp-input", &inboxMCPInputAction{}
+			payload = &inboxMCPInputAction{}
 		case "customer_reply":
-			marker, payload = "cuan-customer-reply", &customerReplyPayload{}
+			payload = &customerReplyPayload{}
 		case "schedule":
-			marker, payload = "cuan-schedule", &inboxScheduleAction{}
+			payload = &inboxScheduleAction{}
 		case "project":
-			marker, payload = "cuan-project", &inboxProjectAction{}
+			payload = &inboxProjectAction{}
 		case "skill":
-			marker, payload = "cuan-skill", &inboxSkillAction{}
+			payload = &inboxSkillAction{}
 		case "team":
-			marker, payload = "cuan-team", &inboxTeamAction{}
+			payload = &inboxTeamAction{}
 		case "brain":
-			marker, payload = "cuan-brain", &inboxBrainAction{}
+			payload = &inboxBrainAction{}
 		case "brand_memory":
-			marker, payload = "cuan-brand-memory", &inboxBrandMemoryAction{}
+			payload = &inboxBrandMemoryAction{}
 		default:
 			return "", bad
 		}
@@ -499,44 +542,7 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 				return textReply, ""
 			}
 			if lenient.Action != nil && len(lenient.Action.Payload) > 0 && !bytes.Equal(bytes.TrimSpace(lenient.Action.Payload), []byte("null")) {
-				var marker string
-				kind := strings.ToLower(strings.TrimSpace(lenient.Action.Kind))
-				switch kind {
-				case "approval", "proposal", "plan", "task_proposal":
-					marker = "cuan-approval"
-				case "delegation", "delegate":
-					marker = "cuan-delegate"
-				case "memory":
-					marker = "cuan-memory"
-				case "memory_search", "search":
-					marker = "cuan-search"
-				case "task_draft", "task":
-					marker = "cuan-task"
-				case "task_cancel":
-					marker = "cuan-task-cancel"
-				case "task_reopen":
-					marker = "cuan-task-reopen"
-				case "task_close":
-					marker = "cuan-task-close"
-				case "prompt_choices":
-					marker = "cuan-prompt"
-				case "secret_input":
-					marker = "cuan-secret"
-				case "customer_reply":
-					marker = "cuan-customer-reply"
-				case "schedule":
-					marker = "cuan-schedule"
-				case "project":
-					marker = "cuan-project"
-				case "skill":
-					marker = "cuan-skill"
-				case "team":
-					marker = "cuan-team"
-				case "brain":
-					marker = "cuan-brain"
-				case "brand_memory":
-					marker = "cuan-brand-memory"
-				}
+				marker := lookupInboxActionMarker(lenient.Action.Kind)
 				if marker != "" {
 					out := textReply
 					if lenient.TopicTitle != "" && len([]rune(lenient.TopicTitle)) <= 72 {
