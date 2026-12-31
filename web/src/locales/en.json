@@ -1257,6 +1257,8 @@
   "Copied": "Copied",
   "Failed to generate SSH key.": "Failed to generate SSH key.",
   "Could not copy automatically. Select and copy the key text below.": "Could not copy automatically. Select and copy the key text below.",
+  "SSH Keys (VPS)": "SSH Keys (VPS)",
+  "Manage global SSH keys": "Manage global SSH keys",
   "Open integrations": "Open integrations",
   "Edit project instructions": "Edit project instructions",
   "New resources default to safe on-demand or approval-gated access.": "New resources default to safe on-demand or approval-gated access.",

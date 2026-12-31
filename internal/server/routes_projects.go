@@ -32,6 +32,7 @@ func (s *Server) registerProjectRoutes(pr chi.Router) {
 	pr.Post("/projects/{id}/resources/migrate", s.handleProjectResourceMigrate)
 	pr.Post("/projects/{id}/resources/rollback", s.handleProjectResourceRollback)
 	pr.Post("/projects/{id}/ssh-keys/generate", s.handleProjectGenerateSSHKey)
+	pr.Post("/ssh-keys/generate", s.handleProjectGenerateSSHKey)
 	pr.Post("/projects/{id}/sync", s.handleSyncProject)
 	pr.Get("/projects/{id}/export", s.handleExportProject)
 	pr.Delete("/projects/{id}", s.handleDeleteProject)

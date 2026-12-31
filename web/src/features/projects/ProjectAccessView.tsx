@@ -83,7 +83,6 @@ export function ProjectAccessView({ project }: { project: Project }) {
   return (
     <section className="mx-auto w-full max-w-2xl px-4 py-5 sm:px-5">
       <ProjectResourceAccess
-        projectId={project.id}
         resources={resources}
         loaded={loaded}
         busy={busy}
@@ -94,7 +93,6 @@ export function ProjectAccessView({ project }: { project: Project }) {
         onModeChange={changeMode}
         onGrant={grant}
         onRevoke={revoke}
-        onResourceChanged={reload}
       />
     </section>
   )

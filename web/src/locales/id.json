@@ -2709,6 +2709,8 @@
   "Copied": "Tersalin",
   "Failed to generate SSH key.": "Gagal membuat SSH key.",
   "Could not copy automatically. Select and copy the key text below.": "Tidak bisa menyalin otomatis. Pilih dan salin teks key di bawah.",
+  "SSH Keys (VPS)": "SSH Keys (VPS)",
+  "Manage global SSH keys": "Kelola SSH key global",
   "Open integrations": "Buka integrasi",
   "Edit project instructions": "Ubah instruksi project",
   "New resources default to safe on-demand or approval-gated access.": "Bahan baru memakai mode aman secara bawaan (saat diminta atau perlu persetujuan).",

@@ -56,4 +56,13 @@ func TestHandleProjectGenerateSSHKey(t *testing.T) {
 	if !strings.HasPrefix(resp.PublicKey, "ssh-ed25519 ") {
 		t.Fatalf("expected OpenSSH ed25519 public key, got: %q", resp.PublicKey)
 	}
+
+	// Global endpoint (no project ID) also works and defaults to shared scope.
+	globalReq := httptest.NewRequest(http.MethodPost, "/api/v1/ssh-keys/generate", bytes.NewBufferString(`{"name":"VPS_GLOBAL_SSH_KEY"}`))
+	globalReq.Header.Set("Authorization", "Bearer "+ownerToken)
+	globalW := httptest.NewRecorder()
+	s.Router().ServeHTTP(globalW, globalReq)
+	if globalW.Code != http.StatusOK || strings.Contains(globalW.Body.String(), "PRIVATE KEY") {
+		t.Fatalf("expected 200 without private key leak on global route, got %d: %s", globalW.Code, globalW.Body.String())
+	}
 }

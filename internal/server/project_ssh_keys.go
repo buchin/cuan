@@ -49,7 +49,7 @@ func (s *Server) handleProjectGenerateSSHKey(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	scope := strings.ToLower(strings.TrimSpace(req.Scope))
-	if scope == "" {
+	if scope == "" || projectID == "" {
 		scope = "shared"
 	}
 	if scope != "shared" && scope != "project" {
