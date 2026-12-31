@@ -16,6 +16,7 @@ import (
 type InboxPromptOption struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
+	Title   string `json:"title,omitempty"`
 	Variant string `json:"variant,omitempty"` // "primary" | "outline" | "ghost"
 }
 
@@ -441,6 +442,7 @@ func (s *Server) resolveFallbackNextOptions(ctx context.Context, projectID, excl
 			opts = append(opts, InboxPromptOption{
 				ID:      nextOptionsOpenBlockedPrefix + t.ID,
 				Label:   label,
+				Title:   strings.Join(strings.Fields(strings.TrimSpace(t.Title)), " "),
 				Variant: "outline",
 			})
 			if len(opts) >= 2 {
@@ -487,6 +489,7 @@ func (s *Server) resolveFallbackNextOptions(ctx context.Context, projectID, excl
 		opts = append(opts, InboxPromptOption{
 			ID:      nextOptionsStartBacklogPrefix + t.ID,
 			Label:   label,
+			Title:   strings.Join(strings.Fields(strings.TrimSpace(t.Title)), " "),
 			Variant: "outline",
 		})
 		if len(opts) >= 2 {
