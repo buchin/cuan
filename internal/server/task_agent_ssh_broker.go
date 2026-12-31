@@ -23,15 +23,16 @@ const (
 func builtinSSHExecToolSchema() map[string]any {
 	return map[string]any{
 		"name":        builtinSSHExecToolName,
-		"description": "Execute a bounded SSH command on a remote VPS using a server-side leased SSH private key credential (key bytes never leave the server; output is redacted and audited).",
+		"description": "Execute a bounded SSH command on a remote VPS using a server-side leased SSH private key (key_ref) or password (password_ref); credential bytes never leave the server, output is redacted, and calls are audited.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"host":     map[string]any{"type": "string", "description": "Target remote VPS hostname or public IP (loopback rejected)."},
-				"port":     map[string]any{"type": "integer", "description": "SSH port (default 22)."},
-				"username": map[string]any{"type": "string", "description": "SSH username (default ubuntu)."},
-				"command":  map[string]any{"type": "string", "description": "Shell command to run (max 4096 chars)."},
-				"key_ref":  map[string]any{"type": "string", "description": "Resource ID of the SSH private key credential (default secret:SSH_PRIVATE_KEY)."},
+				"host":         map[string]any{"type": "string", "description": "Target remote VPS hostname or public IP (loopback rejected)."},
+				"port":         map[string]any{"type": "integer", "description": "SSH port (default 22)."},
+				"username":     map[string]any{"type": "string", "description": "SSH username (default ubuntu)."},
+				"command":      map[string]any{"type": "string", "description": "Shell command to run (max 4096 chars)."},
+				"key_ref":      map[string]any{"type": "string", "description": "Resource ID of the SSH private key credential (default secret:SSH_PRIVATE_KEY when password_ref is omitted)."},
+				"password_ref": map[string]any{"type": "string", "description": "Resource ID of the SSH password credential (e.g. secret:NEW_VPS_PASSWORD), leased server-side only."},
 			},
 			"required":             []string{"host", "command"},
 			"additionalProperties": false,
@@ -87,7 +88,9 @@ func (s *Server) handleTaskAgentBuiltinSSHExec(
 	username = strings.TrimSpace(username)
 	keyRef, _ := arguments["key_ref"].(string)
 	keyRef = strings.TrimSpace(keyRef)
-	if keyRef == "" {
+	passwordRef, _ := arguments["password_ref"].(string)
+	passwordRef = strings.TrimSpace(passwordRef)
+	if keyRef == "" && passwordRef == "" {
 		keyRef = "secret:SSH_PRIVATE_KEY"
 	}
 	port := deployer.DefaultSSHPort
@@ -108,32 +111,43 @@ func (s *Server) handleTaskAgentBuiltinSSHExec(
 		respondJSONError(w, http.StatusForbidden, "loopback SSH targets are not allowed")
 		return
 	}
-	if !strings.HasPrefix(keyRef, "secret:") {
-		respondJSONError(w, http.StatusBadRequest, "key_ref must reference a secret: resource")
+	credRef := keyRef
+	usePassword := false
+	if passwordRef != "" && keyRef == "" {
+		credRef = passwordRef
+		usePassword = true
+	}
+	if !strings.HasPrefix(credRef, "secret:") {
+		respondJSONError(w, http.StatusBadRequest, "key_ref and password_ref must reference a secret: resource")
 		return
 	}
 
 	secrets := &taskResourceSecretLeases{byKey: map[string]string{}, byMarker: map[string]string{}}
-	keyName := strings.TrimPrefix(keyRef, "secret:")
-	if _, err := s.resolveResourceSecretReferences(r.Context(), settings, detail.ProjectID, g.TaskID, map[string]any{"key": map[string]any{"$cuan_secret": keyRef}}, secrets); err != nil || secrets.byKey[keyName] == "" {
-		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: keyRef, Category: "secret", ResourceName: keyName, Operation: "lease", Decision: "deny", ReasonCode: "grant_or_credential_unavailable", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID})
+	credName := strings.TrimPrefix(credRef, "secret:")
+	if _, err := s.resolveResourceSecretReferences(r.Context(), settings, detail.ProjectID, g.TaskID, map[string]any{"cred": map[string]any{"$cuan_secret": credRef}}, secrets); err != nil || secrets.byKey[credName] == "" {
+		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: credRef, Category: "secret", ResourceName: credName, Operation: "lease", Decision: "deny", ReasonCode: "grant_or_credential_unavailable", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID})
 		respondJSONError(w, http.StatusForbidden, "SSH credential access is not granted or the credential is unavailable")
 		return
 	}
-	if err := recordResourceAuditErr(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: keyRef, Category: "secret", ResourceName: keyName, Operation: "lease", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID}); err != nil {
+	if err := recordResourceAuditErr(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: credRef, Category: "secret", ResourceName: credName, Operation: "lease", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID}); err != nil {
 		respondJSONError(w, http.StatusServiceUnavailable, "audit log is unavailable; refusing secret lease")
 		return
 	}
 
+	sshCfg := deployer.SSHConfig{
+		Host:     host,
+		Port:     port,
+		Username: username,
+		Timeout:  10 * time.Second,
+	}
+	if usePassword {
+		sshCfg.Password = secrets.byKey[credName]
+	} else {
+		sshCfg.PrivateKey = []byte(secrets.byKey[credName])
+	}
 	execCtx, cancel := context.WithTimeout(r.Context(), builtinSSHExecTimeout)
 	defer cancel()
-	client, err := deployer.DialSSH(execCtx, deployer.SSHConfig{
-		Host:       host,
-		Port:       port,
-		Username:   username,
-		PrivateKey: []byte(secrets.byKey[keyName]),
-		Timeout:    10 * time.Second,
-	})
+	client, err := deployer.DialSSH(execCtx, sshCfg)
 	if err != nil {
 		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: resourceID, Category: "tool", ResourceName: builtinSSHExecToolName, Operation: "invoke", Decision: "error", ReasonCode: "ssh_dial_failed", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID})
 		// Return 200 with structured ok=false instead of HTTP 502 so reverse proxies

@@ -47,6 +47,7 @@ type SSHConfig struct {
 	Port              int
 	Username          string
 	PrivateKey        []byte
+	Password          string
 	Timeout           time.Duration
 	KeepaliveInterval time.Duration
 }
@@ -109,16 +110,34 @@ func DialSSH(ctx context.Context, cfg SSHConfig) (*SSHClient, error) {
 		cfg.Timeout = DefaultSSHTimeout
 	}
 
-	signer, err := ssh.ParsePrivateKey(cfg.PrivateKey)
-	if err != nil {
-		return nil, fmt.Errorf("%w: invalid private key format: %w", ErrSSHAuthFailed, err)
+	var authMethods []ssh.AuthMethod
+	if len(cfg.PrivateKey) > 0 {
+		signer, err := ssh.ParsePrivateKey(cfg.PrivateKey)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid private key format: %w", ErrSSHAuthFailed, err)
+		}
+		authMethods = append(authMethods, ssh.PublicKeys(signer))
+	}
+	if cfg.Password != "" {
+		pw := cfg.Password
+		authMethods = append(authMethods,
+			ssh.Password(pw),
+			ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+				answers := make([]string, len(questions))
+				for i := range questions {
+					answers[i] = pw
+				}
+				return answers, nil
+			}),
+		)
+	}
+	if len(authMethods) == 0 {
+		return nil, fmt.Errorf("%w: no private key or password provided", ErrSSHAuthFailed)
 	}
 
 	sshConfig := &ssh.ClientConfig{
-		User: cfg.Username,
-		Auth: []ssh.AuthMethod{
-			ssh.PublicKeys(signer),
-		},
+		User:            cfg.Username,
+		Auth:            authMethods,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         cfg.Timeout,
 	}
