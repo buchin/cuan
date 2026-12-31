@@ -364,6 +364,12 @@ func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetai
 		finding := "Perubahan sudah selesai dan lulus uji; koneksi rilis ke server produksi belum tersedia."
 		if s.projectSvc != nil {
 			if sharedKeys, err := s.projectSvc.ListSharedEnvironmentKeys(ctx); err == nil && len(sharedKeys) > 0 {
+				if observation.ConnectionState == "not_configured" && decision.Decision == "pass" {
+					// Owner already provided server credentials in shared_env and
+					// this task passed review; do not block merely because the
+					// project's auto_deploy panel isn't enabled.
+					return decision
+				}
 				finding = "Perubahan sudah selesai dan lulus uji; auto-deploy proyek ini belum aktif."
 				explanation = "Perubahan kode sudah selesai dan memenuhi seluruh kriteria pengujian. Kredensial server bersama sudah tersimpan di Cuan, tetapi jalur rilis otomatis (auto-deploy) untuk proyek ini belum diaktifkan — tidak perlu kirim ulang akses server. Mau ane siapkan konfigurasi auto-deploy-nya, atau rilis tetap dikelola manual?"
 			}
