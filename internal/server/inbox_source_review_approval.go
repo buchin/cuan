@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -43,6 +44,9 @@ func (s *Server) sourceReviewClassificationMissing(ctx context.Context, d *task.
 // independent-source and read-only scope checks, plus the saved assessment.
 func (s *Server) saveNativeSourceReview(ctx context.Context, d *task.TaskDetailResponse, requestID string, assessment inboxReviewEvaluation) error {
 	if assessment.SourceReview != "pass" {
+		if d != nil {
+			log.Printf("[native-release] saveNativeSourceReview skipped task=%s source_review=%q decision=%q", d.ID, assessment.SourceReview, assessment.Decision)
+		}
 		return nil
 	}
 	if d == nil || d.LatestAttempt == nil {
@@ -58,6 +62,7 @@ func (s *Server) saveNativeSourceReview(ctx context.Context, d *task.TaskDetailR
 	}
 	// Backend visual requirements still apply to source-stage approval.
 	if gate := s.requireVisualReview(ctx, d, inboxReviewEvaluation{Decision: "pass", VisualInspection: assessment.VisualInspection}); gate.Decision != "pass" {
+		log.Printf("[native-release] saveNativeSourceReview visual gate rejected task=%s finding=%q", d.ID, gate.Finding)
 		return fmt.Errorf("%w: source visual review is incomplete", task.ErrInvalidTaskInput)
 	}
 	for _, act := range d.Activities {

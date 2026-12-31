@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"strings"
 
 	"github.com/buchin/cuan/internal/db"
@@ -104,6 +105,7 @@ func (s *Server) recoverNativeReleaseHandoff(ctx context.Context, d *task.TaskDe
 		branch = p.DefaultBranch
 	}
 	if err != nil || handoff.Repository != owner+"/"+repo || handoff.TargetBranch != branch || !settings.IsAutoDeployEnabled() || project.ParseEnvironment(settings.Environment)["CUAN_MANAGED_RELEASE"] != "1" {
+		log.Printf("[native-release] recoverNativeReleaseHandoff skipped task=%s repo_match=%t branch_match=%t auto_deploy=%t managed=%q", d.ID, handoff.Repository == owner+"/"+repo, handoff.TargetBranch == branch, settings.IsAutoDeployEnabled(), project.ParseEnvironment(settings.Environment)["CUAN_MANAGED_RELEASE"])
 		return false
 	}
 	candidates := requests
@@ -142,11 +144,13 @@ func (s *Server) recoverNativeReleaseHandoff(ctx context.Context, d *task.TaskDe
 			_, started := s.startVerificationFollowup(ctx, assessmentRequest, &developer, saved)
 			return started
 		}
-		if task.ValidateNativeReleaseSource(ctx, s.taskSvc.Store(), &d.Task, &proof) != nil {
+		if err := task.ValidateNativeReleaseSource(ctx, s.taskSvc.Store(), &d.Task, &proof); err != nil {
+			log.Printf("[native-release] recoverNativeReleaseHandoff source invalid task=%s review_id=%q err=%v", d.ID, reviewID, err)
 			return false
 		}
 		// A namespace upgrade is not permission to repeat an existing effect.
 		if observed := s.inboxReviewPublication(ctx, d); observed != nil && observed.Verified {
+			log.Printf("[native-release] recoverNativeReleaseHandoff already verified task=%s", d.ID)
 			return false
 		}
 		raw, _ := json.Marshal(proof)
