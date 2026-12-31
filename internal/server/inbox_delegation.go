@@ -437,7 +437,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		return fail("deferring a plan does not authorize execution")
 	}
 	authText, _ := decodeAttachmentMessage(authorization.Content)
-	explicitPlanOrContinuation := decodeInboxPlanDecision(authorization.Content) != nil || d.ProposalID != "" || d.TaskID != "" || isApprovalAffirmation(authText)
+	explicitPlanOrContinuation := decodeInboxPlanDecision(authorization.Content) != nil || d.ProposalID != "" || (d.TaskID == "" && isApprovalAffirmation(authText))
 	approvedPlan, planErr := s.delegationPlan(ctx, authorization, q.OwnerID, q.AgentID)
 	if planErr != nil {
 		if explicitPlanOrContinuation {
