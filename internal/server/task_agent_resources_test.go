@@ -47,6 +47,14 @@ func TestTaskAgentResourceReadNeverReturnsCredentialValues(t *testing.T) {
 	if response.Code != http.StatusForbidden || strings.Contains(response.Body.String(), "CF_API_TOKEN=") {
 		t.Fatalf("credential read status=%d body=%s; want a redacted 403", response.Code, response.Body.String())
 	}
+	const unknownMarker = "fixture-secret-marker-DO_NOT_LOG"
+	unknownRequest := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/resources/read", strings.NewReader(`{"id":"`+unknownMarker+`"}`))
+	unknownRequest.Header.Set("Authorization", "Bearer "+token)
+	unknownResponse := httptest.NewRecorder()
+	s.Router().ServeHTTP(unknownResponse, unknownRequest)
+	if unknownResponse.Code != http.StatusNotFound {
+		t.Fatalf("unknown resource status=%d body=%s; want 404", unknownResponse.Code, unknownResponse.Body.String())
+	}
 	for _, field := range []string{`"task_id":"` + created.ID + `"`, `"project_id":"default"`, `"category":"secret"`, `"decision":"deny"`} {
 		if !strings.Contains(audit.String(), field) {
 			t.Fatalf("structured resource audit omitted %s: %s", field, audit.String())
@@ -54,6 +62,9 @@ func TestTaskAgentResourceReadNeverReturnsCredentialValues(t *testing.T) {
 	}
 	if strings.Contains(audit.String(), "secret-value") {
 		t.Fatal("resource audit included a secret value")
+	}
+	if strings.Contains(audit.String(), unknownMarker) {
+		t.Fatal("resource audit included an untrusted unknown resource ID")
 	}
 }
 

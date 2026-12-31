@@ -92,7 +92,9 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 	}
 	s.syncMCPRegistryState(r.Context())
 	if strings.HasPrefix(req.ID, "secret:") {
-		resourceAudit(g.TaskID, detail.ProjectID, "read", "secret", strings.TrimPrefix(req.ID, "secret:"), "deny")
+		// The identifier is caller supplied and may itself contain sensitive
+		// material. Audit the category and decision, never the untrusted suffix.
+		resourceAudit(g.TaskID, detail.ProjectID, "read", "secret", "", "deny")
 		respondJSONError(w, http.StatusForbidden, "credential values are not readable by task sessions")
 		return
 	}
@@ -125,7 +127,9 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 			}
 		}
 	}
-	resourceAudit(g.TaskID, detail.ProjectID, "read", "unknown", req.ID, "deny")
+	// Unknown IDs are not catalog names. Do not echo attacker-controlled input
+	// into the structured audit stream (it may be a credential by mistake).
+	resourceAudit(g.TaskID, detail.ProjectID, "read", "unknown", "", "deny")
 	respondJSONError(w, http.StatusNotFound, "resource is unavailable")
 }
 
@@ -150,7 +154,7 @@ func (s *Server) handleTaskAgentResourceInvoke(w http.ResponseWriter, r *http.Re
 	}
 	s.syncMCPRegistryState(r.Context())
 	if err := s.MCPRegistry().ValidateRemoteMCPToolForAgentInProject(s.taskAgentGrantEffectiveID(g), detail.ProjectID, req.Name); err != nil {
-		resourceAudit(g.TaskID, detail.ProjectID, "invoke", "tool", req.Name, "deny")
+		resourceAudit(g.TaskID, detail.ProjectID, "invoke", "tool", "", "deny")
 		writeRemoteMCPContextError(w, err)
 		return
 	}
