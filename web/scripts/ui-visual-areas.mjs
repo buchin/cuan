@@ -390,7 +390,7 @@ function changedFileAreas(value) {
   // adding a broad navigation area that can crowd out focused settings shots.
   if (lower.startsWith('web/src/locales/')) return []
   if (lower === 'web/src/api/appsskills.ts') return ['settings']
-  if (lower === 'web/src/api/projects.ts') return ['project-access']
+  if (lower === 'web/src/api/projects.ts') return ['projects', 'project-access']
   if (lower === 'web/src/features/settings/projectresourceaccess.tsx' || lower === 'web/src/features/settings/projectsettings.tsx') return ['project-access']
   if (lower.startsWith('web/src/features/projects/')) return ['projects']
   if (lower === 'web/src/features/team/editagentmodal.tsx') return ['settings']

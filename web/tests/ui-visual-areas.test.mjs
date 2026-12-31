@@ -35,7 +35,7 @@ test('frontend feature paths map to their own visual area', () => {
     ['web/src/features/inbox/ChatMarkdown.tsx', ['diagrams', 'inbox']],
     ['web/src/features/tasks/TaskSessionPage.tsx', ['session']],
     ['web/src/features/projects/ProjectDeploymentsView.tsx', ['projects']],
-    ['web/src/api/projects.ts', ['projects']],
+    ['web/src/api/projects.ts', ['project-access', 'projects']],
     ['web/src/features/settings/SettingsView.tsx', ['settings', 'account']],
     ['web/src/features/contacts/ContactsView.tsx', ['contacts']],
     ['web/src/features/team/TeamMembersView.tsx', ['team']],
