@@ -135,8 +135,14 @@ func (s *Server) handleTaskAgentBuiltinSSHExec(
 		Timeout:    10 * time.Second,
 	})
 	if err != nil {
-		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: resourceID, Category: "tool", ResourceName: builtinSSHExecToolName, Operation: "invoke", Decision: "deny", ReasonCode: "ssh_dial_failed", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID})
-		respondJSONError(w, http.StatusBadGateway, redactResourceSecretValues("SSH connection failed: "+err.Error(), secrets.byKey))
+		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: resourceID, Category: "tool", ResourceName: builtinSSHExecToolName, Operation: "invoke", Decision: "error", ReasonCode: "ssh_dial_failed", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID})
+		// Return 200 with structured ok=false instead of HTTP 502 so reverse proxies
+		// (e.g. Cloudflare) never mask the real SSH error as origin_bad_gateway.
+		respondJSON(w, http.StatusOK, map[string]any{
+			"host":  host,
+			"ok":    false,
+			"error": redactResourceSecretValues("SSH connection failed: "+err.Error(), secrets.byKey),
+		})
 		return
 	}
 	defer client.Close()
