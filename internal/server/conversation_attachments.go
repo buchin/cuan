@@ -606,16 +606,27 @@ func (s *Server) inboxAttachmentIDs(ctx context.Context, q db.InboxRequest) []st
 	}
 	selected := []db.ProjectMessage{}
 	for _, m := range messages {
-		if m.AuthorType != "user" || m.CreatedAt.After(q.CreatedAt) {
+		if m.CreatedAt.After(q.CreatedAt) {
 			continue
 		}
-		// Owner messages must correspond to an accepted request at or before
-		// this request. Customer messages have no Owner request row, but their
-		// room reference is the authorization boundary for their uploads.
-		if m.AuthorID == "operator_user" && !allowed[m.ID] {
+		if m.AuthorType == "user" {
+			// Owner messages must correspond to an accepted request at or before
+			// this request. Customer messages have no Owner request row, but their
+			// room reference is the authorization boundary for their uploads.
+			if m.AuthorID == "operator_user" && !allowed[m.ID] {
+				continue
+			}
+			selected = append(selected, m)
 			continue
 		}
-		selected = append(selected, m)
+		// Include files published into this same room by prior work sessions
+		// (e.g. design docs/audits) so follow-up tasks in the room can read them
+		// directly without cross-task handoff errors.
+		if m.AuthorType == "agent" || m.AuthorType == "system" {
+			if _, refs := decodeAttachmentMessage(m.Content); len(refs) > 0 {
+				selected = append(selected, m)
+			}
+		}
 	}
 	if len(selected) > 20 {
 		selected = selected[len(selected)-20:]
