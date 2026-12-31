@@ -60,8 +60,8 @@ func (h *Handler) GetDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := chi.URLParam(r, "id")
-	if id == "" {
-		respondJSONError(w, http.StatusBadRequest, "deployment id is required")
+	if err := deployer.ValidateDeploymentID(id); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid deployment id: "+err.Error())
 		return
 	}
 
@@ -231,12 +231,16 @@ func (h *Handler) StartDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := chi.URLParam(r, "id")
-	if id == "" {
-		respondJSONError(w, http.StatusBadRequest, "deployment id is required")
+	if err := deployer.ValidateDeploymentID(id); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid deployment id: "+err.Error())
 		return
 	}
 
 	if err := h.Driver.Start(r.Context(), id); err != nil {
+		if errors.Is(err, deployer.ErrUnsafeRuntimeCustom) {
+			respondJSONError(w, http.StatusForbidden, err.Error())
+			return
+		}
 		respondJSONError(w, http.StatusInternalServerError, "failed to start deployment: "+err.Error())
 		return
 	}
@@ -261,8 +265,8 @@ func (h *Handler) StopDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := chi.URLParam(r, "id")
-	if id == "" {
-		respondJSONError(w, http.StatusBadRequest, "deployment id is required")
+	if err := deployer.ValidateDeploymentID(id); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid deployment id: "+err.Error())
 		return
 	}
 
@@ -291,12 +295,16 @@ func (h *Handler) RestartDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := chi.URLParam(r, "id")
-	if id == "" {
-		respondJSONError(w, http.StatusBadRequest, "deployment id is required")
+	if err := deployer.ValidateDeploymentID(id); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid deployment id: "+err.Error())
 		return
 	}
 
 	if err := h.Driver.Restart(r.Context(), id); err != nil {
+		if errors.Is(err, deployer.ErrUnsafeRuntimeCustom) {
+			respondJSONError(w, http.StatusForbidden, err.Error())
+			return
+		}
 		respondJSONError(w, http.StatusInternalServerError, "failed to restart deployment: "+err.Error())
 		return
 	}
@@ -322,8 +330,8 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := chi.URLParam(r, "id")
-	if id == "" {
-		respondJSONError(w, http.StatusBadRequest, "deployment id is required")
+	if err := deployer.ValidateDeploymentID(id); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid deployment id: "+err.Error())
 		return
 	}
 
@@ -346,8 +354,8 @@ func (h *Handler) GetDeploymentLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := chi.URLParam(r, "id")
-	if id == "" {
-		respondJSONError(w, http.StatusBadRequest, "deployment id is required")
+	if err := deployer.ValidateDeploymentID(id); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid deployment id: "+err.Error())
 		return
 	}
 

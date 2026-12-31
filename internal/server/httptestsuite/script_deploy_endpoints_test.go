@@ -181,7 +181,9 @@ func setupTestServerForScriptDeploy(t *testing.T) (*server.Server, *mockCommandE
 	cfg := &config.Config{
 		AuthSecret: "test-auth-secret-32-chars-long!",
 	}
-	srv := server.NewServer(cfg, nil)
+	authSvc, ownerToken := newTestOwnerAuth(t)
+	srv := server.NewServer(cfg, nil, authSvc)
+	registerTestOwnerToken(t, srv, ownerToken)
 
 	mockExec := newMockCommandExecutor()
 	runner := deployer.NewScriptRunner(mockExec)
@@ -255,7 +257,7 @@ func TestScriptDeployEndpoint_Success(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
-	srv.Router().ServeHTTP(w, req)
+	serveAuthed(srv, w, req)
 
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected status 201 Created, got %d: %s", w.Code, w.Body.String())
@@ -313,7 +315,7 @@ func TestScriptDeployEndpoint_BuildFailure(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
-	srv.Router().ServeHTTP(w, req)
+	serveAuthed(srv, w, req)
 
 	if w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("expected status 422 Unprocessable Entity, got %d: %s", w.Code, w.Body.String())
@@ -360,7 +362,7 @@ func TestScriptDeployLogsEndpoint_JSONAndSSE(t *testing.T) {
 	// 1. Plain JSON snapshot
 	reqJSON := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projectID+"/script-deploy/logs?limit=50", nil)
 	wJSON := httptest.NewRecorder()
-	srv.Router().ServeHTTP(wJSON, reqJSON)
+	serveAuthed(srv, wJSON, reqJSON)
 
 	if wJSON.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", wJSON.Code, wJSON.Body.String())
@@ -385,7 +387,7 @@ func TestScriptDeployLogsEndpoint_JSONAndSSE(t *testing.T) {
 	reqSSE.Header.Set("Accept", "text/event-stream")
 	wSSE := httptest.NewRecorder()
 
-	srv.Router().ServeHTTP(wSSE, reqSSE)
+	serveAuthed(srv, wSSE, reqSSE)
 
 	if ct := wSSE.Header().Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
 		t.Errorf("expected Content-Type text/event-stream, got %s", ct)
@@ -413,7 +415,13 @@ func TestScriptDeployLogsEndpoint_WebSocket(t *testing.T) {
 	defer ts.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/projects/" + projectID + "/script-deploy/logs"
-	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	wsHeaders := http.Header{}
+	if tok, ok := testOwnerTokens.Load(srv); ok {
+		if s, ok := tok.(string); ok && s != "" {
+			wsHeaders.Set("Authorization", "Bearer "+s)
+		}
+	}
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, wsHeaders)
 	if err != nil {
 		t.Fatalf("WebSocket connection failed: %v (response: %v)", err, resp)
 	}
@@ -455,7 +463,7 @@ func TestScriptDeployRestartEndpoint(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projectID+"/script-deploy", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
+	serveAuthed(srv, w, req)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("deploy failed with status %d: %s", w.Code, w.Body.String())
 	}
@@ -463,7 +471,7 @@ func TestScriptDeployRestartEndpoint(t *testing.T) {
 	// Trigger Restart
 	reqRestart := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projectID+"/script-deploy/restart", nil)
 	wRestart := httptest.NewRecorder()
-	srv.Router().ServeHTTP(wRestart, reqRestart)
+	serveAuthed(srv, wRestart, reqRestart)
 
 	if wRestart.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", wRestart.Code, wRestart.Body.String())
@@ -496,7 +504,7 @@ func TestScriptDeployStatusEndpoint(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projectID+"/script-deploy", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
+	serveAuthed(srv, w, req)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("deploy failed with status %d: %s", w.Code, w.Body.String())
 	}
@@ -504,7 +512,7 @@ func TestScriptDeployStatusEndpoint(t *testing.T) {
 	// Query Status
 	reqStatus := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projectID+"/script-deploy/status", nil)
 	wStatus := httptest.NewRecorder()
-	srv.Router().ServeHTTP(wStatus, reqStatus)
+	serveAuthed(srv, wStatus, reqStatus)
 
 	if wStatus.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", wStatus.Code, wStatus.Body.String())
@@ -541,7 +549,7 @@ func TestScriptDeployLegacyRoutes(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/projects/"+projectID+"/script-deploy", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
+	serveAuthed(srv, w, req)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("legacy route POST failed: %d: %s", w.Code, w.Body.String())
 	}
@@ -549,7 +557,7 @@ func TestScriptDeployLegacyRoutes(t *testing.T) {
 	// GET /api/projects/{id}/script-deploy/status
 	reqStatus := httptest.NewRequest(http.MethodGet, "/api/projects/"+projectID+"/script-deploy/status", nil)
 	wStatus := httptest.NewRecorder()
-	srv.Router().ServeHTTP(wStatus, reqStatus)
+	serveAuthed(srv, wStatus, reqStatus)
 	if wStatus.Code != http.StatusOK {
 		t.Fatalf("legacy route GET status failed: %d: %s", wStatus.Code, wStatus.Body.String())
 	}

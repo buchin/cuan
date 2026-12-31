@@ -37,11 +37,7 @@ type DefaultProcessLauncher struct{}
 func (l *DefaultProcessLauncher) Start(ctx context.Context, dir string, env []string, stdout, stderr io.Writer, name string, args ...string) (*exec.Cmd, int, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
-	if len(env) > 0 {
-		cmd.Env = append(os.Environ(), env...)
-	} else {
-		cmd.Env = os.Environ()
-	}
+	cmd.Env = buildMinimalEnv(dir, env)
 
 	// Set process group for subtree isolation
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -408,11 +404,12 @@ func (s *ProcessSupervisor) StopProcess(ctx context.Context, projectID string) e
 	// Kill process group cleanly
 	if cmd != nil && cmd.Process != nil && pid > 0 {
 		_ = syscall.Kill(-pid, syscall.SIGTERM)
-		// Give short grace period then SIGKILL
-		go func(p int) {
-			time.Sleep(1 * time.Second)
-			_ = syscall.Kill(-p, syscall.SIGKILL)
-		}(pid)
+		// Wait briefly for clean exit before sending SIGKILL to avoid signalling a recycled PID.
+		select {
+		case <-proc.Done:
+		case <-time.After(1 * time.Second):
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
 	}
 
 	// Release port from pool
