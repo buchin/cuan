@@ -135,7 +135,10 @@ func recordResourceAuditErr(ev ResourceAuditEvent) error {
 }
 
 func recordResourceAudit(ev ResourceAuditEvent) {
-	_ = recordResourceAuditErr(ev)
+	if err := recordResourceAuditErr(ev); err != nil {
+		log.Printf("[resource-audit] failed to persist audit event project=%s task=%s category=%s op=%s decision=%s: %v",
+			ev.ProjectID, ev.TaskID, ev.Category, ev.Operation, ev.Decision, err)
+	}
 }
 
 func listResourceAuditEvents(projectID, resourceID string, limit int) []ResourceAuditEvent {
