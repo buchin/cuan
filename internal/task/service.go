@@ -325,7 +325,7 @@ func (s *Service) createTaskWithID(ctx context.Context, author string, req Creat
 	executionCategory = scopeConstrainedCategory(title, instructions, executionCategory)
 	t := &Task{
 		CreationHash:      taskCreationHash(req),
-		DoDChecklist:      append([]DoDItem{}, req.DoDChecklist...),
+		DoDChecklist:      dedupeDoDChecklist(req.DoDChecklist),
 		ID:                id,
 		SourceRoomID:      req.SourceRoomID,
 		SourceMessageID:   req.SourceMessageID,
@@ -736,7 +736,7 @@ func (s *Service) updateTask(ctx context.Context, id string, author string, req 
 		if err := validateChecklist(*req.DoDChecklist); err != nil {
 			return nil, err
 		}
-		t.DoDChecklist = append([]DoDItem{}, (*req.DoDChecklist)...)
+		t.DoDChecklist = dedupeDoDChecklist(*req.DoDChecklist)
 	}
 	if req.SourceRoomID != nil {
 		t.SourceRoomID = strings.TrimSpace(*req.SourceRoomID)
@@ -998,6 +998,33 @@ func (s *Service) AddComment(ctx context.Context, taskID string, author string, 
 	}
 
 	return act, nil
+}
+
+func dedupeDoDChecklist(items []DoDItem) []DoDItem {
+	if len(items) <= 1 {
+		return append([]DoDItem(nil), items...)
+	}
+	seen := make(map[string]int, len(items))
+	out := make([]DoDItem, 0, len(items))
+	for _, item := range items {
+		key := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(item.Text)), " "))
+		if key == "" {
+			out = append(out, item)
+			continue
+		}
+		if idx, exists := seen[key]; exists {
+			prev := out[idx]
+			prevResolved := prev.Completed || prev.NotApplicable
+			currResolved := item.Completed || item.NotApplicable
+			if (currResolved && !prevResolved) || (currResolved == prevResolved && len(strings.TrimSpace(item.Evidence)) > len(strings.TrimSpace(prev.Evidence))) {
+				out[idx] = item
+			}
+			continue
+		}
+		seen[key] = len(out)
+		out = append(out, item)
+	}
+	return out
 }
 
 func validateChecklist(items []DoDItem) error {

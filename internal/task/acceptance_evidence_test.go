@@ -61,6 +61,30 @@ func TestAcceptanceGapsForNotApplicableRequiresReasonAndNoConflictingState(t *te
 	}
 }
 
+func TestDedupeDoDChecklistPrefersResolvedAndEvidencedItem(t *testing.T) {
+	items := []DoDItem{
+		{ID: "1", Text: "Run focused tests", Completed: false},
+		{ID: "2", Text: "  run  FOCUSED tests ", Completed: true, Evidence: "go test PASS"},
+		{ID: "3", Text: "Verify mobile UI", NotApplicable: true, Evidence: "Deferred per Owner"},
+		{ID: "4", Text: "Verify mobile UI", Completed: false},
+		{ID: "5", Text: "Check syntax", Completed: true, Evidence: "ok"},
+		{ID: "6", Text: "Check syntax", Completed: true, Evidence: "go vet & tsc exit 0"},
+	}
+	got := dedupeDoDChecklist(items)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 deduplicated items, got %d: %+v", len(got), got)
+	}
+	if !got[0].Completed || got[0].Evidence != "go test PASS" {
+		t.Fatalf("expected resolved item to win, got %+v", got[0])
+	}
+	if !got[1].NotApplicable || got[1].Evidence != "Deferred per Owner" {
+		t.Fatalf("expected not_applicable item to win, got %+v", got[1])
+	}
+	if got[2].Evidence != "go vet & tsc exit 0" {
+		t.Fatalf("expected richer evidence to win, got %+v", got[2])
+	}
+}
+
 func TestPublicationOwnedByCoordinatorUsesScopeAndAttemptPolicy(t *testing.T) {
 	permitted := &Task{Instructions: "Implementasikan fitur lalu push ke branch task."}
 	restricted := &Task{Instructions: "Audit read-only. Jangan push atau deploy."}
