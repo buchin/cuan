@@ -134,10 +134,13 @@ func TestManager_IdleSweeper(t *testing.T) {
 		t.Fatalf("GetOrCreateSession: %v", err)
 	}
 
-	// No subscribers attached, sleep past idle timeout
-	time.Sleep(100 * time.Millisecond)
+	// Age the session deterministically past maxIdle without racing initial
+	// shell prompt output under host load.
+	sess.mu.Lock()
+	sess.lastActivity = time.Now().UTC().Add(-2 * time.Minute)
+	sess.mu.Unlock()
 
-	cleaned := mgr.CleanIdleSessions(50 * time.Millisecond)
+	cleaned := mgr.CleanIdleSessions(time.Minute)
 	if cleaned != 1 {
 		t.Fatalf("expected 1 cleaned idle session, got %d", cleaned)
 	}
