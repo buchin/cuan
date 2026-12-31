@@ -431,23 +431,24 @@ func TestPostDoneHook_DeliversApprovalAlreadyPresentInAcceptedTaskReport(t *test
 	}
 	draft := "Saat repo privat ikut dalam proses deployment, checkout memakai akses milik proyek."
 	plan := map[string]any{
+		"project_id":         "default",
 		"execution_category": "ops",
-		"title":              "Posting Daily Ship Log ke dev-null.sh",
+		"title":              "Publish release announcement",
 		"description":        draft,
-		"approve_label":      "Setuju & Posting",
-		"action_note":        "Menyetujui akan langsung memposting draft di atas ke dev-null.sh.",
+		"approve_label":      "Approve & Publish",
+		"action_note":        "Approving will publish the draft above.",
 	}
 	planJSON, _ := json.Marshal(plan)
-	summary := "Berikut preview postingan.\n\n" + draft + "\n\n```cuan-approval\n" + string(planJSON) + "\n```"
+	summary := "Here is the preview.\n\n" + draft + "\n\n```cuan-approval\n" + string(planJSON) + "\n```"
 	created, err := s.taskSvc.CreateTask(ctx, "operator_user", task.CreateTaskRequest{
-		Title: "DevNull Daily Ship Log & Story Drafter", Instructions: "Siapkan approval preview; jangan posting.",
+		Title: "Release Announcement Drafter", Instructions: "Prepare an approval preview; do not publish.",
 		Status: task.TaskStatusBacklog, ProjectID: "default", SourceRoomID: roomID, AssignedAgent: "agent_lifecycle",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	review := task.TaskStatusReview
-	completeNote := "Draf dan payload approval siap. Tidak ada posting eksternal."
+	completeNote := "Draft and approval payload ready. No external publish."
 	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{Status: &review, Summary: &summary, CompleteNote: &completeNote}); err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +463,7 @@ func TestPostDoneHook_DeliversApprovalAlreadyPresentInAcceptedTaskReport(t *test
 		t.Fatalf("expected one canonical completion delivery, got %d messages: %+v", len(visible), visible)
 	}
 	approval := parseInboxApprovalPlan(visible[0].Content)
-	if approval == nil || approval.Title != "Posting Daily Ship Log ke dev-null.sh" || approval.ApproveLabel != "Setuju & Posting" || !strings.Contains(approval.Description, draft) {
+	if approval == nil || approval.Title != "Publish release announcement" || approval.ApproveLabel != "Approve & Publish" || !strings.Contains(approval.Description, draft) {
 		t.Fatalf("accepted report approval was not delivered when coordinator omitted its action: %q / %+v", visible[0].Content, approval)
 	}
 }

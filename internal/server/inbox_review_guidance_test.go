@@ -68,29 +68,6 @@ func TestInboxReviewNeverTurnsSafetyInstructionsIntoAcceptanceCriteria(t *testin
 	}
 }
 
-func TestInboxReviewShowsPreparedShipLogApprovalBeforeDelivery(t *testing.T) {
-	s, d, _ := stalledReviewFixture(t, "completed")
-	d.Title = "DevNull Daily Ship Log"
-	d.Summary = "Fixture coverage was extended for Inbox."
-	attemptID := d.LatestAttempt.ID
-	d.Activities = append(d.Activities, &task.TaskActivity{
-		TaskID: d.ID, AttemptID: &attemptID, ActivityType: "agent_report", NewStatus: task.TaskStatusReview,
-	})
-	raw := s.inboxReviewData(context.Background(), d)
-	var payload struct {
-		PreparedApproval *inboxApprovalPlan `json:"prepared_inbox_approval"`
-	}
-	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-		t.Fatal(err)
-	}
-	if p := payload.PreparedApproval; p == nil || p.ApproveLabel != devNullApproveLabel || !strings.Contains(p.Description, d.Summary) {
-		t.Fatal("review did not receive the same approval payload the completion delivery prepares")
-	}
-	if !strings.Contains(inboxReviewInstruction(raw), "The card cannot be visible in Inbox until the platform accepts this report") {
-		t.Fatal("the review omitted the delivery dependency")
-	}
-}
-
 func TestInboxReviewDistinguishesPassingRunnerChecksFromWorkerReport(t *testing.T) {
 	s, d, _ := stalledReviewFixture(t, "completed")
 	d.CompleteNote = "The worker's TypeScript invocation was interrupted."

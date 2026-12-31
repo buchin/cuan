@@ -208,13 +208,6 @@ func (s *Server) inboxReviewedTask(ctx context.Context, q db.InboxRequest) *task
 		}
 		releases := s.inboxTaskReleaseCandidates(d)
 		for _, digest := range inboxReviewEvidenceDigests(d) {
-			key := preparedShipLogReviewKey(d.LatestAttempt.ID, digest)
-			if d.SourceRoomID == q.RoomID && q.MessageID == delegationMessageID(key+":input") &&
-				matchInboxRequestIDOrRetry(q.RequestID, delegationMessageID(key)) &&
-				strings.Contains(m.Content, preparedShipLogApprovalReviewMarker) &&
-				preparedShipLogApproval(d, inboxReportEvidence(d), false) != nil {
-				return d
-			}
 			baseSuffixes := []string{
 				":policy:" + inboxReviewPolicyBundleID() + ":" + digest,
 				":policy:" + inboxReviewPolicyBundleID() + ":" + digest + ":retry",
@@ -426,7 +419,6 @@ func (s *Server) inboxReviewData(ctx context.Context, d *task.TaskDetailResponse
 	if len(imgs) > 0 {
 		payload["delivered_images"] = imgs
 	}
-	setIfNonNil("prepared_inbox_approval", preparedShipLogApproval(d, reported, len(imgs) > 0))
 	if task.ProjectChecksPassed(d) {
 		payload["native_project_checks_passed"] = true
 	}
@@ -1212,7 +1204,7 @@ func (s *Server) persistCoordinatorDeliverables(ctx context.Context, d *task.Tas
 }
 
 func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inboxReviewEvaluation) string {
-	if d != nil && (isDevNullShipLogTask(d.Title, d.Summary) || parseInboxApprovalPlan(d.Summary) != nil) {
+	if d != nil && parseInboxApprovalPlan(d.Summary) != nil {
 		return formatTaskCompletionForInbox(d, false)
 	}
 	var sb strings.Builder

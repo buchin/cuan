@@ -502,7 +502,7 @@ func (s *Server) finalizeInboxPostDoneOutput(ctx context.Context, q db.InboxRequ
 	// A completed worker report can already contain the requested approval
 	// proposal. Preserve that canonical, reviewed payload even if the post-done
 	// coordinator chooses a generic close-out reply or omits an action.
-	if parseInboxApprovalPlan(d.Summary) != nil || isDevNullShipLogTask(d.Title, d.Summary) {
+	if parseInboxApprovalPlan(d.Summary) != nil {
 		imageIDs := s.taskDeliveredImageAttachmentIDs(ctx, &d.Task, d)
 		output = formatTaskCompletionForInbox(d, len(imageIDs) > 0)
 	}
