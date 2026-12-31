@@ -603,6 +603,9 @@ func codexTaskSandboxArgs(args []string, readOnlyRepo bool) []string {
 // authorized by publication policy.
 func codexTaskApprovedMCPTools(limits executionpolicy.PublicationPolicy) []string {
 	tools := []string{
+		"resource_search",
+		"resource_read",
+		"resource_invoke",
 		"get_current_task",
 		"inspect_current_project_repository",
 		"prepare_current_task_report",

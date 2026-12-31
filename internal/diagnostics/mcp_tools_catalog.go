@@ -1163,8 +1163,15 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 }
 
+// Stable task broker primitives keep runtime discovery independent of the
+// provider's startup snapshot. Resource metadata and schemas remain on demand.
+var taskResourceBrokerMCPTools = []mcpToolDefinition{
+	{Name: "resource_search", Description: "Search Cuan's live task-scoped resource catalog. Discovery returns bounded metadata only and does not grant access. Use resource_read for selected context/tool schema and resource_invoke for a permitted tool. Credential values are never returned.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}, "category": map[string]any{"type": "string", "enum": []string{"secret", "tool", "context"}}}, "additionalProperties": false}},
+	{Name: "resource_read", Description: "Pull one selected task-scoped resource by its catalog ID. Context content and authorized tool schema are returned on demand. Secret values are never readable by task sessions.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"resource_id": map[string]any{"type": "string"}}, "required": []string{"resource_id"}, "additionalProperties": false}},
+	{Name: "resource_invoke", Description: "Invoke one discovered remote MCP tool through Cuan's live project/task authorization and invocation checkpoint. Pass a unique invocation_id for safe retries. This does not reveal connector credentials.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object"}, "invocation_id": map[string]any{"type": "string"}}, "required": []string{"name", "invocation_id"}, "additionalProperties": false}},
+}
+
 var (
 	inboxChatAgentIDMu  sync.RWMutex
 	inboxChatAgentIDVal string
 )
-

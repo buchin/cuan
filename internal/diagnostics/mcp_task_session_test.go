@@ -57,6 +57,13 @@ func TestTaskSessionMCPUsesOnlyBoundCapability(t *testing.T) {
 				}
 				t.Setenv("CUAN_TASK_CAPABILITY_FILE", file)
 			}
+			var toolsOut, toolsErr bytes.Buffer
+			RunMCP(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), &toolsOut, &toolsErr)
+			for _, name := range []string{"resource_search", "resource_read", "resource_invoke"} {
+				if !strings.Contains(toolsOut.String(), `"name":"`+name+`"`) {
+					t.Fatalf("bound task MCP omitted stable broker tool %q: %s", name, toolsOut.String())
+				}
+			}
 			ownerRequests := 0
 			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ownerRequests++ }))
 			defer owner.Close()
@@ -85,7 +92,7 @@ func TestTaskSessionMCPUsesOnlyBoundCapability(t *testing.T) {
 			if _, err := callTaskSessionTool("push_current_task", nil); err != nil {
 				t.Fatal(err)
 			}
-			if requests != 4 || ownerRequests != 0 {
+			if requests != 5 || ownerRequests != 0 {
 				t.Fatalf("wrong identity or duplicate calls: bound=%d owner=%d", requests, ownerRequests)
 			}
 			for _, args := range []map[string]any{{"task_id": "foreign"}, {"api": "https://foreign.invalid"}, {"token": "foreign"}, {"instructions": "replace scope"}, {"state": "accepted"}, {"dod_checklist": []any{map[string]any{"instructions": "replace"}}}} {
@@ -99,7 +106,7 @@ func TestTaskSessionMCPUsesOnlyBoundCapability(t *testing.T) {
 			if _, err := callTaskSessionTool("prepare_current_task_report", map[string]any{"task_id": "foreign"}); err == nil {
 				t.Fatal("template accepted cross-task identity")
 			}
-			if requests != 4 {
+			if requests != 5 {
 				t.Fatal("invalid arguments caused network effects")
 			}
 			reject = true
@@ -130,6 +137,24 @@ func TestTaskSessionMCPWithoutCapabilityNeverUsesOwner(t *testing.T) {
 	// Owner writes remain a different interface, not a fallback in these tools.
 	if taskSessionOwnerWriteError() != nil {
 		t.Fatal("unbound owner tools unexpectedly disabled")
+	}
+}
+
+func TestTaskResourceBrokerToolsAreStableAndTaskBound(t *testing.T) {
+	for _, tool := range taskResourceBrokerMCPTools {
+		if tool.Name != "resource_search" && tool.Name != "resource_read" && tool.Name != "resource_invoke" {
+			t.Fatalf("unexpected broker primitive %q", tool.Name)
+		}
+		if tool.InputSchema["type"] != "object" || tool.InputSchema["additionalProperties"] != false {
+			t.Fatalf("broker tool %q does not have a closed input schema", tool.Name)
+		}
+	}
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
+	var out, errOut bytes.Buffer
+	RunMCP(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), &out, &errOut)
+	if strings.Contains(out.String(), `"name":"resource_search"`) {
+		t.Fatal("task broker tool was exposed without a task capability")
 	}
 }
 

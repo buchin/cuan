@@ -96,7 +96,7 @@ func TestTaskAgentRemoteMCPResumesSavedTaskAfterStatusReadError(t *testing.T) {
 		if marshalErr != nil {
 			t.Fatal(marshalErr)
 		}
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/mcp/remote-tools/call", strings.NewReader(string(body)))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/resources/invoke", strings.NewReader(string(body)))
 		req.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
 		s.Router().ServeHTTP(w, req)

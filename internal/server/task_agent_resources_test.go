@@ -1,0 +1,104 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/buchin/cuan/internal/task"
+)
+
+func TestTaskAgentResourceReadNeverReturnsCredentialValues(t *testing.T) {
+	var audit bytes.Buffer
+	previousLog := log.Writer()
+	log.SetOutput(&audit)
+	t.Cleanup(func() { log.SetOutput(previousLog) })
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: "default", Title: "Broker read test", Instructions: "Read a resource safely.", AssignedAgent: "agent_cuan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := s.taskSvc.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "agent_cuan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing := task.TaskStatusDoing
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "owner", task.UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, token, cleanup, err := s.issueTaskAgent(ctx, created.ID, attempt.ID, "agent_cuan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/resources/read", strings.NewReader(`{"id":"secret:CF_API_TOKEN"}`))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	s.Router().ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden || strings.Contains(response.Body.String(), "CF_API_TOKEN=") {
+		t.Fatalf("credential read status=%d body=%s; want a redacted 403", response.Code, response.Body.String())
+	}
+	for _, field := range []string{`"task_id":"` + created.ID + `"`, `"project_id":"default"`, `"category":"secret"`, `"decision":"deny"`} {
+		if !strings.Contains(audit.String(), field) {
+			t.Fatalf("structured resource audit omitted %s: %s", field, audit.String())
+		}
+	}
+	if strings.Contains(audit.String(), "secret-value") {
+		t.Fatal("resource audit included a secret value")
+	}
+}
+
+func TestTaskAgentResourceSearchReturnsOnlyMetadata(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{ProjectID: "default", Title: "Broker search test", Instructions: "Find resources.", AssignedAgent: "agent_cuan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := s.taskSvc.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "agent_cuan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing := task.TaskStatusDoing
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "owner", task.UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, token, cleanup, err := s.issueTaskAgent(ctx, created.ID, attempt.ID, "agent_cuan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+created.ID+"/resources/search?q=CF_API_TOKEN", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	s.Router().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("resource search status=%d body=%s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Resources []taskResource `json:"resources"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range payload.Resources {
+		if item.Category == "secret" {
+			t.Fatalf("Owner-wide secret metadata leaked into a project task: %+v", item)
+		}
+	}
+	if strings.Contains(response.Body.String(), "encrypted:v1:") || strings.Contains(response.Body.String(), "secret-value") {
+		t.Fatal("resource search returned protected credential material")
+	}
+}
