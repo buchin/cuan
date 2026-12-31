@@ -2,9 +2,11 @@ package server
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,12 +40,19 @@ type ResourceAuditEvent struct {
 
 type resourceAuditStore struct {
 	mu       sync.Mutex
+	db       *sql.DB
 	byProj   map[string][]ResourceAuditEvent
 	byGlobal []ResourceAuditEvent
 }
 
 var defaultResourceAuditStore = &resourceAuditStore{
 	byProj: make(map[string][]ResourceAuditEvent),
+}
+
+func configureResourceAuditStore(db *sql.DB) {
+	defaultResourceAuditStore.mu.Lock()
+	defaultResourceAuditStore.db = db
+	defaultResourceAuditStore.mu.Unlock()
 }
 
 func newAuditEventID() string {
@@ -61,20 +70,34 @@ func recordResourceAudit(ev ResourceAuditEvent) {
 	if ev.RequestedAt.IsZero() {
 		ev.RequestedAt = time.Now().UTC()
 	}
-	// Enforce append-only bounded storage per project (newest kept).
+	// Production writes append-only rows to SQL. The bounded memory copy remains
+	// only for database-free unit fixtures.
 	defaultResourceAuditStore.mu.Lock()
-	if ev.ProjectID != "" {
-		list := append(defaultResourceAuditStore.byProj[ev.ProjectID], ev)
-		if len(list) > maxProjectAuditEvents {
-			list = list[len(list)-maxProjectAuditEvents:]
+	db := defaultResourceAuditStore.db
+	if db != nil {
+		defaultResourceAuditStore.mu.Unlock()
+		encoded, err := json.Marshal(ev)
+		if err != nil {
+			log.Printf("resource audit encode failed")
+			return
 		}
-		defaultResourceAuditStore.byProj[ev.ProjectID] = list
+		if _, err := db.Exec(`INSERT INTO resource_audit_events (event_id, project_id, resource_id, requested_at, event_json) VALUES ($1,$2,NULLIF($3,''),$4,$5::jsonb)`, ev.EventID, ev.ProjectID, ev.ResourceID, ev.RequestedAt, string(encoded)); err != nil {
+			log.Printf("resource audit persistence failed")
+		}
+	} else {
+		if ev.ProjectID != "" {
+			list := append(defaultResourceAuditStore.byProj[ev.ProjectID], ev)
+			if len(list) > maxProjectAuditEvents {
+				list = list[len(list)-maxProjectAuditEvents:]
+			}
+			defaultResourceAuditStore.byProj[ev.ProjectID] = list
+		}
+		defaultResourceAuditStore.byGlobal = append(defaultResourceAuditStore.byGlobal, ev)
+		if len(defaultResourceAuditStore.byGlobal) > maxProjectAuditEvents*4 {
+			defaultResourceAuditStore.byGlobal = defaultResourceAuditStore.byGlobal[len(defaultResourceAuditStore.byGlobal)-maxProjectAuditEvents*4:]
+		}
+		defaultResourceAuditStore.mu.Unlock()
 	}
-	defaultResourceAuditStore.byGlobal = append(defaultResourceAuditStore.byGlobal, ev)
-	if len(defaultResourceAuditStore.byGlobal) > maxProjectAuditEvents*4 {
-		defaultResourceAuditStore.byGlobal = defaultResourceAuditStore.byGlobal[len(defaultResourceAuditStore.byGlobal)-maxProjectAuditEvents*4:]
-	}
-	defaultResourceAuditStore.mu.Unlock()
 
 	entry := map[string]any{
 		"event":         "resource_broker",
@@ -112,6 +135,33 @@ func listResourceAuditEvents(projectID, resourceID string, limit int) []Resource
 		limit = 50
 	}
 	defaultResourceAuditStore.mu.Lock()
+	db := defaultResourceAuditStore.db
+	if db != nil {
+		defaultResourceAuditStore.mu.Unlock()
+		query := `SELECT event_json FROM resource_audit_events WHERE project_id=$1`
+		args := []any{projectID}
+		if resourceID != "" {
+			query += ` AND (resource_id=$2 OR event_json->>'resource_name'=$3)`
+			args = append(args, resourceID, strings.TrimPrefix(strings.TrimPrefix(resourceID, "secret:"), "tool:"))
+		}
+		query += ` ORDER BY requested_at DESC, event_id DESC LIMIT $` + strconv.Itoa(len(args)+1)
+		args = append(args, limit)
+		rows, err := db.Query(query, args...)
+		if err != nil {
+			return nil
+		}
+		defer rows.Close()
+		result := make([]ResourceAuditEvent, 0, limit)
+		for rows.Next() {
+			var raw []byte
+			var ev ResourceAuditEvent
+			if rows.Scan(&raw) != nil || json.Unmarshal(raw, &ev) != nil {
+				continue
+			}
+			result = append(result, ev)
+		}
+		return result
+	}
 	defer defaultResourceAuditStore.mu.Unlock()
 	src := defaultResourceAuditStore.byProj[projectID]
 	result := make([]ResourceAuditEvent, 0, min(limit, len(src)))

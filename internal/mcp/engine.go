@@ -29,6 +29,11 @@ var CredentialMaskPattern = regexp.MustCompile(`(?i)(bearer\s+[a-zA-Z0-9_\-\.]{1
 // ToolHandler defines an executable in-process tool function.
 type ToolHandler func(ctx context.Context, args map[string]any) (*ToolCallResponse, error)
 
+// ResourceSecretValue marks a credential resolved by Cuan's authorized
+// server-side Resource Broker. JSON task input cannot construct this type;
+// SafeExecuteTool preserves it only after broker authorization.
+type ResourceSecretValue string
+
 // SafeExecuteTool wraps tool execution with:
 // 1. Bounded execution timeout.
 // 2. Panic recovery to prevent process or session crashes.
@@ -190,6 +195,10 @@ func SanitizeArgs(args map[string]any) map[string]any {
 	}
 	clean := make(map[string]any, len(args))
 	for k, v := range args {
+		if leased, ok := v.(ResourceSecretValue); ok {
+			clean[k] = string(leased)
+			continue
+		}
 		if IsAmbientCredentialKey(k) {
 			continue
 		}

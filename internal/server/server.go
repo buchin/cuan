@@ -173,6 +173,7 @@ type Server struct {
 }
 
 func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server {
+	configureResourceAuditStore(db)
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)

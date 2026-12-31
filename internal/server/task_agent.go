@@ -904,6 +904,9 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if isTaskResourceBrokerCall(r.Context()) {
+		req.Arguments = applyTaskResourceSecretLeases(r.Context(), req.Arguments)
+	}
 	toolName := strings.TrimSpace(req.Name)
 	if toolName == "" {
 		respondJSONError(w, http.StatusBadRequest, "tool name is required")

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"time"
 
@@ -102,10 +104,36 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 			}
 			add(item)
 		}
+		if s.projectSvc != nil && detail.ProjectID != project.ProjectIDOps {
+			sharedKeys, listErr := s.projectSvc.ListSharedEnvironmentKeys(r.Context())
+			if listErr == nil {
+				seen := make(map[string]bool, len(project.EnvironmentKeyNames(projectMetadata)))
+				for _, key := range project.EnvironmentKeyNames(projectMetadata) {
+					seen[key] = true
+				}
+				for _, key := range sharedKeys {
+					if seen[key] {
+						continue
+					}
+					id := "secret:" + key
+					mode := project.DefaultSecretAccessMode(key)
+					authorized, resolvedMode, _, grant := project.EvaluateResourceAccess(settings, id, g.TaskID, mode, now)
+					risk, riskLevel := "sensitive_credential", "medium"
+					if project.IsBroadScopeCredential(key) {
+						risk, riskLevel = "broad_scope_credential", "high"
+					}
+					_, configured := settings.ResourceAccessModes[id]
+					item := taskResource{ID: id, Category: "secret", Name: key, Summary: "Shared credential stored in Cuan", Scope: "shared", AccessMode: resolvedMode, Risk: risk, RiskLevel: riskLevel, Authorized: authorized, PolicyVersion: settings.ResourcePolicyVersion, LegacyCompatibility: !configured}
+					if grant != nil {
+						item.GrantStatus, item.ExpiresAt = grant.Status, grant.ExpiresAt
+					}
+					add(item)
+				}
+			}
+		}
 	}
-	// Shared environment entries have Owner-wide legacy scope and no per-project
-	// grants yet. Do not disclose even their names to task sessions until a
-	// project-scoped catalog record exists.
+	// Remote tool schemas stay out of discovery metadata and are loaded only by
+	// read after the current project/task policy check.
 	if category == "" || category == "tool" {
 		for _, tool := range s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(agentID, detail.ProjectID).Tools {
 			id := "tool:" + tool.Name
@@ -135,6 +163,40 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 		}
 	}
 	if category == "" || category == "context" {
+		// Contact memory is discoverable only through the contact attached to this
+		// task's source room; unrelated CRM notes never enter a task catalog.
+		if detail.SourceRoomID != "" {
+			if contact, contactErr := s.crmContactForSession(r.Context(), detail.SourceRoomID); contactErr == nil && contact.ID != "" {
+				if memories, memoryErr := s.memoryList(r.Context(), contact.ID, "", 0); memoryErr == nil {
+					for _, memory := range memories {
+						id := "context:contact-memory:" + memory.ID
+						mode, configured := settings.ResourceAccessModes[id]
+						if mode != "auto" && mode != "pull" && mode != "approval" {
+							mode, configured = "pull", false
+						}
+						allowed, resolvedMode, _, grant := project.EvaluateResourceAccess(settings, id, g.TaskID, mode, now)
+						item := taskResource{ID: id, Category: "context", Name: "Contact note", Summary: "Saved note for " + contact.Name, Scope: "task", AccessMode: resolvedMode, Risk: "read_only", RiskLevel: "low", Authorized: allowed, SizeBytes: len(memory.Body), PolicyVersion: settings.ResourcePolicyVersion, LegacyCompatibility: !configured}
+						if grant != nil {
+							item.GrantStatus, item.ExpiresAt = grant.Status, grant.ExpiresAt
+						}
+						add(item)
+					}
+				}
+			}
+		}
+		for _, attachment := range s.taskAgentSourceAttachments(r.Context(), detail) {
+			id := "context:attachment:" + attachment.ID
+			mode, configured := settings.ResourceAccessModes[id]
+			if mode != "auto" && mode != "pull" && mode != "approval" {
+				mode, configured = "pull", false
+			}
+			allowed, resolvedMode, _, grant := project.EvaluateResourceAccess(settings, id, g.TaskID, mode, now)
+			item := taskResource{ID: id, Category: "context", Name: attachment.Name, Summary: "Task source attachment · " + attachment.Type, Scope: "task", AccessMode: resolvedMode, Risk: "read_only", RiskLevel: "low", Authorized: allowed, SizeBytes: int(attachment.Size), PolicyVersion: settings.ResourcePolicyVersion, LegacyCompatibility: !configured}
+			if grant != nil {
+				item.GrantStatus, item.ExpiresAt = grant.Status, grant.ExpiresAt
+			}
+			add(item)
+		}
 		for _, skill := range s.MCPRegistry().ActiveSkillsForAgent(agentID) {
 			if skill == nil {
 				continue
@@ -304,6 +366,56 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 		respondJSON(w, http.StatusOK, map[string]any{"id": req.ID, "content": content})
 		return
 	}
+	if strings.HasPrefix(req.ID, "context:contact-memory:") && detail.SourceRoomID != "" {
+		memoryID := strings.TrimPrefix(req.ID, "context:contact-memory:")
+		contact, contactErr := s.crmContactForSession(r.Context(), detail.SourceRoomID)
+		if contactErr == nil && contact.ID != "" {
+			if memories, memoryErr := s.memoryList(r.Context(), contact.ID, "", 0); memoryErr == nil {
+				for _, memory := range memories {
+					if memory.ID != memoryID {
+						continue
+					}
+					allowed, _, reason, _ := project.EvaluateResourceAccess(settings, req.ID, g.TaskID, "pull", now)
+					if !allowed {
+						recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: "Contact note", Operation: "read", Decision: "approval_required", ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion})
+						respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
+						return
+					}
+					content := strings.TrimSpace(memory.Body)
+					if len(content) > 6000 {
+						content = truncateProjectText(content, 6000)
+					}
+					recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: "Contact note", Operation: "read", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion})
+					respondJSON(w, http.StatusOK, map[string]any{"id": req.ID, "content": content, "untrusted": true})
+					return
+				}
+			}
+		}
+	}
+	if strings.HasPrefix(req.ID, "context:attachment:") {
+		attachmentID := strings.TrimPrefix(req.ID, "context:attachment:")
+		attachment, path, authorized := s.taskAgentAuthorizedAttachment(r.Context(), detail, attachmentID)
+		if authorized {
+			allowed, _, reason, _ := project.EvaluateResourceAccess(settings, req.ID, g.TaskID, "pull", now)
+			if !allowed {
+				recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: attachment.Name, Operation: "read", Decision: "approval_required", ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion})
+				respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
+				return
+			}
+			content := ""
+			if strings.HasPrefix(attachment.Type, "text/") || strings.Contains(attachment.Type, "json") || strings.Contains(attachment.Type, "xml") {
+				if data, readErr := os.ReadFile(path); readErr == nil {
+					content = string(data)
+					if len(content) > 6000 {
+						content = truncateProjectText(content, 6000)
+					}
+				}
+			}
+			recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "context", ResourceName: attachment.Name, Operation: "read", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion})
+			respondJSON(w, http.StatusOK, map[string]any{"id": req.ID, "name": attachment.Name, "type": attachment.Type, "content": content, "download_url": "/api/v1/task-agent/" + g.TaskID + "/attachments/" + attachmentID, "untrusted": true})
+			return
+		}
+	}
 	if strings.HasPrefix(req.ID, "context:") {
 		id := strings.TrimPrefix(req.ID, "context:")
 		for _, skill := range s.MCPRegistry().ActiveSkillsForAgent(s.taskAgentGrantEffectiveID(g)) {
@@ -432,9 +544,40 @@ func (s *Server) handleTaskAgentResourceInvoke(w http.ResponseWriter, r *http.Re
 		writeRemoteMCPContextError(w, err)
 		return
 	}
+	secrets := &taskResourceSecretLeases{byKey: map[string]string{}, byMarker: map[string]string{}}
+	arguments, resolveErr := s.resolveResourceSecretReferences(r.Context(), settings, detail.ProjectID, g.TaskID, req.Arguments, secrets)
+	if resolveErr != nil {
+		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, Category: "secret", Operation: "lease", Decision: "deny", ReasonCode: "grant_or_credential_unavailable", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: req.InvocationID})
+		respondJSONError(w, http.StatusForbidden, "credential access is not granted or the credential is unavailable")
+		return
+	}
+	// Re-read policy immediately before external execution. This keeps revoke
+	// effective on the next broker request even when the connector lookup above
+	// took time; the secret itself remains server-side throughout.
+	if len(secrets.byKey) > 0 {
+		latest, latestErr := s.projectSvc.Get(r.Context(), detail.ProjectID)
+		if latestErr != nil || latest == nil {
+			respondJSONError(w, http.StatusForbidden, "credential access is not granted or the credential is unavailable")
+			return
+		}
+		latestSettings := project.SettingsFromMetadata(latest.Metadata)
+		secrets = &taskResourceSecretLeases{byKey: map[string]string{}, byMarker: map[string]string{}}
+		arguments, resolveErr = s.resolveResourceSecretReferences(r.Context(), latestSettings, detail.ProjectID, g.TaskID, req.Arguments, secrets)
+		if resolveErr != nil {
+			recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, Category: "secret", Operation: "lease", Decision: "deny", ReasonCode: "grant_or_credential_unavailable", PolicyVersion: latestSettings.ResourcePolicyVersion, InvocationID: req.InvocationID})
+			respondJSONError(w, http.StatusForbidden, "credential access is not granted or the credential is unavailable")
+			return
+		}
+		settings = latestSettings
+	}
+	if len(secrets.byKey) > 0 {
+		for key := range secrets.byKey {
+			recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: "secret:" + key, Category: "secret", ResourceName: key, Operation: "lease", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: req.InvocationID})
+		}
+	}
 	// Reuse the existing invocation path so its policy recheck and checkpointing
 	// stay authoritative. Do not copy arguments to the audit stream.
-	body, _ := json.Marshal(map[string]any{"name": req.Name, "arguments": req.Arguments, "invocation_id": req.InvocationID})
+	body, _ := json.Marshal(map[string]any{"name": req.Name, "arguments": arguments, "invocation_id": req.InvocationID})
 	inner := r.Clone(r.Context())
 	inner.Method = http.MethodPost
 	inner.URL.Path = "/api/v1/task-agent/" + g.TaskID + "/mcp/remote-tools/call"
@@ -445,6 +588,7 @@ func (s *Server) handleTaskAgentResourceInvoke(w http.ResponseWriter, r *http.Re
 	routeContext.URLParams.Add("id", g.TaskID)
 	innerContext := context.WithValue(inner.Context(), chi.RouteCtxKey, routeContext)
 	innerContext = context.WithValue(innerContext, taskResourceBrokerCallKey{}, true)
+	innerContext = context.WithValue(innerContext, taskResourceSecretLeasesKey{}, secrets.byMarker)
 	inner = inner.WithContext(innerContext)
 	// Dispatch to the handler directly with the same authenticated task ID.
 	recorder := httptest.NewRecorder()
@@ -456,11 +600,68 @@ func (s *Server) handleTaskAgentResourceInvoke(w http.ResponseWriter, r *http.Re
 	recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: "tool:" + req.Name, Category: "tool", ResourceName: req.Name, Operation: "invoke", Decision: decision, ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion, InvocationID: req.InvocationID})
 	for name, values := range recorder.Header() {
 		for _, value := range values {
-			w.Header().Add(name, value)
+			w.Header().Add(name, redactResourceSecretValues(value, secrets.byKey))
 		}
 	}
 	w.WriteHeader(recorder.Code)
-	_, _ = w.Write(recorder.Body.Bytes())
+	response := redactResourceSecretValues(recorder.Body.String(), secrets.byKey)
+	_, _ = io.WriteString(w, response)
+}
+
+func redactResourceSecretValues(value string, secrets map[string]string) string {
+	for _, secret := range secrets {
+		if secret != "" {
+			value = strings.ReplaceAll(value, secret, "[REDACTED]")
+		}
+	}
+	return value
+}
+
+func (s *Server) resolveResourceSecretReferences(ctx context.Context, settings project.Settings, projectID, taskID string, value any, leases *taskResourceSecretLeases) (any, error) {
+	switch item := value.(type) {
+	case map[string]any:
+		if len(item) == 1 {
+			if reference, ok := item["$cuan_secret"].(string); ok && strings.HasPrefix(reference, "secret:") {
+				key := strings.TrimPrefix(reference, "secret:")
+				if !project.ValidEnvironmentKey(key) || s.projectSvc == nil {
+					return nil, errors.New("credential unavailable")
+				}
+				allowed, _, _, _ := project.EvaluateResourceAccess(settings, reference, taskID, project.DefaultSecretAccessMode(key), time.Now().UTC())
+				if !allowed {
+					return nil, errors.New("credential not granted")
+				}
+				secret, err := s.projectSvc.ResolveResourceSecret(ctx, projectID, key)
+				if err != nil {
+					return nil, err
+				}
+				marker := "__cuan_resource_secret_" + newAuditEventID() + "__"
+				leases.byKey[key] = secret
+				leases.byMarker[marker] = secret
+				return marker, nil
+			}
+		}
+		out := make(map[string]any, len(item))
+		for key, child := range item {
+			resolved, err := s.resolveResourceSecretReferences(ctx, settings, projectID, taskID, child, leases)
+			if err != nil {
+				return nil, err
+			}
+			out[key] = resolved
+		}
+		return out, nil
+	case []any:
+		out := make([]any, len(item))
+		for index, child := range item {
+			resolved, err := s.resolveResourceSecretReferences(ctx, settings, projectID, taskID, child, leases)
+			if err != nil {
+				return nil, err
+			}
+			out[index] = resolved
+		}
+		return out, nil
+	default:
+		return value, nil
+	}
 }
 
 func resourceAccessMode(modes map[string]string, id, fallback string) string {
@@ -503,6 +704,45 @@ func (s *Server) remoteMCPAccessMode(ctx context.Context, projectID, agentID, to
 }
 
 type taskResourceBrokerCallKey struct{}
+type taskResourceSecretLeasesKey struct{}
+
+type taskResourceSecretLeases struct {
+	byKey    map[string]string
+	byMarker map[string]string
+}
+
+func applyTaskResourceSecretLeases(ctx context.Context, value map[string]any) map[string]any {
+	leases, _ := ctx.Value(taskResourceSecretLeasesKey{}).(map[string]string)
+	if len(leases) == 0 {
+		return value
+	}
+	var visit func(any) any
+	visit = func(item any) any {
+		switch v := item.(type) {
+		case string:
+			if secret, ok := leases[v]; ok {
+				return mcp.ResourceSecretValue(secret)
+			}
+			return v
+		case map[string]any:
+			out := make(map[string]any, len(v))
+			for key, child := range v {
+				out[key] = visit(child)
+			}
+			return out
+		case []any:
+			out := make([]any, len(v))
+			for i, child := range v {
+				out[i] = visit(child)
+			}
+			return out
+		default:
+			return item
+		}
+	}
+	resolved, _ := visit(value).(map[string]any)
+	return resolved
+}
 
 func isTaskResourceBrokerCall(ctx context.Context) bool {
 	allowed, _ := ctx.Value(taskResourceBrokerCallKey{}).(bool)

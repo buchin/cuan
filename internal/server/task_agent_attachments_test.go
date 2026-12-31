@@ -98,6 +98,55 @@ func TestBoundTaskCanListAndDownloadOnlyAuthorizedSourceAttachments(t *testing.T
 		t.Fatal(err)
 	}
 	defer cleanup()
+	if _, err := s.crmUpsertWithSession(ctx, "fixture_guest", "fixture", "Fixture Contact", "", room.RoomID); err != nil {
+		t.Fatal(err)
+	}
+	contact, err := s.crmContactForSession(ctx, room.RoomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const memoryBody = "fixture contact memory available only in source room"
+	if _, err := s.memorySave(ctx, ContactMemory{ID: db.GenerateUUID(), ContactID: contact.ID, Kind: "note", Body: memoryBody, RecordedBy: "You", SourceRoomID: room.RoomID, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+
+	search := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+created.ID+"/resources/search?category=context", nil)
+	search.Header.Set("Authorization", "Bearer "+capability)
+	searchResult := httptest.NewRecorder()
+	s.Router().ServeHTTP(searchResult, search)
+	if searchResult.Code != http.StatusOK || !strings.Contains(searchResult.Body.String(), "context:attachment:"+input.ID) || !strings.Contains(searchResult.Body.String(), "context:contact-memory:") || strings.Contains(searchResult.Body.String(), memoryBody) {
+		t.Fatalf("task context catalog did not expose only scoped metadata: status=%d body=%s", searchResult.Code, searchResult.Body.String())
+	}
+	readContext := func(id string) string {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/resources/read", strings.NewReader(`{"id":"`+id+`"}`))
+		request.Header.Set("Authorization", "Bearer "+capability)
+		result := httptest.NewRecorder()
+		s.Router().ServeHTTP(result, request)
+		if result.Code != http.StatusOK {
+			t.Fatalf("task-scoped context read %s status=%d body=%s", id, result.Code, result.Body.String())
+		}
+		return result.Body.String()
+	}
+	if !strings.Contains(readContext("context:attachment:"+input.ID), "approved source attachment") {
+		t.Fatal("approved task attachment was not pulled on demand")
+	}
+	var contactResources struct {
+		Resources []taskResource `json:"resources"`
+	}
+	if err := json.Unmarshal(searchResult.Body.Bytes(), &contactResources); err != nil {
+		t.Fatal(err)
+	}
+	var memoryID string
+	for _, resource := range contactResources.Resources {
+		if strings.HasPrefix(resource.ID, "context:contact-memory:") {
+			memoryID = resource.ID
+			break
+		}
+	}
+	if memoryID == "" || !strings.Contains(readContext(memoryID), memoryBody) {
+		t.Fatal("source-room contact memory was not pulled on demand")
+	}
 
 	get := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+created.ID, nil)
 	get.Header.Set("Authorization", "Bearer "+capability)

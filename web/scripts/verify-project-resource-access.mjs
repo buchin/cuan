@@ -13,7 +13,7 @@ await fs.mkdir(output, { recursive: true })
 const fixture = await fs.mkdtemp(path.join(root, '.project-resource-access-'))
 await fs.writeFile(path.join(fixture, 'index.html'), '<div id="root"></div><script type="module" src="./fixture.tsx"></script>')
 await fs.writeFile(path.join(fixture, 'fixture.tsx'), `
-import React from 'react'; import { createRoot } from 'react-dom/client';
+import React from 'react'; import { createRoot } from 'react-dom/client'; import { BrowserRouter } from 'react-router-dom';
 import { ThemeProvider } from '/src/context/ThemeContext';
 import { LanguageProvider } from '/src/context/LanguageContext';
 import { ProjectResourceAccess } from '/src/features/settings/ProjectResourceAccess';
@@ -41,6 +41,7 @@ const auditEvents = [
 createRoot(document.getElementById('root')).render(
   <ThemeProvider>
     <LanguageProvider>
+      <BrowserRouter>
       <main className="page-content mx-auto max-w-2xl px-4 py-5 sm:px-5">
         <ProjectResourceAccess
           resources={resources}
@@ -54,6 +55,7 @@ createRoot(document.getElementById('root')).render(
           onRevoke={async () => {}}
         />
       </main>
+      </BrowserRouter>
     </LanguageProvider>
   </ThemeProvider>
 );
@@ -92,6 +94,18 @@ try {
     assert.equal(await page.getByText(/Ukuran prompt/).count(), 1, 'Prompt footprint inventory must be visible')
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `Project resource view overflowed at ${width}px`)
     await page.screenshot({ path: path.join(output, `project-access-${width}.png`), fullPage: true })
+
+    await page.getByTestId('resource-add-button').click()
+    await page.getByTestId('resource-add-secret-link').waitFor()
+    assert.equal((await page.getByTestId('resource-add-secret-link').getAttribute('href')).endsWith('#project-settings-environment'), true, 'Secret add action must open the project environment editor')
+    await page.getByRole('combobox').last().selectOption('tool')
+    assert.equal(await page.getByTestId('resource-add-tool-link').getAttribute('href'), '/settings/integrations', 'Tool add action must open integrations')
+    await page.getByRole('combobox').last().selectOption('context')
+    assert.equal((await page.getByTestId('resource-add-context-link').getAttribute('href')).endsWith('#project-instructions'), true, 'Context add action must open project instructions')
+    await page.screenshot({ path: path.join(output, `project-access-add-${width}.png`), fullPage: true })
+    await page.getByTestId('resource-add-context-link').waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByTestId('resource-add-button').waitFor()
 
     // Verify SlideDrawer opens with grant, revoke, and audit history.
     await page.getByTestId('resource-row-secret:CF_API_TOKEN').click()

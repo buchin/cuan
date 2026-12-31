@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { ChevronRight, Plus } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import { SlideDrawer } from '../../components/layout/SlideDrawer'
@@ -361,19 +362,19 @@ export function ProjectResourceAccess({
             </select>
           </div>
           {addKind === 'secret' && (
-            <p className="text-sm text-muted-foreground">
-              {t('Add project credentials in the Environment section above or store them centrally in Cuan. They are isolated from new task snapshots until approved.')}
-            </p>
+            <Link to="#project-settings-environment" onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 items-center px-3.5 text-sm" data-testid="resource-add-secret-link">
+              {t('Open project environment')}
+            </Link>
           )}
           {addKind === 'tool' && (
-            <p className="text-sm text-muted-foreground">
-              {t('Connect external services in Settings > Integrations. New tools appear here automatically without restarting active sessions.')}
-            </p>
+            <Link to="/settings/integrations" onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 items-center px-3.5 text-sm" data-testid="resource-add-tool-link">
+              {t('Open integrations')}
+            </Link>
           )}
           {addKind === 'context' && (
-            <p className="text-sm text-muted-foreground">
-              {t('Manage Brand & Technical preferences in Settings > Taste, or edit Project instructions above. Set items to When requested to keep prompts light.')}
-            </p>
+            <Link to="#project-instructions" onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 items-center px-3.5 text-sm" data-testid="resource-add-context-link">
+              {t('Edit project instructions')}
+            </Link>
           )}
         </div>
       </SlideDrawer>

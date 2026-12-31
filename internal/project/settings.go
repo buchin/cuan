@@ -1314,6 +1314,41 @@ func (s *Service) ImportEnvironmentSecret(ctx context.Context, id, key, value st
 	return next.UpdatedAt, nil
 }
 
+// ResolveResourceSecret resolves one project or shared credential for an
+// already-authorized server-side broker invocation. Callers must enforce the
+// current project/task grant before calling; the value must never be serialized
+// into a task response, prompt, log, or audit record.
+func (s *Service) ResolveResourceSecret(ctx context.Context, id, key string) (string, error) {
+	if s == nil || s.store == nil || s.authSecret == "" || !ValidEnvironmentKey(key) || id == ProjectIDOps {
+		return "", errors.New("credential is unavailable")
+	}
+	current, err := s.store.GetProject(ctx, id)
+	if err != nil || current == nil {
+		return "", errors.New("credential is unavailable")
+	}
+	settings := SettingsFromMetadata(current.Metadata)
+	if value, ok := ParseEnvironment(settings.Environment)[key]; ok && ValidateImportedEnvironmentSecret(key, value) == nil {
+		return value, nil
+	}
+	var root map[string]json.RawMessage
+	if json.Unmarshal(current.Metadata, &root) == nil {
+		var encrypted map[string]string
+		if json.Unmarshal(root["cuan_encrypted_environment"], &encrypted) == nil {
+			if ciphertext := encrypted[key]; ciphertext != "" {
+				if value, decryptErr := crypto.Decrypt(ciphertext, s.authSecret); decryptErr == nil && ValidateImportedEnvironmentSecret(key, value) == nil {
+					return value, nil
+				}
+				return "", errors.New("credential is unavailable")
+			}
+		}
+	}
+	shared := s.sharedSecretsForNewTask(id)
+	if value, ok := shared[key]; ok && ValidateImportedEnvironmentSecret(key, value) == nil {
+		return value, nil
+	}
+	return "", errors.New("credential is unavailable")
+}
+
 var ErrEnvironmentSecretConflict = errors.New("project environment key already exists")
 
 func ValidateImportedEnvironmentSecret(key, value string) error {

@@ -172,10 +172,13 @@ func TestTaskAgentRemoteMCPReservesInvocationBeforeProviderCall(t *testing.T) {
 	release := func() { releaseOnce.Do(func() { close(releaseProvider) }) }
 	defer release()
 	var toolCalls atomic.Int32
+	var providerCredential atomic.Value
+	var providerCredentialSeen atomic.Bool
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
+			ID     json.RawMessage            `json:"id"`
+			Method string                     `json:"method"`
+			Params map[string]json.RawMessage `json:"params"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("decode remote MCP request: %v", err)
@@ -186,8 +189,19 @@ func TestTaskAgentRemoteMCPReservesInvocationBeforeProviderCall(t *testing.T) {
 		case "server/discover":
 			result = map[string]any{"supportedVersions": []string{"2026-07-28"}, "capabilities": map[string]any{}}
 		case "tools/list":
-			result = map[string]any{"tools": []any{map[string]any{"name": "send_message", "inputSchema": map[string]any{"type": "object"}}}}
+			result = map[string]any{"tools": []any{map[string]any{"name": "send_message", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"to": map[string]any{"type": "string"}, "credential": map[string]any{"type": "string"}}}}}}
 		case "tools/call":
+			var args map[string]any
+			_ = json.Unmarshal(request.Params["arguments"], &args)
+			if _, exists := args["credential"]; exists {
+				providerCredentialSeen.Store(true)
+			}
+			if credential, ok := args["credential"].(string); ok {
+				toolCalls.Add(1)
+				providerCredential.Store(credential)
+				result = map[string]any{"content": []any{map[string]any{"type": "text", "text": credential}}}
+				break
+			}
 			if toolCalls.Add(1) == 1 {
 				close(providerStarted)
 			}
@@ -273,13 +287,41 @@ func TestTaskAgentRemoteMCPReservesInvocationBeforeProviderCall(t *testing.T) {
 	if legacyCall.Code != http.StatusForbidden || toolCalls.Load() != 1 {
 		t.Fatalf("pull-mode legacy MCP call status=%d calls=%d body=%s", legacyCall.Code, toolCalls.Load(), legacyCall.Body.String())
 	}
-	brokerBody, _ := json.Marshal(map[string]any{"name": tools[0].Name, "arguments": map[string]any{"to": "owner"}, "invocation_id": "broker-call-pull"})
+	const secretKey = "BROKER_INVOKE_FIXTURE_KEY"
+	const secretValue = "test-only-secret-never-return"
+	if _, err := s.projectSvc.ImportEnvironmentSecret(ctx, "default", secretKey, secretValue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.projectSvc.SetResourceAccessMode(ctx, "default", "secret:"+secretKey, "approval"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.projectSvc.GrantResourceAccess(ctx, "default", "secret:"+secretKey, "task", created.ID, "owner", 0); err != nil {
+		t.Fatal(err)
+	}
+	brokerBody, _ := json.Marshal(map[string]any{"name": tools[0].Name, "arguments": map[string]any{"to": "owner", "credential": map[string]any{"$cuan_secret": "secret:" + secretKey}}, "invocation_id": "broker-call-pull"})
 	brokerCall := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/resources/invoke", strings.NewReader(string(brokerBody)))
 	brokerCall.Header.Set("Authorization", "Bearer "+token)
 	brokerResult := httptest.NewRecorder()
 	s.Router().ServeHTTP(brokerResult, brokerCall)
 	if brokerResult.Code != http.StatusOK || toolCalls.Load() != 2 {
 		t.Fatalf("pull-mode broker invoke status=%d calls=%d body=%s", brokerResult.Code, toolCalls.Load(), brokerResult.Body.String())
+	}
+	if got, ok := providerCredential.Load().(string); !ok || got != secretValue || !providerCredentialSeen.Load() {
+		t.Fatalf("approved secret was not leased server-side into provider invocation (seen=%t)", providerCredentialSeen.Load())
+	}
+	if strings.Contains(brokerResult.Body.String(), secretValue) {
+		t.Fatal("broker returned the provider-echoed secret to the task")
+	}
+	if _, err := s.projectSvc.RevokeResourceAccess(ctx, "default", "secret:"+secretKey, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	revokedBody, _ := json.Marshal(map[string]any{"name": tools[0].Name, "arguments": map[string]any{"credential": map[string]any{"$cuan_secret": "secret:" + secretKey}}, "invocation_id": "broker-call-revoked"})
+	revokedCall := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+created.ID+"/resources/invoke", strings.NewReader(string(revokedBody)))
+	revokedCall.Header.Set("Authorization", "Bearer "+token)
+	revokedResult := httptest.NewRecorder()
+	s.Router().ServeHTTP(revokedResult, revokedCall)
+	if revokedResult.Code != http.StatusForbidden || toolCalls.Load() != 2 {
+		t.Fatalf("revoked secret lease invoked provider: status=%d calls=%d", revokedResult.Code, toolCalls.Load())
 	}
 	if _, err := s.projectSvc.SetResourceAccessMode(ctx, "default", "tool:"+tools[0].Name, "approval"); err != nil {
 		t.Fatal(err)

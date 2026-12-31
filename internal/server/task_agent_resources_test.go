@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -124,15 +125,94 @@ func TestTaskAgentResourceSearchReturnsOnlyMetadata(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Resources) != 1 {
-		t.Fatalf("project credential metadata not discoverable: %+v", payload.Resources)
+	if len(payload.Resources) != 2 {
+		t.Fatalf("project and shared credential metadata should be discoverable: %+v", payload.Resources)
 	}
 	item := payload.Resources[0]
 	if item.Category != "secret" || item.Name != "PROJECT_TOKEN" || item.AccessMode != "approval" || item.Authorized {
 		t.Fatalf("credential discovery must remain approval-gated metadata: %+v", item)
 	}
-	if strings.Contains(response.Body.String(), "encrypted:v1:") || strings.Contains(response.Body.String(), "fixture-secret-value") || strings.Contains(response.Body.String(), "OWNER_SHARED_SENTINEL") || strings.Contains(response.Body.String(), "fixture-shared-secret") {
+	if strings.Contains(response.Body.String(), "encrypted:v1:") || strings.Contains(response.Body.String(), "fixture-secret-value") || strings.Contains(response.Body.String(), "fixture-shared-secret") {
 		t.Fatal("resource search returned protected credential material")
+	}
+	shared := payload.Resources[1]
+	if shared.Name != "OWNER_SHARED_SENTINEL" || shared.Scope != "shared" || shared.Authorized {
+		t.Fatalf("shared credential discovery must expose metadata only and remain ungranted: %+v", shared)
+	}
+}
+
+func TestResourceSecretLeaseIsServerSideAndRevokedImmediately(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	const key = "LEASE_FIXTURE_KEY"
+	const fixtureValue = "fixture-lease-value-never-return"
+	if _, err := s.projectSvc.ImportEnvironmentSecret(ctx, "default", key, fixtureValue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.projectSvc.SetResourceAccessMode(ctx, "default", "secret:"+key, "approval"); err != nil {
+		t.Fatal(err)
+	}
+	const taskID = "task_resource_lease_fixture"
+	if _, _, err := s.projectSvc.GrantResourceAccess(ctx, "default", "secret:"+key, "task", taskID, "owner", 0); err != nil {
+		t.Fatal(err)
+	}
+	projectResponse, err := s.projectSvc.Get(ctx, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := project.SettingsFromMetadata(projectResponse.Metadata)
+	leases := &taskResourceSecretLeases{byKey: map[string]string{}, byMarker: map[string]string{}}
+	resolved, err := s.resolveResourceSecretReferences(ctx, settings, "default", taskID, map[string]any{"token": map[string]any{"$cuan_secret": "secret:" + key}}, leases)
+	if err != nil {
+		t.Fatalf("approved broker invocation could not lease credential: %v", err)
+	}
+	encoded, _ := json.Marshal(resolved)
+	if strings.Contains(string(encoded), fixtureValue) || leases.byKey[key] != fixtureValue || len(leases.byMarker) != 1 {
+		t.Fatal("approved credential did not stay behind an opaque server-side lease marker")
+	}
+	if strings.Contains(redactResourceSecretValues(`{"echo":"`+fixtureValue+`"}`, leases.byKey), fixtureValue) {
+		t.Fatal("provider response redaction left leased credential material visible")
+	}
+	if _, err := s.projectSvc.RevokeResourceAccess(ctx, "default", "secret:"+key, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := s.projectSvc.Get(ctx, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.resolveResourceSecretReferences(ctx, project.SettingsFromMetadata(latest.Metadata), "default", taskID, map[string]any{"token": map[string]any{"$cuan_secret": "secret:" + key}}, &taskResourceSecretLeases{byKey: map[string]string{}, byMarker: map[string]string{}})
+	if err == nil {
+		t.Fatal("revoked secret grant still allowed a new lease")
+	}
+	for _, value := range []string{fixtureValue, "secret:" + key} {
+		if strings.Contains(err.Error(), value) {
+			t.Fatal("lease error exposed credential details")
+		}
+	}
+
+	const sharedKey = "LEASE_FIXTURE_SHARED_KEY"
+	const sharedValue = "fixture-shared-lease-never-return"
+	if err := s.projectSvc.UpsertSharedEnvironmentSecrets(ctx, map[string]string{sharedKey: sharedValue}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.projectSvc.SetResourceAccessMode(ctx, "default", "secret:"+sharedKey, "approval"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.projectSvc.GrantResourceAccess(ctx, "default", "secret:"+sharedKey, "task", taskID, "owner", 0); err != nil {
+		t.Fatal(err)
+	}
+	latest, err = s.projectSvc.Get(ctx, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedLeases := &taskResourceSecretLeases{byKey: map[string]string{}, byMarker: map[string]string{}}
+	resolved, err = s.resolveResourceSecretReferences(ctx, project.SettingsFromMetadata(latest.Metadata), "default", taskID, map[string]any{"token": map[string]any{"$cuan_secret": "secret:" + sharedKey}}, sharedLeases)
+	if err != nil {
+		t.Fatalf("approved shared credential could not be leased: %v", err)
+	}
+	encoded, _ = json.Marshal(resolved)
+	if strings.Contains(string(encoded), sharedValue) || sharedLeases.byKey[sharedKey] != sharedValue || len(sharedLeases.byMarker) != 1 {
+		t.Fatal("shared credential escaped its server-side lease")
 	}
 }
 
