@@ -244,6 +244,8 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 			marker, payload = "cuan-task-cancel", &inboxTaskCancelAction{}
 		case "task_reopen":
 			marker, payload = "cuan-task-reopen", &inboxTaskReopenAction{}
+		case "task_close":
+			marker, payload = "cuan-task-close", &inboxTaskCloseAction{}
 		case "task_link":
 			marker, payload = "cuan-task-link", &inboxTaskLinkAction{}
 		case "prompt_choices":
@@ -509,6 +511,8 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 					marker = "cuan-task-cancel"
 				case "task_reopen":
 					marker = "cuan-task-reopen"
+				case "task_close":
+					marker = "cuan-task-close"
 				case "prompt_choices":
 					marker = "cuan-prompt"
 				case "secret_input":

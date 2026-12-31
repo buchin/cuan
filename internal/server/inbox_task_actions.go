@@ -25,6 +25,13 @@ type inboxTaskReopenAction struct {
 	AuthorizationID string `json:"authorization_message_id,omitempty"`
 }
 
+type inboxTaskCloseAction struct {
+	TaskID           string   `json:"task_id"`
+	Reason           string   `json:"reason,omitempty"`
+	NotApplicableIDs []string `json:"not_applicable_ids,omitempty"`
+	AuthorizationID  string   `json:"authorization_message_id,omitempty"`
+}
+
 type inboxTaskLinkAction struct {
 	TaskID string `json:"task_id"`
 	RoomID string `json:"room_id,omitempty"`
@@ -82,6 +89,109 @@ func parseInboxTaskReopen(content string) (string, *inboxTaskReopenAction, error
 		return "", nil, bad
 	}
 	return strings.TrimSpace(normalized[:start]), &a, nil
+}
+
+func parseInboxTaskClose(content string) (string, *inboxTaskCloseAction, error) {
+	const marker = "```cuan-task-close\n"
+	normalized := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
+	start := strings.Index(normalized, marker)
+	if start < 0 {
+		return content, nil, nil
+	}
+	bad := errors.New("Invalid task close action.")
+	if strings.Count(normalized, marker) != 1 || !strings.HasSuffix(normalized, "```") {
+		return "", nil, bad
+	}
+	raw := normalized[start+len(marker) : len(normalized)-3]
+	var a inboxTaskCloseAction
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if len(raw) > 32000 || decoder.Decode(&a) != nil {
+		return "", nil, bad
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return "", nil, bad
+	}
+	if strings.TrimSpace(a.TaskID) == "" {
+		return "", nil, bad
+	}
+	return strings.TrimSpace(normalized[:start]), &a, nil
+}
+
+func (s *Server) applyInboxTaskClose(ctx context.Context, q db.InboxRequest, content string) string {
+	cleanText, action, err := parseInboxTaskClose(content)
+	if err != nil {
+		return err.Error()
+	}
+	if action == nil {
+		return content
+	}
+	if s.taskSvc == nil {
+		return cleanText + "\n\n⚠️ Task close is unavailable: task service is unconfigured."
+	}
+	if strings.TrimSpace(q.OwnerID) == "" {
+		return cleanText + "\n\n⚠️ Only an authenticated Owner conversation can close a task directly."
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, action.TaskID)
+	if err != nil || detail == nil {
+		return cleanText + fmt.Sprintf("\n\n⚠️ Could not load task %s: %v", action.TaskID, err)
+	}
+	note := strings.TrimSpace(action.Reason)
+	if note == "" {
+		note = "Closed upon Owner confirmation in chat."
+	}
+	checklist := make([]task.DoDItem, len(detail.DoDChecklist))
+	copy(checklist, detail.DoDChecklist)
+	checklistChanged := false
+	if len(action.NotApplicableIDs) > 0 && len(checklist) > 0 {
+		deferSet := make(map[string]bool, len(action.NotApplicableIDs))
+		for _, id := range action.NotApplicableIDs {
+			if trimmed := strings.ToLower(strings.TrimSpace(id)); trimmed != "" {
+				deferSet[trimmed] = true
+			}
+		}
+		for i := range checklist {
+			if deferSet[strings.ToLower(strings.TrimSpace(checklist[i].ID))] || deferSet[strings.ToLower(strings.TrimSpace(checklist[i].Text))] {
+				checklist[i].NotApplicable = true
+				checklist[i].Completed = false
+				if strings.TrimSpace(checklist[i].Evidence) == "" {
+					checklist[i].Evidence = note
+				}
+				checklistChanged = true
+			}
+		}
+	}
+	author := q.OwnerID
+	if checklistChanged || detail.Status != task.TaskStatusReview {
+		reviewStatus := task.TaskStatusReview
+		prepReq := task.UpdateTaskRequest{
+			Status:       &reviewStatus,
+			CompleteNote: &note,
+		}
+		if checklistChanged {
+			prepReq.DoDChecklist = &checklist
+		}
+		if _, prepErr := s.taskSvc.UpdateTask(ctx, action.TaskID, author, prepReq); prepErr != nil {
+			return cleanText + fmt.Sprintf("\n\n⚠️ Could not prepare task %s for close: %v", action.TaskID, prepErr)
+		}
+	}
+	doneStatus := task.TaskStatusDone
+	if _, updateErr := s.taskSvc.UpdateTask(ctx, action.TaskID, author, task.UpdateTaskRequest{
+		Status:       &doneStatus,
+		CompleteNote: &note,
+	}); updateErr != nil {
+		return cleanText + fmt.Sprintf("\n\n⚠️ Could not close task %s: %v", action.TaskID, updateErr)
+	}
+	if s.projectStudioRepo != nil {
+		_ = s.projectStudioRepo.UpdateTaskStatus(ctx, action.TaskID, task.TaskStatusDone)
+	}
+	if detail.SourceRoomID != "" {
+		s.publishInbox(detail.SourceRoomID)
+	}
+	if q.RoomID != "" && q.RoomID != detail.SourceRoomID {
+		s.publishInbox(q.RoomID)
+	}
+	return cleanText + fmt.Sprintf("\n\n*Task [%s] (%s) has been closed as Done.*", detail.ID, detail.Title)
 }
 
 func (s *Server) applyInboxTaskCancel(ctx context.Context, q db.InboxRequest, content string) string {

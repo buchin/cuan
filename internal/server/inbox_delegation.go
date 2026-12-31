@@ -945,7 +945,7 @@ func isTrailingQuestion(text string) bool {
 func inboxContentCarriesAction(content string) bool {
 	for _, marker := range []string{
 		"cuan-delegate", "cuan-approval", "cuan-memory", "cuan-search", "cuan-task",
-		"cuan-task-cancel", "cuan-task-reopen", "cuan-task-link", "cuan-prompt",
+		"cuan-task-cancel", "cuan-task-reopen", "cuan-task-close", "cuan-task-link", "cuan-prompt",
 		"cuan-secret", "cuan-customer-reply", "cuan-schedule", "cuan-project",
 		"cuan-skill", "cuan-team", "cuan-brain", "cuan-brand-memory",
 	} {
