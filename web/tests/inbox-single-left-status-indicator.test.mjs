@@ -103,8 +103,8 @@ test('DoD 4: Animasi pulsating lama di sisi kanan dihilangkan secara tuntas; sis
 test('DoD 5: Saat task berstatus working, badge avatar menampilkan pulsating dot beranimasi halus menggantikan ring pie', () => {
   // Checks StatusDot rendering on avatar badge when isWorking is true
   assert.ok(
-    subPanelSource.includes('isWorking ? (') &&
-      /activePhaseDotStatus\(contact\.active_substage\s*(?:\|\||\?\?)\s*getRoomActiveSubstage\(id\)\s*(?:\|\||\?\?)\s*''\)/.test(subPanelSource),
+    /isWorking\s*\|\|\s*convStatus === 'active'/.test(subPanelSource) &&
+      /activePhaseDotStatus\(resolvedStatus\.substage\s*\?\?\s*''\)/.test(subPanelSource),
     'Left avatar badge renders pulsing phase-aware StatusDot when task is working'
   )
   assert.ok(

@@ -287,6 +287,47 @@ func TestAgentReportCannotCompleteOrReplaceUnverifiedCriteria(t *testing.T) {
 	}
 }
 
+func TestAgentReportAllowsPreservingCoordinatorConfirmedNotApplicable(t *testing.T) {
+	ctx := context.Background()
+	svc := NewService(NewMemoryStore(), nil)
+	criteria := []DoDItem{
+		{ID: "deferred", Text: "Deferred scope", NotApplicable: true, Evidence: "Deferred per Owner decision"},
+		{ID: "active", Text: "Core scope"},
+	}
+	created, err := svc.CreateTask(ctx, "owner", CreateTaskRequest{Title: "Split scope", Instructions: "Ship core", DoDChecklist: criteria})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := svc.CreateAttempt(ctx, created.ID, "owner", CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing := TaskStatusDoing
+	_, _ = svc.UpdateTask(ctx, created.ID, "owner", UpdateTaskRequest{Status: &doing})
+	_, _ = svc.UpdateAttemptStatus(ctx, att.ID, "fixture", UpdateAttemptRequest{Status: AttemptStatusRunning})
+	summary := "Core shipped"
+	note := "Core verified; deferred item preserved"
+	report := []DoDItem{
+		{ID: "deferred", Text: "Deferred scope", NotApplicable: true, Evidence: "Deferred per Owner decision"},
+		{ID: "active", Text: "Core scope", Completed: true, Evidence: "Focused tests passed"},
+	}
+	if _, err = svc.ReportAgent(ctx, created.ID, att.ID, "fixture", AgentReport{State: "review", Summary: &summary, CompleteNote: &note, Checklist: &report}); err != nil {
+		t.Fatalf("expected agent to preserve coordinator-confirmed not_applicable, got %v", err)
+	}
+	saved, _ := svc.GetTaskDetail(ctx, created.ID)
+	if len(saved.DoDChecklist) != 2 || !saved.DoDChecklist[0].NotApplicable || !saved.DoDChecklist[1].Completed {
+		t.Fatalf("expected deferred item preserved and active item completed, got %+v", saved.DoDChecklist)
+	}
+	// Still cannot waive an active criterion unilaterally.
+	waiveActive := []DoDItem{
+		{ID: "deferred", Text: "Deferred scope", NotApplicable: true, Evidence: "Deferred per Owner decision"},
+		{ID: "active", Text: "Core scope", NotApplicable: true, Evidence: "Agent tried to waive active scope"},
+	}
+	if _, err = svc.ReportAgent(ctx, created.ID, att.ID, "fixture", AgentReport{State: "review", Summary: &summary, CompleteNote: &note, Checklist: &waiveActive}); err == nil {
+		t.Fatal("expected agent waiving active criterion to still be rejected")
+	}
+}
+
 func TestAgentReviewRequiresCurrentCriterionEvidenceBeforeHandoff(t *testing.T) {
 	for _, state := range []string{"review", "done"} {
 		t.Run(state, func(t *testing.T) {

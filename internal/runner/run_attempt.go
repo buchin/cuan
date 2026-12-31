@@ -269,7 +269,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 	}
 	prompt += policy.Prompt()
 	if claim.Verification == nil && claim.LiveInspection == nil && !policy.ReadOnlyRepository {
-		prompt += "\nBefore submitting your final report, run targeted tests and compilation checks for the code you changed (prefer `go test -short ./pkg -run ...`). Do not duplicate the full registered verification suite (such as `./scripts/test.sh --fast` or uncached full-package `go test -count=1 ./internal/server`) because the runner runs it once automatically after this session ends. Fix any small, clear pre-existing test failure blocking release in its own minimal commit; escalate only when a product decision, missing access, or large refactor is required. Never suppress, skip, or bypass a failing check.\n"
+		prompt += "\n" + cuanPrompt.DevTargetedChecks() + "\n"
 	}
 
 	// Prepare workspace settings & MCP tool configurations for runner session
@@ -1102,5 +1102,5 @@ func truncatedVerificationEvidence(summary string) string {
 // same developer session context plus the exact registered-check failure, so
 // the fix happens inside this attempt instead of a fresh coordinator cycle.
 func nativeVerificationRepairPrompt(originalPrompt string, verification verificationResult) string {
-	return "Role: developer (same-attempt native-check repair round). The registered project verification failed after your previous session in this same attempt. Fix only the failures below that your changes or in-scope configuration caused; do not expand scope, suppress or bypass checks, or claim a pass you did not observe. Run targeted checks (prefer `go test -short ./pkg -run ...`) for the failure you fixed; do not re-run the full registered verification suite or uncached full-package `go test -count=1 ./internal/server` runs, because the runner will execute the registered project verification automatically once this repair round returns. Keep the local checkpoint clean when the original scope permits it, and submit a fresh factual report with task report --state review. Fix any small, clear pre-existing test failure blocking release in its own minimal commit; escalate only when a product decision, missing access, or large refactor is required.\n\nOriginal task prompt:\n" + originalPrompt + "\n\n=== Native verification failure ===\n" + verification.Error + "\n" + truncatedVerificationEvidence(verification.Summary) + "\n"
+	return cuanPrompt.RepairSoul() + "\n\nOriginal task prompt:\n" + originalPrompt + "\n\n=== Native verification failure ===\n" + verification.Error + "\n" + truncatedVerificationEvidence(verification.Summary) + "\n"
 }

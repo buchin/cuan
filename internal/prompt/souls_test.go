@@ -30,6 +30,18 @@ func TestEmbeddedSoulsAreConciseAndComplete(t *testing.T) {
 			required: []string{"Role: independent verifier.", "instead of rebuilding the snapshot solely because the containing merge commit SHA differs", "post-release telemetry"},
 			maxBytes: 1500,
 		},
+		{
+			name:     "repair",
+			body:     RepairSoul(),
+			required: []string{"Role: developer (same-attempt native-check repair round).", "pre-existing test failure", "task report --state review"},
+			maxBytes: 1200,
+		},
+		{
+			name:     "dev_targeted_checks",
+			body:     DevTargetedChecks(),
+			required: []string{"targeted tests", "pre-existing test failure", "Never suppress, skip, or bypass"},
+			maxBytes: 700,
+		},
 	}
 
 	for _, tc := range cases {
