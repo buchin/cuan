@@ -1,14 +1,15 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ChevronRight, Plus } from 'lucide-react'
+import { ChevronRight, Copy, Check, KeyRound, Plus } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import { SlideDrawer } from '../../components/layout/SlideDrawer'
 import { StatusDot } from '../../components/ui/StatusDot'
-import type {
-  ProjectResource,
-  PromptSizeInventory,
-  ResourceAccessMode,
-  ResourceAuditEvent,
+import {
+  projectsApi,
+  type ProjectResource,
+  type PromptSizeInventory,
+  type ResourceAccessMode,
+  type ResourceAuditEvent,
 } from '../../api/projects'
 
 function formatBytes(bytes: number): string {
@@ -35,6 +36,7 @@ const GROUPS: Array<{ category: ProjectResource['category']; labelKey: string }>
 ]
 
 export function ProjectResourceAccess({
+  projectId,
   resources,
   loaded,
   busy,
@@ -45,7 +47,9 @@ export function ProjectResourceAccess({
   onModeChange,
   onGrant,
   onRevoke,
+  onResourceChanged,
 }: {
+  projectId?: string
   resources: ProjectResource[]
   loaded: boolean
   busy: boolean
@@ -56,12 +60,46 @@ export function ProjectResourceAccess({
   onModeChange: (id: string, mode: ResourceAccessMode) => Promise<void>
   onGrant?: (id: string, scope: 'project' | 'task') => Promise<void>
   onRevoke?: (id: string) => Promise<void>
+  onResourceChanged?: () => Promise<void>
 }) {
   const { t } = useLanguage()
   const [error, setError] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [addOpen, setAddOpen] = useState(false)
   const [addKind, setAddKind] = useState<ProjectResource['category']>('secret')
+  const [sshKeyName, setSSHKeyName] = useState('VPS_PRIMARY_SSH_KEY')
+  const [sshKeyScope, setSSHKeyScope] = useState<'shared' | 'project'>('shared')
+  const [sshKeyBusy, setSSHKeyBusy] = useState(false)
+  const [sshKeyError, setSSHKeyError] = useState('')
+  const [generatedPublicKey, setGeneratedPublicKey] = useState('')
+  const [copiedPublicKey, setCopiedPublicKey] = useState(false)
+
+  const handleGenerateSSHKey = async () => {
+    if (!projectId || sshKeyBusy) return
+    setSSHKeyBusy(true)
+    setSSHKeyError('')
+    setCopiedPublicKey(false)
+    try {
+      const result = await projectsApi.generateSSHKey(projectId, sshKeyName.trim() || 'VPS_PRIMARY_SSH_KEY', sshKeyScope)
+      setGeneratedPublicKey(result.public_key)
+      await onResourceChanged?.()
+    } catch (cause) {
+      setSSHKeyError(cause instanceof Error ? cause.message : t('Failed to generate SSH key.'))
+    } finally {
+      setSSHKeyBusy(false)
+    }
+  }
+
+  const handleCopyPublicKey = async () => {
+    if (!generatedPublicKey) return
+    try {
+      await navigator.clipboard.writeText(generatedPublicKey)
+      setCopiedPublicKey(true)
+      window.setTimeout(() => setCopiedPublicKey(false), 2000)
+    } catch {
+      setSSHKeyError(t('Could not copy automatically. Select and copy the key text below.'))
+    }
+  }
 
   const selected = useMemo(
     () => resources.find(item => item.id === selectedId) || null,
@@ -407,7 +445,77 @@ export function ProjectResourceAccess({
             </div>
           )}
 
-          <div className="border-t border-border/40 pt-4">
+          <div className="space-y-4 border-t border-border/40 pt-4">
+            {addKind === 'secret' && projectId && (
+              <div className="space-y-3 rounded-xl border border-border/40 bg-muted/20 p-3.5" data-testid="ssh-key-generator">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                    <KeyRound className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                    <span>{t('Generate SSH key')}</span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {t('Private key stays encrypted inside Cuan. Copy only the public key to your VPS panel.')}
+                  </p>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+                  <input
+                    type="text"
+                    aria-label={t('SSH key name')}
+                    data-testid="ssh-key-name-input"
+                    value={sshKeyName}
+                    onChange={event => setSSHKeyName(event.target.value.toUpperCase())}
+                    placeholder="VPS_PRIMARY_SSH_KEY"
+                    className="field-control min-h-10 font-mono text-xs"
+                    disabled={sshKeyBusy}
+                  />
+                  <select
+                    aria-label={t('SSH key scope')}
+                    data-testid="ssh-key-scope-select"
+                    value={sshKeyScope}
+                    onChange={event => setSSHKeyScope(event.target.value as 'shared' | 'project')}
+                    className="field-control min-h-10 text-xs"
+                    disabled={sshKeyBusy}
+                  >
+                    <option value="shared">{t('All projects')}</option>
+                    <option value="project">{t('This project')}</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateSSHKey()}
+                  disabled={sshKeyBusy || busy}
+                  data-testid="ssh-key-generate-button"
+                  className="action-primary inline-flex min-h-10 w-full items-center justify-center gap-1.5 text-sm"
+                >
+                  <KeyRound className="h-4 w-4" aria-hidden="true" />
+                  <span>{t(sshKeyBusy ? 'Generating…' : 'Generate SSH key')}</span>
+                </button>
+                {sshKeyError && <p role="alert" className="text-xs text-destructive">{sshKeyError}</p>}
+                {generatedPublicKey && (
+                  <div className="space-y-2 border-t border-border/40 pt-3" data-testid="ssh-key-public-output">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-foreground">{t('Public key')}</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyPublicKey()}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                        data-testid="ssh-key-copy-button"
+                      >
+                        {copiedPublicKey ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                        <span>{t(copiedPublicKey ? 'Copied' : 'Copy')}</span>
+                      </button>
+                    </div>
+                    <textarea
+                      readOnly
+                      rows={3}
+                      value={generatedPublicKey}
+                      className="field-control w-full resize-none font-mono text-[11px] leading-relaxed"
+                      aria-label={t('Generated SSH public key')}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
             {addKind === 'secret' && (
               <Link to={`${settingsHref}#project-settings-environment`} onClick={() => setAddOpen(false)} className="action-secondary inline-flex min-h-11 w-full items-center justify-center px-3.5 text-sm" data-testid="resource-add-secret-link">
                 {t('Open project environment')}

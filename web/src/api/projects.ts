@@ -213,6 +213,14 @@ export const projectsApi = {
       body: JSON.stringify(data),
     })
   },
+
+  generateSSHKey: async (id: string, name = 'VPS_PRIMARY_SSH_KEY', scope: 'shared' | 'project' = 'shared'): Promise<{ name: string; resource_id: string; scope: 'shared' | 'project'; public_key: string }> => {
+    return apiFetch(`/api/v1/projects/${encodeURIComponent(id)}/ssh-keys/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, scope }),
+    })
+  },
 }
 
 export type ResourceAccessMode = 'auto' | 'pull' | 'approval'
