@@ -412,7 +412,11 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 	isID := s.resolveOwnerLocale(ctx, job.OwnerID) == "id"
 	text := "The work is saved, but could not start. " + reason + link
 	if isID {
-		text = "Pekerjaan tersimpan, namun belum dapat dimulai. " + reason + link
+		displayReason := reason
+		if reason == "The original user authorization is unavailable or cancelled." {
+			displayReason = "Izin awal tugas ini sudah dibatalkan atau tidak ditemukan. Kirim pesan baru jika ingin melanjutkan."
+		}
+		text = "Pekerjaan tersimpan, namun belum dapat dimulai. " + displayReason + link
 	}
 	if state == "queued" {
 		if isID {

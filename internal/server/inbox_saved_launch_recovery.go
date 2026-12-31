@@ -85,6 +85,30 @@ func (s *Server) authorizeSavedTaskLaunch(ctx context.Context, j task.TaskLaunch
 			return trigger, true, nil
 		}
 	}
+	// If the saved task's original source message is still a real uncancelled
+	// user message (even when SourceRequestID drifted across retries/revisions),
+	// allow it instead of blocking the Owner with a stale request-ID mismatch.
+	if trigger.RequestID == "" && d.SourceMessageID != "" {
+		blockedSource := false
+		for _, q := range requests {
+			if !matchMessageID(q.MessageID, d.SourceMessageID) {
+				continue
+			}
+			if q.State == "cancelled" || q.State == "canceled" || q.State == "cancelling" {
+				blockedSource = true
+				break
+			}
+			if j.OwnerID != "" && q.OwnerID != "" && q.OwnerID != j.OwnerID {
+				blockedSource = true
+				break
+			}
+		}
+		if !blockedSource {
+			if message, e := s.projectStudioRepo.GetMessageByID(ctx, d.SourceMessageID); e == nil && message != nil && message.AuthorType == "user" && !message.CreatedAt.After(j.CreatedAt) {
+				return trigger, true, nil
+			}
+		}
+	}
 	authorized, phaseErr := s.authorizeApprovedPhase(ctx, j, d)
 	return trigger, authorized, phaseErr
 }
