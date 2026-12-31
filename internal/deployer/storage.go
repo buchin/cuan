@@ -43,6 +43,9 @@ func (s *StorageEngine) GetAppDir(id string) string {
 
 // PrepareDeploymentDir ensures that data/deployments/<id>/app exists and is clean.
 func (s *StorageEngine) PrepareDeploymentDir(id string) (string, error) {
+	if err := ValidateDeploymentID(id); err != nil {
+		return "", err
+	}
 	appDir := s.GetAppDir(id)
 	if err := os.MkdirAll(appDir, 0755); err != nil {
 		return "", fmt.Errorf("prepare app directory for %s: %w", id, err)
@@ -72,6 +75,9 @@ func (s *StorageEngine) ExtractArchive(id string, zipReader io.ReaderAt, size in
 
 // DeleteDeploymentDir removes all stored data associated with a deployment.
 func (s *StorageEngine) DeleteDeploymentDir(id string) error {
+	if err := ValidateDeploymentID(id); err != nil {
+		return err
+	}
 	dir := s.GetDeploymentDir(id)
 	return os.RemoveAll(dir)
 }

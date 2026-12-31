@@ -35,7 +35,9 @@ func setupObservabilityTestServer(t *testing.T) (*server.Server, *deployer.Memor
 	localDriver := deployer.NewLocalDriverWithRouter(depStorage, depStore, portPool, caddyRouter)
 	driverFactory := deployer.NewDriverFactory(localDriver, nil, depStore)
 
-	srv := server.NewServer(cfg, nil)
+	authSvc, ownerToken := newTestOwnerAuth(t)
+	srv := server.NewServer(cfg, nil, authSvc)
+	registerTestOwnerToken(t, srv, ownerToken)
 	srv.SetDeployerDriver(driverFactory)
 	srv.SetObservabilityRepository(obsRepo)
 	srv.SetServerRepository(serverRepo)
@@ -92,7 +94,7 @@ func TestObservabilityEndpoints_DeploymentHealth(t *testing.T) {
 	// 1. Test 404 for non-existent deployment
 	req404 := httptest.NewRequest(http.MethodGet, "/api/deployments/nonexistent-dep/health", nil)
 	rec404 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec404, req404)
+	serveAuthed(srv, rec404, req404)
 	if rec404.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for nonexistent deployment, got %d", rec404.Code)
 	}
@@ -135,7 +137,7 @@ func TestObservabilityEndpoints_DeploymentHealth(t *testing.T) {
 	// 3. Test GET /api/deployments/{id}/health
 	reqGet := httptest.NewRequest(http.MethodGet, "/api/deployments/"+dep.ID+"/health", nil)
 	recGet := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recGet, reqGet)
+	serveAuthed(srv, recGet, reqGet)
 
 	if recGet.Code != http.StatusOK {
 		t.Fatalf("GET /api/deployments/{id}/health failed with %d: %s", recGet.Code, recGet.Body.String())
@@ -162,7 +164,7 @@ func TestObservabilityEndpoints_DeploymentHealth(t *testing.T) {
 	// 4. Test POST /api/deployments/{id}/health/check-now
 	reqCheckNow := httptest.NewRequest(http.MethodPost, "/api/deployments/"+dep.ID+"/health/check-now", nil)
 	recCheckNow := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recCheckNow, reqCheckNow)
+	serveAuthed(srv, recCheckNow, reqCheckNow)
 
 	if recCheckNow.Code != http.StatusOK {
 		t.Fatalf("POST /api/deployments/{id}/health/check-now failed with %d: %s", recCheckNow.Code, recCheckNow.Body.String())
@@ -186,14 +188,14 @@ func TestObservabilityEndpoints_DeploymentHealth(t *testing.T) {
 	// 5. Test v1 route aliases
 	reqV1Get := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/"+dep.ID+"/health", nil)
 	recV1Get := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recV1Get, reqV1Get)
+	serveAuthed(srv, recV1Get, reqV1Get)
 	if recV1Get.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/deployments/{id}/health failed with %d", recV1Get.Code)
 	}
 
 	reqV1CheckNow := httptest.NewRequest(http.MethodPost, "/api/v1/deployments/"+dep.ID+"/health/check-now", nil)
 	recV1CheckNow := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recV1CheckNow, reqV1CheckNow)
+	serveAuthed(srv, recV1CheckNow, reqV1CheckNow)
 	if recV1CheckNow.Code != http.StatusOK {
 		t.Fatalf("POST /api/v1/deployments/{id}/health/check-now failed with %d", recV1CheckNow.Code)
 	}
@@ -206,7 +208,7 @@ func TestObservabilityEndpoints_ServerMetrics(t *testing.T) {
 	// 1. Test 404 for non-existent server
 	req404 := httptest.NewRequest(http.MethodGet, "/api/servers/nonexistent-server/metrics", nil)
 	rec404 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec404, req404)
+	serveAuthed(srv, rec404, req404)
 	if rec404.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for nonexistent server, got %d", rec404.Code)
 	}
@@ -249,7 +251,7 @@ func TestObservabilityEndpoints_ServerMetrics(t *testing.T) {
 	// 3. Test GET /api/servers/{id}/metrics
 	reqMetrics := httptest.NewRequest(http.MethodGet, "/api/servers/"+mockServer.ID+"/metrics?limit=10", nil)
 	recMetrics := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recMetrics, reqMetrics)
+	serveAuthed(srv, recMetrics, reqMetrics)
 
 	if recMetrics.Code != http.StatusOK {
 		t.Fatalf("GET /api/servers/{id}/metrics failed with %d: %s", recMetrics.Code, recMetrics.Body.String())
@@ -281,7 +283,7 @@ func TestObservabilityEndpoints_ServerMetrics(t *testing.T) {
 	// 4. Test GET /api/servers/{id}/metrics?collect=true
 	reqCollect := httptest.NewRequest(http.MethodGet, "/api/servers/"+mockServer.ID+"/metrics?collect=true", nil)
 	recCollect := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recCollect, reqCollect)
+	serveAuthed(srv, recCollect, reqCollect)
 
 	if recCollect.Code != http.StatusOK {
 		t.Fatalf("GET /api/servers/{id}/metrics?collect=true failed with %d: %s", recCollect.Code, recCollect.Body.String())
@@ -298,7 +300,7 @@ func TestObservabilityEndpoints_ServerMetrics(t *testing.T) {
 	// 5. Test v1 route alias
 	reqV1Metrics := httptest.NewRequest(http.MethodGet, "/api/v1/servers/"+mockServer.ID+"/metrics", nil)
 	recV1Metrics := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recV1Metrics, reqV1Metrics)
+	serveAuthed(srv, recV1Metrics, reqV1Metrics)
 	if recV1Metrics.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/servers/{id}/metrics failed with %d", recV1Metrics.Code)
 	}
@@ -331,7 +333,7 @@ func TestObservabilityEndpoints_AlertChannels(t *testing.T) {
 	body, _ := json.Marshal(badPayload)
 	req := httptest.NewRequest(http.MethodPost, "/api/projects/"+projectID+"/alert-channels", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec, req)
+	serveAuthed(srv, rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for empty channel name, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -344,7 +346,7 @@ func TestObservabilityEndpoints_AlertChannels(t *testing.T) {
 	body, _ = json.Marshal(badTypePayload)
 	req = httptest.NewRequest(http.MethodPost, "/api/projects/"+projectID+"/alert-channels", bytes.NewReader(body))
 	rec = httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec, req)
+	serveAuthed(srv, rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unsupported channel type, got %d", rec.Code)
 	}
@@ -357,7 +359,7 @@ func TestObservabilityEndpoints_AlertChannels(t *testing.T) {
 	body, _ = json.Marshal(badTg)
 	req = httptest.NewRequest(http.MethodPost, "/api/projects/"+projectID+"/alert-channels", bytes.NewReader(body))
 	rec = httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec, req)
+	serveAuthed(srv, rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid telegram config, got %d", rec.Code)
 	}
@@ -372,7 +374,7 @@ func TestObservabilityEndpoints_AlertChannels(t *testing.T) {
 	body, _ = json.Marshal(tgPayload)
 	req = httptest.NewRequest(http.MethodPost, "/api/projects/"+projectID+"/alert-channels", bytes.NewReader(body))
 	rec = httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec, req)
+	serveAuthed(srv, rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/projects/{id}/alert-channels (telegram) failed with %d: %s", rec.Code, rec.Body.String())
 	}
@@ -404,7 +406,7 @@ func TestObservabilityEndpoints_AlertChannels(t *testing.T) {
 	body, _ = json.Marshal(discordPayload)
 	req = httptest.NewRequest(http.MethodPost, "/api/projects/"+projectID+"/alert-channels", bytes.NewReader(body))
 	rec = httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec, req)
+	serveAuthed(srv, rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST discord channel failed with %d: %s", rec.Code, rec.Body.String())
 	}
@@ -422,7 +424,7 @@ func TestObservabilityEndpoints_AlertChannels(t *testing.T) {
 	body, _ = json.Marshal(whPayload)
 	req = httptest.NewRequest(http.MethodPost, "/api/projects/"+projectID+"/alert-channels", bytes.NewReader(body))
 	rec = httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec, req)
+	serveAuthed(srv, rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST generic webhook failed with %d: %s", rec.Code, rec.Body.String())
 	}
@@ -451,7 +453,7 @@ func TestObservabilityEndpoints_AlertChannels(t *testing.T) {
 	// 7. GET /api/projects/{id}/alert-channels
 	reqList := httptest.NewRequest(http.MethodGet, "/api/projects/"+projectID+"/alert-channels", nil)
 	recList := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recList, reqList)
+	serveAuthed(srv, recList, reqList)
 	if recList.Code != http.StatusOK {
 		t.Fatalf("GET /api/projects/{id}/alert-channels failed with %d: %s", recList.Code, recList.Body.String())
 	}
@@ -472,7 +474,7 @@ func TestObservabilityEndpoints_AlertChannels(t *testing.T) {
 	// 8. POST /api/alert-channels/{id}/test (1-click test alert)
 	reqTest := httptest.NewRequest(http.MethodPost, "/api/alert-channels/"+whID+"/test", nil)
 	recTest := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recTest, reqTest)
+	serveAuthed(srv, recTest, reqTest)
 	if recTest.Code != http.StatusOK {
 		t.Fatalf("POST /api/alert-channels/{id}/test failed with %d: %s", recTest.Code, recTest.Body.String())
 	}
@@ -483,7 +485,7 @@ func TestObservabilityEndpoints_AlertChannels(t *testing.T) {
 	// 9. POST /api/alert-channels/nonexistent/test -> 404
 	reqTest404 := httptest.NewRequest(http.MethodPost, "/api/alert-channels/nonexistent-id/test", nil)
 	recTest404 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recTest404, reqTest404)
+	serveAuthed(srv, recTest404, reqTest404)
 	if recTest404.Code != http.StatusNotFound {
 		t.Errorf("expected 404 for nonexistent test channel, got %d", recTest404.Code)
 	}
@@ -491,7 +493,7 @@ func TestObservabilityEndpoints_AlertChannels(t *testing.T) {
 	// 10. DELETE /api/alert-channels/{id}
 	reqDel := httptest.NewRequest(http.MethodDelete, "/api/alert-channels/"+tgID, nil)
 	recDel := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recDel, reqDel)
+	serveAuthed(srv, recDel, reqDel)
 	if recDel.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/alert-channels/{id} failed with %d: %s", recDel.Code, recDel.Body.String())
 	}
@@ -499,7 +501,7 @@ func TestObservabilityEndpoints_AlertChannels(t *testing.T) {
 	// Re-delete -> 404
 	reqDel404 := httptest.NewRequest(http.MethodDelete, "/api/alert-channels/"+tgID, nil)
 	recDel404 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recDel404, reqDel404)
+	serveAuthed(srv, recDel404, reqDel404)
 	if recDel404.Code != http.StatusNotFound {
 		t.Errorf("expected 404 for deleting already deleted channel, got %d", recDel404.Code)
 	}
@@ -507,14 +509,14 @@ func TestObservabilityEndpoints_AlertChannels(t *testing.T) {
 	// 11. Test v1 route aliases
 	reqV1List := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projectID+"/alert-channels", nil)
 	recV1List := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recV1List, reqV1List)
+	serveAuthed(srv, recV1List, reqV1List)
 	if recV1List.Code != http.StatusOK {
 		t.Errorf("GET /api/v1/projects/{id}/alert-channels failed with %d", recV1List.Code)
 	}
 
 	reqV1Test := httptest.NewRequest(http.MethodPost, "/api/v1/alert-channels/"+whID+"/test", nil)
 	recV1Test := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recV1Test, reqV1Test)
+	serveAuthed(srv, recV1Test, reqV1Test)
 	if recV1Test.Code != http.StatusOK {
 		t.Errorf("POST /api/v1/alert-channels/{id}/test failed with %d", recV1Test.Code)
 	}
@@ -562,7 +564,7 @@ func TestObservabilityEndpoints_Incidents(t *testing.T) {
 	// 1. GET /api/incidents (all)
 	reqAll := httptest.NewRequest(http.MethodGet, "/api/incidents", nil)
 	recAll := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recAll, reqAll)
+	serveAuthed(srv, recAll, reqAll)
 	if recAll.Code != http.StatusOK {
 		t.Fatalf("GET /api/incidents failed with %d: %s", recAll.Code, recAll.Body.String())
 	}
@@ -578,7 +580,7 @@ func TestObservabilityEndpoints_Incidents(t *testing.T) {
 	// 2. GET /api/incidents?project_id=proj_p1
 	reqP1 := httptest.NewRequest(http.MethodGet, "/api/incidents?project_id=proj_p1", nil)
 	recP1 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recP1, reqP1)
+	serveAuthed(srv, recP1, reqP1)
 	if recP1.Code != http.StatusOK {
 		t.Fatalf("GET /api/incidents?project_id=proj_p1 failed with %d", recP1.Code)
 	}
@@ -594,7 +596,7 @@ func TestObservabilityEndpoints_Incidents(t *testing.T) {
 	// 3. GET /api/incidents?target_id=srv_200
 	reqTarget := httptest.NewRequest(http.MethodGet, "/api/incidents?target_id=srv_200", nil)
 	recTarget := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recTarget, reqTarget)
+	serveAuthed(srv, recTarget, reqTarget)
 	if recTarget.Code != http.StatusOK {
 		t.Fatalf("GET /api/incidents?target_id=srv_200 failed with %d", recTarget.Code)
 	}
@@ -610,7 +612,7 @@ func TestObservabilityEndpoints_Incidents(t *testing.T) {
 	// 4. GET /api/incidents?status=firing
 	reqFiring := httptest.NewRequest(http.MethodGet, "/api/incidents?status=firing", nil)
 	recFiring := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recFiring, reqFiring)
+	serveAuthed(srv, recFiring, reqFiring)
 	var resFiring struct {
 		Incidents []cuanDB.AlertIncidentDTO `json:"incidents"`
 		Count     int                       `json:"count"`
@@ -623,7 +625,7 @@ func TestObservabilityEndpoints_Incidents(t *testing.T) {
 	// 5. GET /api/v1/incidents (v1 alias)
 	reqV1 := httptest.NewRequest(http.MethodGet, "/api/v1/incidents", nil)
 	recV1 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(recV1, reqV1)
+	serveAuthed(srv, recV1, reqV1)
 	if recV1.Code != http.StatusOK {
 		t.Errorf("GET /api/v1/incidents failed with %d", recV1.Code)
 	}

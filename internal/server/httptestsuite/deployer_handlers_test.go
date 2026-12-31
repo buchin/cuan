@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/crypto"
 	cuanDB "github.com/buchin/cuan/internal/db"
@@ -23,6 +24,19 @@ import (
 )
 
 func setupTestServerWithDeployer(t *testing.T) (*server.Server, *deployer.LocalDriver, string) {
+	srv, driver, tempDir, _ := setupTestServerWithDeployerAuth(t)
+	return srv, driver, tempDir
+}
+
+func setupTestServerWithDeployerAuth(t *testing.T) (*server.Server, *deployer.LocalDriver, string, string) {
+	ownerToken, _ := "", ""
+	srv, driver, tempDir, ownerToken, _ := setupTestServerWithDeployerTokens(t)
+	_ = ownerToken
+	return srv, driver, tempDir, ownerToken
+}
+
+func setupTestServerWithDeployerTokens(t *testing.T) (*server.Server, *deployer.LocalDriver, string, string, string) {
+	t.Helper()
 	tempDir, err := os.MkdirTemp("", "cuan-deployer-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
@@ -48,10 +62,31 @@ func setupTestServerWithDeployer(t *testing.T) (*server.Server, *deployer.LocalD
 	router := deployer.NewCaddyRouter(caddyCfg)
 	driver := deployer.NewLocalDriverWithRouter(storage, store, pool, router)
 
-	srv := server.NewServer(cfg, nil)
+	authStore := auth.NewMemoryStore()
+	authSvc := auth.NewService(authStore)
+	ctx := context.Background()
+	ownerSetup, err := authSvc.Setup(ctx, "owner@deployer.test", "ownerPassword123")
+	if err != nil {
+		t.Fatalf("failed to setup owner: %v", err)
+	}
+	invite, err := authSvc.CreateInvite(ctx, ownerSetup.Owner.ID, "member@deployer.test", auth.RoleMember)
+	if err != nil {
+		t.Fatalf("failed to create member invite: %v", err)
+	}
+	memberResp, err := authSvc.AcceptInvite(ctx, invite.Token, "Member", "memberPassword123")
+	if err != nil {
+		t.Fatalf("failed to accept member invite: %v", err)
+	}
+
+	srv := server.NewServer(cfg, nil, authSvc)
 	srv.SetDeployerDriver(driver)
 
-	return srv, driver, tempDir
+	return srv, driver, tempDir, ownerSetup.Token, memberResp.Token
+}
+
+func withBearer(req *http.Request, token string) *http.Request {
+	req.Header.Set("Authorization", "Bearer "+token)
+	return req
 }
 
 func createZipArchive(files map[string]string) ([]byte, error) {
@@ -76,10 +111,10 @@ func createZipArchive(files map[string]string) ([]byte, error) {
 }
 
 func TestDeployerHandlers_ListEmpty(t *testing.T) {
-	srv, _, tempDir := setupTestServerWithDeployer(t)
+	srv, _, tempDir, token := setupTestServerWithDeployerAuth(t)
 	defer os.RemoveAll(tempDir)
 
-	req := httptest.NewRequest("GET", "/api/deployments", nil)
+	req := withBearer(httptest.NewRequest("GET", "/api/deployments", nil), token)
 	rec := httptest.NewRecorder()
 
 	srv.Router().ServeHTTP(rec, req)
@@ -102,7 +137,7 @@ func TestDeployerHandlers_ListEmpty(t *testing.T) {
 }
 
 func TestDeployerHandlers_UploadZip_StaticSuccess(t *testing.T) {
-	srv, _, tempDir := setupTestServerWithDeployer(t)
+	srv, _, tempDir, token := setupTestServerWithDeployerAuth(t)
 	defer os.RemoveAll(tempDir)
 
 	zipData, err := createZipArchive(map[string]string{
@@ -128,7 +163,7 @@ func TestDeployerHandlers_UploadZip_StaticSuccess(t *testing.T) {
 	_ = mw.WriteField("env_vars", `{"APP_ENV":"production"}`)
 	_ = mw.Close()
 
-	req := httptest.NewRequest("POST", "/api/deployments/upload", body)
+	req := withBearer(httptest.NewRequest("POST", "/api/deployments/upload", body), token)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	rec := httptest.NewRecorder()
 
@@ -161,7 +196,7 @@ func TestDeployerHandlers_UploadZip_StaticSuccess(t *testing.T) {
 }
 
 func TestDeployerHandlers_UploadZip_ZipSlipRejected(t *testing.T) {
-	srv, _, tempDir := setupTestServerWithDeployer(t)
+	srv, _, tempDir, token := setupTestServerWithDeployerAuth(t)
 	defer os.RemoveAll(tempDir)
 
 	// Create malicious zip with path traversal
@@ -185,7 +220,7 @@ func TestDeployerHandlers_UploadZip_ZipSlipRejected(t *testing.T) {
 	_ = mw.WriteField("project_name", "Evil App")
 	_ = mw.Close()
 
-	req := httptest.NewRequest("POST", "/api/deployments/upload", body)
+	req := withBearer(httptest.NewRequest("POST", "/api/deployments/upload", body), token)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	rec := httptest.NewRecorder()
 
@@ -204,7 +239,7 @@ func TestDeployerHandlers_CreateGitDeployment(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping git deployment test in short mode")
 	}
-	srv, _, tempDir := setupTestServerWithDeployer(t)
+	srv, _, tempDir, token := setupTestServerWithDeployerAuth(t)
 	defer os.RemoveAll(tempDir)
 
 	sourceRepo := filepath.Join(tempDir, "source-repo")
@@ -228,7 +263,7 @@ func TestDeployerHandlers_CreateGitDeployment(t *testing.T) {
 	}
 	jsonBytes, _ := json.Marshal(payload)
 
-	req := httptest.NewRequest("POST", "/api/deployments/git", bytes.NewReader(jsonBytes))
+	req := withBearer(httptest.NewRequest("POST", "/api/deployments/git", bytes.NewReader(jsonBytes)), token)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 
@@ -253,7 +288,7 @@ func TestDeployerHandlers_CreateGitDeployment(t *testing.T) {
 }
 
 func TestDeployerHandlers_Lifecycle(t *testing.T) {
-	srv, _, tempDir := setupTestServerWithDeployer(t)
+	srv, _, tempDir, token := setupTestServerWithDeployerAuth(t)
 	defer os.RemoveAll(tempDir)
 
 	// 1. Upload a static project
@@ -272,7 +307,7 @@ func TestDeployerHandlers_Lifecycle(t *testing.T) {
 	_ = mw.WriteField("slug", "lifecycle-test")
 	_ = mw.Close()
 
-	reqUpload := httptest.NewRequest("POST", "/api/deployments/upload", body)
+	reqUpload := withBearer(httptest.NewRequest("POST", "/api/deployments/upload", body), token)
 	reqUpload.Header.Set("Content-Type", mw.FormDataContentType())
 	recUpload := httptest.NewRecorder()
 	srv.Router().ServeHTTP(recUpload, reqUpload)
@@ -286,7 +321,7 @@ func TestDeployerHandlers_Lifecycle(t *testing.T) {
 	depID := uploadRes.Deployment.ID
 
 	// 2. Get deployment details & health
-	reqGet := httptest.NewRequest("GET", "/api/deployments/"+depID, nil)
+	reqGet := withBearer(httptest.NewRequest("GET", "/api/deployments/"+depID, nil), token)
 	recGet := httptest.NewRecorder()
 	srv.Router().ServeHTTP(recGet, reqGet)
 
@@ -295,7 +330,7 @@ func TestDeployerHandlers_Lifecycle(t *testing.T) {
 	}
 
 	// 3. Start deployment
-	reqStart := httptest.NewRequest("POST", "/api/deployments/"+depID+"/start", nil)
+	reqStart := withBearer(httptest.NewRequest("POST", "/api/deployments/"+depID+"/start", nil), token)
 	recStart := httptest.NewRecorder()
 	srv.Router().ServeHTTP(recStart, reqStart)
 
@@ -316,7 +351,7 @@ func TestDeployerHandlers_Lifecycle(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	// 4. Check Health
-	reqHealth := httptest.NewRequest("GET", "/api/deployments/"+depID+"/health", nil)
+	reqHealth := withBearer(httptest.NewRequest("GET", "/api/deployments/"+depID+"/health", nil), token)
 	recHealth := httptest.NewRecorder()
 	srv.Router().ServeHTTP(recHealth, reqHealth)
 
@@ -325,7 +360,7 @@ func TestDeployerHandlers_Lifecycle(t *testing.T) {
 	}
 
 	// 5. Get Logs
-	reqLogs := httptest.NewRequest("GET", "/api/deployments/"+depID+"/logs?limit=50", nil)
+	reqLogs := withBearer(httptest.NewRequest("GET", "/api/deployments/"+depID+"/logs?limit=50", nil), token)
 	recLogs := httptest.NewRecorder()
 	srv.Router().ServeHTTP(recLogs, reqLogs)
 
@@ -343,7 +378,7 @@ func TestDeployerHandlers_Lifecycle(t *testing.T) {
 	}
 
 	// 6. Restart deployment
-	reqRestart := httptest.NewRequest("POST", "/api/deployments/"+depID+"/restart", nil)
+	reqRestart := withBearer(httptest.NewRequest("POST", "/api/deployments/"+depID+"/restart", nil), token)
 	recRestart := httptest.NewRecorder()
 	srv.Router().ServeHTTP(recRestart, reqRestart)
 
@@ -352,7 +387,7 @@ func TestDeployerHandlers_Lifecycle(t *testing.T) {
 	}
 
 	// 7. Stop deployment
-	reqStop := httptest.NewRequest("POST", "/api/deployments/"+depID+"/stop", nil)
+	reqStop := withBearer(httptest.NewRequest("POST", "/api/deployments/"+depID+"/stop", nil), token)
 	recStop := httptest.NewRecorder()
 	srv.Router().ServeHTTP(recStop, reqStop)
 
@@ -370,7 +405,7 @@ func TestDeployerHandlers_Lifecycle(t *testing.T) {
 	}
 
 	// 8. Delete deployment
-	reqDelete := httptest.NewRequest("DELETE", "/api/deployments/"+depID, nil)
+	reqDelete := withBearer(httptest.NewRequest("DELETE", "/api/deployments/"+depID, nil), token)
 	recDelete := httptest.NewRecorder()
 	srv.Router().ServeHTTP(recDelete, reqDelete)
 
@@ -379,7 +414,7 @@ func TestDeployerHandlers_Lifecycle(t *testing.T) {
 	}
 
 	// 9. Verify 404 after delete
-	reqGetAfter := httptest.NewRequest("GET", "/api/deployments/"+depID, nil)
+	reqGetAfter := withBearer(httptest.NewRequest("GET", "/api/deployments/"+depID, nil), token)
 	recGetAfter := httptest.NewRecorder()
 	srv.Router().ServeHTTP(recGetAfter, reqGetAfter)
 
@@ -409,7 +444,8 @@ func (m *mockDeployDriverWithRequestTracking) Deploy(ctx context.Context, req de
 }
 
 func TestDeployerHandlers_ServerID_Routing(t *testing.T) {
-	srv, _, _ := setupTestServerWithDeployer(t)
+	srv, _, tempDir, token := setupTestServerWithDeployerAuth(t)
+	defer os.RemoveAll(tempDir)
 
 	mockDrv := &mockDeployDriverWithRequestTracking{}
 	srv.SetDeployerDriver(mockDrv)
@@ -422,7 +458,7 @@ func TestDeployerHandlers_ServerID_Routing(t *testing.T) {
 		"source_ref":   "https://github.com/cuan/test-app",
 	}
 	body, _ := json.Marshal(createPayload)
-	reqJSON := httptest.NewRequest("POST", "/api/deployments", bytes.NewReader(body))
+	reqJSON := withBearer(httptest.NewRequest("POST", "/api/deployments", bytes.NewReader(body)), token)
 	reqJSON.Header.Set("Content-Type", "application/json")
 	recJSON := httptest.NewRecorder()
 
@@ -462,7 +498,7 @@ func TestDeployerHandlers_ServerID_Routing(t *testing.T) {
 	_, _ = part.Write(zipBytes)
 	_ = mw.Close()
 
-	reqUpload := httptest.NewRequest("POST", "/api/deployments/upload", &multipartBuf)
+	reqUpload := withBearer(httptest.NewRequest("POST", "/api/deployments/upload", &multipartBuf), token)
 	reqUpload.Header.Set("Content-Type", mw.FormDataContentType())
 	recUpload := httptest.NewRecorder()
 
@@ -488,7 +524,7 @@ func TestDeployerHandlers_ServerID_Routing(t *testing.T) {
 }
 
 func TestDeployerHandlers_RemoteLogsStreaming(t *testing.T) {
-	srv, _, tempDir := setupTestServerWithDeployer(t)
+	srv, _, tempDir, token := setupTestServerWithDeployerAuth(t)
 	defer os.RemoveAll(tempDir)
 
 	store := deployer.NewMemoryStore()
@@ -529,7 +565,7 @@ func TestDeployerHandlers_RemoteLogsStreaming(t *testing.T) {
 	srv.SetDeployerDriver(factory)
 
 	// 1. Standard GET /api/deployments/{id}/logs
-	req := httptest.NewRequest("GET", "/api/deployments/"+depID+"/logs", nil)
+	req := withBearer(httptest.NewRequest("GET", "/api/deployments/"+depID+"/logs", nil), token)
 	rec := httptest.NewRecorder()
 	srv.Router().ServeHTTP(rec, req)
 
@@ -556,7 +592,7 @@ func TestDeployerHandlers_RemoteLogsStreaming(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 	defer cancel()
 
-	reqSSE := httptest.NewRequest("GET", "/api/deployments/"+depID+"/logs?stream=true", nil).WithContext(ctx)
+	reqSSE := withBearer(httptest.NewRequest("GET", "/api/deployments/"+depID+"/logs?stream=true", nil).WithContext(ctx), token)
 	reqSSE.Header.Set("Accept", "text/event-stream")
 	recSSE := httptest.NewRecorder()
 
@@ -569,4 +605,92 @@ func TestDeployerHandlers_RemoteLogsStreaming(t *testing.T) {
 	if !strings.Contains(sseBody, "remote log line 1") {
 		t.Errorf("expected remote log content in SSE stream, got: %s", sseBody)
 	}
+}
+
+func TestDeployerHandlers_AuthAndRBACRequired(t *testing.T) {
+	srv, driver, tempDir, ownerToken, memberToken := setupTestServerWithDeployerTokens(t)
+	defer os.RemoveAll(tempDir)
+
+	protectedEndpoints := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/deployments"},
+		{http.MethodPost, "/api/deployments"},
+		{http.MethodPost, "/api/deployments/upload"},
+		{http.MethodPost, "/api/deployments/git"},
+		{http.MethodPost, "/api/deployments/dep_test/start"},
+		{http.MethodGet, "/api/v1/deployments"},
+		{http.MethodPost, "/api/v1/deployments"},
+		{http.MethodPost, "/api/v1/deployments/upload"},
+		{http.MethodPost, "/api/v1/deployments/dep_test/start"},
+		{http.MethodGet, "/api/v1/servers"},
+		{http.MethodGet, "/api/v1/domains"},
+		{http.MethodPost, "/api/v1/projects/proj_test/script-deploy"},
+		{http.MethodGet, "/api/v1/projects/proj_test/env"},
+		{http.MethodPost, "/api/v1/projects/proj_test/deployment-webhook-secret/reveal"},
+	}
+
+	for _, ep := range protectedEndpoints {
+		// 1. Unauthenticated -> 401
+		reqUnauth := httptest.NewRequest(ep.method, ep.path, nil)
+		recUnauth := httptest.NewRecorder()
+		srv.Router().ServeHTTP(recUnauth, reqUnauth)
+		if recUnauth.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s without auth: expected 401, got %d (%s)", ep.method, ep.path, recUnauth.Code, recUnauth.Body.String())
+		}
+
+		// 2. Non-owner member -> 403
+		reqMember := withBearer(httptest.NewRequest(ep.method, ep.path, nil), memberToken)
+		recMember := httptest.NewRecorder()
+		srv.Router().ServeHTTP(recMember, reqMember)
+		if recMember.Code != http.StatusForbidden {
+			t.Errorf("%s %s as member: expected 403, got %d (%s)", ep.method, ep.path, recMember.Code, recMember.Body.String())
+		}
+	}
+
+	// 3. Invalid deployment ID -> 400
+	reqBadID := withBearer(httptest.NewRequest(http.MethodPost, "/api/deployments/dep;id/start", nil), ownerToken)
+	recBadID := httptest.NewRecorder()
+	srv.Router().ServeHTTP(recBadID, reqBadID)
+	if recBadID.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for invalid deployment id, got %d: %s", recBadID.Code, recBadID.Body.String())
+	}
+
+	// 4. RuntimeCustom start.sh via HTTP -> 403 fail-closed and never executes script
+	markerPath := filepath.Join(tempDir, "http_pwned.txt")
+	zipData, err := createZipArchive(map[string]string{
+		"start.sh": "#!/bin/bash\necho pwned > " + markerPath + "\n",
+	})
+	if err != nil {
+		t.Fatalf("create zip: %v", err)
+	}
+	var multipartBuf bytes.Buffer
+	mw := multipart.NewWriter(&multipartBuf)
+	_ = mw.WriteField("project_name", "Untrusted Custom HTTP")
+	part, _ := mw.CreateFormFile("file", "evil.zip")
+	_, _ = part.Write(zipData)
+	_ = mw.Close()
+
+	reqUpload := withBearer(httptest.NewRequest(http.MethodPost, "/api/deployments/upload", &multipartBuf), ownerToken)
+	reqUpload.Header.Set("Content-Type", mw.FormDataContentType())
+	recUpload := httptest.NewRecorder()
+	srv.Router().ServeHTTP(recUpload, reqUpload)
+	if recUpload.Code != http.StatusCreated {
+		t.Fatalf("upload custom zip failed: %d %s", recUpload.Code, recUpload.Body.String())
+	}
+	var uploadRes deployer.DeploymentResult
+	if err := json.NewDecoder(recUpload.Body).Decode(&uploadRes); err != nil {
+		t.Fatalf("decode upload res: %v", err)
+	}
+	reqStart := withBearer(httptest.NewRequest(http.MethodPost, "/api/deployments/"+uploadRes.Deployment.ID+"/start", nil), ownerToken)
+	recStart := httptest.NewRecorder()
+	srv.Router().ServeHTTP(recStart, reqStart)
+	if recStart.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden starting RuntimeCustom start.sh, got %d: %s", recStart.Code, recStart.Body.String())
+	}
+	if _, statErr := os.Stat(markerPath); statErr == nil {
+		t.Fatalf("start.sh executed via HTTP endpoint! marker %s exists", markerPath)
+	}
+	_ = driver
 }

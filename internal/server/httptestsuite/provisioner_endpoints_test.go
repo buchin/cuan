@@ -32,7 +32,9 @@ func setupTestServerForProvisioner(t *testing.T) (*server.Server, string) {
 	cfg := &config.Config{
 		AuthSecret: "test-auth-secret-32-chars-long!",
 	}
-	srv := server.NewServer(cfg, nil)
+	authSvc, ownerToken := newTestOwnerAuth(t)
+	srv := server.NewServer(cfg, nil, authSvc)
+	registerTestOwnerToken(t, srv, ownerToken)
 
 	// Configure provisioner engine with temporary base dir
 	provEngine := deployer.NewDatabaseProvisioner(deployer.ProvisionerConfig{
@@ -112,7 +114,7 @@ INSERT INTO orders (id, customer_id, amount) VALUES (1, 1, 99.50);
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
-	srv.Router().ServeHTTP(w, req)
+	serveAuthed(srv, w, req)
 
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected 201 Created, got %d: %s", w.Code, w.Body.String())
@@ -171,7 +173,7 @@ func TestGenerateEnvEndpoint_WithProvisionedDBAndSecrets(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/provision-db", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
+	serveAuthed(srv, w, req)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("setup provision-db failed: %d %s", w.Code, w.Body.String())
 	}
@@ -187,7 +189,7 @@ func TestGenerateEnvEndpoint_WithProvisionedDBAndSecrets(t *testing.T) {
 	genReq.Header.Set("Content-Type", "application/json")
 	genW := httptest.NewRecorder()
 
-	srv.Router().ServeHTTP(genW, genReq)
+	serveAuthed(srv, genW, genReq)
 
 	if genW.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d: %s", genW.Code, genW.Body.String())
@@ -268,7 +270,7 @@ DB_PASSWORD=SuperSecretPass123
 	genReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/generate-env", bytes.NewReader(genBody))
 	genReq.Header.Set("Content-Type", "application/json")
 	genW := httptest.NewRecorder()
-	srv.Router().ServeHTTP(genW, genReq)
+	serveAuthed(srv, genW, genReq)
 	if genW.Code != http.StatusOK {
 		t.Fatalf("generate-env failed: %d %s", genW.Code, genW.Body.String())
 	}
@@ -276,7 +278,7 @@ DB_PASSWORD=SuperSecretPass123
 	// Test GET /api/v1/projects/{id}/env
 	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+proj.ID+"/env", nil)
 	getW := httptest.NewRecorder()
-	srv.Router().ServeHTTP(getW, getReq)
+	serveAuthed(srv, getW, getReq)
 
 	if getW.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d: %s", getW.Code, getW.Body.String())
@@ -325,7 +327,7 @@ func TestProvisionDatabaseEndpoint_ValidationAndErrors(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/provision-db", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
+	serveAuthed(srv, w, req)
 
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 Bad Request for invalid engine, got %d", w.Code)
@@ -340,7 +342,7 @@ func TestProvisionDatabaseEndpoint_ValidationAndErrors(t *testing.T) {
 	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/provision-db", bytes.NewReader(body2))
 	req2.Header.Set("Content-Type", "application/json")
 	w2 := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w2, req2)
+	serveAuthed(srv, w2, req2)
 
 	if w2.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 Bad Request for SQL injection name, got %d", w2.Code)
@@ -360,7 +362,7 @@ func TestLegacyApiRoutes_ProvisionAndEnv(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/projects/"+proj.ID+"/provision-db", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
+	serveAuthed(srv, w, req)
 
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected 201 Created on legacy route, got %d: %s", w.Code, w.Body.String())
@@ -374,7 +376,7 @@ func TestLegacyApiRoutes_ProvisionAndEnv(t *testing.T) {
 	genReq := httptest.NewRequest(http.MethodPost, "/api/projects/"+proj.ID+"/generate-env", bytes.NewReader(genBody))
 	genReq.Header.Set("Content-Type", "application/json")
 	genW := httptest.NewRecorder()
-	srv.Router().ServeHTTP(genW, genReq)
+	serveAuthed(srv, genW, genReq)
 
 	if genW.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK on legacy route, got %d: %s", genW.Code, genW.Body.String())
@@ -383,7 +385,7 @@ func TestLegacyApiRoutes_ProvisionAndEnv(t *testing.T) {
 	// 3. Test GET /api/projects/{id}/env
 	getReq := httptest.NewRequest(http.MethodGet, "/api/projects/"+proj.ID+"/env", nil)
 	getW := httptest.NewRecorder()
-	srv.Router().ServeHTTP(getW, getReq)
+	serveAuthed(srv, getW, getReq)
 
 	if getW.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK on legacy route, got %d: %s", getW.Code, getW.Body.String())
