@@ -158,7 +158,11 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 	}
 	var result any
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
-		return nil, errors.New("task capability response was invalid; inspect the same task before retrying")
+		snippet := strings.TrimSpace(out.String())
+		if len(snippet) > 200 {
+			snippet = snippet[:200] + "..."
+		}
+		return nil, fmt.Errorf("task capability response was invalid JSON (%v): %q", err, snippet)
 	}
 	return result, nil
 }

@@ -244,3 +244,45 @@ func TestApplyInboxTaskClose_MarksDeferredCriteriaAndClosesTask(t *testing.T) {
 		t.Fatalf("expected deferral evidence on c2, got %+v", detail.DoDChecklist[1])
 	}
 }
+
+func TestApplyInboxTaskClose_DefersRemainingUnverifiedItemsWhenOwnerClosesWithReason(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	ctx := context.Background()
+	room := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: room, ProjectID: "default", Title: "Close unverified"}); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID:    "default",
+		Title:        "Feature shipped, 2 items deferred",
+		SourceRoomID: room,
+		Status:       task.TaskStatusBacklog,
+		DoDChecklist: []task.DoDItem{
+			{ID: "c1", Text: "Core passes", Completed: true, Evidence: "go test PASS"},
+			{ID: "c2", Text: "Deferred item A", Completed: false},
+			{ID: "c3", Text: "Deferred item B", Completed: false},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := task.TaskStatusReview
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{Status: &review}); err != nil {
+		t.Fatal(err)
+	}
+	q := db.InboxRequest{RoomID: room, MessageID: db.GenerateUUID(), OwnerID: "owner", CreatedAt: time.Now()}
+	reply := s.applyInboxTaskClose(ctx, q, "Siap ditutup.\n```cuan-task-close\n{\"task_id\":\""+created.ID+"\",\"reason\":\"Owner requested closing and deferring remaining items\"}\n```")
+	if !strings.Contains(reply, "has been closed as Done") {
+		t.Fatalf("expected close confirmation, got: %s", reply)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Status != task.TaskStatusDone {
+		t.Fatalf("expected done, got %q", detail.Status)
+	}
+	if !detail.DoDChecklist[0].Completed || !detail.DoDChecklist[1].NotApplicable || !detail.DoDChecklist[2].NotApplicable {
+		t.Fatalf("expected c1 completed and c2/c3 not_applicable, got %+v", detail.DoDChecklist)
+	}
+}

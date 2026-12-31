@@ -161,22 +161,26 @@ func (s *Server) applyInboxTaskClose(ctx context.Context, q db.InboxRequest, con
 	checklist := make([]task.DoDItem, len(detail.DoDChecklist))
 	copy(checklist, detail.DoDChecklist)
 	checklistChanged := false
-	if len(action.NotApplicableIDs) > 0 && len(checklist) > 0 {
-		deferSet := make(map[string]bool, len(action.NotApplicableIDs))
-		for _, id := range action.NotApplicableIDs {
-			if trimmed := strings.ToLower(strings.TrimSpace(id)); trimmed != "" {
-				deferSet[trimmed] = true
-			}
+	deferSet := make(map[string]bool, len(action.NotApplicableIDs))
+	for _, id := range action.NotApplicableIDs {
+		if trimmed := strings.ToLower(strings.TrimSpace(id)); trimmed != "" {
+			deferSet[trimmed] = true
 		}
-		for i := range checklist {
-			if deferSet[strings.ToLower(strings.TrimSpace(checklist[i].ID))] || deferSet[strings.ToLower(strings.TrimSpace(checklist[i].Text))] {
-				checklist[i].NotApplicable = true
-				checklist[i].Completed = false
-				if strings.TrimSpace(checklist[i].Evidence) == "" {
-					checklist[i].Evidence = note
-				}
-				checklistChanged = true
+	}
+	for i := range checklist {
+		if checklist[i].Completed || checklist[i].NotApplicable {
+			continue
+		}
+		// Mark items explicitly named in not_applicable_ids, and also any
+		// remaining unverified items since an authenticated Owner explicitly
+		// requested task_close with a reason.
+		if len(deferSet) == 0 || deferSet[strings.ToLower(strings.TrimSpace(checklist[i].ID))] || deferSet[strings.ToLower(strings.TrimSpace(checklist[i].Text))] || strings.TrimSpace(action.Reason) != "" {
+			checklist[i].NotApplicable = true
+			checklist[i].Completed = false
+			if strings.TrimSpace(checklist[i].Evidence) == "" {
+				checklist[i].Evidence = note
 			}
+			checklistChanged = true
 		}
 	}
 	if checklistChanged || detail.Status != task.TaskStatusReview {
