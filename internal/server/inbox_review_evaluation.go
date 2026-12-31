@@ -812,6 +812,13 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 		{
 			completedDoD := make([]task.DoDItem, len(d.DoDChecklist))
 			for i, item := range d.DoDChecklist {
+				if item.NotApplicable {
+					completedDoD[i] = task.DoDItem{
+						ID: item.ID, Evidence: item.Evidence, Text: item.Text,
+						NotApplicable: true,
+					}
+					continue
+				}
 				completedDoD[i] = task.DoDItem{
 					ID: item.ID, Evidence: item.Evidence, Text: item.Text,
 					Completed: true,
@@ -1126,7 +1133,7 @@ func enrichGenericPublicationGap(text string, d *task.TaskDetailResponse) string
 	}
 	var pending []string
 	for _, item := range d.DoDChecklist {
-		if !item.Completed && strings.TrimSpace(item.Text) != "" {
+		if !item.Completed && !item.NotApplicable && strings.TrimSpace(item.Text) != "" {
 			pending = append(pending, "- "+strings.TrimSpace(item.Text))
 			if len(pending) == 3 {
 				break
