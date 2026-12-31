@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"reflect"
 	"regexp"
 	"slices"
@@ -776,8 +777,11 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 		var duplicate bool
 		decision, duplicate, err = s.saveReviewAssessmentDeduped(ctx, d, q, decision)
 		if err != nil {
-			if retry, ok := ctx.Value(inboxHandoffPersistenceKey{}).(*bool); ok {
-				*retry = true
+			log.Printf("[review-eval] saveReviewAssessmentDeduped failed task=%s err=%v", d.ID, err)
+			if !errors.Is(err, task.ErrInvalidTaskInput) {
+				if retry, ok := ctx.Value(inboxHandoffPersistenceKey{}).(*bool); ok {
+					*retry = true
+				}
 			}
 			return "Keputusan review belum tersimpan. Status dan hasil pekerjaan belum diubah.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 		}
