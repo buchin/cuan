@@ -628,8 +628,10 @@ func (s *Service) environmentForNewTask(_ string, metadata json.RawMessage) (str
 	}
 	sort.Strings(plainKeys)
 	var b strings.Builder
+	filteredPlain := false
 	for _, key := range plainKeys {
 		if !TaskEnvKeyIncluded(settings, key, false) {
+			filteredPlain = true
 			continue
 		}
 		if _, inEnc := values[key]; inEnc {
@@ -640,6 +642,7 @@ func (s *Service) environmentForNewTask(_ string, metadata json.RawMessage) (str
 		b.WriteString(quoteEnvironmentValue(projectPlain[key]))
 		b.WriteByte('\n')
 	}
+	includedEncrypted := false
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)
@@ -649,6 +652,7 @@ func (s *Service) environmentForNewTask(_ string, metadata json.RawMessage) (str
 		if !TaskEnvKeyIncluded(settings, key, true) {
 			continue
 		}
+		includedEncrypted = true
 		ciphertext := values[key]
 		plain, err := crypto.Decrypt(ciphertext, s.authSecret)
 		if err != nil || ValidateImportedEnvironmentSecret(key, plain) != nil {
@@ -661,6 +665,13 @@ func (s *Service) environmentForNewTask(_ string, metadata json.RawMessage) (str
 		b.WriteByte('=')
 		b.WriteString(quoteEnvironmentValue(plain))
 		b.WriteByte('\n')
+	}
+	// Keep the exact legacy project environment representation when every
+	// plaintext key remains eligible and there are no encrypted values to add.
+	// Besides avoiding needless churn, this preserves frozen task context for
+	// runner consumers that compare or forward the saved environment string.
+	if !filteredPlain && !includedEncrypted {
+		return settings.Environment, nil
 	}
 	return strings.TrimSuffix(b.String(), "\n"), nil
 }
