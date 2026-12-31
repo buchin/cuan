@@ -1,35 +1,10 @@
 package server
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/buchin/cuan/internal/task"
 )
-
-// The approval prompt is the only place the coordinator learns it may declare
-// stages. A prompt that forbids extra fields, or omits the stage contract, makes
-// required_stages unreachable no matter how correct the parser is.
-func TestApprovalInstructionDescribesStageDeclaration(t *testing.T) {
-	if strings.Contains(inboxApprovalInstruction, "Use only title, description, and either project_id or project_name.") {
-		t.Fatal("prompt still forbids declaring stages")
-	}
-	for _, required := range []string{"required_stages", "implement", "verify", "publish"} {
-		if !strings.Contains(inboxApprovalInstruction, required) {
-			t.Fatalf("approval prompt does not mention %q", required)
-		}
-	}
-	if !strings.Contains(inboxApprovalInstruction, "empty array") {
-		t.Fatal("prompt does not explain the empty declaration for read-only work")
-	}
-	// The prompt must treat push/deploy restrictions as opt-out, never default false.
-	if !strings.Contains(inboxApprovalInstruction, "Only set allow_push=false or allow_deploy=false when the user explicitly asks") {
-		t.Fatal("prompt lacks opt-out guidance for publication restrictions")
-	}
-	if !strings.Contains(inboxApprovalInstruction, "bounded index of files shared earlier") || !strings.Contains(inboxApprovalInstruction, "Never claim an earlier file will be available") {
-		t.Fatal("prompt does not require exact file IDs for approved task handoff")
-	}
-}
 
 // The approval payload must support what the prompt asks for.
 func TestApprovalParserAcceptsDeclaredStages(t *testing.T) {

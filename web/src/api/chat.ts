@@ -78,6 +78,7 @@ export interface ApprovalPlan {
 export interface PromptOption {
   id: string
   label: string
+  title?: string
   variant?: 'primary' | 'outline' | 'ghost'
 }
 

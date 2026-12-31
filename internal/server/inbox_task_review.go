@@ -42,7 +42,13 @@ func (s *Server) inboxTaskReviewPrompt(ctx context.Context, q db.InboxRequest) (
 // Explain a stale automatic update using current saved state, without running AI
 // or granting permission to resume cancelled work.
 func (s *Server) inboxStaleReviewOutcome(ctx context.Context, q db.InboxRequest) string {
-	const fallback = "This update is no longer current. Your saved work is unchanged; no work was restarted or marked complete by this update."
+	isID := s.resolveOwnerLocale(ctx, q.OwnerID) == "id"
+	fallback := "This update is no longer current. Your saved work is unchanged; no work was restarted or marked complete by this update."
+	stopped := "The work has stopped. Your conversation and saved work are preserved. I will wait for your instruction before continuing it."
+	if isID {
+		fallback = "Pembaruan ini sudah tidak relevan dengan kondisi terbaru. Progres yang tersimpan tidak berubah, dan tidak ada pekerjaan yang dimulai ulang atau ditandai selesai."
+		stopped = "Pekerjaan sudah dihentikan. Percakapan dan progres yang tersimpan tetap aman. Ane tunggu arahan ente sebelum melanjutkannya."
+	}
 	if s.projectStudioRepo == nil || s.taskSvc == nil {
 		return fallback
 	}
@@ -60,7 +66,7 @@ func (s *Server) inboxStaleReviewOutcome(ctx context.Context, q db.InboxRequest)
 		}
 		a := d.LatestAttempt
 		if d.Status == "cancelled" || d.Status == "canceled" || a.CancelRequested || a.Status == task.AttemptStatusCanceled || a.CanceledAt != nil {
-			return "The work has stopped. Your conversation and saved work are preserved. I will wait for your instruction before continuing it."
+			return stopped
 		}
 	}
 	return fallback

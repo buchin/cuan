@@ -20,6 +20,12 @@ function formatDateTimeValue(value: string): string {
   return value.replace('T', ' ').slice(0, 16)
 }
 
+function truncateOptionLabel(text: string): string {
+  const runes = Array.from(text)
+  if (runes.length <= 45) return text
+  return `${runes.slice(0, 42).join('')}...`
+}
+
 function resolveSystemOptionLabel(
   opt: PromptOption,
   optionCount: number,
@@ -28,6 +34,11 @@ function resolveSystemOptionLabel(
   if (opt.id === 'do_all') return t('Do all')
   if (opt.id === 'stop_here') {
     return optionCount === 1 ? t('Mark resolved') : t("That's enough, stop here")
+  }
+  const title = opt.title?.trim()
+  if (title) {
+    if (opt.id.startsWith('open_blocked:')) return truncateOptionLabel(`${t('Unblock:')} ${title}`)
+    if (opt.id.startsWith('start_backlog:')) return truncateOptionLabel(`${t('Start:')} ${title}`)
   }
   return opt.label
 }
