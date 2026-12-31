@@ -365,10 +365,10 @@ func truncatePromptLabel(prefix, title string) string {
 	}
 	full := prefix + clean
 	runes := []rune(full)
-	if len(runes) <= 80 {
+	if len(runes) <= 45 {
 		return full
 	}
-	return string(runes[:77]) + "..."
+	return string(runes[:42]) + "..."
 }
 
 // formatTaskNextOptionsFence renders structured next_options into a cuan-prompt
@@ -423,7 +423,7 @@ func (s *Server) resolveFallbackNextOptions(ctx context.Context, projectID, excl
 			if t.ID == "" || t.ID == excludeTaskID {
 				continue
 			}
-			label := truncatePromptLabel("Bereskan blocked: ", t.Title)
+			label := truncatePromptLabel("Bereskan: ", t.Title)
 			if label == "" {
 				continue
 			}
@@ -469,7 +469,7 @@ func (s *Server) resolveFallbackNextOptions(ctx context.Context, projectID, excl
 				continue
 			}
 		}
-		label := truncatePromptLabel("Lanjut backlog: ", t.Title)
+		label := truncatePromptLabel("Kerjakan: ", t.Title)
 		if label == "" {
 			continue
 		}
