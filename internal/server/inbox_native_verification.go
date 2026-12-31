@@ -95,7 +95,7 @@ func requiresPostDeployLiveInspectionFiles(files []string) bool {
 func allIncompleteDoDArePublicationOrHealth(items []task.DoDItem) bool {
 	hasIncomplete := false
 	for _, item := range items {
-		if item.Completed {
+		if item.Completed || item.NotApplicable {
 			continue
 		}
 		hasIncomplete = true

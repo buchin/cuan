@@ -80,7 +80,7 @@ func allDoDItemsCompleted(items []task.DoDItem) bool {
 		return false
 	}
 	for _, item := range items {
-		if !item.Completed {
+		if !item.Completed && !item.NotApplicable {
 			return false
 		}
 	}
