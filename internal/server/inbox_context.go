@@ -59,6 +59,54 @@ func (s *Server) inboxOpenDiscussionRoomsContext(ctx context.Context, q db.Inbox
 	return b.String()
 }
 
+// inboxActiveTasksIndexContext injects a compact cross-project index of
+// non-terminal tasks (max 10; ID, title, status, room_id only) so the Scrum
+// Master never recommends or duplicates work that is already running or blocked.
+func (s *Server) inboxActiveTasksIndexContext(ctx context.Context, q db.InboxRequest) string {
+	if s == nil || s.taskSvc == nil || strings.TrimSpace(q.OwnerID) == "" {
+		return ""
+	}
+	items, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{})
+	if err != nil || len(items) == 0 {
+		return ""
+	}
+	var active []*task.TaskItemResponse
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		switch item.Status {
+		case task.TaskStatusQueued, task.TaskStatusDoing, task.TaskStatusReview, task.TaskStatusBlocked:
+			active = append(active, item)
+		}
+	}
+	if len(active) == 0 {
+		return ""
+	}
+	sort.Slice(active, func(i, j int) bool {
+		return active[i].UpdatedAt.After(active[j].UpdatedAt)
+	})
+	if len(active) > 10 {
+		active = active[:10]
+	}
+	var b strings.Builder
+	b.WriteString("\nActive tasks across all projects (do NOT duplicate work already queued, doing, review, or blocked):\n")
+	for _, item := range active {
+		row := map[string]string{
+			"task_id": item.ID,
+			"title":   truncateProjectText(strings.TrimSpace(item.Title), 100),
+			"status":  item.Status,
+		}
+		if item.SourceRoomID != "" {
+			row["room_id"] = item.SourceRoomID
+		}
+		encoded, _ := json.Marshal(row)
+		b.Write(encoded)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // projectEnvironmentKeyNames extracts sorted environment variable key names
 // (both plain and encrypted) from project metadata without ever returning values.
 func projectEnvironmentKeyNames(metadata json.RawMessage) []string {
@@ -279,6 +327,7 @@ func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconcilia
 	} else {
 		b.WriteString(s.inboxActiveProjectAndTaskContext(ctx, q))
 		b.WriteString(s.inboxOpenDiscussionRoomsContext(ctx, q))
+		b.WriteString(s.inboxActiveTasksIndexContext(ctx, q))
 		b.WriteString(s.inboxActiveSkillsContext(ctx, q))
 		b.WriteString(s.inboxRemoteMCPContext(ctx, q))
 	}
