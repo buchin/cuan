@@ -145,7 +145,7 @@ func inboxReviewEvidenceDigestForPolicy(d *task.TaskDetailResponse, publicationP
 	if normalizeDoDCompletion {
 		checklist = make([]task.DoDItem, len(d.DoDChecklist))
 		for i, item := range d.DoDChecklist {
-			checklist[i] = task.DoDItem{Evidence: item.Evidence, ID: item.ID, Text: item.Text}
+			checklist[i] = task.DoDItem{Evidence: item.Evidence, ID: item.ID, Text: item.Text, NotApplicable: item.NotApplicable}
 		}
 	}
 	parts := []any{"owner-continuation-budget-v2", d.Summary, d.CompleteNote, checklist, d.TestSummary}
