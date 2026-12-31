@@ -138,7 +138,7 @@ export function PromptChoiceChips({
           {prompt.question}
         </p>
       )}
-      {!prompt.question && recommendedReason && (
+      {recommendedReason && (
         <p
           data-testid="prompt-choice-reason"
           className="text-xs text-muted-foreground/85 pl-0.5 leading-relaxed"
