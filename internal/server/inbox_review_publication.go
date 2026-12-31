@@ -360,10 +360,18 @@ func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetai
 		if decision.CustomerReplyDraft != "" {
 			customerDraft = decision.CustomerReplyDraft
 		}
+		explanation := "Perubahan kode sudah selesai dan memenuhi seluruh kriteria pengujian. Agar Cuan dapat menyiapkan jalur rilis dan menayangkannya otomatis ke produksi, cukup kirimkan akses server/hosting atau token rilis di chat ini (atau konfirmasi jika rilis dikelola di luar Cuan)."
+		finding := "Perubahan sudah selesai dan lulus uji; koneksi rilis ke server produksi belum tersedia."
+		if s.projectSvc != nil {
+			if sharedKeys, err := s.projectSvc.ListSharedEnvironmentKeys(ctx); err == nil && len(sharedKeys) > 0 {
+				finding = "Perubahan sudah selesai dan lulus uji; auto-deploy proyek ini belum aktif."
+				explanation = "Perubahan kode sudah selesai dan memenuhi seluruh kriteria pengujian. Kredensial server bersama sudah tersimpan di Cuan, tetapi jalur rilis otomatis (auto-deploy) untuk proyek ini belum diaktifkan — tidak perlu kirim ulang akses server. Mau ane siapkan konfigurasi auto-deploy-nya, atau rilis tetap dikelola manual?"
+			}
+		}
 		return inboxReviewEvaluation{
 			Decision: "blocked", RequestedOutcome: "unfinished", RemainingWork: "external",
-			Finding:       "Perubahan sudah selesai dan lulus uji; koneksi rilis ke server produksi belum tersedia.",
-			Explanation:   "Perubahan kode sudah selesai dan memenuhi seluruh kriteria pengujian. Agar Cuan dapat menyiapkan jalur rilis dan menayangkannya otomatis ke produksi, cukup kirimkan akses server/hosting atau token rilis di chat ini (atau konfirmasi jika rilis dikelola di luar Cuan).",
+			Finding:       finding,
+			Explanation:   explanation,
 			ManagerAction: "wait", ManagerReason: missingPublicationConnectionGuidance,
 			VisualInspection: decision.VisualInspection, CustomerReplyDraft: customerDraft,
 		}
