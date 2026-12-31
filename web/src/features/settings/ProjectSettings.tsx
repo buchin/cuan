@@ -4,7 +4,7 @@ import { GitHubRepositoryPicker } from './GitHubRepositoryPicker'
 import { Link, useLocation } from 'react-router-dom'
 import type { Project } from '../../api/types'
 import { ApiError } from '../../api/client'
-import { projectsApi, ProjectResource, ResourceAccessMode } from '../../api/projects'
+import { projectsApi, ProjectResource, PromptSizeInventory, ResourceAccessMode, ResourceAuditEvent } from '../../api/projects'
 import { useLanguage } from '../../context/LanguageContext'
 import { FormField, Input, Textarea } from '../../components/ui/forms'
 import { NotificationChannelsCard } from './NotificationChannelsCard'
@@ -47,6 +47,8 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('')
   const [showSecrets, setShowSecrets] = useState(false)
   const [resources, setResources] = useState<ProjectResource[]>([])
+  const [promptInventory, setPromptInventory] = useState<PromptSizeInventory | undefined>(undefined)
+  const [auditEvents, setAuditEvents] = useState<ResourceAuditEvent[]>([])
   const [resourceError, setResourceError] = useState('')
   const [resourcesLoaded, setResourcesLoaded] = useState(false)
   const [resourceBusy, setResourceBusy] = useState(false)
@@ -82,14 +84,26 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
       setVersion(project.updated_at)
     }
   }, [project])
+  const reloadResources = async () => {
+    const result = await projectsApi.listResources(project.id)
+    setResources(result.resources || [])
+    setPromptInventory(result.prompt_inventory)
+    setAuditEvents(result.audit_events || [])
+    setResourceError('')
+    setResourcesLoaded(true)
+  }
   useEffect(() => {
     let active = true
     setResourcesLoaded(false)
     setResources([])
+    setPromptInventory(undefined)
+    setAuditEvents([])
     setResourceError('')
     projectsApi.listResources(project.id).then(result => {
       if (active) {
         setResources(result.resources || [])
+        setPromptInventory(result.prompt_inventory)
+        setAuditEvents(result.audit_events || [])
         setResourceError('')
         setResourcesLoaded(true)
       }
@@ -117,7 +131,27 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
     try {
       const saved = await projectsApi.setResourceAccessMode(project.id, id, mode)
       setVersion(saved.updated_at)
-      setResources(current => current.map(item => item.id === id ? { ...item, access_mode: mode } : item))
+      await reloadResources()
+    } finally {
+      setResourceBusy(false)
+    }
+  }
+  const grantResource = async (id: string, scope: 'project' | 'task') => {
+    setResourceBusy(true)
+    try {
+      const saved = await projectsApi.grantResourceAccess(project.id, id, scope)
+      setVersion(saved.updated_at)
+      await reloadResources()
+    } finally {
+      setResourceBusy(false)
+    }
+  }
+  const revokeResource = async (id: string) => {
+    setResourceBusy(true)
+    try {
+      const saved = await projectsApi.revokeResourceAccess(project.id, id)
+      setVersion(saved.updated_at)
+      await reloadResources()
     } finally {
       setResourceBusy(false)
     }
@@ -317,7 +351,17 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
         </details>
       </section>
 
-      <ProjectResourceAccess resources={resources} loaded={resourcesLoaded} busy={busy || resourceBusy} loadError={resourceError} onModeChange={changeResourceMode} />
+      <ProjectResourceAccess
+        resources={resources}
+        loaded={resourcesLoaded}
+        busy={busy || resourceBusy}
+        loadError={resourceError}
+        promptInventory={promptInventory}
+        auditEvents={auditEvents}
+        onModeChange={changeResourceMode}
+        onGrant={grantResource}
+        onRevoke={revokeResource}
+      />
 
       {error && <div role="alert" className="text-sm text-destructive">{t(error)}
         {conflict && <button type="button" className="action-secondary mt-2" disabled={busy} onClick={async () => {

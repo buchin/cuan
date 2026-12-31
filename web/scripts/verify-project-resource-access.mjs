@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { chromiumLaunchOptions, loadChromium } from './lib/playwright.mjs'
@@ -20,11 +19,44 @@ import { LanguageProvider } from '/src/context/LanguageContext';
 import { ProjectResourceAccess } from '/src/features/settings/ProjectResourceAccess';
 import '/src/index.css';
 const resources = [
-  { id: 'secret:PROJECT_TOKEN', category: 'secret', name: 'PROJECT_TOKEN', summary: 'Credential stored for this project', access_mode: 'approval', risk: 'sensitive_credential', authorized: false },
-  { id: 'tool:dns_list', category: 'tool', name: 'dns_list', summary: 'List DNS records', access_mode: 'pull', risk: 'external_action', authorized: true },
-  { id: 'context:release-guide', category: 'context', name: 'Release guide', summary: 'Project release guidance', access_mode: 'auto', risk: 'read_only', authorized: true, legacy_compatibility: true },
+  { id: 'secret:CF_API_TOKEN', category: 'secret', name: 'CF_API_TOKEN', summary: 'Shared credential stored in Cuan (isolated from task snapshots)', scope: 'shared', access_mode: 'approval', risk: 'broad_scope_credential', risk_level: 'high', authorized: false, policy_version: 3 },
+  { id: 'secret:PROJECT_TOKEN', category: 'secret', name: 'PROJECT_TOKEN', summary: 'Credential stored for this project', scope: 'project', access_mode: 'approval', risk: 'sensitive_credential', risk_level: 'medium', authorized: false, policy_version: 3 },
+  { id: 'tool:dns_list', category: 'tool', name: 'dns_list', summary: 'List DNS records', scope: 'project', access_mode: 'pull', risk: 'external_action', risk_level: 'medium', authorized: true, policy_version: 3 },
+  { id: 'context:release-guide', category: 'context', name: 'Release guide', summary: 'Project release guidance', scope: 'project', access_mode: 'auto', risk: 'read_only', risk_level: 'low', authorized: true, size_bytes: 1840, legacy_compatibility: true, policy_version: 3 },
+  { id: 'context:taste:brand', category: 'context', name: 'Brand Taste', summary: 'Brand voice, tone, and messaging preferences', scope: 'global', access_mode: 'pull', risk: 'read_only', risk_level: 'low', authorized: true, size_bytes: 920, policy_version: 3 },
 ];
-createRoot(document.getElementById('root')).render(<ThemeProvider><LanguageProvider><main className="page-content mx-auto max-w-2xl px-4 py-5 sm:px-5"><ProjectResourceAccess resources={resources} loaded busy={false} loadError="" onModeChange={async () => {}} /></main></LanguageProvider></ThemeProvider>);
+const promptInventory = {
+  secrets_keys_bytes: 25,
+  tools_bytes: 24,
+  skills_bytes: 1840,
+  taste_bytes: 920,
+  instructions_bytes: 0,
+  total_auto_bytes: 1840,
+  total_pull_bytes: 944,
+};
+const auditEvents = [
+  { event_id: 'ra_1', project_id: 'default', resource_id: 'secret:CF_API_TOKEN', category: 'secret', resource_name: 'CF_API_TOKEN', operation: 'read', decision: 'deny', reason_code: 'approval_required', requested_at: '2026-12-31T04:10:00Z' },
+  { event_id: 'ra_2', project_id: 'default', resource_id: 'secret:CF_API_TOKEN', category: 'secret', resource_name: 'CF_API_TOKEN', operation: 'revoke', decision: 'deny', reason_code: 'owner_revoked', requested_at: '2026-12-31T04:05:00Z' },
+];
+createRoot(document.getElementById('root')).render(
+  <ThemeProvider>
+    <LanguageProvider>
+      <main className="page-content mx-auto max-w-2xl px-4 py-5 sm:px-5">
+        <ProjectResourceAccess
+          resources={resources}
+          loaded
+          busy={false}
+          loadError=""
+          promptInventory={promptInventory}
+          auditEvents={auditEvents}
+          onModeChange={async () => {}}
+          onGrant={async () => {}}
+          onRevoke={async () => {}}
+        />
+      </main>
+    </LanguageProvider>
+  </ThemeProvider>
+);
 `)
 let server
 let browser
@@ -47,12 +79,27 @@ try {
     page.on('pageerror', error => pageErrors.push(error.message))
     await page.goto(`http://127.0.0.1:${address.port}/${path.basename(fixture)}/index.html`)
     await page.getByRole('heading', { name: 'Akses & bahan' }).waitFor()
-    assert.equal(await page.getByRole('combobox').count(), 2, 'Tool and context access controls must be visible')
-    assert.equal(await page.getByText('PROJECT_TOKEN', { exact: true }).count(), 1, 'Credential metadata must be visible')
-    assert.equal(await page.getByText('Lingkungan task lama').count(), 1, 'Legacy secret path must be labeled accurately')
-    assert.equal(await page.getByText('Akses lama').count(), 1, 'Unconfigured tools or context must retain a visible legacy label')
+    assert.equal(await page.getByRole('heading', { name: 'Kunci' }).count(), 1, 'Keys group heading must be visible')
+    assert.equal(await page.getByRole('heading', { name: 'Alat' }).count(), 1, 'Tools group heading must be visible')
+    assert.equal(await page.getByRole('heading', { name: 'Panduan & file' }).count(), 1, 'Guides & files group heading must be visible')
+    assert.equal(await page.getByTestId('resource-add-button').count(), 1, 'Add button must be visible')
+    assert.equal(await page.getByRole('combobox').count(), 5, 'All resources including credentials must have access mode controls')
+    assert.equal(await page.getByText('CF_API_TOKEN', { exact: true }).count(), 1, 'Shared credential metadata must be visible')
+    assert.equal(await page.getByText(/Semua project/).count(), 2, 'Shared/global scope labels must be visible')
+    assert.equal(await page.getByText(/Project ini/).count(), 3, 'Project scope labels must be visible')
+    assert.equal(await page.getByText(/Akses luas/).count(), 1, 'Broad-scope risk indicator must be visible')
+    assert.equal(await page.getByText(/Akses lama/).count(), 1, 'Legacy compatibility label must remain visible')
+    assert.equal(await page.getByText(/Ukuran prompt/).count(), 1, 'Prompt footprint inventory must be visible')
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `Project resource view overflowed at ${width}px`)
     await page.screenshot({ path: path.join(output, `project-access-${width}.png`), fullPage: true })
+
+    // Verify SlideDrawer opens with grant, revoke, and audit history.
+    await page.getByTestId('resource-row-secret:CF_API_TOKEN').click()
+    await page.getByTestId('resource-revoke-button').waitFor()
+    assert.equal(await page.getByTestId('resource-grant-button').count(), 1, 'Grant button must be visible in drawer')
+    assert.equal(await page.getByRole('heading', { name: 'Riwayat audit' }).count(), 1, 'Audit history heading must be visible in drawer')
+    assert.equal(await page.getByText('read · deny').count(), 1, 'Structured audit event must be visible in drawer')
+    await page.screenshot({ path: path.join(output, `project-access-drawer-${width}.png`), fullPage: true })
     assert.deepEqual(pageErrors, [], `Project resource view raised a browser error at ${width}px`)
     await context.close()
   }

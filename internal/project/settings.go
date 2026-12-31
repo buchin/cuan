@@ -47,15 +47,124 @@ func ValidateEnvironmentEntry(key, value string) error {
 	return nil
 }
 
+type ResourceGrant struct {
+	ResourceID    string     `json:"resource_id"`
+	Scope         string     `json:"scope"` // "project" or "task"
+	TaskID        string     `json:"task_id,omitempty"`
+	Status        string     `json:"status"` // "approved", "revoked", "pending"
+	GrantedBy     string     `json:"granted_by,omitempty"`
+	GrantedAt     time.Time  `json:"granted_at"`
+	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	PolicyVersion int        `json:"policy_version"`
+}
+
 type Settings struct {
-	Goal                string            `json:"goal"`
-	Instructions        string            `json:"instructions"`
-	WorkspaceRevision   string            `json:"workspace_revision,omitempty"`
-	AutoDeploy          *bool             `json:"auto_deploy,omitempty"`
-	DeployBranch        string            `json:"deploy_branch,omitempty"`
-	DeployScript        string            `json:"deploy_script,omitempty"`
-	Environment         string            `json:"environment,omitempty"`
-	ResourceAccessModes map[string]string `json:"resource_access_modes,omitempty"`
+	Goal                  string                   `json:"goal"`
+	Instructions          string                   `json:"instructions"`
+	WorkspaceRevision     string                   `json:"workspace_revision,omitempty"`
+	AutoDeploy            *bool                    `json:"auto_deploy,omitempty"`
+	DeployBranch          string                   `json:"deploy_branch,omitempty"`
+	DeployScript          string                   `json:"deploy_script,omitempty"`
+	Environment           string                   `json:"environment,omitempty"`
+	ResourceAccessModes   map[string]string        `json:"resource_access_modes,omitempty"`
+	ResourcePolicyVersion int                      `json:"resource_policy_version,omitempty"`
+	ResourceGrants        map[string]ResourceGrant `json:"resource_grants,omitempty"`
+}
+
+// IsBroadScopeCredential conservatively identifies credentials whose blast
+// radius spans multiple services, domains, or projects (for example
+// CF_API_TOKEN) so they default to approval-gated isolation.
+func IsBroadScopeCredential(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if upper == "" {
+		return false
+	}
+	exact := map[string]bool{
+		"CF_API_TOKEN":          true,
+		"CLOUDFLARE_API_TOKEN":  true,
+		"CLOUDFLARE_API_KEY":    true,
+		"AWS_SECRET_ACCESS_KEY": true,
+		"AWS_SESSION_TOKEN":     true,
+		"GITHUB_TOKEN":          true,
+		"GH_TOKEN":              true,
+		"STRIPE_SECRET_KEY":     true,
+		"OPENAI_API_KEY":        true,
+		"ANTHROPIC_API_KEY":     true,
+		"DATABASE_URL":          true,
+		"SSH_PRIVATE_KEY":       true,
+	}
+	if exact[upper] {
+		return true
+	}
+	for _, token := range []string{"_ADMIN_", "_MASTER_", "_ROOT_", "_GLOBAL_", "_SUPERUSER_"} {
+		if strings.Contains(upper, token) {
+			return true
+		}
+	}
+	for _, suffix := range []string{"_ADMIN_KEY", "_ADMIN_TOKEN", "_MASTER_KEY", "_ROOT_TOKEN", "_GLOBAL_TOKEN"} {
+		if strings.HasSuffix(upper, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// DefaultSecretAccessMode returns the fail-closed access mode for credentials.
+func DefaultSecretAccessMode(_ string) string {
+	return "approval"
+}
+
+// TaskEnvKeyIncluded reports whether a project-local environment key may be
+// copied into a new task snapshot. Cross-project shared secrets are never
+// flattened into task snapshots; encrypted project secrets and broad-scope
+// credentials default to approval-gated isolation unless explicitly configured
+// as "auto".
+func TaskEnvKeyIncluded(settings Settings, key string, encrypted bool) bool {
+	if mode, ok := settings.ResourceAccessModes["secret:"+key]; ok {
+		return mode == "auto"
+	}
+	if encrypted || IsBroadScopeCredential(key) {
+		return false
+	}
+	return true
+}
+
+// EvaluateResourceAccess is the single policy check shared by owner catalog
+// views and the authenticated task resource broker. Discovery never grants
+// access; revocation takes effect immediately on the next check.
+func EvaluateResourceAccess(settings Settings, resourceID, taskID, fallbackMode string, now time.Time) (authorized bool, mode string, reason string, grant *ResourceGrant) {
+	mode = fallbackMode
+	if configured, ok := settings.ResourceAccessModes[resourceID]; ok && (configured == "auto" || configured == "pull" || configured == "approval") {
+		mode = configured
+	}
+	if existing, ok := settings.ResourceGrants[resourceID]; ok {
+		copyGrant := existing
+		grant = &copyGrant
+		if existing.Status == "revoked" {
+			return false, mode, "revoked", grant
+		}
+		if existing.ExpiresAt != nil && !now.Before(*existing.ExpiresAt) {
+			return false, mode, "expired", grant
+		}
+	}
+	switch mode {
+	case "auto", "pull":
+		return true, mode, "policy_" + mode, grant
+	case "approval":
+		if grant == nil || grant.Status != "approved" {
+			return false, mode, "approval_required", grant
+		}
+		if grant.Scope == "task" && (taskID == "" || grant.TaskID != taskID) {
+			return false, mode, "task_scope_mismatch", grant
+		}
+		if grant.ExpiresAt != nil && !now.Before(*grant.ExpiresAt) {
+			return false, mode, "expired", grant
+		}
+		return true, mode, "grant_approved", grant
+	default:
+		return false, "approval", "invalid_mode", grant
+	}
 }
 
 func (s Settings) IsAutoDeployEnabled() bool {
@@ -497,9 +606,9 @@ func (s *Service) sharedSecretsForNewTask(currentID string) map[string]string {
 	return decrypted
 }
 
-func (s *Service) environmentForNewTask(currentID string, metadata json.RawMessage) (string, error) {
-	environment := SettingsFromMetadata(metadata).Environment
-	projectPlain := ParseEnvironment(environment)
+func (s *Service) environmentForNewTask(_ string, metadata json.RawMessage) (string, error) {
+	settings := SettingsFromMetadata(metadata)
+	projectPlain := ParseEnvironment(settings.Environment)
 	var values map[string]string
 	var root map[string]json.RawMessage
 	if len(metadata) > 0 && json.Unmarshal(metadata, &root) != nil {
@@ -508,26 +617,28 @@ func (s *Service) environmentForNewTask(currentID string, metadata json.RawMessa
 	if raw := root["cuan_encrypted_environment"]; len(raw) > 0 && json.Unmarshal(raw, &values) != nil {
 		return "", errors.New("Project environment could not be verified")
 	}
-	// Prepend Owner-level shared secrets as base layer; project-tagged keys always override.
-	if shared := s.sharedSecretsForNewTask(currentID); len(shared) > 0 {
-		sharedKeys := make([]string, 0, len(shared))
-		for key := range shared {
-			sharedKeys = append(sharedKeys, key)
+	// Cross-project shared secrets (such as CF_API_TOKEN) are intentionally
+	// NOT flattened into new task instruction snapshots. Tasks discover and
+	// request scoped access through the server-side Resource Broker.
+	// Project-local keys are copied only when allowed by access policy (and
+	// never for encrypted or broad-scope keys unless explicitly set to auto).
+	plainKeys := make([]string, 0, len(projectPlain))
+	for key := range projectPlain {
+		plainKeys = append(plainKeys, key)
+	}
+	sort.Strings(plainKeys)
+	var b strings.Builder
+	for _, key := range plainKeys {
+		if !TaskEnvKeyIncluded(settings, key, false) {
+			continue
 		}
-		sort.Strings(sharedKeys)
-		prefix := ""
-		for _, key := range sharedKeys {
-			if _, inPlain := projectPlain[key]; inPlain {
-				continue
-			}
-			if _, inEnc := values[key]; inEnc {
-				continue
-			}
-			prefix += key + "=" + quoteEnvironmentValue(shared[key]) + "\n"
+		if _, inEnc := values[key]; inEnc {
+			return "", errors.New("Project environment has a conflicting key; review settings before starting a task")
 		}
-		if prefix != "" {
-			environment = prefix + environment
-		}
+		b.WriteString(key)
+		b.WriteByte('=')
+		b.WriteString(quoteEnvironmentValue(projectPlain[key]))
+		b.WriteByte('\n')
 	}
 	keys := make([]string, 0, len(values))
 	for key := range values {
@@ -535,6 +646,9 @@ func (s *Service) environmentForNewTask(currentID string, metadata json.RawMessa
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
+		if !TaskEnvKeyIncluded(settings, key, true) {
+			continue
+		}
 		ciphertext := values[key]
 		plain, err := crypto.Decrypt(ciphertext, s.authSecret)
 		if err != nil || ValidateImportedEnvironmentSecret(key, plain) != nil {
@@ -543,12 +657,12 @@ func (s *Service) environmentForNewTask(currentID string, metadata json.RawMessa
 		if _, exists := projectPlain[key]; exists {
 			return "", errors.New("Project environment has a conflicting key; review settings before starting a task")
 		}
-		if environment != "" && !strings.HasSuffix(environment, "\n") {
-			environment += "\n"
-		}
-		environment += key + "=" + quoteEnvironmentValue(plain)
+		b.WriteString(key)
+		b.WriteByte('=')
+		b.WriteString(quoteEnvironmentValue(plain))
+		b.WriteByte('\n')
 	}
-	return environment, nil
+	return strings.TrimSuffix(b.String(), "\n"), nil
 }
 
 // TaskContext is the execution view of a saved task. Repository paths come
@@ -868,10 +982,7 @@ func validResourceAccessMode(resourceID, mode string) bool {
 	}
 	switch parts[0] {
 	case "secret":
-		// Secret delivery still uses the legacy encrypted task snapshot. Modes
-		// cannot safely switch that path until the scoped broker has a provider
-		// lease adapter, so do not persist a policy that runtime cannot honor.
-		return false
+		return ValidEnvironmentKey(parts[1])
 	case "tool", "context":
 		return len(parts[1]) <= 240 && !strings.ContainsAny(parts[1], "\r\n\x00")
 	default:
@@ -886,6 +997,17 @@ func cloneResourceAccessModes(modes map[string]string) map[string]string {
 	result := make(map[string]string, len(modes))
 	for id, mode := range modes {
 		result[id] = mode
+	}
+	return result
+}
+
+func cloneResourceGrants(grants map[string]ResourceGrant) map[string]ResourceGrant {
+	if grants == nil {
+		return nil
+	}
+	result := make(map[string]ResourceGrant, len(grants))
+	for id, grant := range grants {
+		result[id] = grant
 	}
 	return result
 }
@@ -912,6 +1034,18 @@ func (s *Service) SetResourceAccessMode(ctx context.Context, id, resourceID, mod
 		settings.ResourceAccessModes = map[string]string{}
 	}
 	settings.ResourceAccessModes[resourceID] = mode
+	settings.ResourcePolicyVersion++
+	// Downgrading to approval immediately revokes any previously active grant.
+	if mode == "approval" && settings.ResourceGrants != nil {
+		if existing, ok := settings.ResourceGrants[resourceID]; ok && existing.Status == "approved" {
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			settings.ResourceGrants = cloneResourceGrants(settings.ResourceGrants)
+			existing.Status = "revoked"
+			existing.RevokedAt = &now
+			existing.PolicyVersion = settings.ResourcePolicyVersion
+			settings.ResourceGrants[resourceID] = existing
+		}
+	}
 	metadata["cuan_settings"], _ = json.Marshal(settings)
 	next := *current
 	next.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
@@ -924,6 +1058,199 @@ func (s *Service) SetResourceAccessMode(ctx context.Context, id, resourceID, mod
 		return nil, err
 	}
 	return next.ToResponse(), nil
+}
+
+// GrantResourceAccess records an explicit project- or task-scoped approval
+// grant and increments the project's resource policy version.
+func (s *Service) GrantResourceAccess(ctx context.Context, id, resourceID, scope, taskID, grantedBy string, ttl time.Duration) (*ProjectResponse, ResourceGrant, error) {
+	if !validResourceAccessMode(resourceID, "approval") {
+		return nil, ResourceGrant{}, errors.New("Choose a valid resource to grant.")
+	}
+	if scope != "project" && scope != "task" {
+		return nil, ResourceGrant{}, errors.New("Grant scope must be project or task.")
+	}
+	if scope == "task" && strings.TrimSpace(taskID) == "" {
+		return nil, ResourceGrant{}, errors.New("Task ID is required for task-scoped grants.")
+	}
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	current, err := s.store.GetProject(ctx, id)
+	if err != nil {
+		return nil, ResourceGrant{}, err
+	}
+	metadata := map[string]json.RawMessage{}
+	if len(current.Metadata) > 0 && json.Unmarshal(current.Metadata, &metadata) != nil || metadata == nil {
+		return nil, ResourceGrant{}, errors.New("Project metadata is invalid; no changes were saved.")
+	}
+	settings := SettingsFromMetadata(current.Metadata)
+	settings.ResourcePolicyVersion++
+	settings.ResourceGrants = cloneResourceGrants(settings.ResourceGrants)
+	if settings.ResourceGrants == nil {
+		settings.ResourceGrants = map[string]ResourceGrant{}
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	grant := ResourceGrant{
+		ResourceID:    resourceID,
+		Scope:         scope,
+		TaskID:        strings.TrimSpace(taskID),
+		Status:        "approved",
+		GrantedBy:     strings.TrimSpace(grantedBy),
+		GrantedAt:     now,
+		PolicyVersion: settings.ResourcePolicyVersion,
+	}
+	if ttl > 0 {
+		exp := now.Add(ttl)
+		grant.ExpiresAt = &exp
+	}
+	settings.ResourceGrants[resourceID] = grant
+	metadata["cuan_settings"], _ = json.Marshal(settings)
+	next := *current
+	next.UpdatedAt = now
+	metadata[settingsSavedAtKey], _ = json.Marshal(next.UpdatedAt.Format(time.RFC3339Nano))
+	next.Metadata, err = json.Marshal(metadata)
+	if err != nil {
+		return nil, ResourceGrant{}, errors.New("Project settings could not be saved.")
+	}
+	if err := s.saveSettings(ctx, &next, current.UpdatedAt); err != nil {
+		return nil, ResourceGrant{}, err
+	}
+	return next.ToResponse(), grant, nil
+}
+
+// RevokeResourceAccess immediately revokes access to a resource by marking its
+// grant revoked and incrementing the project's policy version.
+func (s *Service) RevokeResourceAccess(ctx context.Context, id, resourceID, revokedBy string) (*ProjectResponse, error) {
+	if !validResourceAccessMode(resourceID, "approval") {
+		return nil, errors.New("Choose a valid resource to revoke.")
+	}
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	current, err := s.store.GetProject(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	metadata := map[string]json.RawMessage{}
+	if len(current.Metadata) > 0 && json.Unmarshal(current.Metadata, &metadata) != nil || metadata == nil {
+		return nil, errors.New("Project metadata is invalid; no changes were saved.")
+	}
+	settings := SettingsFromMetadata(current.Metadata)
+	settings.ResourcePolicyVersion++
+	settings.ResourceGrants = cloneResourceGrants(settings.ResourceGrants)
+	if settings.ResourceGrants == nil {
+		settings.ResourceGrants = map[string]ResourceGrant{}
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	existing := settings.ResourceGrants[resourceID]
+	existing.ResourceID = resourceID
+	if existing.Scope == "" {
+		existing.Scope = "project"
+	}
+	existing.Status = "revoked"
+	existing.RevokedAt = &now
+	existing.PolicyVersion = settings.ResourcePolicyVersion
+	if strings.TrimSpace(revokedBy) != "" {
+		existing.GrantedBy = strings.TrimSpace(revokedBy)
+	}
+	settings.ResourceGrants[resourceID] = existing
+	metadata["cuan_settings"], _ = json.Marshal(settings)
+	next := *current
+	next.UpdatedAt = now
+	metadata[settingsSavedAtKey], _ = json.Marshal(next.UpdatedAt.Format(time.RFC3339Nano))
+	next.Metadata, err = json.Marshal(metadata)
+	if err != nil {
+		return nil, errors.New("Project settings could not be saved.")
+	}
+	if err := s.saveSettings(ctx, &next, current.UpdatedAt); err != nil {
+		return nil, err
+	}
+	return next.ToResponse(), nil
+}
+
+// ResourceMigrationChange describes one unconfigured resource proposed for safe
+// default migration (Phase 4).
+type ResourceMigrationChange struct {
+	ResourceID  string `json:"resource_id"`
+	CurrentMode string `json:"current_mode"`
+	TargetMode  string `json:"target_mode"`
+	Category    string `json:"category"`
+}
+
+// ResourceMigrationPreview summarizes a dry-run or applied safe migration.
+type ResourceMigrationPreview struct {
+	Applied       bool                      `json:"applied"`
+	PolicyVersion int                       `json:"policy_version"`
+	Changes       []ResourceMigrationChange `json:"changes"`
+}
+
+// MigrateResourceAccessDefaults previews or applies safe default modes for
+// unconfigured resources without broadening any existing policy.
+func (s *Service) MigrateResourceAccessDefaults(ctx context.Context, id string, candidateIDs []string, dryRun bool) (ResourceMigrationPreview, error) {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	current, err := s.store.GetProject(ctx, id)
+	if err != nil {
+		return ResourceMigrationPreview{}, err
+	}
+	metadata := map[string]json.RawMessage{}
+	if len(current.Metadata) > 0 && json.Unmarshal(current.Metadata, &metadata) != nil || metadata == nil {
+		return ResourceMigrationPreview{}, errors.New("Project metadata is invalid; no changes were saved.")
+	}
+	settings := SettingsFromMetadata(current.Metadata)
+	changes := make([]ResourceMigrationChange, 0)
+	for _, rid := range candidateIDs {
+		parts := strings.SplitN(rid, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		if existing, ok := settings.ResourceAccessModes[rid]; ok && (existing == "auto" || existing == "pull" || existing == "approval") {
+			continue
+		}
+		if !validResourceAccessMode(rid, "pull") {
+			continue
+		}
+		target := "pull"
+		currentMode := "auto"
+		if parts[0] == "secret" {
+			target = DefaultSecretAccessMode(parts[1])
+			currentMode = "legacy"
+		}
+		changes = append(changes, ResourceMigrationChange{
+			ResourceID:  rid,
+			CurrentMode: currentMode,
+			TargetMode:  target,
+			Category:    parts[0],
+		})
+	}
+	preview := ResourceMigrationPreview{
+		Applied:       false,
+		PolicyVersion: settings.ResourcePolicyVersion,
+		Changes:       changes,
+	}
+	if dryRun || len(changes) == 0 {
+		return preview, nil
+	}
+	settings.ResourceAccessModes = cloneResourceAccessModes(settings.ResourceAccessModes)
+	if settings.ResourceAccessModes == nil {
+		settings.ResourceAccessModes = map[string]string{}
+	}
+	for _, change := range changes {
+		settings.ResourceAccessModes[change.ResourceID] = change.TargetMode
+	}
+	settings.ResourcePolicyVersion++
+	metadata["cuan_settings"], _ = json.Marshal(settings)
+	next := *current
+	next.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
+	metadata[settingsSavedAtKey], _ = json.Marshal(next.UpdatedAt.Format(time.RFC3339Nano))
+	next.Metadata, err = json.Marshal(metadata)
+	if err != nil {
+		return ResourceMigrationPreview{}, errors.New("Project settings could not be saved.")
+	}
+	if err := s.saveSettings(ctx, &next, current.UpdatedAt); err != nil {
+		return ResourceMigrationPreview{}, err
+	}
+	preview.Applied = true
+	preview.PolicyVersion = settings.ResourcePolicyVersion
+	return preview, nil
 }
 
 // ImportEnvironmentSecret adds one project environment value without exposing

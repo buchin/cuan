@@ -564,9 +564,20 @@ func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) s
 	if agentID == "" {
 		agentID = "agent_cuan"
 	}
+	var resourceModes map[string]string
+	if s.projectSvc != nil && strings.TrimSpace(projectID) != "" {
+		if p, err := s.projectSvc.Get(ctx, projectID); err == nil && p != nil {
+			resourceModes = project.SettingsFromMetadata(p.Metadata).ResourceAccessModes
+		}
+	}
 	remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgentInProject(agentID, projectID)
 	toolsByApp := make(map[string][]mcp.ToolDefinition)
+	deferredByApp := make(map[string]int)
 	for _, t := range remoteTools {
+		if mode, configured := remoteToolConfiguredAccessMode(resourceModes, t); configured && mode != "auto" {
+			deferredByApp[t.AppID]++
+			continue
+		}
 		toolsByApp[t.AppID] = append(toolsByApp[t.AppID], t)
 	}
 
@@ -576,7 +587,8 @@ func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) s
 	for _, c := range custom {
 		skillID := "skill_" + c.id
 		permittedTools := toolsByApp[c.id]
-		allowedCount := len(permittedTools)
+		deferredCount := deferredByApp[c.id]
+		allowedCount := len(permittedTools) + deferredCount
 		access := "enabled_for_current_agent"
 		if c.status != "connected" {
 			access = "unavailable_" + c.status
@@ -585,6 +597,9 @@ func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) s
 		}
 		b.WriteString(fmt.Sprintf("- %s (app_id: %s, skill_id: %s, status: %s, access: %s, transport: %s, url: %s, tools: %d)\n",
 			c.name, c.id, skillID, c.status, access, c.transport, c.baseURL, len(c.tools)))
+		if deferredCount > 0 {
+			b.WriteString(fmt.Sprintf("  on-demand tools via broker: %d\n", deferredCount))
+		}
 		if access == "enabled_for_current_agent" && len(permittedTools) > 0 && remainingToolBudget > 0 {
 			perAppBudget := 3500
 			if remainingToolBudget < perAppBudget {

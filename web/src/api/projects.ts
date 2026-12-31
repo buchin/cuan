@@ -16,8 +16,13 @@ export const projectsApi = {
     return apiFetch<Project>(`/api/v1/projects/${id}`)
   },
 
-  listResources: async (id: string): Promise<{ resources: ProjectResource[] }> =>
-    apiFetch<{ resources: ProjectResource[] }>(`/api/v1/projects/${encodeURIComponent(id)}/resources`),
+  listResources: async (id: string): Promise<{
+    resources: ProjectResource[]
+    policy_version?: number
+    prompt_inventory?: PromptSizeInventory
+    audit_events?: ResourceAuditEvent[]
+  }> =>
+    apiFetch(`/api/v1/projects/${encodeURIComponent(id)}/resources`),
 
   setResourceAccessMode: async (projectId: string, id: string, mode: ResourceAccessMode): Promise<Project> => {
     const result = await apiFetch<{ project: Project }>(`/api/v1/projects/${encodeURIComponent(projectId)}/resource-access`, {
@@ -25,6 +30,27 @@ export const projectsApi = {
       body: JSON.stringify({ id, mode }),
     })
     return result.project
+  },
+
+  grantResourceAccess: async (projectId: string, id: string, scope: 'project' | 'task' = 'project', taskId?: string): Promise<Project> => {
+    const result = await apiFetch<{ project: Project }>(`/api/v1/projects/${encodeURIComponent(projectId)}/resource-grants`, {
+      method: 'POST',
+      body: JSON.stringify({ id, scope, task_id: taskId }),
+    })
+    return result.project
+  },
+
+  revokeResourceAccess: async (projectId: string, id: string): Promise<Project> => {
+    const result = await apiFetch<{ project: Project }>(`/api/v1/projects/${encodeURIComponent(projectId)}/resource-revoke`, {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    })
+    return result.project
+  },
+
+  listResourceAudit: async (projectId: string, resourceId?: string): Promise<{ events: ResourceAuditEvent[] }> => {
+    const q = resourceId ? `?resource_id=${encodeURIComponent(resourceId)}` : ''
+    return apiFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/resource-audit${q}`)
   },
 
   create: async (data: CreateProjectRequest): Promise<Project> => {
@@ -195,10 +221,41 @@ export type ProjectResource = {
   category: 'secret' | 'tool' | 'context'
   name: string
   summary?: string
+  scope?: 'project' | 'shared' | 'global'
   access_mode: ResourceAccessMode
   risk: string
+  risk_level?: 'low' | 'medium' | 'high'
   authorized: boolean
+  grant_status?: 'approved' | 'revoked' | 'pending' | ''
+  expires_at?: string
+  policy_version?: number
+  size_bytes?: number
   legacy_compatibility?: boolean
+}
+
+export type PromptSizeInventory = {
+  secrets_keys_bytes: number
+  tools_bytes: number
+  skills_bytes: number
+  taste_bytes: number
+  instructions_bytes: number
+  total_auto_bytes: number
+  total_pull_bytes: number
+}
+
+export type ResourceAuditEvent = {
+  event_id: string
+  task_id?: string
+  project_id: string
+  actor_id?: string
+  resource_id?: string
+  category: string
+  resource_name?: string
+  operation: string
+  requested_at: string
+  decision: string
+  reason_code?: string
+  policy_version?: number
 }
 
 export interface ProjectDeploymentStep {
