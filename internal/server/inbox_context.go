@@ -15,6 +15,50 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
+// inboxOpenDiscussionRoomsContext injects a compact index (title + date only,
+// zero message bodies) of other unresolved agent conversations so the Scrum
+// Master stays aware of open initiatives across rooms without context bloat.
+func (s *Server) inboxOpenDiscussionRoomsContext(ctx context.Context, q db.InboxRequest) string {
+	if s == nil || s.projectStudioRepo == nil || strings.TrimSpace(q.OwnerID) == "" {
+		return ""
+	}
+	rooms, err := s.projectStudioRepo.ListAllRooms(ctx)
+	if err != nil || len(rooms) == 0 {
+		return ""
+	}
+	var open []db.ProjectRoom
+	for _, rm := range rooms {
+		if rm.ID == q.RoomID || rm.ResolvedAt != nil || strings.TrimSpace(rm.Title) == "" {
+			continue
+		}
+		if !strings.HasPrefix(rm.Topic, "agent:") {
+			continue
+		}
+		open = append(open, rm)
+	}
+	if len(open) == 0 {
+		return ""
+	}
+	sort.Slice(open, func(i, j int) bool {
+		return open[i].UpdatedAt.After(open[j].UpdatedAt)
+	})
+	if len(open) > 8 {
+		open = open[:8]
+	}
+	var b strings.Builder
+	b.WriteString("\nOther open agent conversations (titles only; consider unfinished initiatives here when advising priorities, never guess their contents):\n")
+	for _, rm := range open {
+		row, _ := json.Marshal(map[string]string{
+			"room_id": rm.ID,
+			"title":   truncateProjectText(strings.TrimSpace(rm.Title), 120),
+			"updated": rm.UpdatedAt.UTC().Format("2006-01-02"),
+		})
+		b.Write(row)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // projectEnvironmentKeyNames extracts sorted environment variable key names
 // (both plain and encrypted) from project metadata without ever returning values.
 func projectEnvironmentKeyNames(metadata json.RawMessage) []string {
@@ -234,6 +278,7 @@ func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconcilia
 		b.WriteString(facts)
 	} else {
 		b.WriteString(s.inboxActiveProjectAndTaskContext(ctx, q))
+		b.WriteString(s.inboxOpenDiscussionRoomsContext(ctx, q))
 		b.WriteString(s.inboxActiveSkillsContext(ctx, q))
 		b.WriteString(s.inboxRemoteMCPContext(ctx, q))
 	}
