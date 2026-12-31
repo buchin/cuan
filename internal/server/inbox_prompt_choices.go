@@ -17,6 +17,7 @@ type InboxPromptOption struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
 	Title   string `json:"title,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 	Variant string `json:"variant,omitempty"` // "primary" | "outline" | "ghost"
 }
 
@@ -244,7 +245,7 @@ const (
 // nextOptionsQualityRule is the single source of truth shared by both
 // inbox_review_evaluation and inbox_post_done prompts so follow-up option
 // quality stays consistent without duplicating prompt prose.
-const nextOptionsQualityRule = `Order next_options from highest business value first, with variant="primary" on the single highest-value #1 option and "(rekomendasi)" / "(recommended)" appended to its label, and variant="outline" on alternatives; keep labels short and scannable in plain everyday PO language (ideally 2-5 words, max 45 chars — e.g. "Aktifkan HTTPS termapi", "Rapikan domain dracin", "Lanjut migrasi"), never long sentences, file paths, route/config names, CLI flags, or git/technical jargon, avoid vague/bureaucratic phrasing (e.g. "review retention policy"). Do not offer generic options to re-check or re-verify what was just completed, and after an audit/check finds issues offer a concrete fix/cleanup action as #1 instead of another check. When a task is blocked (or when explaining a blocker), offer 1-3 concrete options that FIX or UNBLOCK the underlying blocker (e.g. add the missing platform capability, connect/supply the missing access, or choose a realistic alternative) — never offer to blindly repeat or re-run the same blocked task without fixing its blocker. Think like a sharp Scrum Master advising the PO across the whole product (using registered_project and project_board when provided, without duplicating tasks already queued/doing/blocked): suggest 1-3 concrete, high-impact next moves across product features, UX polish, security/reliability (e.g. rate limits, error handling), or growth/marketing (e.g. landing page, onboarding, email campaign) whenever they genuinely raise business value. The server automatically appends a stop/resolve option, so do not add one manually.`
+const nextOptionsQualityRule = `Order next_options from highest business value first, with variant="primary" on the single highest-value #1 option, "(rekomendasi)" / "(recommended)" appended to its label, and a concise 1-sentence plain-language "reason" (max 120 chars, no jargon) explaining why it is recommended first; use variant="outline" on alternatives. Keep labels short and scannable in plain everyday PO language (ideally 2-5 words, max 45 chars — e.g. "Aktifkan HTTPS termapi", "Rapikan domain dracin", "Lanjut migrasi"), never long sentences, file paths, route/config names, CLI flags, or git/technical jargon, avoid vague/bureaucratic phrasing (e.g. "review retention policy"). Do not offer generic options to re-check or re-verify what was just completed, and after an audit/check finds issues offer a concrete fix/cleanup action as #1 instead of another check. When a task is blocked (or when explaining a blocker), offer 1-3 concrete options that FIX or UNBLOCK the underlying blocker (e.g. add the missing platform capability, connect/supply the missing access, or choose a realistic alternative) — never offer to blindly repeat or re-run the same blocked task without fixing its blocker. Think like a sharp Scrum Master advising the PO across the whole product (using registered_project and project_board when provided, without duplicating tasks already queued/doing/blocked): suggest 1-3 concrete, high-impact next moves across product features, UX polish, security/reliability (e.g. rate limits, error handling), or growth/marketing (e.g. landing page, onboarding, email campaign) whenever they genuinely raise business value. The server automatically appends a stop/resolve option, so do not add one manually.`
 
 // formatNextOptionsPromptFence converts structured coordinator next_options
 // into a calm cuan-prompt fence with an automatic stop option. Returns "" when
@@ -285,7 +286,11 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 		} else if variant != "ghost" {
 			variant = "outline"
 		}
-		cleaned = append(cleaned, InboxPromptOption{ID: id, Label: label, Variant: variant})
+		reason := strings.TrimSpace(opt.Reason)
+		if runes := []rune(reason); len(runes) > 160 {
+			reason = string(runes[:157]) + "..."
+		}
+		cleaned = append(cleaned, InboxPromptOption{ID: id, Label: label, Title: strings.TrimSpace(opt.Title), Reason: reason, Variant: variant})
 	}
 	if len(cleaned) == 0 && !hasStop {
 		return ""

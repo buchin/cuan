@@ -63,6 +63,7 @@ export function PromptChoiceChips({
 
   const options = prompt?.options ?? []
   const typedInput = prompt?.input
+  const recommendedReason = options.find((opt) => opt.variant === 'primary' && opt.reason?.trim())?.reason?.trim()
   if (!prompt || (options.length === 0 && !typedInput)) {
     return null
   }
@@ -135,6 +136,14 @@ export function PromptChoiceChips({
       {prompt.question && (
         <p className="text-xs font-medium text-muted-foreground/90 pl-0.5 tracking-tight">
           {prompt.question}
+        </p>
+      )}
+      {!prompt.question && recommendedReason && (
+        <p
+          data-testid="prompt-choice-reason"
+          className="text-xs text-muted-foreground/85 pl-0.5 leading-relaxed"
+        >
+          {recommendedReason}
         </p>
       )}
 
