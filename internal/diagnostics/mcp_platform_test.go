@@ -152,6 +152,41 @@ func TestMergeTaskChecklistEvidencePreservesNotApplicableReason(t *testing.T) {
 	}
 }
 
+func TestCompactTaskDetailPreservesNotApplicable(t *testing.T) {
+	detail := map[string]any{
+		"id":     "t1",
+		"status": "doing",
+		"dod_checklist": []any{
+			map[string]any{
+				"id":             "k1",
+				"text":           "Deferred criterion",
+				"completed":      false,
+				"not_applicable": true,
+				"evidence":       "Deferred to follow-up task per Owner decision.",
+			},
+			map[string]any{
+				"id":        "k2",
+				"text":      "Done criterion",
+				"completed": true,
+				"evidence":  "Verified.",
+			},
+		},
+	}
+	got := compactTaskDetail(detail)
+	items, ok := got["dod_checklist"].([]any)
+	if !ok || len(items) != 2 {
+		t.Fatalf("expected 2 compacted items, got %#v", got["dod_checklist"])
+	}
+	first := items[0].(map[string]any)
+	if first["not_applicable"] != true {
+		t.Fatalf("expected not_applicable=true to be preserved, got %#v", first)
+	}
+	second := items[1].(map[string]any)
+	if _, exists := second["not_applicable"]; exists {
+		t.Fatalf("expected unset not_applicable to remain omitted, got %#v", second)
+	}
+}
+
 func TestMergeTaskChecklistEvidenceRejectsScopeChangesAndMissingEvidence(t *testing.T) {
 	current := []task.DoDItem{{ID: "k1", Text: "Verify the result"}}
 	cases := []struct {

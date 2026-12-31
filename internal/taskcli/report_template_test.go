@@ -65,3 +65,32 @@ func TestReportTemplateRejectsMisboundOrMalformedContext(t *testing.T) {
 		})
 	}
 }
+
+func TestReportTemplatePreservesExplicitNotApplicable(t *testing.T) {
+	raw := []byte(`{"id":"bound","latest_attempt":{"id":"attempt"},"dod_checklist":[{"id":"k1","text":"Deferred scope","completed":false,"not_applicable":true,"evidence":"Deferred per Owner decision"},{"id":"k2","text":"Active scope","completed":true,"evidence":"Old claim"}]}`)
+	out, err := PrepareReportTemplate(raw, Capability{TaskID: "bound", AttemptID: "attempt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Criteria []struct {
+			ID            string `json:"id"`
+			Text          string `json:"text"`
+			Completed     bool   `json:"completed"`
+			NotApplicable bool   `json:"not_applicable"`
+			Evidence      string `json:"evidence"`
+		} `json:"dod_checklist"`
+	}
+	if err := json.Unmarshal(out, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Criteria) != 2 {
+		t.Fatalf("expected 2 criteria, got %d", len(report.Criteria))
+	}
+	if !report.Criteria[0].NotApplicable || report.Criteria[0].Completed || report.Criteria[0].Evidence != "Deferred per Owner decision" {
+		t.Fatalf("expected not_applicable and reason preserved, got %+v", report.Criteria[0])
+	}
+	if report.Criteria[1].Completed || report.Criteria[1].NotApplicable || report.Criteria[1].Evidence != "" {
+		t.Fatalf("expected active criterion blanked without copying completion claim, got %+v", report.Criteria[1])
+	}
+}

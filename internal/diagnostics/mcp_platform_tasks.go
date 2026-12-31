@@ -505,6 +505,9 @@ func compactTaskDetail(result map[string]any) map[string]any {
 					if completed, ok := m["completed"]; ok {
 						entry["completed"] = completed
 					}
+					if na, ok := m["not_applicable"]; ok && na == true {
+						entry["not_applicable"] = true
+					}
 					if ev, ok := m["evidence"].(string); ok && ev != "" {
 						trimmedEv, didTrunc := truncateDiagnosticText(ev, compactDetailDoDEvidenceMax)
 						entry["evidence"] = trimmedEv
