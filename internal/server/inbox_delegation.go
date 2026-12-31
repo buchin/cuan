@@ -55,54 +55,59 @@ type inboxDelegation struct {
 	AgentID           string `json:"agent_id,omitempty"`
 	// RequiredStages carries the approved acceptance stages from the plan.
 	// Nil means the approval did not declare them.
-	RequiredStages     []string `json:"required_stages,omitempty"`
-	DoDChecklist       []string `json:"dod_checklist,omitempty"`
-	AllowPush          *bool    `json:"allow_push,omitempty"`
+	RequiredStages     []string       `json:"required_stages,omitempty"`
+	DoDChecklist       []task.DoDItem `json:"dod_checklist,omitempty"`
+	AllowPush          *bool          `json:"allow_push,omitempty"`
 	AllowDeploy        *bool    `json:"allow_deploy,omitempty"`
 	ReadOnlyRepository *bool    `json:"read_only_repository,omitempty"`
 }
 
-// mergeRevisedDoDChecklist aligns an active task's DoD checklist with an
-// Owner-approved scope split: matching items retain their verified state and
-// evidence, omitted items are marked not_applicable with a reason instead of
-// vanishing silently, and any new items are appended.
-func mergeRevisedDoDChecklist(existing []task.DoDItem, nextRaw []string) []task.DoDItem {
-	next := normalizeStructuredDoD(nextRaw)
-	if len(next) == 0 {
-		return existing
-	}
+// mergeRevisedDoDChecklist applies explicit DoD checklist updates from an
+// Owner-authorized revision without guessing from omissions: matching items
+// keep their verified state unless explicitly marked not_applicable with a
+// reason, and genuinely new items are appended uncompleted.
+func mergeRevisedDoDChecklist(existing []task.DoDItem, nextRaw []task.DoDItem) []task.DoDItem {
 	norm := func(s string) string {
 		return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(s)), " "))
 	}
-	keptKeys := make(map[string]bool, len(next))
-	for _, item := range next {
-		keptKeys[norm(item.Text)] = true
+	updates := make(map[string]task.DoDItem, len(nextRaw))
+	var order []string
+	for _, raw := range nextRaw {
+		text := strings.TrimSpace(raw.Text)
+		if text == "" {
+			continue
+		}
+		key := norm(text)
+		if _, seen := updates[key]; !seen {
+			order = append(order, key)
+		}
+		raw.Text = text
+		raw.Completed = false
+		if raw.NotApplicable && strings.TrimSpace(raw.Evidence) == "" {
+			raw.Evidence = "Deferred to follow-up task per Owner scope split."
+		}
+		updates[key] = raw
 	}
-	existingKeys := make(map[string]bool, len(existing))
-	out := make([]task.DoDItem, 0, len(existing)+len(next))
+	if len(updates) == 0 {
+		return existing
+	}
+	seenExisting := make(map[string]bool, len(existing))
+	out := make([]task.DoDItem, 0, len(existing)+len(order))
 	for _, item := range existing {
 		key := norm(item.Text)
-		existingKeys[key] = true
-		if keptKeys[key] {
-			out = append(out, item)
-			continue
-		}
-		if item.Completed {
-			// Never silently discard already verified criteria.
-			out = append(out, item)
-			continue
-		}
-		item.Completed = false
-		item.NotApplicable = true
-		if strings.TrimSpace(item.Evidence) == "" {
-			item.Evidence = "Deferred to follow-up task per Owner scope split."
+		seenExisting[key] = true
+		if upd, ok := updates[key]; ok && upd.NotApplicable {
+			item.Completed = false
+			item.NotApplicable = true
+			item.Evidence = strings.TrimSpace(upd.Evidence)
 		}
 		out = append(out, item)
 	}
-	for _, item := range next {
-		if !existingKeys[norm(item.Text)] {
-			out = append(out, item)
+	for _, key := range order {
+		if seenExisting[key] {
+			continue
 		}
+		out = append(out, updates[key])
 	}
 	return out
 }
@@ -808,7 +813,11 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		if d.Reconcile {
 			instructions += "\n\n" + inboxReconciliationExecutionContract
 		}
-		dodChecklist := normalizeStructuredDoD(d.DoDChecklist)
+		rawDoD := make([]string, 0, len(d.DoDChecklist))
+		for _, item := range d.DoDChecklist {
+			rawDoD = append(rawDoD, item.Text)
+		}
+		dodChecklist := normalizeStructuredDoD(rawDoD)
 		if approvedPlan != nil && len(approvedPlan.Plan.DoDChecklist) > 0 {
 			// Locked to the Owner-approved plan so delegation cannot alter or
 			// inject criteria after approval.

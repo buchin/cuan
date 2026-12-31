@@ -601,7 +601,7 @@ func TestInboxDelegation_CrossRoomTaskDelegationAllowedForOwnerAndTeam(t *testin
 		Action:          "save",
 		Title:           "Feature Implementation",
 		Description:     "Implement feature.\n- [ ] Task 1 done",
-		DoDChecklist:    []string{"Task 1 done"},
+		DoDChecklist:    []task.DoDItem{{Text: "Task 1 done"}},
 		ProjectID:       "p1",
 		AuthorizationID: initMsgID,
 	}
@@ -714,7 +714,7 @@ func TestInboxDelegation_CrossRoomRevisionWithoutAuthorizationIDUsesCurrentMessa
 	initMsg := &db.ProjectMessage{ID: initMsgID, RoomID: room1ID, AuthorType: "user", Content: "Create base task", CreatedAt: now}
 	s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, initReq, initMsg)
 
-	initDelegation := inboxDelegation{Action: "save", Title: "Base Task", Description: "Initial scope\n- [ ] Initial DoD", DoDChecklist: []string{"Initial DoD"}, ProjectID: "p1", AuthorizationID: initMsgID}
+	initDelegation := inboxDelegation{Action: "save", Title: "Base Task", Description: "Initial scope\n- [ ] Initial DoD", DoDChecklist: []task.DoDItem{{Text: "Initial DoD"}}, ProjectID: "p1", AuthorizationID: initMsgID}
 	rawInit, _ := json.Marshal(initDelegation)
 	s.applyInboxDelegation(ctx, initReq, "```cuan-delegate\n"+string(rawInit)+"\n```")
 	tasks, _ := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: "p1"})
@@ -1003,7 +1003,7 @@ func TestInboxDelegation_PopulatesDoDChecklist(t *testing.T) {
 		Action:          "run",
 		Title:           "Tasks UI Mobile Cleanup",
 		Description:     "Revisi UI Tasks:\n- [x] Eliminasi ikon search\n2. Ganti dropdown select dengan filter chips\n3. Sederhanakan label Agent @sm\n4. Pastikan build lulus verifikasi",
-		DoDChecklist:    checklist,
+		DoDChecklist:    normalizeStructuredDoD(checklist),
 		ProjectName:     "Default",
 		AuthorizationID: q.MessageID,
 	}
