@@ -115,7 +115,7 @@ func normalizeDirectWorkRequest(text string) string {
 	text = strings.ToLower(strings.Join(strings.Fields(text), " "))
 	for {
 		trimmed := text
-		for _, prefix := range []string{"tolong ", "please ", "coba ", "gas ", "gas, ", "gas: "} {
+		for _, prefix := range []string{"please ", "tolong "} {
 			trimmed = strings.TrimPrefix(trimmed, prefix)
 		}
 		if trimmed != text {
