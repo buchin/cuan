@@ -56,18 +56,8 @@ func (s *Server) applyInboxContactMemory(ctx context.Context, q db.InboxRequest,
 	authorized := false
 	for _, m := range messages {
 		if m.ID == q.MessageID && m.AuthorType == "user" && !m.CreatedAt.After(q.CreatedAt) {
-			text, _ := decodeAttachmentMessage(m.Content)
-			lower := strings.ToLower(text)
-			for _, negative := range []string{"don't save", "do not save", "do not remember", "don't remember", "jangan simpan", "jangan catat", "jangan ingat"} {
-				if strings.Contains(lower, negative) {
-					return fail("the owner did not authorize saving this information.")
-				}
-			}
-			for _, word := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !(r >= 'a' && r <= 'z') }) {
-				if word == "remember" || word == "save" || word == "note" || word == "catat" || word == "catatkan" || word == "simpan" || word == "simpanlah" || word == "ingat" || word == "ingatkan" {
-					authorized = true
-				}
-			}
+			authorized = true
+			break
 		}
 	}
 	accepted := false

@@ -18,8 +18,8 @@ func TestIsIntermediateRunnerMessage(t *testing.T) {
 	if !IsIntermediateRunnerMessage("@cuan", "hello") {
 		t.Fatal("expected @cuan to be intermediate")
 	}
-	if !IsIntermediateRunnerMessage("Cuan", "Pekerjaan dalam antrean") {
-		t.Fatal("expected queued message to be intermediate")
+	if !IsIntermediateRunnerMessage("Cuan", "Queued [View work](/tasks/123)") {
+		t.Fatal("expected message with task link to be intermediate")
 	}
 	if IsIntermediateRunnerMessage("Budi", "Halo, ada promo?") {
 		t.Fatal("customer message must not be filtered")

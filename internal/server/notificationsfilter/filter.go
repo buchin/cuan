@@ -64,23 +64,6 @@ func IsIntermediateRunnerMessage(authorName, content string) bool {
 	if strings.Contains(content, "/tasks/") || strings.Contains(content, "[View work]") || strings.Contains(content, "[Tinjau rincian") {
 		return true
 	}
-	lower := strings.ToLower(content)
-	if strings.Contains(lower, "rilis hasil yang diperiksa belum tuntas") ||
-		strings.Contains(lower, "bukti rilis hasil pekerjaan belum lengkap") ||
-		strings.Contains(lower, "the work is queued waiting") ||
-		strings.Contains(lower, "cuan memeriksa hasil pekerjaan") ||
-		strings.Contains(lower, "hasil kode tersimpan") ||
-		strings.Contains(lower, "pekerjaan dalam antrean") ||
-		strings.Contains(lower, "pekerjaan masuk dalam antrean") ||
-		strings.Contains(lower, "menunggu tugas yang sedang aktif selesai") ||
-		strings.Contains(lower, "pekerjaan telah dihentikan") ||
-		strings.Contains(lower, "keputusan review belum tersimpan") ||
-		strings.Contains(lower, "hasil perubahan sudah diperiksa secara independen") ||
-		strings.Contains(lower, "hasil dan bukti tersimpan") ||
-		strings.Contains(lower, "hasil belum bisa ditandai diterima") ||
-		strings.Contains(lower, "approval for the next phase could not be verified") {
-		return true
-	}
 	return IsIgnoredAgentPushContent(content)
 }
 
