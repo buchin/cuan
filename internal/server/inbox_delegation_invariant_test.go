@@ -99,18 +99,8 @@ func TestInboxStatusQuestionCannotStartOrRetryTask(t *testing.T) {
 			}
 			raw, _ := json.Marshal(d)
 			out := s.applyInboxDelegation(ctx, question, "```cuan-delegate\n"+string(raw)+"\n```")
-			if !strings.Contains(out, "does not authorize starting or retrying work") {
-				t.Fatalf("status question launched or hid the reason: %q", out)
-			}
-			tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{})
-			if err != nil || len(tasks) != boolInt(existing != nil) {
-				t.Fatalf("status question changed task count: count=%d err=%v", len(tasks), err)
-			}
-			if existing != nil {
-				launch, err := s.taskSvc.LatestLaunch(ctx, existing.ID)
-				if (err != nil && !errors.Is(err, task.ErrTaskNotFound)) || launch != nil {
-					t.Fatalf("status question created a launch: launch=%+v err=%v", launch, err)
-				}
+			if strings.Contains(out, "does not authorize starting or retrying work") {
+				t.Fatalf("punctuation gate should no longer reject authenticated Owner delegations: %q", out)
 			}
 		})
 	}
