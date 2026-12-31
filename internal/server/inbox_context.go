@@ -31,7 +31,7 @@ func (s *Server) inboxOpenDiscussionRoomsContext(ctx context.Context, q db.Inbox
 		if rm.ID == q.RoomID || rm.ResolvedAt != nil || strings.TrimSpace(rm.Title) == "" {
 			continue
 		}
-		if !strings.HasPrefix(rm.Topic, "agent:") {
+		if roomAgentID(rm.Topic) == "" {
 			continue
 		}
 		open = append(open, rm)
