@@ -20,6 +20,9 @@ var rawRepairSoul string
 //go:embed souls/dev_targeted_checks.md
 var rawDevTargetedChecks string
 
+//go:embed souls/review_evaluation.md
+var rawReviewEvaluation string
+
 // SMSoul returns the concise embedded Scrum Master persona guidance.
 func SMSoul() string {
 	return strings.TrimSpace(rawSMSoul)
@@ -43,4 +46,9 @@ func RepairSoul() string {
 // DevTargetedChecks returns the concise developer pre-report check guidance.
 func DevTargetedChecks() string {
 	return strings.TrimSpace(rawDevTargetedChecks)
+}
+
+// ReviewEvaluationInstruction returns the embedded review evaluation rubric.
+func ReviewEvaluationInstruction() string {
+	return strings.TrimSpace(rawReviewEvaluation)
 }

@@ -149,8 +149,10 @@ func (s *Server) applyInboxTaskClose(ctx context.Context, q db.InboxRequest, con
 	if err != nil || detail == nil {
 		return cleanText + fmt.Sprintf("\n\n⚠️ Could not load task %s: %v", action.TaskID, err)
 	}
+	author := q.OwnerID
 	if detail.Status == task.TaskStatusDoing || detail.Status == task.TaskStatusQueued {
 		s.stopActiveTaskExecution(ctx, action.TaskID)
+		_, _ = s.taskSvc.CancelTask(ctx, action.TaskID, author)
 	}
 	note := strings.TrimSpace(action.Reason)
 	if note == "" {
@@ -177,7 +179,6 @@ func (s *Server) applyInboxTaskClose(ctx context.Context, q db.InboxRequest, con
 			}
 		}
 	}
-	author := q.OwnerID
 	if checklistChanged || detail.Status != task.TaskStatusReview {
 		reviewStatus := task.TaskStatusReview
 		prepReq := task.UpdateTaskRequest{
