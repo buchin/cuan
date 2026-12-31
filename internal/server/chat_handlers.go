@@ -462,9 +462,6 @@ func (s *Server) handleInternalSendConversationMessage(w http.ResponseWriter, r 
 		raw, _ := json.Marshal(attachmentMessage{Text: "Regenerate draft", RegenerateReplyID: source.ID})
 		text = attachmentEnvelope + string(raw)
 	}
-	if !archiveReview && payload.RegenerateReplyID == "" && payload.ApproveMessageID == "" && resolved.IsAgent && len(payload.AttachmentIDs) == 0 {
-		payload.ApproveMessageID = s.conversationalApprovalID(r.Context(), resolved.RoomID, text)
-	}
 	if payload.ApproveMessageID != "" {
 		if !resolved.IsAgent && resolved.RoomID != "" && s.projectStudioRepo != nil {
 			if targetMsg, err := s.projectStudioRepo.GetMessageByID(r.Context(), payload.ApproveMessageID); err == nil && targetMsg != nil && targetMsg.RoomID == resolved.RoomID && targetMsg.AuthorType == "agent" {

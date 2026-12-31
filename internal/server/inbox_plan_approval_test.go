@@ -288,16 +288,7 @@ echo provider >>`, 1)
 	if w := call("POST", "/api/v1/chat/conversations/agent_lifecycle/messages", string(bad)); w.Code != 409 {
 		t.Fatal("forged plan approved", w.Code)
 	}
-	if got := s.conversationalApprovalID(ctx, first.RoomID, "Gas"); got != first.ReplyID {
-		t.Fatal("natural approval not bound", got)
-	}
-	if got := s.conversationalApprovalID(ctx, first.RoomID, "What does this change?"); got != "" {
-		t.Fatal("question treated as consent")
-	}
-	if got := s.conversationalApprovalID(ctx, first.RoomID, "Gas?"); got != "" {
-		t.Fatal("question about proceeding treated as consent")
-	}
-	approvalPayload := map[string]string{"request_id": db.GenerateUUID(), "message": "Gas"}
+	approvalPayload := map[string]string{"request_id": db.GenerateUUID(), "message": "Approve this plan", "approve_message_id": first.ReplyID}
 	if deferFirst {
 		deferred := post(map[string]string{"request_id": db.GenerateUUID(), "message": "Not now", "approve_message_id": first.ReplyID, "plan_action": "defer"})
 		waitInboxState(t, s, deferred.RoomID, deferred.RequestID, "completed")
@@ -308,9 +299,6 @@ echo provider >>`, 1)
 		tasks, _ := s.taskSvc.ListTasks(ctx, task.TaskFilter{})
 		if len(tasks) != 0 {
 			t.Fatal("deferral started work")
-		}
-		if got := s.conversationalApprovalID(ctx, first.RoomID, "Gas"); got != "" {
-			t.Fatal("consent attached across intervening messages")
 		}
 		stored, _ := s.projectStudioRepo.(db.InboxRequestRepository).ListInboxRequests(ctx, deferred.RoomID)
 		for _, q := range stored {

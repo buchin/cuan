@@ -153,7 +153,7 @@ func (s *Server) recoverUnstartedInboxTask(ctx context.Context, d *task.TaskDeta
 		}
 		text, _ := decodeAttachmentMessage(message.Content)
 		approvedPlan := inboxPlanReceipt(trigger, message)
-		if (approvedPlan == nil || approvedPlan.Action == "defer") && !isExecutionApprovalAffirmation(text) && !isDirectProjectWork(text) {
+		if (approvedPlan == nil || approvedPlan.Action == "defer") && !isDirectProjectWork(text) {
 			return false
 		}
 	}

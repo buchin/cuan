@@ -310,13 +310,7 @@ func TestInboxContinuationWatchdogCardApproval(t *testing.T) {
 		t.Fatal("foreign owner was not rejected")
 	}
 
-	// 3. Verify conversational approval ("Gas") resolves conversationalApprovalID before new messages
-	convApproveID := s.conversationalApprovalID(ctx, room, "Gas")
-	if convApproveID != cardMsgID {
-		t.Fatalf("conversationalApprovalID expected %q, got %q", cardMsgID, convApproveID)
-	}
-
-	// 4. Verify approve payload is accepted
+	// 3. Verify approve payload is accepted
 	// Generate an authenticated user approval payload
 	approvalID := delegationMessageID("approve-plan:" + room + ":" + cardMsgID)
 	userMsgID := db.GenerateUUID()

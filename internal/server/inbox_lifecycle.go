@@ -271,9 +271,6 @@ func (s *Server) canCoalesceQueuedRequest(ctx context.Context, requests []db.Inb
 	if _, review := inboxArchiveReviewCommand(nextMsg.Content); review || strings.Contains(nextMsg.Content, "\"approval\":") || decodeInboxPlanDecision(nextMsg.Content) != nil {
 		return false
 	}
-	if s.conversationalApprovalID(ctx, next.RoomID, nextMsg.Content) != "" {
-		return false
-	}
 	if len(s.inboxAttachmentPaths(ctx, next)) > 0 {
 		return false
 	}
@@ -282,9 +279,6 @@ func (s *Server) canCoalesceQueuedRequest(ctx context.Context, requests []db.Inb
 		return false
 	}
 	if _, review := inboxArchiveReviewCommand(newerMsg.Content); review || strings.Contains(newerMsg.Content, "\"approval\":") || decodeInboxPlanDecision(newerMsg.Content) != nil {
-		return false
-	}
-	if s.conversationalApprovalID(ctx, newer.RoomID, newerMsg.Content) != "" {
 		return false
 	}
 	return true

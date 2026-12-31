@@ -930,26 +930,6 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 
 }
 
-// inboxExecutionApprovalTurn reports whether this request is an explicit owner
-// instruction to execute previously discussed work. It reads only the owner's
-// stored message, never the model's reply, so the no-claim-without-task
-// invariant does not depend on guessing reply wording.
-func (s *Server) inboxExecutionApprovalTurn(ctx context.Context, q db.InboxRequest) bool {
-	if s.projectStudioRepo == nil || q.MessageID == "" {
-		return false
-	}
-	message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
-	if err != nil || message == nil || message.RoomID != q.RoomID || message.AuthorType != "user" {
-		return false
-	}
-	if decodeInboxPlanDecision(message.Content) != nil {
-		// Button approvals carry a saved plan and have their own delegation path.
-		return false
-	}
-	text, _ := decodeAttachmentMessage(message.Content)
-	return isExecutionApprovalAffirmation(text)
-}
-
 // isTrailingQuestion reports whether text ends with a universal question mark
 // (ASCII, fullwidth, or Arabic) without relying on a language-specific word list.
 func isTrailingQuestion(text string) bool {
@@ -957,19 +937,6 @@ func isTrailingQuestion(text string) bool {
 	return strings.HasSuffix(trimmed, "?") ||
 		strings.HasSuffix(trimmed, "？") ||
 		strings.HasSuffix(trimmed, "؟")
-}
-
-// isExecutionApprovalAffirmation keeps pure acknowledgements ("oke", "siap",
-// "yes") as conversation while treating an unambiguous order to run work as an
-// execution approval.
-func isExecutionApprovalAffirmation(text string) bool {
-	clean := strings.ToLower(strings.TrimSpace(text))
-	clean = strings.Trim(clean, ".!?,:;")
-	switch clean {
-	case "oke", "ok", "siap", "yes", "go":
-		return false
-	}
-	return isApprovalAffirmation(text)
 }
 
 // inboxContentCarriesAction reports whether the reply already carries a
