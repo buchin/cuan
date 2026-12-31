@@ -25,8 +25,8 @@ func loadTaskSessionCapability() (taskcli.Capability, error) {
 		return taskcli.Capability{}, err
 	}
 	u, err := url.Parse(capData.API)
-	if err != nil || u.Scheme != "http" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") {
-		return taskcli.Capability{}, fmt.Errorf("task capability requires a loopback API: %w", taskSessionOwnerWriteError())
+	if err != nil || !taskcli.ValidTaskAgentAPIURL(u) {
+		return taskcli.Capability{}, fmt.Errorf("task capability requires a loopback API or an HTTPS task-agent endpoint: %w", taskSessionOwnerWriteError())
 	}
 	return capData, nil
 }
@@ -71,11 +71,11 @@ func doTaskSessionCapabilityRequest(ctx context.Context, capData taskcli.Capabil
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+capData.Token)
 
-	client := &http.Client{Timeout: 65 * time.Second}
-	if method == http.MethodPatch {
-		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+	client := &http.Client{
+		Timeout: 65 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
-		}
+		},
 	}
 	resp, err := client.Do(req)
 	if err != nil {

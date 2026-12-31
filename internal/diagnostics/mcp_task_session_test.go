@@ -357,3 +357,32 @@ func TestProvisionCurrentProjectRemoteMCP(t *testing.T) {
 		t.Fatalf("non-HTTPS MCP request must not reach server, got %s", calledPath)
 	}
 }
+
+func TestLoadTaskSessionCapabilityAcceptsHTTPSAndRejectsUnsafeURLs(t *testing.T) {
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+	cases := []struct {
+		name    string
+		api     string
+		wantErr bool
+	}{
+		{"loopback http", "http://127.0.0.1:8080/api/v1/task-agent/grant-1", false},
+		{"localhost http", "http://localhost:8080/api/v1/task-agent/grant-1", false},
+		{"production https task-agent", "https://app.cuan.work/api/v1/task-agent/grant-1", false},
+		{"remote plain http rejected", "http://app.cuan.work/api/v1/task-agent/grant-1", true},
+		{"https outside task-agent rejected", "https://app.cuan.work/api/v1/projects", true},
+		{"query string rejected", "https://app.cuan.work/api/v1/task-agent/grant-1?x=1", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(taskcli.Capability{API: tc.api, Token: "cap-token", TaskID: "t1", AttemptID: "a1"})
+			t.Setenv("CUAN_TASK_CAPABILITY_JSON", string(raw))
+			_, err := loadTaskSessionCapability()
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for %q, got nil", tc.api)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.api, err)
+			}
+		})
+	}
+}
