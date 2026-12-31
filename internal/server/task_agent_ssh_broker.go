@@ -113,7 +113,7 @@ func (s *Server) handleTaskAgentBuiltinSSHExec(
 	}
 	credRef := keyRef
 	usePassword := false
-	if passwordRef != "" && keyRef == "" {
+	if passwordRef != "" && (keyRef == "" || keyRef == "secret:SSH_PRIVATE_KEY") {
 		credRef = passwordRef
 		usePassword = true
 	}
@@ -125,8 +125,12 @@ func (s *Server) handleTaskAgentBuiltinSSHExec(
 	secrets := &taskResourceSecretLeases{byKey: map[string]string{}, byMarker: map[string]string{}}
 	credName := strings.TrimPrefix(credRef, "secret:")
 	if _, err := s.resolveResourceSecretReferences(r.Context(), settings, detail.ProjectID, g.TaskID, map[string]any{"cred": map[string]any{"$cuan_secret": credRef}}, secrets); err != nil || secrets.byKey[credName] == "" {
-		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: credRef, Category: "secret", ResourceName: credName, Operation: "lease", Decision: "deny", ReasonCode: "grant_or_credential_unavailable", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID})
-		respondJSONError(w, http.StatusForbidden, "SSH credential access is not granted or the credential is unavailable")
+		reasonCode := "credential_unavailable"
+		if err != nil {
+			reasonCode = err.Error()
+		}
+		recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: credRef, Category: "secret", ResourceName: credName, Operation: "lease", Decision: "deny", ReasonCode: reasonCode, PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID})
+		respondJSONError(w, http.StatusForbidden, "SSH credential "+credRef+" is unavailable or not granted")
 		return
 	}
 	if err := recordResourceAuditErr(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: credRef, Category: "secret", ResourceName: credName, Operation: "lease", Decision: "allow", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID}); err != nil {
