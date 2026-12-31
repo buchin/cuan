@@ -10,7 +10,7 @@ import {
 import { useLanguage } from '../../context/LanguageContext'
 import { ProjectResourceAccess } from '../settings/ProjectResourceAccess'
 
-export function ProjectAccessView({ project }: { project: Project }) {
+export function ProjectAccessView({ project, embedded = false }: { project: Project; embedded?: boolean }) {
   const { t } = useLanguage()
   const [resources, setResources] = useState<ProjectResource[]>([])
   const [promptInventory, setPromptInventory] = useState<PromptSizeInventory | undefined>(undefined)
@@ -81,7 +81,7 @@ export function ProjectAccessView({ project }: { project: Project }) {
   }
 
   return (
-    <section className="mx-auto w-full max-w-2xl px-4 py-5 sm:px-5">
+    <section className={embedded ? 'w-full' : 'mx-auto w-full max-w-2xl px-4 py-5 sm:px-5'}>
       <ProjectResourceAccess
         resources={resources}
         loaded={loaded}

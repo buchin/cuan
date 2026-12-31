@@ -461,7 +461,6 @@ export function ProjectsWorkspace({
               {[
                 {label: 'Activity', path: 'tasks', active: activityView || (!settingsContent && !deploymentsView && !accessView)},
                 {label: 'Deployments', path: 'deployments', active: deploymentsView},
-                {label: 'Access & materials', path: 'access', active: accessView},
                 {label: 'Settings', path: 'settings', active: !!settingsContent && !deploymentsView && !accessView}
               ].map(item => <Link
                 key={item.path}
