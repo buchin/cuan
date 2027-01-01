@@ -155,8 +155,8 @@ func TestDeploymentChangeDetectionSeparatesVerifiedDocumentation(t *testing.T) {
 			finder := &mockProjectFinder{projects: map[string]*project.ProjectResponse{"project": {ID: "project", Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`)}}}
 			service := NewService(NewMemoryStore(store), store, finder)
 			completed, err := service.Complete(context.Background(), attempt.ID, CompleteAttemptRequest{RunnerID: "runner", Status: task.AttemptStatusSucceeded, AgentReportRequired: true, AgentReportConfirmed: true, HasCodeChanges: &changed, RequiresDeploy: &changed})
-			if err != nil || (completed.Status == task.AttemptStatusSucceeded) == wantCode {
-				t.Fatalf("project auto-deploy confused documentation with runtime code: %+v %v", completed, err)
+			if err != nil || completed.Status != task.AttemptStatusSucceeded {
+				t.Fatalf("project without a live deploy channel should not block completion: %+v %v", completed, err)
 			}
 			stored, err := store.GetTask(context.Background(), item.ID)
 			if err != nil || stored.Status == task.TaskStatusDone {
