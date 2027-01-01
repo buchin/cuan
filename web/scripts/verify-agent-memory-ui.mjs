@@ -34,10 +34,6 @@ const items = [
   { id: 'memory_brand_1', category: 'brand', topic: 'Panduan suara', content: 'Gunakan nada yang hangat dan jelas.', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
   { id: 'memory_brand_2', category: 'brand', topic: 'Gaya tulisan', content: 'Pilih kalimat yang ringkas.', created_at: '2026-12-02T00:00:00Z', updated_at: '2026-12-02T00:00:00Z' },
 ]
-const candidates = [
-  { id: 'candidate_brand_1', category: 'brand', topic: 'Panduan layanan', text: 'Jawab dengan ramah.', status: 'pending', confidence: 0.9, created_at: '2026-12-03T00:00:00Z' },
-  { id: 'candidate_brand_2', category: 'brand', topic: 'Gaya ringkas', text: 'Gunakan jawaban singkat.', status: 'pending', confidence: 0.8, created_at: '2026-12-04T00:00:00Z' },
-]
 
 const webRoot = resolveWebRoot()
 const styleTag = await loadFixtureStyleTag(webRoot)
@@ -59,9 +55,6 @@ const server = await createServer({
         if (req.url === '/api/v1/auth/status') return json({ setup_required: false })
         if (req.url === '/api/v1/auth/me') return json({ user: { id: 'fixture-user', email: 'fixture@example.com', role: 'owner' } })
         if (req.url === '/api/v1/taste') return json({ items, brand_items: items, technical_items: [], total: items.length, updated_at: '2026-12-04T00:00:00Z' })
-        if (req.url?.startsWith('/api/v1/taste/candidates')) return json({ candidates, items: candidates, total: candidates.length })
-        if (req.url === '/api/v1/taste/quota') return json({ brand: { used: 2, max: 15, percentage: 13, can_auto_approve: true }, technical: { used: 0, max: 15, percentage: 0, can_auto_approve: true }, categories: {}, total_used: 2, total_max: 30, auto_approve_enabled: false, auto_approve_threshold: 0.8 })
-        if (req.url === '/api/v1/taste/config') return json({ auto_approve_enabled: false, auto_approve_threshold: 0.8 })
         if (req.url === '/') {
           res.setHeader('Content-Type', 'text/html')
           res.end(await server.transformIndexHtml('/', `<html><head><meta name="viewport" content="width=device-width, initial-scale=1.0">${styleTag}</head><body><div id="root"></div><script type="module" src="/__agent_memory_fixture.jsx"></script></body></html>`))
@@ -101,6 +94,7 @@ try {
     const count = page.getByTestId('memory-visible-count')
     await count.waitFor({ state: 'visible', timeout: 15000 })
     check(`Active default count at ${width}px`, await count.innerText(), '2 dari 2 preferensi')
+    await page.screenshot({ path: path.join(output, `agent-memory-active-${width}.png`), fullPage: true })
     await page.getByRole('tab', { name: 'Semua Memori' }).waitFor({ state: 'visible' })
     await page.getByRole('tab', { name: /Aturan Kerja|Technical|Teknis/ }).click()
     check(`Active category switch updates total at ${width}px`, await count.innerText(), '0 dari 0 preferensi')
@@ -129,31 +123,6 @@ try {
     await page.screenshot({ path: path.join(output, `agent-memory-active-category-empty-${width}.png`), fullPage: true })
     await page.getByTestId('memory-clear-filters').click()
     check(`Active category reset restores all memories at ${width}px`, await page.locator('[data-testid^="active-taste-card-"]').count(), 2)
-
-    await page.getByRole('tab', { name: /Preferensi disarankan|Suggested preferences/ }).click()
-    await count.waitFor({ state: 'visible' })
-    check(`Suggested default count at ${width}px`, await count.innerText(), '2 dari 2 preferensi')
-    await page.getByRole('tab', { name: /Aturan Kerja|Technical|Teknis/ }).click()
-    check(`Suggested category switch updates total at ${width}px`, await count.innerText(), '0 dari 0 preferensi')
-    await page.getByRole('tab', { name: 'Semua Memori' }).click()
-    check(`Suggested category reset restores total at ${width}px`, await count.innerText(), '2 dari 2 preferensi')
-    await page.getByPlaceholder('Cari memori…').fill('tidak-cocok')
-    check(`Suggested search refreshes count at ${width}px`, await count.innerText(), '0 dari 2 preferensi')
-    await page.getByRole('heading', { name: 'Tidak ada preferensi yang cocok dengan filter ini' }).waitFor({ state: 'visible' })
-    check(`Suggested search empty state has one reset action at ${width}px`, await page.locator('[data-testid="suggested-clear-filters"]').count(), 1)
-    await page.screenshot({ path: path.join(output, `agent-memory-suggested-search-empty-${width}.png`), fullPage: true })
-    await page.getByPlaceholder('Cari memori…').fill('panduan')
-    check(`Suggested matching search shows visible-to-total count at ${width}px`, await count.innerText(), '1 dari 2 preferensi')
-    await page.getByPlaceholder('Cari memori…').fill('tidak-cocok')
-    await page.getByTestId('suggested-clear-filters').click()
-    check(`Suggested search reset restores all candidates at ${width}px`, await page.locator('[data-testid^="candidate-card-"]').count(), 2)
-    await page.getByRole('tab', { name: /Aturan Kerja|Technical|Teknis/ }).click()
-    await page.getByRole('heading', { name: 'Tidak ada preferensi yang cocok dengan filter ini' }).waitFor({ state: 'visible' })
-    check(`Suggested category empty state shows zero count at ${width}px`, await count.innerText(), '0 dari 0 preferensi')
-    check(`Suggested category empty state has one reset action at ${width}px`, await page.locator('[data-testid="suggested-clear-filters"]').count(), 1)
-    await page.screenshot({ path: path.join(output, `agent-memory-suggested-category-empty-${width}.png`), fullPage: true })
-    await page.getByTestId('suggested-clear-filters').click()
-    check(`Suggested category reset restores all candidates at ${width}px`, await page.locator('[data-testid^="candidate-card-"]').count(), 2)
     await context.close()
   }
 } finally {

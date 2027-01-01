@@ -13,7 +13,6 @@ const approvalCardPath = path.join(webDir, 'src/features/inbox/ApprovalCard.tsx'
 const taskCompletionCardPath = path.join(webDir, 'src/features/inbox/TaskCompletionCard.tsx')
 const taskCardPath = path.join(webDir, 'src/features/inbox/TaskCard.tsx')
 const statusReportCardPath = path.join(webDir, 'src/components/ui/StatusReportCard.tsx')
-const tasteChipsPath = path.join(webDir, 'src/features/inbox/TasteGroundingChips.tsx')
 const inboxViewPath = path.join(webDir, 'src/features/inbox/InboxView.tsx')
 
 test('1. S60-T4: Chat Stream Typography follows the selected theme font', () => {
@@ -176,12 +175,10 @@ test('5. S60-T4: TaskCard elimination of action-primary & calm hairline aestheti
   )
 })
 
-test('6. S60-T4: StatusReportCard & TasteGroundingChips Clutter Elimination', () => {
+test('6. S60-T4: StatusReportCard Clutter Elimination', () => {
   assert.ok(fs.existsSync(statusReportCardPath), 'StatusReportCard.tsx must exist')
-  assert.ok(fs.existsSync(tasteChipsPath), 'TasteGroundingChips.tsx must exist')
 
   const reportSrc = fs.readFileSync(statusReportCardPath, 'utf8')
-  const chipsSrc = fs.readFileSync(tasteChipsPath, 'utf8')
 
   // StatusReportCard uses calm hairline borders (border-l-2 instead of border-l-4)
   assert.ok(
@@ -191,15 +188,5 @@ test('6. S60-T4: StatusReportCard & TasteGroundingChips Clutter Elimination', ()
   assert.ok(
     reportSrc.includes('border-l-2 border-l-emerald-500/70'),
     'StatusReportCard must use subtle border-l-2 border-l-emerald-500/70'
-  )
-
-  // TasteGroundingChips eliminates loud saturated cyan and amber borders
-  assert.ok(
-    !chipsSrc.includes('border-cyan-500/25') && !chipsSrc.includes('border-amber-500/25'),
-    'TasteGroundingChips must eliminate saturated cyan and amber borders'
-  )
-  assert.ok(
-    chipsSrc.includes('bg-muted/40 hover:bg-muted/70 text-muted-foreground hover:text-foreground border border-border/30'),
-    'TasteGroundingChips must use calm muted chip aesthetics'
   )
 })

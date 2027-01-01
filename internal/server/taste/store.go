@@ -5,8 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/buchin/cuan/internal/server/httpresp"
-	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,20 +13,16 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/auth"
-	"net/http"
-
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/server/httpresp"
 )
 
-// Service owns owner-scoped Taste preferences, candidates, reflection, grounding, and HTTP handlers.
+// Service owns owner-scoped explicit Agent Memory preferences, grounding, and HTTP handlers.
 type Service struct {
-	Store                   *Store
-	ProjectStudioRepo       db.ProjectStudioRepository
-	MessageGrounding        *sync.Map
-	AccountOwner            func(http.ResponseWriter, *http.Request) string
-	OperatorPreferenceText  func(string) string
-	DecodeRegenerateReplyID func(string) string
-	DurablePreferenceCue    func(string) bool
+	Store             *Store
+	ProjectStudioRepo db.ProjectStudioRepository
+	MessageGrounding  *sync.Map
+	AccountOwner      func(http.ResponseWriter, *http.Request) string
 }
 
 func respondJSON(w http.ResponseWriter, status int, payload any) {
@@ -49,63 +44,19 @@ const (
 
 	// MaxTasteItemsPerCategory limits context memory size per layer to prevent prompt bloat and token overflow.
 	MaxTasteItemsPerCategory = 15
-
-	// MaxTasteCandidates sets the safe storage quota limit for suggested/pending candidates.
-	MaxTasteCandidates = 30
-)
-
-// TasteCandidateStatus represents the review lifecycle state of a suggested taste candidate.
-type TasteCandidateStatus string
-
-const (
-	// TasteCandidateStatusSuggested indicates a newly extracted preference awaiting user review.
-	TasteCandidateStatusSuggested TasteCandidateStatus = "suggested"
-	// TasteCandidateStatusPending is an alias for suggested.
-	TasteCandidateStatusPending TasteCandidateStatus = "pending"
-	// TasteCandidateStatusAccepted indicates user approved candidate and promoted it to active TasteItem.
-	TasteCandidateStatusAccepted TasteCandidateStatus = "accepted"
-	// TasteCandidateStatusDismissed indicates user rejected/ignored candidate.
-	TasteCandidateStatusDismissed TasteCandidateStatus = "dismissed"
 )
 
 // ErrTasteItemNotFound is returned when an item cannot be found in the taste store.
 var ErrTasteItemNotFound = errors.New("taste item not found")
 
-// ErrTasteCandidateNotFound is returned when a candidate cannot be found in the taste store.
-var ErrTasteCandidateNotFound = errors.New("taste candidate not found")
-
-// ErrTasteCandidateAlreadyExists is returned when an identical candidate already exists.
-var ErrTasteCandidateAlreadyExists = errors.New("taste candidate already exists")
-
-// TasteCandidate represents an unconfirmed preference candidate extracted from user interactions.
-type TasteCandidate struct {
-	ID            string    `json:"id"`
-	Category      string    `json:"category"` // "brand" or "technical"
-	Topic         string    `json:"topic,omitempty"`
-	Text          string    `json:"text"`
-	Content       string    `json:"content,omitempty"`
-	SourceSnippet string    `json:"source_snippet,omitempty"`
-	Reason        string    `json:"reason,omitempty"`
-	Rationale     string    `json:"rationale,omitempty"`
-	Status        string    `json:"status"`     // "suggested", "accepted", "dismissed"
-	Confidence    float64   `json:"confidence"` // 0.0 - 1.0
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
-}
-
-// CandidateTaste is an alias for TasteCandidate
-type CandidateTaste = TasteCandidate
-
-// TasteItem represents a discrete taste preference memory point.
+// TasteItem represents a discrete explicit preference memory point.
 type TasteItem struct {
-	ID             string     `json:"id"`
-	Category       string     `json:"category"`
-	Topic          string     `json:"topic,omitempty"`
-	Content        string     `json:"content"`
-	AutoApproved   bool       `json:"auto_approved"`
-	AutoApprovedAt *time.Time `json:"auto_approved_at,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	ID        string    `json:"id"`
+	Category  string    `json:"category"`
+	Topic     string    `json:"topic,omitempty"`
+	Content   string    `json:"content"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // TasteProfile aggregates active taste preferences across Brand and Technical layers.
@@ -117,44 +68,9 @@ type TasteProfile struct {
 	UpdatedAt      time.Time   `json:"updated_at"`
 }
 
-// TasteConfig stores configurable auto-approval settings per owner.
-type TasteConfig struct {
-	AutoApproveEnabled   bool    `json:"auto_approve_enabled"`
-	AutoApproveThreshold float64 `json:"auto_approve_threshold"`
-}
-
-// defaultTasteConfig returns default auto-approval configuration.
-func defaultTasteConfig() TasteConfig {
-	return TasteConfig{
-		AutoApproveEnabled:   true,
-		AutoApproveThreshold: 0.80,
-	}
-}
-
-// TasteQuotaCategory provides capacity metrics for a specific taste category.
-type TasteQuotaCategory struct {
-	Used           int     `json:"used"`
-	Max            int     `json:"max"`
-	Percentage     float64 `json:"percentage"`
-	CanAutoApprove bool    `json:"can_auto_approve"`
-}
-
-// TasteQuotaResponse aggregates quota metrics and auto-approval state across all categories.
-type TasteQuotaResponse struct {
-	Brand                TasteQuotaCategory            `json:"brand"`
-	Technical            TasteQuotaCategory            `json:"technical"`
-	Categories           map[string]TasteQuotaCategory `json:"categories"`
-	TotalUsed            int                           `json:"total_used"`
-	TotalMax             int                           `json:"total_max"`
-	AutoApproveEnabled   bool                          `json:"auto_approve_enabled"`
-	AutoApproveThreshold float64                       `json:"auto_approve_threshold"`
-}
-
 type Store struct {
 	sync.RWMutex
 	profiles             map[string][]TasteItem
-	candidates           map[string][]TasteCandidate
-	configs              map[string]TasteConfig
 	ownerPreferencesPath func(string) (string, error)
 }
 
@@ -162,9 +78,7 @@ var ownerPrefsPathResolver func(string) (string, error)
 
 func NewStore(ownerPrefsPath ...func(string) (string, error)) *Store {
 	s := &Store{
-		profiles:   make(map[string][]TasteItem),
-		candidates: make(map[string][]TasteCandidate),
-		configs:    make(map[string]TasteConfig),
+		profiles: make(map[string][]TasteItem),
 	}
 	if len(ownerPrefsPath) > 0 && ownerPrefsPath[0] != nil {
 		ownerPrefsPathResolver = ownerPrefsPath[0]
@@ -180,7 +94,7 @@ func resolveOwnerPrefsPath(owner string) (string, error) {
 	return ownerPrefsPathResolver(owner)
 }
 
-// normalizeCategory normalizes and validates user input for taste categories.
+// NormalizeCategory normalizes and validates user input for taste categories.
 func NormalizeCategory(cat string) (string, error) { return normalizeCategory(cat) }
 
 func normalizeCategory(cat string) (string, error) {
@@ -339,137 +253,6 @@ func writeTastePreferences(owner string, items []TasteItem) error {
 	return err
 }
 
-func tasteCandidatesPath(owner string) (string, error) {
-	p, err := resolveOwnerPrefsPath(owner)
-	if err != nil {
-		return filepath.Join("data", "preferences", "taste-candidates-"+owner+".json"), nil
-	}
-	return strings.TrimSuffix(p, ".json") + ".taste-candidates.json", nil
-}
-
-func readTasteCandidates(owner string) ([]TasteCandidate, error) {
-	p, err := tasteCandidatesPath(owner)
-	if err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return nil, err
-	}
-	var items []TasteCandidate
-	if err := json.Unmarshal(data, &items); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-func writeTasteCandidates(owner string, items []TasteCandidate) error {
-	path, err := tasteCandidatesPath(owner)
-	if err != nil {
-		return err
-	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(items)
-	if err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".taste-candidates-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if err = f.Chmod(0600); err == nil {
-		_, err = f.Write(raw)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if e := f.Close(); err == nil {
-		err = e
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), path)
-	}
-	return err
-}
-
-func tasteConfigPath(owner string) (string, error) {
-	p, err := resolveOwnerPrefsPath(owner)
-	if err != nil {
-		return filepath.Join("data", "preferences", "taste-config-"+owner+".json"), nil
-	}
-	return strings.TrimSuffix(p, ".json") + ".taste-config.json", nil
-}
-
-func readTasteConfig(owner string) (TasteConfig, error) {
-	p, err := tasteConfigPath(owner)
-	if err != nil {
-		return defaultTasteConfig(), err
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return defaultTasteConfig(), nil
-		}
-		return defaultTasteConfig(), err
-	}
-	cfg := defaultTasteConfig()
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return defaultTasteConfig(), err
-	}
-	if cfg.AutoApproveThreshold <= 0 || cfg.AutoApproveThreshold > 1.0 {
-		cfg.AutoApproveThreshold = 0.80
-	}
-	return cfg, nil
-}
-
-func writeTasteConfig(owner string, cfg TasteConfig) error {
-	path, err := tasteConfigPath(owner)
-	if err != nil {
-		return err
-	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".taste-config-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if err = f.Chmod(0600); err == nil {
-		_, err = f.Write(raw)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if e := f.Close(); err == nil {
-		err = e
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), path)
-	}
-	return err
-}
-
-func normalizeForDeduplication(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	var b strings.Builder
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r >= 0x80 {
-			b.WriteRune(r)
-		} else if r == ' ' || r == '\t' || r == '\n' {
-			b.WriteRune(' ')
-		}
-	}
-	return strings.Join(strings.Fields(b.String()), " ")
-}
-
 func (svc *Service) GetTasteProfile(owner string) (TasteProfile, error) {
 	if svc.Store == nil {
 		svc.Store = NewStore()
@@ -524,7 +307,6 @@ func (svc *Service) CreateTasteItem(owner, category, topic, content string) (Tas
 
 	current := svc.Store.profiles[ownerKey]
 
-	// Check capacity per category
 	catCount := 0
 	for _, it := range current {
 		if it.Category == category {
@@ -582,7 +364,6 @@ func (svc *Service) UpdateTasteItem(owner, id string, category, topic, content *
 	item := current[foundIdx]
 
 	if category != nil && *category != item.Category {
-		// Category change: check target category capacity
 		targetCount := 0
 		for _, it := range current {
 			if it.ID != id && it.Category == *category {
@@ -663,8 +444,6 @@ func (svc *Service) ResetTasteProfile(owner string) (TasteProfile, error) {
 	return buildTasteProfile(items), nil
 }
 
-// formatBrandTastePrompt formats active Brand/Product Taste preferences for Chat prompt injection
-// and captures active taste grounding metadata when a capture sink is present in the context.
 type MemberKey = tasteMemberKey
 
 type tasteMemberKey struct{}
@@ -681,6 +460,8 @@ func tasteMember(ctx context.Context) string {
 	return ""
 }
 
+// FormatBrandTastePrompt formats active Brand/Product Taste preferences for Chat prompt injection
+// and captures active taste grounding metadata when a capture sink is present in the context.
 func (svc *Service) FormatBrandTastePrompt(ctx context.Context) string {
 	ownerID := tasteMember(ctx)
 	profile, err := svc.GetTasteProfile(ownerID)
@@ -710,7 +491,7 @@ func (svc *Service) FormatBrandTastePrompt(ctx context.Context) string {
 	return strings.TrimSpace(b.String())
 }
 
-// formatTechnicalTastePrompt formats active Technical Taste preferences for Dev Terminal session.md runner injection
+// FormatTechnicalTastePrompt formats active Technical Taste preferences for Dev Terminal session.md runner injection
 // and captures active technical grounding metadata when a capture sink is present in the context.
 func (svc *Service) FormatTechnicalTastePrompt(ctx context.Context) string {
 	ownerID := tasteMember(ctx)
@@ -738,506 +519,4 @@ func (svc *Service) FormatTechnicalTastePrompt(ctx context.Context) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
-}
-
-// getTasteCandidates retrieves suggested/pending candidates for an owner.
-func (svc *Service) GetTasteCandidates(owner string, filterStatus ...string) ([]TasteCandidate, error) {
-	if svc.Store == nil {
-		svc.Store = NewStore()
-	}
-	ownerKey := strings.TrimSpace(owner)
-	if ownerKey == "" {
-		ownerKey = "default"
-	}
-
-	svc.Store.RLock()
-	cached, ok := svc.Store.candidates[ownerKey]
-	svc.Store.RUnlock()
-
-	var all []TasteCandidate
-	if ok {
-		all = cached
-	} else {
-		svc.Store.Lock()
-		if cached, ok := svc.Store.candidates[ownerKey]; ok {
-			all = cached
-		} else {
-			items, err := readTasteCandidates(ownerKey)
-			if err == nil && len(items) > 0 {
-				svc.Store.candidates[ownerKey] = items
-				all = items
-			} else {
-				all = []TasteCandidate{}
-				svc.Store.candidates[ownerKey] = all
-			}
-		}
-		svc.Store.Unlock()
-	}
-
-	// Filter by status if requested.
-	// If no filter given or empty, default to pending review (suggested or pending).
-	if len(filterStatus) == 0 || filterStatus[0] == "" || filterStatus[0] == "pending" || filterStatus[0] == "suggested" {
-		var filtered []TasteCandidate
-		for _, c := range all {
-			if c.Status == string(TasteCandidateStatusSuggested) || c.Status == string(TasteCandidateStatusPending) {
-				filtered = append(filtered, c)
-			}
-		}
-		if filtered == nil {
-			filtered = []TasteCandidate{}
-		}
-		return filtered, nil
-	}
-
-	target := strings.ToLower(filterStatus[0])
-	if target == "all" {
-		return all, nil
-	}
-
-	var filtered []TasteCandidate
-	for _, c := range all {
-		if strings.ToLower(c.Status) == target {
-			filtered = append(filtered, c)
-		}
-	}
-	if filtered == nil {
-		filtered = []TasteCandidate{}
-	}
-	return filtered, nil
-}
-
-// getAllTasteCandidates returns all candidates regardless of status.
-func (svc *Service) GetAllTasteCandidates(owner string) ([]TasteCandidate, error) {
-	return svc.GetTasteCandidates(owner, "all")
-}
-
-// getTasteCandidateByID finds a candidate by ID across all statuses.
-func (svc *Service) GetTasteCandidateByID(owner, id string) (TasteCandidate, error) {
-	candidates, err := svc.GetAllTasteCandidates(owner)
-	if err != nil {
-		return TasteCandidate{}, err
-	}
-	for _, c := range candidates {
-		if c.ID == id {
-			return c, nil
-		}
-	}
-	return TasteCandidate{}, ErrTasteCandidateNotFound
-}
-
-// saveTasteCandidate stores a candidate with quota validation and deduplication.
-func (svc *Service) SaveTasteCandidate(owner string, candidate TasteCandidate) (TasteCandidate, error) {
-	if svc.Store == nil {
-		svc.Store = NewStore()
-	}
-	ownerKey := strings.TrimSpace(owner)
-	if ownerKey == "" {
-		ownerKey = "default"
-	}
-
-	// Ensure candidates are loaded
-	_, _ = svc.GetAllTasteCandidates(ownerKey)
-
-	svc.Store.Lock()
-	defer svc.Store.Unlock()
-
-	current := svc.Store.candidates[ownerKey]
-
-	// Check safe quota limit for pending candidates
-	pendingCount := 0
-	for _, c := range current {
-		if c.Status == string(TasteCandidateStatusSuggested) || c.Status == string(TasteCandidateStatusPending) {
-			pendingCount++
-		}
-	}
-
-	if pendingCount >= MaxTasteCandidates {
-		return TasteCandidate{}, fmt.Errorf("Kapasitas maksimum %d kandidat saran telah tercapai", MaxTasteCandidates)
-	}
-
-	now := time.Now().UTC()
-	if candidate.ID == "" {
-		candidate.ID = db.GenerateUUID()
-	}
-	if candidate.Status == "" {
-		candidate.Status = string(TasteCandidateStatusSuggested)
-	}
-	if candidate.Text == "" && candidate.Content != "" {
-		candidate.Text = candidate.Content
-	}
-	if candidate.Content == "" && candidate.Text != "" {
-		candidate.Content = candidate.Text
-	}
-	if candidate.Reason == "" && candidate.Rationale != "" {
-		candidate.Reason = candidate.Rationale
-	}
-	if candidate.Rationale == "" && candidate.Reason != "" {
-		candidate.Rationale = candidate.Reason
-	}
-	candidate.CreatedAt = now
-	candidate.UpdatedAt = now
-
-	// Deduplication check: check against existing candidates in store
-	normNew := normalizeForDeduplication(candidate.Text)
-	for _, c := range current {
-		if normalizeForDeduplication(c.Text) == normNew || normalizeForDeduplication(c.Content) == normNew {
-			return c, ErrTasteCandidateAlreadyExists
-		}
-	}
-
-	updated := append(current, candidate)
-	// If total candidates exceed MaxTasteCandidates * 2, prune oldest dismissed candidates
-	if len(updated) > MaxTasteCandidates*2 {
-		pruned := make([]TasteCandidate, 0, len(updated))
-		for _, c := range updated {
-			if c.Status != string(TasteCandidateStatusDismissed) {
-				pruned = append(pruned, c)
-			}
-		}
-		if len(pruned) < len(updated) {
-			updated = pruned
-		}
-	}
-
-	svc.Store.candidates[ownerKey] = updated
-	_ = writeTasteCandidates(ownerKey, updated)
-
-	return candidate, nil
-}
-
-// acceptTasteCandidate accepts a suggested candidate, promoting it to an active TasteItem in profile.
-func (svc *Service) AcceptTasteCandidate(owner, id string, overrideText, overrideTopic, overrideCategory *string) (TasteCandidate, TasteItem, error) {
-	if svc.Store == nil {
-		svc.Store = NewStore()
-	}
-	ownerKey := strings.TrimSpace(owner)
-	if ownerKey == "" {
-		ownerKey = "default"
-	}
-
-	_, _ = svc.GetTasteProfile(ownerKey)
-	_, _ = svc.GetAllTasteCandidates(ownerKey)
-
-	svc.Store.Lock()
-	defer svc.Store.Unlock()
-
-	current := svc.Store.candidates[ownerKey]
-	foundIdx := -1
-	for i, c := range current {
-		if c.ID == id {
-			foundIdx = i
-			break
-		}
-	}
-	if foundIdx == -1 {
-		return TasteCandidate{}, TasteItem{}, ErrTasteCandidateNotFound
-	}
-
-	candidate := current[foundIdx]
-
-	cat := candidate.Category
-	if overrideCategory != nil && strings.TrimSpace(*overrideCategory) != "" {
-		normCat, err := normalizeCategory(*overrideCategory)
-		if err != nil {
-			return TasteCandidate{}, TasteItem{}, err
-		}
-		cat = normCat
-	}
-	topic := candidate.Topic
-	if overrideTopic != nil {
-		topic = strings.TrimSpace(*overrideTopic)
-	}
-	content := candidate.Text
-	if overrideText != nil && strings.TrimSpace(*overrideText) != "" {
-		content = strings.TrimSpace(*overrideText)
-	}
-
-	// Validate capacity in active taste profile
-	profileCurrent := svc.Store.profiles[ownerKey]
-	catCount := 0
-	for _, it := range profileCurrent {
-		if it.Category == cat {
-			catCount++
-		}
-	}
-	if catCount >= MaxTasteItemsPerCategory {
-		return TasteCandidate{}, TasteItem{}, fmt.Errorf("Kapasitas maksimum %d butir untuk kategori '%s' telah tercapai", MaxTasteItemsPerCategory, cat)
-	}
-
-	now := time.Now().UTC()
-	item := TasteItem{
-		ID:        db.GenerateUUID(),
-		Category:  cat,
-		Topic:     topic,
-		Content:   content,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-
-	// Add item to active profile
-	updatedProfile := append(profileCurrent, item)
-	svc.Store.profiles[ownerKey] = updatedProfile
-	_ = writeTastePreferences(ownerKey, updatedProfile)
-
-	// Mark candidate as accepted
-	candidate.Category = cat
-	candidate.Topic = topic
-	candidate.Text = content
-	candidate.Content = content
-	candidate.Status = string(TasteCandidateStatusAccepted)
-	candidate.UpdatedAt = now
-	current[foundIdx] = candidate
-	svc.Store.candidates[ownerKey] = current
-	_ = writeTasteCandidates(ownerKey, current)
-
-	return candidate, item, nil
-}
-
-// dismissTasteCandidate ignores/dismisses a suggested preference candidate.
-func (svc *Service) DismissTasteCandidate(owner, id string) (TasteCandidate, error) {
-	if svc.Store == nil {
-		svc.Store = NewStore()
-	}
-	ownerKey := strings.TrimSpace(owner)
-	if ownerKey == "" {
-		ownerKey = "default"
-	}
-
-	_, _ = svc.GetAllTasteCandidates(ownerKey)
-
-	svc.Store.Lock()
-	defer svc.Store.Unlock()
-
-	current := svc.Store.candidates[ownerKey]
-	foundIdx := -1
-	for i, c := range current {
-		if c.ID == id {
-			foundIdx = i
-			break
-		}
-	}
-	if foundIdx == -1 {
-		return TasteCandidate{}, ErrTasteCandidateNotFound
-	}
-
-	candidate := current[foundIdx]
-	candidate.Status = string(TasteCandidateStatusDismissed)
-	candidate.UpdatedAt = time.Now().UTC()
-	current[foundIdx] = candidate
-	svc.Store.candidates[ownerKey] = current
-	_ = writeTasteCandidates(ownerKey, current)
-
-	return candidate, nil
-}
-
-// deleteTasteCandidate permanently removes a candidate.
-func (svc *Service) DeleteTasteCandidate(owner, id string) error {
-	if svc.Store == nil {
-		svc.Store = NewStore()
-	}
-	ownerKey := strings.TrimSpace(owner)
-	if ownerKey == "" {
-		ownerKey = "default"
-	}
-
-	_, _ = svc.GetAllTasteCandidates(ownerKey)
-
-	svc.Store.Lock()
-	defer svc.Store.Unlock()
-
-	current := svc.Store.candidates[ownerKey]
-	foundIdx := -1
-	for i, c := range current {
-		if c.ID == id {
-			foundIdx = i
-			break
-		}
-	}
-	if foundIdx == -1 {
-		return ErrTasteCandidateNotFound
-	}
-
-	updated := append(current[:foundIdx], current[foundIdx+1:]...)
-	svc.Store.candidates[ownerKey] = updated
-	_ = writeTasteCandidates(ownerKey, updated)
-
-	return nil
-}
-
-// getTasteConfig retrieves auto-approval configuration for an owner.
-func (svc *Service) GetTasteConfig(owner string) TasteConfig {
-	if svc.Store == nil {
-		svc.Store = NewStore()
-	}
-	ownerKey := strings.TrimSpace(owner)
-	if ownerKey == "" {
-		ownerKey = "default"
-	}
-
-	svc.Store.RLock()
-	cached, ok := svc.Store.configs[ownerKey]
-	svc.Store.RUnlock()
-	if ok {
-		return cached
-	}
-
-	svc.Store.Lock()
-	defer svc.Store.Unlock()
-
-	if cached, ok := svc.Store.configs[ownerKey]; ok {
-		return cached
-	}
-
-	cfg, err := readTasteConfig(ownerKey)
-	if err != nil {
-		cfg = defaultTasteConfig()
-	}
-	svc.Store.configs[ownerKey] = cfg
-	return cfg
-}
-
-// updateTasteConfig updates auto-approval settings for an owner.
-func (svc *Service) UpdateTasteConfig(owner string, enabled *bool, threshold *float64) (TasteConfig, error) {
-	if svc.Store == nil {
-		svc.Store = NewStore()
-	}
-	ownerKey := strings.TrimSpace(owner)
-	if ownerKey == "" {
-		ownerKey = "default"
-	}
-
-	if threshold != nil {
-		if *threshold < 0.0 || *threshold > 1.0 {
-			return TasteConfig{}, fmt.Errorf("Threshold harus berada dalam rentang 0.0 hingga 1.0")
-		}
-	}
-
-	svc.Store.Lock()
-	defer svc.Store.Unlock()
-
-	cfg, ok := svc.Store.configs[ownerKey]
-	if !ok {
-		var err error
-		cfg, err = readTasteConfig(ownerKey)
-		if err != nil {
-			cfg = defaultTasteConfig()
-		}
-	}
-
-	if enabled != nil {
-		cfg.AutoApproveEnabled = *enabled
-	}
-	if threshold != nil {
-		cfg.AutoApproveThreshold = math.Round(*threshold*100) / 100
-	}
-
-	svc.Store.configs[ownerKey] = cfg
-	_ = writeTasteConfig(ownerKey, cfg)
-
-	return cfg, nil
-}
-
-// getTasteQuota computes real-time quota usage and auto-approval eligibility per category.
-func (svc *Service) GetTasteQuota(owner string) (TasteQuotaResponse, error) {
-	profile, err := svc.GetTasteProfile(owner)
-	if err != nil {
-		return TasteQuotaResponse{}, err
-	}
-	cfg := svc.GetTasteConfig(owner)
-
-	brandUsed := len(profile.BrandItems)
-	techUsed := len(profile.TechnicalItems)
-	maxPerCat := MaxTasteItemsPerCategory // 15
-
-	brandPct := math.Round((float64(brandUsed)/float64(maxPerCat)*100.0)*10) / 10
-	techPct := math.Round((float64(techUsed)/float64(maxPerCat)*100.0)*10) / 10
-
-	brandCanAuto := cfg.AutoApproveEnabled && brandUsed < maxPerCat
-	techCanAuto := cfg.AutoApproveEnabled && techUsed < maxPerCat
-
-	brandQuota := TasteQuotaCategory{
-		Used:           brandUsed,
-		Max:            maxPerCat,
-		Percentage:     brandPct,
-		CanAutoApprove: brandCanAuto,
-	}
-	techQuota := TasteQuotaCategory{
-		Used:           techUsed,
-		Max:            maxPerCat,
-		Percentage:     techPct,
-		CanAutoApprove: techCanAuto,
-	}
-
-	return TasteQuotaResponse{
-		Brand:     brandQuota,
-		Technical: techQuota,
-		Categories: map[string]TasteQuotaCategory{
-			string(TasteCategoryBrand):     brandQuota,
-			string(TasteCategoryTechnical): techQuota,
-		},
-		TotalUsed:            brandUsed + techUsed,
-		TotalMax:             maxPerCat * 2,
-		AutoApproveEnabled:   cfg.AutoApproveEnabled,
-		AutoApproveThreshold: cfg.AutoApproveThreshold,
-	}, nil
-}
-
-// undoTasteCandidate reverts an auto-approved candidate back to pending review and removes the active TasteItem.
-func (svc *Service) UndoTasteCandidate(owner, id string) (TasteCandidate, error) {
-	if svc.Store == nil {
-		svc.Store = NewStore()
-	}
-	ownerKey := strings.TrimSpace(owner)
-	if ownerKey == "" {
-		ownerKey = "default"
-	}
-
-	_, _ = svc.GetTasteProfile(ownerKey)
-	_, _ = svc.GetAllTasteCandidates(ownerKey)
-
-	svc.Store.Lock()
-	defer svc.Store.Unlock()
-
-	currentCandidates := svc.Store.candidates[ownerKey]
-	foundIdx := -1
-	for i, c := range currentCandidates {
-		if c.ID == id {
-			foundIdx = i
-			break
-		}
-	}
-	if foundIdx == -1 {
-		return TasteCandidate{}, ErrTasteCandidateNotFound
-	}
-
-	cand := currentCandidates[foundIdx]
-	normText := normalizeForDeduplication(cand.Text)
-	if normText == "" {
-		normText = normalizeForDeduplication(cand.Content)
-	}
-
-	// Remove matching active TasteItem if auto-approved
-	currentProfile := svc.Store.profiles[ownerKey]
-	itemIdx := -1
-	for i, it := range currentProfile {
-		if it.AutoApproved && normalizeForDeduplication(it.Content) == normText {
-			itemIdx = i
-			break
-		}
-	}
-	if itemIdx != -1 {
-		currentProfile = append(currentProfile[:itemIdx], currentProfile[itemIdx+1:]...)
-		svc.Store.profiles[ownerKey] = currentProfile
-		_ = writeTastePreferences(ownerKey, currentProfile)
-	}
-
-	// Revert candidate status back to suggested
-	now := time.Now().UTC()
-	cand.Status = string(TasteCandidateStatusSuggested)
-	cand.UpdatedAt = now
-	currentCandidates[foundIdx] = cand
-	svc.Store.candidates[ownerKey] = currentCandidates
-	_ = writeTasteCandidates(ownerKey, currentCandidates)
-
-	return cand, nil
 }

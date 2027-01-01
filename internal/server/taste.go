@@ -12,33 +12,19 @@ import (
 type (
 	tasteStore                     = taste.Store
 	TasteCategory                  = taste.TasteCategory
-	TasteCandidateStatus           = taste.TasteCandidateStatus
 	TasteItem                      = taste.TasteItem
-	TasteCandidate                 = taste.TasteCandidate
 	TasteProfile                   = taste.TasteProfile
-	TasteConfig                    = taste.TasteConfig
-	TasteQuotaResponse             = taste.TasteQuotaResponse
-	ReflectTasteRequest            = taste.ReflectTasteRequest
-	ReflectTasteResponse           = taste.ReflectTasteResponse
 	GroundingTaste                 = taste.GroundingTaste
 	SessionGroundingTastesResponse = taste.SessionGroundingTastesResponse
 )
 
 const (
-	TasteCategoryBrand            = taste.TasteCategoryBrand
-	TasteCategoryTechnical        = taste.TasteCategoryTechnical
-	MaxTasteItemsPerCategory      = taste.MaxTasteItemsPerCategory
-	MaxTasteCandidates            = taste.MaxTasteCandidates
-	TasteCandidateStatusSuggested = taste.TasteCandidateStatusSuggested
-	TasteCandidateStatusPending   = taste.TasteCandidateStatusPending
-	TasteCandidateStatusAccepted  = taste.TasteCandidateStatusAccepted
-	TasteCandidateStatusDismissed = taste.TasteCandidateStatusDismissed
+	TasteCategoryBrand       = taste.TasteCategoryBrand
+	TasteCategoryTechnical   = taste.TasteCategoryTechnical
+	MaxTasteItemsPerCategory = taste.MaxTasteItemsPerCategory
 )
 
-var (
-	ErrTasteItemNotFound      = taste.ErrTasteItemNotFound
-	ErrTasteCandidateNotFound = taste.ErrTasteCandidateNotFound
-)
+var ErrTasteItemNotFound = taste.ErrTasteItemNotFound
 
 type tasteMemberKey = taste.MemberKey
 
@@ -48,13 +34,10 @@ func newTasteStore() *tasteStore { return taste.NewStore(ownerPreferencesPath) }
 
 func (s *Server) tasteSvc() *taste.Service {
 	return &taste.Service{
-		Store:                   s.taste,
-		ProjectStudioRepo:       s.projectStudioRepo,
-		MessageGrounding:        &s.messageGrounding,
-		AccountOwner:            s.accountOwner,
-		OperatorPreferenceText:  operatorPreferenceText,
-		DecodeRegenerateReplyID: decodeRegenerateReplyID,
-		DurablePreferenceCue:    durablePreferenceCue.MatchString,
+		Store:             s.taste,
+		ProjectStudioRepo: s.projectStudioRepo,
+		MessageGrounding:  &s.messageGrounding,
+		AccountOwner:      s.accountOwner,
 	}
 }
 
@@ -85,26 +68,8 @@ func (s *Server) formatTechnicalTastePrompt(ctx context.Context) string {
 func (s *Server) FormatTechnicalTastePrompt(ctx context.Context) string {
 	return s.tasteSvc().FormatTechnicalTastePrompt(ctx)
 }
-func (s *Server) getTasteCandidates(owner string, filterStatus ...string) ([]TasteCandidate, error) {
-	return s.tasteSvc().GetTasteCandidates(owner, filterStatus...)
-}
-func ExtractTasteCandidates(text string, activeItems []TasteItem, existingCandidates []TasteCandidate, fallbackCategory ...string) []TasteCandidate {
-	return taste.ExtractTasteCandidates(text, activeItems, existingCandidates, fallbackCategory...)
-}
-
 func WithTasteGroundingCapture(ctx context.Context, sink *[]GroundingTaste) context.Context {
 	return taste.WithTasteGroundingCapture(ctx, sink)
-}
-
-func (s *Server) updateTasteConfig(owner string, enabled *bool, threshold *float64) (TasteConfig, error) {
-	return s.tasteSvc().UpdateTasteConfig(owner, enabled, threshold)
-}
-
-func (s *Server) getTasteConfig(owner string) TasteConfig {
-	return s.tasteSvc().GetTasteConfig(owner)
-}
-func (s *Server) reflectTaste(ctx context.Context, owner string, req ReflectTasteRequest) ([]TasteCandidate, error) {
-	return s.tasteSvc().ReflectTaste(ctx, owner, req)
 }
 func (s *Server) FormatBrandTastePromptWithGrounding(ctx context.Context) (string, []GroundingTaste) {
 	return s.tasteSvc().FormatBrandTastePromptWithGrounding(ctx)

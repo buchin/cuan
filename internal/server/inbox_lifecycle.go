@@ -378,9 +378,6 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	if sourceErr == nil && sourceMessage != nil && sourceMessage.AuthorType == "user" && sourceMessage.AuthorID == "operator_user" && decodeRegenerateReplyID(sourceMessage.Content) != "" {
 		ctx = context.WithValue(ctx, inboxRegenerateReplyKey{}, true)
 	}
-	if !isCodexReplyCheck(q) {
-		s.learnInboxPreferences(ctx, q)
-	}
 	handoffPersistenceRetry := false
 	ctx = context.WithValue(ctx, inboxHandoffPersistenceKey{}, &handoffPersistenceRetry)
 	reviewRefresh := false
