@@ -304,6 +304,7 @@ export function InboxView({
   }, [])
 
   const followTail = useRef(true)
+  const wasInlineTerminalRef = useRef(false)
   const lastScrollTopRef = useRef(0)
   const programmaticScrollRef = useRef(false)
   const messageContentRef = useRef<HTMLDivElement>(null)
@@ -1461,6 +1462,22 @@ export function InboxView({
     list.scrollTop = nextTop
     lastScrollTopRef.current = list.scrollTop
   }, [])
+
+  // The terminal replaces the message list without changing its messages.
+  // Restore follow-tail when the list returns so the mode switch itself lands
+  // on the latest conversation message, even if the user had scrolled up.
+  useLayoutEffect(() => {
+    const returnedToChat = wasInlineTerminalRef.current && !showInlineTerminal
+    wasInlineTerminalRef.current = showInlineTerminal
+    if (!returnedToChat) return
+
+    followTail.current = true
+    setHasNewMessages(false)
+    hasNewMessagesRef.current = false
+    setUnreadCount(0)
+    setShowScrollBottom(false)
+    if (messageListRef.current) pinScrollToBottom(messageListRef.current)
+  }, [showInlineTerminal, pinScrollToBottom])
 
   // Only scroll for a new message, not identical polling results.
   useLayoutEffect(() => {
