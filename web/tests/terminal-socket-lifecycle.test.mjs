@@ -94,8 +94,10 @@ test('computeTerminalSessionStatus overrides stale cancelled/interrupted state w
   const compiled = ts.transpileModule(fnText.replace(/^export\s+/, ''), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText
-  const compute = new Function('workStatus', 'workStatusBadgeClass', 'attemptLabel', `${compiled}; return computeTerminalSessionStatus`)(
+  const compute = new Function('workStatus', 'workDisplayStatus', 'activePhaseDotStatus', 'workStatusBadgeClass', 'attemptLabel', `${compiled}; return computeTerminalSessionStatus`)(
     (d) => (d?.status === 'cancelled' ? 'Cancelled' : 'Working'),
+    (d) => (d?.status === 'cancelled' ? 'Cancelled' : 'Working'),
+    () => 'working',
     () => '',
     (a) => a?.status || '',
   )

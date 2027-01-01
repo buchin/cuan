@@ -7,7 +7,7 @@ import type { TaskAttempt, TaskDetail } from '../../../api/types'
 import { StatusDot, type StatusDotVariant } from '../../../components/ui/StatusDot'
 import { Badge } from '../../../components/ui/badge'
 import { cn } from '../../../lib/utils'
-import { attemptLabel, workStatus, workStatusBadgeClass } from '../task-ui'
+import { activePhaseDotStatus, attemptLabel, workDisplayStatus, workStatus, workStatusBadgeClass } from '../task-ui'
 
 export interface UpstreamStatusInfo {
   sync_status?: string
@@ -140,6 +140,7 @@ export function computeTerminalSessionStatus({
             : 'Live'
           : status
 
+  const displayStatus = detail ? workDisplayStatus(detail) : status
   const dotVariant: StatusDotVariant = isDedicatedTerminal
     ? isStoppedOrCancelled
       ? 'neutral'
@@ -149,7 +150,7 @@ export function computeTerminalSessionStatus({
           ? 'warning'
           : 'neutral'
     : isWorking
-      ? 'working'
+      ? activePhaseDotStatus(displayStatus)
       : status === 'Completed' || status === 'Answered'
         ? 'success'
         : status === 'Needs attention'

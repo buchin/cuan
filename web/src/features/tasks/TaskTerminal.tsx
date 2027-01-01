@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import { Badge } from '../../components/ui/badge'
+import { StatusDot } from '../../components/ui/StatusDot'
 import { getAuthToken } from '../../api/client'
 import { tasksApi, type LiveTaskSession, type TaskLog } from '../../api/tasks'
 import type { TaskAttempt, TaskDetail } from '../../api/types'
@@ -1957,7 +1958,7 @@ export function TaskTerminal({
               className="gap-1.5 px-2 py-0.5 text-[11px] font-medium"
               role="status"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse task-pulse-subtle" />
+              <StatusDot status="healthy" pulse size="xs" aria-hidden />
               <span>{language === 'id' ? '• Berjalan' : '• Live'}</span>
             </Badge>
           ) : (
@@ -1985,17 +1986,19 @@ export function TaskTerminal({
             </span>
           )}
           {!(isTaskActive && (connection === 'streaming' || connection === 'connected')) && (
-            <span
-              aria-hidden
-              className={
-                'mx-1 h-1.5 w-1.5 shrink-0 rounded-full ' +
-                (connection === 'connected' || connection === 'streaming'
-                  ? 'bg-emerald-500 animate-pulse task-pulse-subtle'
+            <StatusDot
+              status={
+                connection === 'connected' || connection === 'streaming'
+                  ? 'healthy'
                   : connection === 'saved'
-                    ? 'bg-muted-foreground'
-                    : 'bg-amber-500')
+                    ? 'neutral'
+                    : 'warning'
               }
+              pulse={connection === 'connected' || connection === 'streaming'}
+              size="xs"
+              className="mx-1"
               title={connection}
+              aria-hidden
             />
           )}
         </div>
@@ -2314,7 +2317,7 @@ export function TaskTerminal({
             role="status"
             className="pointer-events-none absolute top-3 right-3 z-30 inline-flex items-center gap-1.5 rounded-full border border-neutral-700 bg-neutral-900/90 px-3 py-1 text-xs text-neutral-300 backdrop-blur-md shadow-md transition-all animate-in fade-in"
           >
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+            <StatusDot status="warning" pulse size="xs" aria-hidden />
             <span>{notice}</span>
           </div>
         )}

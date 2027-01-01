@@ -3022,7 +3022,7 @@ export function InboxView({
                   <button
                     type="button"
                     disabled={loadingOlder}
-                    className="min-h-11 rounded-md border border-border bg-card px-4 py-2 text-xs font-medium text-foreground hover:bg-muted active:scale-95 transition-all inline-flex items-center gap-2 shadow-sm disabled:opacity-50"
+                    className="min-h-9 rounded-full px-3.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/40 active:scale-95 transition-all inline-flex items-center gap-2 disabled:opacity-50"
                     onClick={loadOlderMessages}
                   >
                     {loadingOlder && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}

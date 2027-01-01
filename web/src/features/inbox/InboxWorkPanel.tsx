@@ -5,6 +5,7 @@ import { useLanguage } from '../../context/LanguageContext'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { SurfaceHeader } from '../../components/layout/SurfaceHeader'
 import { IconButton } from '../../components/ui/IconButton'
+import { StatusDot } from '../../components/ui/StatusDot'
 import { sameTaskRefreshState, tasksApi, type ActiveTerminalSession, type LiveTaskSession, type TaskRefreshState } from '../../api/tasks'
 import type { Task, TaskDetail } from '../../api/types'
 import { TaskWorkDetails } from '../tasks/TaskWorkDetails'
@@ -274,6 +275,16 @@ export function InboxWorkPanel({
                 >
                   <X className="h-4 w-4" />
                 </button>
+              ) : null
+            }
+            statusDot={
+              detail ? (
+                <StatusDot
+                  status={dotVariant}
+                  pulse={active || dotVariant === 'review'}
+                  size="xs"
+                  label={statusLabel}
+                />
               ) : null
             }
             statusBadge={

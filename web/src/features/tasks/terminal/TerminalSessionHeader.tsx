@@ -89,6 +89,7 @@ export interface TerminalSessionHeaderProps {
   onRefreshTerminals: () => void
   leading?: ReactNode
   trailing?: ReactNode
+  statusDot?: ReactNode
   statusBadge: ReactNode
   pinTerminal?: boolean
   onTogglePin?: () => void
@@ -126,6 +127,7 @@ export function TerminalSessionHeader({
   onRefreshTerminals,
   leading,
   trailing,
+  statusDot,
   statusBadge,
   pinTerminal,
   onTogglePin,
@@ -184,6 +186,7 @@ export function TerminalSessionHeader({
       <div className="flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1">
         {leading}
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {statusDot && <span className="shrink-0 inline-flex items-center pl-0.5">{statusDot}</span>}
           <ActiveTerminalSwitcher
             currentTaskId={taskId}
             currentTitle={formatTerminalDisplayTitle(title, taskId)}

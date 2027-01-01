@@ -60,8 +60,8 @@ test('2. S64-T2: Calm Status Badge ("• Berjalan" / "• Live") Things 3 Standa
     'TaskTerminal must render calm status badge "• Berjalan" (id) or "• Live" (en)',
   )
   assert.ok(
-    content.includes('bg-emerald-500 animate-pulse'),
-    'TaskTerminal status badge must include subtle emerald pulse dot',
+    content.includes('<StatusDot status="healthy" pulse'),
+    'TaskTerminal status badge must include shared pulsing StatusDot (healthy)',
   )
   assert.ok(
     content.includes('<Badge') && content.includes('variant="success"'),
