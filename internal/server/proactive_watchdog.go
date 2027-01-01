@@ -102,7 +102,7 @@ func (s *Server) recordWatchdogDiagnostic(ctx context.Context, taskID, attemptID
 	if attemptID != "" {
 		attemptRef = &attemptID
 	}
-	_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+	if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
 		ID:           taskActivityID("watchdog-diagnostic", taskID, attemptID, code),
 		TaskID:       taskID,
 		AttemptID:    attemptRef,
@@ -110,7 +110,9 @@ func (s *Server) recordWatchdogDiagnostic(ctx context.Context, taskID, attemptID
 		Author:       "watchdog",
 		Message:      code,
 		CreatedAt:    time.Now().UTC(),
-	})
+	}); err != nil {
+		log.Printf("[watchdog] task=%s code=%s record diagnostic failed: %v", taskID, code, err)
+	}
 }
 
 // StartProactiveWatchdog starts a periodic background watchdog daemon to proactively

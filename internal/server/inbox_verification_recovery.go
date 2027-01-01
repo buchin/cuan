@@ -146,7 +146,9 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 		checked := time.Now().UTC().Truncate(time.Microsecond)
 		receipt, _ := json.Marshal(task.VerificationCapacity{OwnerID: origin.OwnerID, AccountID: brain.ID, CheckedAt: checked, PreparationPolicy: policy})
 		event := &task.TaskActivity{ID: eventPrefix + d.LatestAttempt.ID, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: eventType, Author: "coordinator", NewStatus: "ready", Message: string(receipt), CreatedAt: checked}
-		_ = s.taskSvc.Store().CreateActivity(ctx, event)
+		if err := s.taskSvc.Store().CreateActivity(ctx, event); err != nil {
+			log.Printf("[recoverSourceVerifier] task=%s attempt=%s record event=%s failed (re-reading store): %v", d.ID, d.LatestAttempt.ID, eventType, err)
+		}
 		events, readErr := s.taskSvc.Store().ListActivities(ctx, d.ID)
 		if readErr != nil {
 			return false

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log"
 	"encoding/json"
 	"strconv"
 	"time"
@@ -136,7 +137,7 @@ func (s *Server) recordVerificationAdmissionDeferral(ctx context.Context, d *tas
 	// in-memory detail this function receives is a snapshot taken before the
 	// earlier receipts were written.
 	seq := strconv.Itoa(s.verificationAdmissionDeferralCount(ctx, d) + 1)
-	_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+	if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
 		ID:           taskActivityID(verificationAdmissionDeferred, d.ID, attemptID, seq),
 		TaskID:       d.ID,
 		AttemptID:    &attemptID,
@@ -145,7 +146,9 @@ func (s *Server) recordVerificationAdmissionDeferral(ctx context.Context, d *tas
 		NewStatus:    "deferred",
 		Message:      string(raw),
 		CreatedAt:    time.Now().UTC(),
-	})
+	}); err != nil {
+		log.Printf("[verification-admission] task=%s attempt=%s record deferral failed: %v", d.ID, attemptID, err)
+	}
 }
 
 // sweepDeferredVerificationAdmissions is the entry point the watchdog calls. It

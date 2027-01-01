@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -683,13 +684,20 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 		respondJSONError(w, 503, "Could not save cancellation. Check the launch status before retrying.")
 		return
 	}
+	markCancelled := func() {
+		cancelled := task.TaskStatusCancelled
+		if _, uErr := s.taskSvc.UpdateTask(r.Context(), taskID, author, task.UpdateTaskRequest{Status: &cancelled}); uErr != nil {
+			log.Printf("[task-cancel] task=%s update status=cancelled failed: %v", taskID, uErr)
+		}
+		if s.projectStudioRepo != nil {
+			if sErr := s.projectStudioRepo.UpdateTaskStatus(r.Context(), taskID, "cancelled"); sErr != nil {
+				log.Printf("[task-cancel] task=%s sync studio status=cancelled failed: %v", taskID, sErr)
+			}
+		}
+	}
 	att, err := s.taskSvc.CancelTask(r.Context(), taskID, author)
 	if cancelledLaunches > 0 && (errors.Is(err, task.ErrAttemptNotFound) || errors.Is(err, task.ErrInvalidTaskInput)) {
-		cancelled := task.TaskStatusCancelled
-		_, _ = s.taskSvc.UpdateTask(r.Context(), taskID, author, task.UpdateTaskRequest{Status: &cancelled})
-		if s.projectStudioRepo != nil {
-			_ = s.projectStudioRepo.UpdateTaskStatus(r.Context(), taskID, "cancelled")
-		}
+		markCancelled()
 		if detail, e := s.taskSvc.GetTaskDetail(r.Context(), taskID); e == nil {
 			s.closeOpenTaskPullRequestAsync(r.Context(), author, detail)
 			s.publishInbox(detail.SourceRoomID)
@@ -707,11 +715,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, task.ErrInvalidTaskInput) {
-			cancelled := task.TaskStatusCancelled
-			_, _ = s.taskSvc.UpdateTask(r.Context(), taskID, author, task.UpdateTaskRequest{Status: &cancelled})
-			if s.projectStudioRepo != nil {
-				_ = s.projectStudioRepo.UpdateTaskStatus(r.Context(), taskID, "cancelled")
-			}
+			markCancelled()
 			if s.terminalManager != nil {
 				_ = s.terminalManager.CloseSession(taskID)
 			}
@@ -733,11 +737,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cancelled := task.TaskStatusCancelled
-	_, _ = s.taskSvc.UpdateTask(r.Context(), taskID, author, task.UpdateTaskRequest{Status: &cancelled})
-	if s.projectStudioRepo != nil {
-		_ = s.projectStudioRepo.UpdateTaskStatus(r.Context(), taskID, "cancelled")
-	}
+	markCancelled()
 	if s.runnerSupervisor != nil && att != nil {
 		s.runnerSupervisor.CancelAttempt(att.ID)
 	}

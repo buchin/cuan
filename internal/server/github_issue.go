@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -201,14 +202,16 @@ func (s *Server) closeOpenTaskPullRequestOnCancel(ctx context.Context, actor str
 	}
 	closed, found, closeErr := client.ClosePullRequestForBranch(ctx, repoOwner, repoName, headBranch, token)
 	if closeErr == nil && found && closed != nil && s.taskSvc != nil && s.taskSvc.Store() != nil {
-		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
 			ID:           fmt.Sprintf("github-pr-closed:%s:%d", detail.ID, closed.Number),
 			TaskID:       detail.ID,
 			ActivityType: "github_pr_closed",
 			Author:       "system",
 			Message:      "Closed open PR " + closed.HTMLURL + " after task cancellation.",
 			CreatedAt:    time.Now().UTC(),
-		})
+		}); err != nil {
+			log.Printf("[github-issue] task=%s pr=%d record pr closed failed: %v", detail.ID, closed.Number, err)
+		}
 	}
 }
 

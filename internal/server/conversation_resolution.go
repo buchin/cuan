@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -416,7 +417,9 @@ func (s *Server) cancelUnfinishedConversationTasks(ctx context.Context, id strin
 				}
 				item.Status = "cancelled"
 				item.UpdatedAt = now
-				_ = s.taskSvc.Store().UpdateTask(ctx, item)
+				if err := s.taskSvc.Store().UpdateTask(ctx, item); err != nil {
+					log.Printf("[conversation-resolution] task=%s cancel update failed: %v", item.ID, err)
+				}
 				if s.taskSvc != nil {
 					_, _ = s.taskSvc.CancelLaunches(ctx, item.ID, now)
 					_ = s.taskSvc.FinishTaskLaunches(ctx, item.ID, "cancelled")
