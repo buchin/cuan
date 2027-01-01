@@ -23,8 +23,9 @@ test('InboxView: distinguishes topic rooms from direct agent chat and preserves 
   )
 
   // isSameConversation must check isDirect before matching agent_id
+  const helpersContent = fs.readFileSync(path.join(__dirname, '../src/features/inbox/inbox-view-helpers.ts'), 'utf8')
   assert.ok(
-    content.includes('isDirect ? contact.agent_id : \'\''),
+    helpersContent.includes('isDirect ? contact.agent_id : \'\''),
     'isSameConversation must only match agent_id for direct agent chat, never for topic rooms',
   )
 })

@@ -227,9 +227,16 @@ test('12. Chat Loading Performance: InboxView has SWR conversation cache and cal
     /conversationCache\s*=\s*new Map/,
     'inbox-cache.ts must maintain an in-memory SWR conversationCache for 0ms room switching',
   )
+  const overlaysPath = path.join(srcDir, 'features/inbox/InboxOverlays.tsx')
+  const overlaysContent = fs.readFileSync(overlaysPath, 'utf8')
   assert.match(
     content,
+    /<ChatLoadingSkeleton\s*\/>/,
+    'InboxView must render ChatLoadingSkeleton when opening a new room',
+  )
+  assert.match(
+    overlaysContent,
     /data-testid="chat-loading-skeleton"/,
-    'InboxView must display a calm loading skeleton stream when opening a new room',
+    'InboxOverlays must define a calm loading skeleton stream',
   )
 })

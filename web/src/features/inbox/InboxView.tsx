@@ -18,7 +18,6 @@ import { startsMessageGroup } from './message-group'
 import { PageHeader, PageTitle } from '../../components/layout/PageHeader'
 import { IconButton } from '../../components/ui/IconButton'
 import { Avatar } from '../../components/ui/Avatar'
-import { ActionDialog } from '../../components/dialogs/ActionDialog'
 import { updateItemPreference } from '../../hooks/useArchivedItems'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
 import { useConnectionClock } from '../agents/useConnectionClock'
@@ -77,7 +76,6 @@ import {
   Copy,
   Undo2,
   Loader2,
-  X,
   Inbox as InboxIcon,
 } from 'lucide-react'
 import { Task } from '../../api/types'
@@ -118,6 +116,17 @@ import { isInternalNoteMessage, isOutgoingMessage } from './message-alignment'
 import { isNoOpManualReply } from './noop-manual-reply'
 import { cn } from '../../lib/utils'
 import { InboxSubPanel, ContactFilterTab } from './InboxSubPanel'
+import {
+  isSameConversation,
+  groupRequestAttempts,
+  indexLatestRequestsByMessage,
+  computeRegeneratingDrafts,
+} from './inbox-view-helpers'
+import {
+  ChatLoadingSkeleton,
+  DeleteMessageDialog,
+  SystemUpdateToast,
+} from './InboxOverlays'
 
 
 const CannedResponsesDialog = lazy(() =>
@@ -164,26 +173,6 @@ interface InboxViewProps {
   onCreateProject?: () => void
   checkRuntime?: boolean
   onRetrySetup?: () => void
-}
-
-function isSameConversation(a?: string | null, b?: string | null, contact?: ChatContact | null): boolean {
-  if (!a || !b) return false
-  if (a === b) return true
-  if (!contact) return false
-  const isDirect = Boolean(
-    contact.type === 'agent' &&
-    (contact.id.startsWith('contact_') || contact.id === contact.agent_id || contact.id === 'cuan' || contact.conversation_id === 'cuan')
-  )
-  const ids = new Set(
-    [
-      contact.conversation_id,
-      contact.id,
-      isDirect ? contact.agent_id : '',
-      isDirect && contact.agent_id ? 'contact_' + contact.agent_id : '',
-      isDirect ? contact.name?.toLowerCase() : '',
-    ].filter(Boolean) as string[],
-  )
-  return ids.has(a) && ids.has(b)
 }
 
 export function InboxView({
@@ -1918,49 +1907,25 @@ export function InboxView({
     }
   }
 
-  const requestAttempts = useMemo(() => {
-    const grouped = new Map<string, InboxRequest[]>()
-    for (const request of requests) {
-      const attempts = grouped.get(request.message_id) || []
-      attempts.push(request)
-      grouped.set(request.message_id, attempts)
-    }
-    return grouped
-  }, [requests])
-  const requestsByMessage = useMemo(() => {
-    const ids = new Set(messages.map((message) => message.uuid).filter(Boolean))
-    const index = new Map<string, InboxRequest[]>()
-    const latest = new Map<string, InboxRequest>()
-    for (const request of requests) {
-      const previous = latest.get(request.message_id)
-      if (!previous || Date.parse(request.created_at) > Date.parse(previous.created_at) ||
-          (Date.parse(request.created_at) === Date.parse(previous.created_at) && request.request_id > previous.request_id)) {
-        latest.set(request.message_id, request)
-      }
-    }
-    for (const request of latest.values()) {
-      const key = ids.has(request.reply_id)
-        ? request.reply_id
-        : request.message_id
-      if (key) index.set(key, [...(index.get(key) || []), request])
-    }
-    return index
-  }, [messages, requests])
-  const regeneratingDrafts = useMemo(() => {
-    const sourceByControl = new Map(messages.filter((m) => m.regenerate_reply_id && m.uuid).map((m) => [m.uuid!, m.regenerate_reply_id!]))
-    const active = new Set<string>()
-    for (const q of requests) {
-      const source = sourceByControl.get(q.message_id)
-      if (source && ['queued', 'running', 'cancelling'].includes(q.state)) active.add(source)
-    }
-    if (regenerationStart?.convId === activeConvRef.current) {
-      const request = requests.find((q) => q.request_id === regenerationStart.requestId)
-      if ((!request && (!sendError || retryCount < 3 || sending)) || (request && ['queued', 'running', 'cancelling'].includes(request.state))) active.add(regenerationStart.sourceId)
-    }
-    const pending = pendingRef.current
-    if (pending?.convId === activeConvRef.current && pending.regenerateReplyId && (sending || retryCount < 3)) active.add(pending.regenerateReplyId)
-    return active
-  }, [messages, requests, sending, retryCount, regenerationStart, sendError])
+  const requestAttempts = useMemo(() => groupRequestAttempts(requests), [requests])
+  const requestsByMessage = useMemo(
+    () => indexLatestRequestsByMessage(messages, requests),
+    [messages, requests],
+  )
+  const regeneratingDrafts = useMemo(
+    () =>
+      computeRegeneratingDrafts({
+        messages,
+        requests,
+        activeConvId: activeConvRef.current,
+        regenerationStart,
+        pending: pendingRef.current,
+        sending,
+        retryCount,
+        sendError,
+      }),
+    [messages, requests, sending, retryCount, regenerationStart, sendError],
+  )
 
   const renderedMessages = useMemo(() => {
     let previousBubbleMessage: ChatMessage | undefined
@@ -2925,31 +2890,7 @@ export function InboxView({
                 className="inbox-message-list wa-conversation calm-conversation min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 sm:px-6 sm:py-4 space-y-2"
               >
                 <div ref={messageContentRef} className="calm-stream-constraint max-w-[75ch] mx-auto w-full space-y-2 pb-4">
-              {messages.length === 0 && loading && (
-                <div className="py-8 px-4 space-y-4 max-w-lg mx-auto animate-pulse" data-testid="chat-loading-skeleton">
-                  <div className="flex gap-3 items-start">
-                    <div className="h-8 w-8 rounded-full bg-muted/60 shrink-0" />
-                    <div className="space-y-2 flex-1">
-                      <div className="h-3 w-24 rounded bg-muted/60" />
-                      <div className="h-14 w-3/4 rounded-2xl bg-muted/40" />
-                    </div>
-                  </div>
-                  <div className="flex gap-3 items-start justify-end">
-                    <div className="space-y-2 flex-1 flex flex-col items-end">
-                      <div className="h-3 w-20 rounded bg-muted/60" />
-                      <div className="h-10 w-2/3 rounded-2xl bg-muted/40" />
-                    </div>
-                    <div className="h-8 w-8 rounded-full bg-muted/60 shrink-0" />
-                  </div>
-                  <div className="flex gap-3 items-start">
-                    <div className="h-8 w-8 rounded-full bg-muted/60 shrink-0" />
-                    <div className="space-y-2 flex-1">
-                      <div className="h-3 w-32 rounded bg-muted/60" />
-                      <div className="h-16 w-5/6 rounded-2xl bg-muted/40" />
-                    </div>
-                  </div>
-                </div>
-              )}
+              {messages.length === 0 && loading && <ChatLoadingSkeleton />}
               {messages.length === 0 && !loading && (
                 <div className="flex flex-col items-center justify-center py-10 px-4 text-center text-muted-foreground space-y-3 max-w-sm mx-auto">
                   {activeContact?.type === 'customer' ? (
@@ -3455,74 +3396,24 @@ export function InboxView({
         </Suspense>
       )}
 
-      <ActionDialog
-        open={!!deletingMessage}
-        title={t('Delete message')}
+      <DeleteMessageDialog
+        message={deletingMessage}
         busy={deletingBusy}
+        error={deleteError}
+        t={t}
         onClose={() => {
-          if (!deletingBusy) {
-            setDeletingMessage(null)
-            setDeleteError('')
-          }
+          setDeletingMessage(null)
+          setDeleteError('')
         }}
-      >
-        <div className="space-y-4">
-          <p className="text-sm text-muted-foreground">
-            {t('This message will be permanently deleted from the conversation.')}
-          </p>
-          {deletingMessage && (
-            <p className="rounded-md bg-muted/50 px-3 py-2 text-xs text-foreground/80 line-clamp-3">
-              {deletingMessage.content || deletingMessage.message}
-            </p>
-          )}
-          {deleteError && (
-            <p role="alert" className="text-xs text-destructive">{deleteError}</p>
-          )}
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              disabled={deletingBusy}
-              onClick={() => {
-                setDeletingMessage(null)
-                setDeleteError('')
-              }}
-              className="btn-secondary min-h-9 px-3 py-1.5 text-sm"
-            >
-              {t('Cancel')}
-            </button>
-            <button
-              type="button"
-              disabled={deletingBusy}
-              onClick={() => void confirmDeleteMessage()}
-              data-confirm-delete-message
-              className="inline-flex min-h-9 items-center justify-center rounded-md bg-destructive px-3.5 py-1.5 text-sm font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50"
-            >
-              {t('Delete message')}
-            </button>
-          </div>
-        </div>
-      </ActionDialog>
+        onConfirm={() => void confirmDeleteMessage()}
+      />
 
       {systemToast && (
-        <aside
-          role="status"
-          aria-live="polite"
-          data-testid="system-update-toast"
-          className="fixed inset-x-4 bottom-20 md:left-auto md:right-6 md:bottom-28 z-50 mx-auto md:mx-0 max-w-md md:max-w-sm flex items-center gap-2.5 pl-3.5 pr-2 py-2.5 rounded-2xl bg-popover/95 backdrop-blur border border-border/50 shadow-md text-xs text-popover-foreground transition-all animate-in fade-in slide-in-from-bottom-2"
-        >
-          <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
-          <span className="flex-1 font-normal text-foreground/90 leading-snug">
-            {systemToast.message}
-          </span>
-          <button
-            type="button"
-            onClick={() => setSystemToast(null)}
-            className="p-1 rounded-full text-muted-foreground hover:text-foreground transition-colors shrink-0"
-            aria-label={t('Dismiss')}
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </aside>
+        <SystemUpdateToast
+          message={systemToast.message}
+          t={t}
+          onDismiss={() => setSystemToast(null)}
+        />
       )}
     </div>
   )
