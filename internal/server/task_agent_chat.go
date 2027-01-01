@@ -48,7 +48,7 @@ func (s *Server) requireIsolatedTaskRoom(w http.ResponseWriter, r *http.Request,
 	return room, true
 }
 
-func (s *Server) isReadableInternalRoom(r *http.Request, g taskAgentGrant, room *db.ProjectRoom) bool {
+func (s *Server) isReadableInternalRoom(_ *http.Request, g taskAgentGrant, room *db.ProjectRoom) bool {
 	if room == nil {
 		return false
 	}
@@ -59,10 +59,8 @@ func (s *Server) isReadableInternalRoom(r *http.Request, g taskAgentGrant, room 
 	if room.ActorType == db.ActorTypeTaskSession && strings.TrimSpace(room.CreatedByTaskID) != "" {
 		return false
 	}
-	// Never expose customer/visitor conversations via task-agent cross-chat read.
-	if s.isCustomerRoom(r.Context(), room.ID) {
-		return false
-	}
+	// Internal-team tasks can read both internal and customer conversations read-only
+	// for full support/debugging context. Customer-scoped tasks remain strictly isolated.
 	return true
 }
 
