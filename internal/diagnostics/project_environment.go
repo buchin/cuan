@@ -19,11 +19,12 @@ var environmentKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // ProjectEnvironmentResult never includes values unless explicitly requested.
 type ProjectEnvironmentResult struct {
-	ProjectID string            `json:"project_id"`
-	UpdatedAt string            `json:"updated_at"`
-	Keys      []string          `json:"keys"`
-	Values    map[string]string `json:"values"`
-	Redacted  bool              `json:"redacted"`
+	ProjectID  string            `json:"project_id"`
+	UpdatedAt  string            `json:"updated_at"`
+	Keys       []string          `json:"keys"`
+	SharedKeys []string          `json:"shared_keys,omitempty"`
+	Values     map[string]string `json:"values"`
+	Redacted   bool              `json:"redacted"`
 }
 
 func environmentResult(p map[string]any, reveal bool) ProjectEnvironmentResult {
@@ -53,7 +54,7 @@ func environmentResult(p map[string]any, reveal bool) ProjectEnvironmentResult {
 	sort.Strings(keys)
 	id, _ := p["id"].(string)
 	version, _ := p["updated_at"].(string)
-	return ProjectEnvironmentResult{id, version, keys, values, !reveal || hasWriteOnlyValues}
+	return ProjectEnvironmentResult{ProjectID: id, UpdatedAt: version, Keys: keys, Values: values, Redacted: !reveal || hasWriteOnlyValues}
 }
 
 func (c *CuanClient) environmentProject(ctx context.Context, id string) (map[string]any, error) {
@@ -78,7 +79,13 @@ func (c *CuanClient) GetProjectEnvironment(ctx context.Context, id string, revea
 	if err != nil {
 		return ProjectEnvironmentResult{}, err
 	}
-	return environmentResult(p, reveal), nil
+	res := environmentResult(p, reveal)
+	if strings.TrimSpace(res.ProjectID) != project.ProjectIDOps {
+		if ops, opsErr := c.GetProject(ctx, project.ProjectIDOps); opsErr == nil && ops["id"] != nil {
+			res.SharedKeys = environmentResult(ops, false).Keys
+		}
+	}
+	return res, nil
 }
 
 // UpdateProjectEnvironment merges selected keys while preserving other settings.

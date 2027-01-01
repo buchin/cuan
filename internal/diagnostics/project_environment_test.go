@@ -25,10 +25,19 @@ func environmentFixture(t *testing.T, status int) (*CuanClient, *int) {
 		}
 		switch r.Method {
 		case http.MethodGet:
-			if r.URL.Path != "/api/v1/projects/cuan-id" {
+			switch r.URL.Path {
+			case "/api/v1/projects/cuan-id":
+				_ = json.NewEncoder(w).Encode(p)
+			case "/api/v1/projects/ops":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id": "ops", "updated_at": "2026-11-03T00:00:00Z",
+					"metadata": map[string]any{
+						"cuan_encrypted_environment": map[string]any{"NEW_VPS_HOST": "cipher-host", "NEW_VPS_USER": "cipher-user"},
+					},
+				})
+			default:
 				t.Errorf("unexpected get path: %s", r.URL.Path)
 			}
-			_ = json.NewEncoder(w).Encode(p)
 		case http.MethodPatch:
 			patches++
 			if r.URL.Path != "/api/v1/projects/cuan-id/settings" {
@@ -91,6 +100,13 @@ func TestProjectEnvironmentMergeAndRedaction(t *testing.T) {
 	redacted, err := c.GetProjectEnvironment(ctx, "cuan-id", false)
 	if err != nil || redacted.Values["KEEP"] != "[REDACTED]" {
 		t.Fatal("read must redact by default")
+	}
+	if len(redacted.SharedKeys) != 2 || redacted.SharedKeys[0] != "NEW_VPS_HOST" || redacted.SharedKeys[1] != "NEW_VPS_USER" {
+		t.Fatalf("expected global Secrets key names without values, got %+v", redacted.SharedKeys)
+	}
+	redactedJSON, _ := json.Marshal(redacted)
+	if strings.Contains(string(redactedJSON), "cipher-host") || strings.Contains(string(redactedJSON), "cipher-user") {
+		t.Fatal("shared secret ciphertext leaked through get_project_environment")
 	}
 }
 

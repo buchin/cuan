@@ -11,7 +11,7 @@ import (
 
 func TestTaskPublicationRequiresExactSavedReceipt(t *testing.T) {
 	commit := strings.Repeat("a", 40)
-	for _, scenario := range []string{"confirmed", "wrong commit", "wrong branch", "not pushed", "empty response", "rejected", "trailing response"} {
+	for _, scenario := range []string{"confirmed", "confirmed on default branch", "wrong commit", "wrong branch", "not pushed", "empty response", "rejected", "trailing response"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Setenv("GH_TOKEN", "AMBIENT_HOST_TOKEN")
 			t.Setenv("GITHUB_TOKEN", "AMBIENT_OTHER_TOKEN")
@@ -27,6 +27,9 @@ func TestTaskPublicationRequiresExactSavedReceipt(t *testing.T) {
 					return
 				}
 				actual, branch, pushed := commit, "task/id", true
+				if scenario == "confirmed on default branch" {
+					branch = "main"
+				}
 				if scenario == "wrong commit" {
 					actual = strings.Repeat("b", 40)
 				}
@@ -44,8 +47,13 @@ func TestTaskPublicationRequiresExactSavedReceipt(t *testing.T) {
 			defer api.Close()
 			r := &Runner{httpClient: api.Client()}
 			result := &CompleteAttemptRequest{CommitSHA: commit}
-			err := r.publishTaskExecution(context.Background(), &TaskAgentCapability{API: api.URL + "/task", Token: "bound-capability"}, result, "task/id")
-			if scenario == "confirmed" {
+			var err error
+			if scenario == "confirmed on default branch" {
+				err = r.publishTaskExecutionWithBundle(context.Background(), &TaskAgentCapability{API: api.URL + "/task", Token: "bound-capability"}, result, "", "task/id", "main")
+			} else {
+				err = r.publishTaskExecution(context.Background(), &TaskAgentCapability{API: api.URL + "/task", Token: "bound-capability"}, result, "task/id")
+			}
+			if scenario == "confirmed" || scenario == "confirmed on default branch" {
 				if err != nil || result.PRNumber != 7 {
 					t.Fatal("confirmed publication lost", err, result)
 				}

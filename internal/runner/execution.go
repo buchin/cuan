@@ -370,7 +370,7 @@ func (r *Runner) postExecutionGitFlow(ctx context.Context, ws *git.TaskWorkspace
 				compReq.BranchName = ws.BranchName
 			}
 		}
-		r.publishCleanTaskBranch(ctx, att, claim, compReq, ws)
+		r.publishCleanTaskBranch(ctx, att, claim, compReq, ws, claim.DefaultBranch)
 		return
 	}
 	if lane != task.ExecutionCategoryCode || compReq.Status != task.AttemptStatusSucceeded || ws == nil || r.gitClient == nil {
@@ -465,14 +465,14 @@ func (r *Runner) postExecutionGitFlow(ctx context.Context, ws *git.TaskWorkspace
 
 	// Publication uses the task capability and the owner's saved connection.
 	// Never import runner-host GitHub credentials into a Cuan user's work.
-	r.publishCleanTaskBranch(ctx, att, claim, compReq, ws)
+	r.publishCleanTaskBranch(ctx, att, claim, compReq, ws, defaultBranch)
 }
 
-func (r *Runner) publishCleanTaskBranch(ctx context.Context, att *task.TaskAttempt, claim ClaimTaskResponse, compReq *CompleteAttemptRequest, ws *git.TaskWorkspace) {
+func (r *Runner) publishCleanTaskBranch(ctx context.Context, att *task.TaskAttempt, claim ClaimTaskResponse, compReq *CompleteAttemptRequest, ws *git.TaskWorkspace, defaultBranch string) {
 	if compReq.CommitSHA == "" || claim.RepoOwner == "" || claim.RepoName == "" {
 		return
 	}
-	if err := r.publishTaskExecutionWithBundle(ctx, claim.TaskAgent, compReq, ws.Path, ws.BranchName); err != nil {
+	if err := r.publishTaskExecutionWithBundle(ctx, claim.TaskAgent, compReq, ws.Path, ws.BranchName, strings.TrimSpace(defaultBranch)); err != nil {
 		r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Task publication not confirmed: %v. Local commit is preserved.", err))
 	} else {
 		r.streamLogLine(ctx, att.ID, "system", "Task branch saved through the project's GitHub connection.")

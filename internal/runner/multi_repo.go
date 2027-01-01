@@ -208,7 +208,7 @@ func (r *Runner) postExecutionMultiRepoGitFlow(ctx context.Context, ws *git.Task
 			singleWS := *ws
 			singleWS.Path = item.Repo.Path
 			singleWS.BranchName = item.BranchName
-			r.publishCleanTaskBranch(ctx, att, claim, compReq, &singleWS)
+			r.publishCleanTaskBranch(ctx, att, claim, compReq, &singleWS, item.Repo.DefaultBranch)
 			continue
 		}
 		if err := r.publishCrossProjectRepo(ctx, claim.TaskAgent, item); err != nil {

@@ -14,10 +14,10 @@ import (
 )
 
 func (r *Runner) publishTaskExecution(ctx context.Context, capability *TaskAgentCapability, result *CompleteAttemptRequest, branch string) error {
-	return r.publishTaskExecutionWithBundle(ctx, capability, result, "", branch)
+	return r.publishTaskExecutionWithBundle(ctx, capability, result, "", branch, "")
 }
 
-func (r *Runner) publishTaskExecutionWithBundle(ctx context.Context, capability *TaskAgentCapability, result *CompleteAttemptRequest, wsPath, branch string) error {
+func (r *Runner) publishTaskExecutionWithBundle(ctx context.Context, capability *TaskAgentCapability, result *CompleteAttemptRequest, wsPath, branch, defaultBranch string) error {
 	if capability == nil || capability.API == "" || capability.Token == "" || result.CommitSHA == "" {
 		return errors.New("The bound task publication channel or committed result is unavailable")
 	}
@@ -79,7 +79,8 @@ func (r *Runner) publishTaskExecutionWithBundle(ctx context.Context, capability 
 	if decoder.Decode(&receipt) != nil || decoder.Decode(new(any)) != io.EOF {
 		return errors.New("The publication receipt could not be parsed")
 	}
-	if !receipt.Pushed || receipt.Commit != result.CommitSHA || receipt.Branch != branch {
+	allowedBranch := receipt.Branch == branch || (defaultBranch != "" && receipt.Branch == defaultBranch)
+	if !receipt.Pushed || receipt.Commit != result.CommitSHA || !allowedBranch {
 		return fmt.Errorf("The publication receipt does not confirm this exact task branch and commit (expected branch=%s commit=%s, got pushed=%t branch=%s commit=%s)", branch, result.CommitSHA, receipt.Pushed, receipt.Branch, receipt.Commit)
 	}
 	if receipt.PR != nil {
