@@ -297,7 +297,7 @@ func (s *Server) syncedProjectsCatalogPrompt(ctx context.Context, d *task.TaskDe
 	if len(lines) == 0 {
 		return ""
 	}
-	return "Cross-project workspace access (internal team): all synced project repositories below are available to open on demand inside this task workspace (`cuan repo projects`, `cuan repo open <name-or-id>`). Never claim a registered synced repository is unavailable just because this task started under another project.\n" + strings.Join(lines, "\n")
+	return "Cross-project workspace access (internal team): all synced project repositories below are available to open and push on demand inside this task workspace (`cuan repo projects`, `cuan repo open <name-or-id>`, `cuan repo push --project <name-or-id> [--allow-default]`). Never claim a registered synced repository is unavailable just because this task started under another project.\n" + strings.Join(lines, "\n")
 }
 
 // POST /api/v1/task-agent/{id}/workspace/projects/{projectRef}/push

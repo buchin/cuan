@@ -124,3 +124,51 @@ func runRepoOpen(args []string, out, errOut io.Writer) int {
 	fmt.Fprintf(out, "%s %s at %s (branch %s, head %s)\n", action, res.Name, res.Path, res.BranchName, res.HeadCommit)
 	return 0
 }
+
+func runRepoPushTaskSession(targetRef, branch string, publish, jsonOutput bool, out, errOut io.Writer) int {
+	capData, err := loadTaskSessionCapability()
+	if err != nil {
+		fmt.Fprintf(errOut, "repo push requires an active task session capability: %v\n", err)
+		return 1
+	}
+	targetRef = strings.TrimSpace(targetRef)
+	if targetRef == "" {
+		fmt.Fprintln(errOut, "Usage: cuan repo push --project <project-id-or-name> [--branch <name>] [--allow-default] [--json]")
+		return 2
+	}
+	payload := map[string]any{"publish": publish}
+	if strings.TrimSpace(branch) != "" {
+		payload["branch"] = strings.TrimSpace(branch)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	status, raw, err := doTaskSessionCapabilityRequest(ctx, capData, http.MethodPost, "/workspace/projects/"+url.PathEscape(targetRef)+"/push", payload)
+	if err != nil {
+		fmt.Fprintf(errOut, "Could not push project %q: %v\n", targetRef, err)
+		return 1
+	}
+	if status < 200 || status >= 300 {
+		fmt.Fprintf(errOut, "Failed to push project %q (HTTP %d): %s\n", targetRef, status, strings.TrimSpace(string(raw)))
+		return 1
+	}
+	if jsonOutput {
+		fmt.Fprintln(out, strings.TrimSpace(string(raw)))
+		return 0
+	}
+	var res struct {
+		Name           string `json:"name"`
+		Branch         string `json:"branch"`
+		CommitSHA      string `json:"commit_sha"`
+		PullRequestURL string `json:"pull_request_url"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		fmt.Fprintln(out, strings.TrimSpace(string(raw)))
+		return 0
+	}
+	if res.PullRequestURL != "" {
+		fmt.Fprintf(out, "Pushed %s (%s @ %s, PR: %s)\n", res.Name, res.Branch, res.CommitSHA, res.PullRequestURL)
+	} else {
+		fmt.Fprintf(out, "Pushed %s (%s @ %s)\n", res.Name, res.Branch, res.CommitSHA)
+	}
+	return 0
+}

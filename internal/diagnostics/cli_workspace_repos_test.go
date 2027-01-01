@@ -40,6 +40,17 @@ func TestRepoProjectsAndOpenCLI(t *testing.T) {
 				"head_commit": "abcdef123456",
 				"reused":      false,
 			})
+		case "/api/v1/task-agent/task-1/workspace/projects/termapi/push":
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req["publish"] != true {
+				t.Errorf("expected publish=true, got %+v", req)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":       "termapi",
+				"branch":     "main",
+				"commit_sha": "abcdef123456",
+			})
 		default:
 			http.NotFound(w, r)
 		}
@@ -74,7 +85,15 @@ func TestRepoProjectsAndOpenCLI(t *testing.T) {
 	if !strings.Contains(out.String(), "Opened termapi at ") || !strings.Contains(out.String(), "task/task-1") {
 		t.Fatalf("unexpected open output:\n%s", out.String())
 	}
-	if len(seen) != 2 || seen[0] != "GET /api/v1/task-agent/task-1/workspace/projects" || seen[1] != "POST /api/v1/task-agent/task-1/workspace/projects/termapi/open" {
+	out.Reset()
+	errOut.Reset()
+	if code := RunRepoCLI([]string{"push", "--project", "termapi", "--allow-default"}, &out, &errOut); code != 0 {
+		t.Fatalf("cuan repo push termapi failed (%d): %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "Pushed termapi (main @ abcdef123456)") {
+		t.Fatalf("unexpected push output:\n%s", out.String())
+	}
+	if len(seen) != 3 || seen[0] != "GET /api/v1/task-agent/task-1/workspace/projects" || seen[1] != "POST /api/v1/task-agent/task-1/workspace/projects/termapi/open" || seen[2] != "POST /api/v1/task-agent/task-1/workspace/projects/termapi/push" {
 		t.Fatalf("unexpected requests: %v", seen)
 	}
 }

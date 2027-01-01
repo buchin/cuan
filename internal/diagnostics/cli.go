@@ -318,6 +318,26 @@ func runRepoPush(args []string, out, errOut io.Writer) int {
 		return 2
 	}
 
+	if boundTaskSession() && (GetCuanClient() == nil || !GetCuanClient().IsConfigured()) {
+		targetRef := strings.TrimSpace(*projectFlag)
+		targetDir := strings.TrimSpace(*pathFlag)
+		if targetDir == "" {
+			targetDir, _ = os.Getwd()
+		}
+		if targetRef == "" {
+			targetRef = filepath.Base(filepath.Clean(targetDir))
+		}
+		branch := strings.TrimSpace(*branchFlag)
+		if branch == "" {
+			ctxB, cancelB := context.WithTimeout(context.Background(), 10*time.Second)
+			if branches, err := InspectGitBranches(ctxB, targetDir); err == nil && strings.TrimSpace(branches.Current) != "" {
+				branch = strings.TrimSpace(branches.Current)
+			}
+			cancelB()
+		}
+		return runRepoPushTaskSession(targetRef, branch, *allowDefaultFlag, *jsonFlag, out, errOut)
+	}
+
 	client := GetCuanClient()
 	if client == nil || !client.IsConfigured() {
 		fmt.Fprintln(errOut, "Configure the Cuan connection first (cuan config set ...).")
