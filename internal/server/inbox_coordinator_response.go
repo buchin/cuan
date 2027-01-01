@@ -21,7 +21,9 @@ const inboxDelegationPayloadSchema = `{"type":"object","properties":{"proposal_m
 
 const inboxPromptOptionItemSchema = `{"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"},"reason":{"type":"string"},"variant":{"enum":["primary","outline","ghost"]}},"required":["id","label"],"additionalProperties":false}`
 
-const inboxPromptChoicesPayloadSchema = `{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":` + inboxPromptOptionItemSchema + `},"allow_other":{"type":"boolean"}},"additionalProperties":false}`
+const inboxPromptInputSchema = `{"type":"object","properties":{"type":{"type":"string","enum":["text","password","number","email","url","date","time","datetime-local","datetime-range"]},"label":{"type":"string"},"placeholder":{"type":"string"},"min":{"type":"string"},"max":{"type":"string"},"step":{"type":"string"},"start_label":{"type":"string"},"end_label":{"type":"string"},"max_hours":{"type":"integer"},"submit_label":{"type":"string"}},"required":["type"],"additionalProperties":false}`
+
+const inboxPromptChoicesPayloadSchema = `{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":` + inboxPromptOptionItemSchema + `},"allow_other":{"type":"boolean"},"input":{"anyOf":[{"type":"null"},` + inboxPromptInputSchema + `]}},"additionalProperties":false}`
 
 // inboxActionMarkerByKind is the single source of truth mapping every
 // structured coordinator action kind to its canonical fence marker.
@@ -90,7 +92,7 @@ const inboxScrumMasterDirectives = `
 - Never print, echo, or leak production secrets/tokens/API keys. Check ` + "`get_project_environment`" + ` before asking for credentials via ` + "`secret_input`" + ` (` + "`target: \"shared_env\"`" + ` for cross-project/VPS keys, ` + "`target: \"project_env\"`" + ` for single-project keys; never ` + "`vault`" + `). For new project-scoped HTTPS MCP tokens, pipe into ` + "`POST /api/v1/task-agent/{id}/apps/provision-remote`" + ` write-only. Only ask the Owner to configure a secret directly for existing third-party credentials they hold or when no write-only path exists.
 - To close/defer a task at the Owner's request, emit ` + "`action.kind=\"task_close\"`" + ` — never spawn a readonly worker just to close.
 - For an ungranted key/resource, ask once in chat with ` + "`prompt_choices`" + ` and emit ` + "`resource_grant`" + ` on approval (never send the PO to Settings).
-- For ` + "`prompt_choices`" + `: ` + nextOptionsQualityRule + ` Include 1-3 concise clickable options when offering concrete follow-ups (also alongside non-card actions).
+- For ` + "`prompt_choices`" + `: ` + nextOptionsQualityRule + ` Include 1-3 concise clickable options when offering concrete follow-ups (also alongside non-card actions). When asking the user to supply a concrete value (e.g. OTP code, email, URL, number, date/time), include ` + "`input`" + ` (e.g. ` + "`{\"type\":\"text\",\"placeholder\":\"123456\",\"submit_label\":\"Kirim kode\"}`" + `) so the UI renders a real inline input box instead of a dead-end button like "Kirim kode OTP".
 - When approving an existing saved proposal card, emit delegation with ONLY ` + "`proposal_message_id`" + ` and ` + "`authorization_message_id`" + `.
 - Verify outcomes against PO intent before claiming done; distinguish code-ready/pushed from live in production in plain everyday Indonesian (zero git/flag jargon).
 - Never downgrade execution requests (` + "`code`" + `/` + "`ops`" + `) to readonly; split multi-layer work into small shippable phases (` + "`auto_continue_until_gate`" + `).`

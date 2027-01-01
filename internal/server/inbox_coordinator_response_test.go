@@ -144,6 +144,23 @@ func TestCoordinatorExplicitChoiceRequiresStructuredOptionsWithoutApproval(t *te
 	if _, err := decodeInboxCoordinatorResponse(string(conflictRaw)); err == nil {
 		t.Fatal("expected approval + top-level prompt_choices to be rejected")
 	}
+	// Structured prompt_choices.input (e.g. inline OTP entry) decodes and preserves input cleanly.
+	otpChoices := map[string]any{
+		"question": "Masukkan kode OTP 6 digit dari inbox Buchin:",
+		"input": map[string]any{
+			"type":         "text",
+			"placeholder":  "123456",
+			"submit_label": "Kirim kode",
+		},
+	}
+	otpOut, err := decodeInboxCoordinatorResponse(coordinatorJSON("Silakan masukkan kode OTP.", "prompt_choices", otpChoices))
+	if err != nil {
+		t.Fatalf("expected prompt_choices with inline input to decode cleanly: %v", err)
+	}
+	_, parsedOTP := splitInboxPromptChoices("agent", otpOut)
+	if parsedOTP == nil || parsedOTP.Input == nil || parsedOTP.Input.Type != "text" || parsedOTP.Input.Placeholder != "123456" {
+		t.Fatalf("expected preserved prompt_choices.input, got %+v", parsedOTP)
+	}
 }
 
 func TestCoordinatorResponseRejectsAmbiguousOrUnmanagedActions(t *testing.T) {
