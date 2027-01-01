@@ -37,5 +37,6 @@ test('InboxView swaps right pane inline to embedded InboxWorkPanel when Terminal
   assert.ok(inboxViewSrc.includes('<InboxWorkPanel\n                embedded'))
   assert.ok(workPanelSrc.includes('embedded?: boolean'))
   assert.ok(workPanelSrc.includes("data-testid={embedded ? 'inbox-inline-terminal' : 'inbox-work-panel'}"))
-  assert.ok(workPanelSrc.includes('{!embedded && ('))
+  assert.ok(workPanelSrc.includes('!embedded && !wide ? ('))
+  assert.ok(workPanelSrc.includes('!embedded && wide ? ('))
 })
