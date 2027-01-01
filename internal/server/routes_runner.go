@@ -415,9 +415,35 @@ func (s *Server) runnerRecoveryContext(ctx context.Context, taskID, currentAttem
 		b.WriteString("\nContinue from this evidence; re-check it before relying on it.\n")
 		break
 	}
-	if roomID := strings.TrimSpace(detail.SourceRoomID); roomID != "" {
-		b.WriteString("\n\n## Source conversation\n")
-		fmt.Fprintf(&b, "Room ID: %s — run `cuan chat messages %s --all` to read the latest PO directions before acting or reporting blocked.\n", roomID, roomID)
+	if roomID := strings.TrimSpace(detail.SourceRoomID); roomID != "" && s.projectStudioRepo != nil {
+		if msgs, msgErr := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID); msgErr == nil && len(msgs) > 0 {
+			var recentUser []string
+			budget := 2400
+			for i := len(msgs) - 1; i >= 0 && len(recentUser) < 6 && budget > 0; i-- {
+				m := msgs[i]
+				if m.AuthorType != "user" {
+					continue
+				}
+				text := strings.TrimSpace(m.Content)
+				if text == "" {
+					continue
+				}
+				clipped := truncateProjectText(text, 600)
+				if len(clipped) > budget && len(recentUser) > 0 {
+					break
+				}
+				budget -= len(clipped)
+				recentUser = append(recentUser, clipped)
+			}
+			if len(recentUser) > 0 {
+				b.WriteString("\n\n## Latest PO messages from source conversation\n")
+				for i := len(recentUser) - 1; i >= 0; i-- {
+					b.WriteString("- ")
+					b.WriteString(recentUser[i])
+					b.WriteString("\n")
+				}
+			}
+		}
 	}
 	var revisions []string
 	seenRev := make(map[string]bool)

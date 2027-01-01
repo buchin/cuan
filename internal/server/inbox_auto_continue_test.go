@@ -378,6 +378,18 @@ func TestResolveAutoContinueState_InheritsRoomRootGoalAcrossProjects(t *testing.
 func TestRunnerRecoveryContextRetainsRevisionCommentsAndRoomPointer(t *testing.T) {
 	ctx := context.Background()
 	s, d, q := stalledReviewFixture(t, "doing")
+	if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     q.RoomID,
+		AuthorType: "user",
+		AuthorID:   "operator_user",
+		AuthorName: "Owner",
+		Content:    "Nerd berada di server yang sama dengan Dojo.",
+		CreatedAt:  time.Now().UTC(),
+		UpdatedAt:  time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.taskSvc.AddComment(ctx, d.ID, "owner", "Revision requested:\nDojo and Nerd share the same production server."); err != nil {
 		t.Fatal(err)
 	}
@@ -388,8 +400,11 @@ func TestRunnerRecoveryContextRetainsRevisionCommentsAndRoomPointer(t *testing.T
 		t.Fatal(err)
 	}
 	got := s.runnerRecoveryContext(ctx, d.ID, "att_next")
-	if !strings.Contains(got, q.RoomID) || !strings.Contains(got, "cuan chat messages "+q.RoomID+" --all") {
-		t.Fatalf("expected source room pointer in recovery context, got:\n%s", got)
+	if !strings.Contains(got, "Nerd berada di server yang sama dengan Dojo.") {
+		t.Fatalf("expected latest PO chat message injected directly, got:\n%s", got)
+	}
+	if strings.Contains(got, "cuan chat messages") {
+		t.Fatalf("expected no blocked CLI chat pointer in recovery context, got:\n%s", got)
 	}
 	if !strings.Contains(got, "Dojo and Nerd share the same production server.") {
 		t.Fatalf("expected earlier Revision requested comment retained, got:\n%s", got)
