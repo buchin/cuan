@@ -422,7 +422,9 @@ func (s *Server) cancelUnfinishedConversationTasks(ctx context.Context, id strin
 				}
 				if s.taskSvc != nil {
 					_, _ = s.taskSvc.CancelLaunches(ctx, item.ID, now)
-					_ = s.taskSvc.FinishTaskLaunches(ctx, item.ID, "cancelled")
+					if err := s.taskSvc.FinishTaskLaunches(ctx, item.ID, "cancelled"); err != nil {
+						log.Printf("[conversation-resolution] finish launches failed task=%s: %v", item.ID, err)
+					}
 				}
 				for _, attempt := range attempts {
 					if attempt.Status != "succeeded" && attempt.Status != "canceled" && attempt.Status != "cancelled" {

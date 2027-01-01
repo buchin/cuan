@@ -164,7 +164,9 @@ func (s *Server) stopActiveTaskExecution(ctx context.Context, taskID string) {
 		_ = s.terminalManager.CloseSession(taskID)
 	}
 	if s.taskSvc != nil {
-		_ = s.taskSvc.FinishTaskLaunches(ctx, taskID, "cancelled")
+		if err := s.taskSvc.FinishTaskLaunches(ctx, taskID, "cancelled"); err != nil {
+			log.Printf("[inbox-task-actions] finish launches failed task=%s: %v", taskID, err)
+		}
 	}
 	s.kickTaskLaunches()
 }

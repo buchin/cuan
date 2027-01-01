@@ -489,7 +489,9 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if s.taskSvc != nil {
-				_ = s.taskSvc.FinishTaskLaunches(r.Context(), id, "stopped")
+				if err := s.taskSvc.FinishTaskLaunches(r.Context(), id, "stopped"); err != nil {
+					log.Printf("[tasks] finish launches on status update failed task=%s: %v", id, err)
+				}
 			}
 		}
 		s.kickTaskLaunches()
@@ -521,7 +523,9 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.taskSvc != nil {
-		_ = s.taskSvc.FinishTaskLaunches(r.Context(), id, "stopped")
+		if err := s.taskSvc.FinishTaskLaunches(r.Context(), id, "stopped"); err != nil {
+			log.Printf("[tasks] finish launches on delete failed task=%s: %v", id, err)
+		}
 		s.kickTaskLaunches()
 	}
 
@@ -724,7 +728,9 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 				_ = s.terminalManager.CloseSession(taskID)
 			}
 			if s.taskSvc != nil {
-				_ = s.taskSvc.FinishTaskLaunches(r.Context(), taskID, "cancelled")
+				if err := s.taskSvc.FinishTaskLaunches(r.Context(), taskID, "cancelled"); err != nil {
+					log.Printf("[tasks] finish launches on cancel failed task=%s: %v", taskID, err)
+				}
 				s.kickTaskLaunches()
 			}
 			if detail, e := s.taskSvc.GetTaskDetail(r.Context(), taskID); e == nil && detail != nil {
@@ -762,7 +768,9 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if s.taskSvc != nil {
-		_ = s.taskSvc.FinishTaskLaunches(r.Context(), taskID, "cancelled")
+		if err := s.taskSvc.FinishTaskLaunches(r.Context(), taskID, "cancelled"); err != nil {
+			log.Printf("[tasks] finish launches on active cancel failed task=%s: %v", taskID, err)
+		}
 		s.kickTaskLaunches()
 	}
 	if att != nil {

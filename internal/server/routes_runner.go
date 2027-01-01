@@ -559,7 +559,9 @@ func (s *Server) handleRunnerComplete(w http.ResponseWriter, r *http.Request) {
 		if s.taskSvc != nil {
 			t, tErr := s.taskSvc.GetTaskDetail(r.Context(), att.TaskID)
 			if tErr == nil && t != nil && (t.Status == task.TaskStatusDone || t.Status == "cancelled" || t.Status == "canceled" || t.Status == "failed") {
-				_ = s.taskSvc.FinishTaskLaunches(r.Context(), att.TaskID, "stopped")
+				if err := s.taskSvc.FinishTaskLaunches(r.Context(), att.TaskID, "stopped"); err != nil {
+					log.Printf("[runner] finish launches failed task=%s: %v", att.TaskID, err)
+				}
 			} else {
 				_ = s.taskSvc.StopActiveLaunches(r.Context(), att.TaskID, "stopped")
 			}

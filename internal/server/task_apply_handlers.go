@@ -483,8 +483,40 @@ func hasPassedChecksForCommit(d *task.TaskDetailResponse) bool {
 			continue
 		}
 		resultCommit := strings.TrimSpace(payload.Changes.ResultCommit)
-		if (resultCommit == "" || strings.EqualFold(resultCommit, d.CommitSHA)) &&
+		if resultCommit != "" && strings.EqualFold(resultCommit, d.CommitSHA) &&
 			task.PassingProjectCheckSummary(payload.Summary) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasPassedChecksForLiveRelease extends hasPassedChecksForCommit only for
+// post-deploy reconciliation (after taskPublicationVerifiedLive already proved
+// d.CommitSHA is live and healthy), accepting a passing runner_verification
+// receipt that omitted changes.result_commit (e.g. checks run directly on the
+// already-merged commit).
+func hasPassedChecksForLiveRelease(d *task.TaskDetailResponse) bool {
+	if hasPassedChecksForCommit(d) {
+		return true
+	}
+	if d == nil || !releaseObjectID.MatchString(d.CommitSHA) {
+		return false
+	}
+	for _, act := range d.Activities {
+		if act == nil || act.ActivityType != task.ActivityTypeRunnerVerification {
+			continue
+		}
+		var payload struct {
+			Summary string `json:"summary"`
+			Changes struct {
+				ResultCommit string `json:"result_commit"`
+			} `json:"changes"`
+		}
+		if json.Unmarshal([]byte(act.Message), &payload) != nil {
+			continue
+		}
+		if strings.TrimSpace(payload.Changes.ResultCommit) == "" && task.PassingProjectCheckSummary(payload.Summary) {
 			return true
 		}
 	}

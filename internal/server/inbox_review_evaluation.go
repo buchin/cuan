@@ -548,7 +548,9 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				}
 			}
 			s.persistCoordinatorDeliverables(ctx, d, decision.Deliverables)
-			_ = s.taskSvc.FinishTaskLaunches(ctx, d.ID, "stopped")
+			if err := s.taskSvc.FinishTaskLaunches(ctx, d.ID, "stopped"); err != nil {
+				log.Printf("[review-eval] finish launches failed task=%s: %v", d.ID, err)
+			}
 			s.requestStorageMaintenance()
 			if d.SourceRoomID != "" {
 				s.publishInbox(d.SourceRoomID)

@@ -1081,14 +1081,13 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 
 			doing := task.TaskStatusDoing
 			if _, err = s.taskSvc.UpdateTask(r.Context(), taskID, "owner", task.UpdateTaskRequest{Status: &doing, AssignedAgent: &agentID, DoDChecklist: &resetCriteria, Summary: updateSummary, CompleteNote: updateCompleteNote}); err != nil {
-				_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Could not save task status before starting."})
+				s.failLocalAttempt(context.Background(), taskID, attempt.ID, "Could not save task status before starting.", false)
 				respondJSONError(w, 503, "Task status could not be saved")
 				return
 			}
 			runningAttempt, startErr := s.taskSvc.UpdateAttemptStatus(r.Context(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning})
 			if startErr != nil {
-				_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Could not save attempt state before launch."})
-				_ = s.taskSvc.ReconcileLocalTask(context.Background(), taskID, attempt.ID)
+				s.failLocalAttempt(context.Background(), taskID, attempt.ID, "Could not save attempt state before launch.", true)
 				respondJSONError(w, 503, "Could not save attempt status. The process has not started.")
 				return
 			}
@@ -1113,16 +1112,14 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		if workDir == "" {
 			workDir, err = s.terminalManager.ResolveTaskWorkspace(taskID)
 			if err != nil {
-				_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Task workspace could not be prepared."})
-				_ = s.taskSvc.ReconcileLocalTask(context.Background(), taskID, attempt.ID)
+				s.failLocalAttempt(context.Background(), taskID, attempt.ID, "Task workspace could not be prepared.", true)
 				respondJSONError(w, 503, "Task workspace unavailable.")
 				return
 			}
 		}
 		gitEnv, identityError := s.taskCommitEnvironment(r.Context(), ownerID)
 		if identityError != nil {
-			_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Task Git identity is unavailable. Execution did not start."})
-			_ = s.taskSvc.ReconcileLocalTask(context.Background(), taskID, attempt.ID)
+			s.failLocalAttempt(context.Background(), taskID, attempt.ID, "Task Git identity is unavailable. Execution did not start.", true)
 			respondJSONError(w, 409, identityError.Error())
 			return
 		}
@@ -1131,8 +1128,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		if !isOwnerInteractiveTerminal {
 			reportEnv, extra, reportToken, reportCleanup, err = s.issueTaskAgent(context.WithValue(r.Context(), taskAgentWorkspaceKey{}, workDir), taskID, attempt.ID, agentID, sessionContext)
 			if err != nil {
-				_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Task reporting tools could not be prepared. Execution did not start."})
-				_ = s.taskSvc.ReconcileLocalTask(context.Background(), taskID, attempt.ID)
+				s.failLocalAttempt(context.Background(), taskID, attempt.ID, "Task reporting tools could not be prepared. Execution did not start.", true)
 				respondJSONError(w, 503, "Task reporting tools unavailable. The process has not started.")
 				return
 			}
@@ -1197,8 +1193,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			taskPrompt += limits.Prompt()
 		}
 		if policyErr != nil {
-			_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Read-only repository baseline could not be verified. Execution did not start."})
-			_ = s.taskSvc.ReconcileLocalTask(context.Background(), taskID, attempt.ID)
+			s.failLocalAttempt(context.Background(), taskID, attempt.ID, "Read-only repository baseline could not be verified. Execution did not start.", true)
 			reportCleanup()
 			respondJSONError(w, 409, "Read-only repository baseline could not be verified. Existing files were preserved.")
 			return
@@ -1329,15 +1324,16 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 							observeErr = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: "repository-scope:" + attempt.ID, TaskID: taskID, AttemptID: &attempt.ID, Author: attempt.RunnerID, ActivityType: "repository_scope_verified", NewStatus: "read_only", Message: final, CreatedAt: time.Now().UTC()})
 						}
 						if observeErr != nil || final != repositoryBaseline {
-							_, _ = s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Read-only repository state changed or could not be verified. Existing files were preserved."})
-							_ = s.taskSvc.ReconcileLocalTask(ctx, taskID, attempt.ID)
+							s.failLocalAttempt(ctx, taskID, attempt.ID, "Read-only repository state changed or could not be verified. Existing files were preserved.", true)
 							return
 						}
 					}
 					if isDedicatedTerminalTask {
 						// Dedicated interactive terminals never transition to 'done' or auto-stopped on exit.
 						// Retain their exit in attempt history, but do not set task to 'done'.
-						_, _ = s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusSucceeded, ExitCode: &h.ExitCode, ErrorMessage: note})
+						if _, err := s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusSucceeded, ExitCode: &h.ExitCode, ErrorMessage: note}); err != nil {
+							log.Printf("[terminal-launch] update dedicated terminal attempt succeeded failed task=%s attempt=%s: %v", taskID, attempt.ID, err)
+						}
 						return
 					}
 					if h.EndReason == "agent_report" || (ready && h.ExitCode == 0) {
@@ -1347,9 +1343,13 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 					}
 					if e == nil {
 						// Completion outlives the HTTP request that launched the terminal.
-						_ = s.taskSvc.ReconcileLocalTask(ctx, taskID, attempt.ID)
+						if err := s.taskSvc.ReconcileLocalTask(ctx, taskID, attempt.ID); err != nil {
+							log.Printf("[terminal-launch] reconcile local task failed task=%s attempt=%s: %v", taskID, attempt.ID, err)
+						}
 					}
-					_ = s.taskSvc.FinishTaskLaunches(context.Background(), taskID, "stopped")
+					if err := s.taskSvc.FinishTaskLaunches(context.Background(), taskID, "stopped"); err != nil {
+						log.Printf("[terminal-launch] finish launches on completion failed task=%s: %v", taskID, err)
+					}
 					s.kickTaskLaunches()
 					if e == nil && updatedAttempt != nil && (updatedAttempt.Status == task.AttemptStatusSucceeded || updatedAttempt.Status == task.AttemptStatusFailed) {
 						s.onRunnerAttemptCompleted(ctx, updatedAttempt)
@@ -1415,8 +1415,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		}
 		if attempt != nil && routeNote != "" {
 			if err := s.taskSvc.Store().CreateActivity(r.Context(), &task.TaskActivity{ID: "provider-route:" + attempt.ID, TaskID: taskID, AttemptID: &attempt.ID, ActivityType: "provider_route", Author: "runner", Message: routeNote, CreatedAt: time.Now().UTC()}); err != nil {
-				_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Provider route could not be recorded. Execution did not start."})
-				_ = s.taskSvc.ReconcileLocalTask(r.Context(), taskID, attempt.ID)
+				s.failLocalAttempt(r.Context(), taskID, attempt.ID, "Provider route could not be recorded. Execution did not start.", true)
 				respondJSONError(w, 503, "Provider route could not be recorded. The task has not started.")
 				return
 			}
@@ -1471,7 +1470,9 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			if errors.Is(err, taskprocess.ErrActive) {
 				status := task.TaskStatusQueued
 				if attempt != nil {
-					_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusQueued})
+					if _, err := s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusQueued}); err != nil {
+						log.Printf("[terminal-launch] requeue attempt on ErrActive failed task=%s attempt=%s: %v", taskID, attempt.ID, err)
+					}
 				}
 				if s.taskSvc != nil {
 					if _, err := s.taskSvc.UpdateTask(context.Background(), taskID, "runner", task.UpdateTaskRequest{Status: &status}); err != nil {
@@ -1490,14 +1491,16 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				return
 			}
 			if attempt != nil {
-				_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Could not start the CLI. Check its installation and the agent connection."})
+				s.failLocalAttempt(context.Background(), taskID, attempt.ID, "Could not start the CLI. Check its installation and the agent connection.", false)
 				status := task.TaskStatusBlocked
 				if _, err := s.taskSvc.UpdateTask(context.Background(), taskID, "runner", task.UpdateTaskRequest{Status: &status}); err != nil {
 					log.Printf("[terminal-launch] task=%s set blocked on CLI start failure failed: %v", taskID, err)
 				}
 			}
 			if s.taskSvc != nil {
-				_ = s.taskSvc.FinishTaskLaunches(context.Background(), taskID, "stopped")
+				if err := s.taskSvc.FinishTaskLaunches(context.Background(), taskID, "stopped"); err != nil {
+					log.Printf("[terminal-launch] finish launches on CLI start failure failed task=%s: %v", taskID, err)
+				}
 				s.kickTaskLaunches()
 			}
 			if s.projectStudioRepo != nil {
@@ -1582,7 +1585,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 
 	// All retries exhausted - show informative error
 	if attempt != nil {
-		_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Provider quota reached on all available accounts. Your message is saved. Try again after the limit resets."})
+		s.failLocalAttempt(context.Background(), taskID, attempt.ID, "Provider quota reached on all available accounts. Your message is saved. Try again after the limit resets.", false)
 		status := task.TaskStatusBlocked
 		if _, err := s.taskSvc.UpdateTask(context.Background(), taskID, "runner", task.UpdateTaskRequest{Status: &status}); err != nil {
 			log.Printf("[terminal-launch] task=%s set blocked on quota exhausted failed: %v", taskID, err)
@@ -1796,6 +1799,20 @@ func (s *Server) handleGetTaskRunHistory(w http.ResponseWriter, r *http.Request)
 		"live_session": live,
 		"count":        len(history),
 	})
+}
+
+func (s *Server) failLocalAttempt(ctx context.Context, taskID, attemptID, msg string, reconcile bool) {
+	if s == nil || s.taskSvc == nil || attemptID == "" {
+		return
+	}
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, attemptID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: msg}); err != nil {
+		log.Printf("[terminal-launch] mark attempt failed error task=%s attempt=%s: %v", taskID, attemptID, err)
+	}
+	if reconcile {
+		if err := s.taskSvc.ReconcileLocalTask(ctx, taskID, attemptID); err != nil {
+			log.Printf("[terminal-launch] reconcile local task failed task=%s attempt=%s: %v", taskID, attemptID, err)
+		}
+	}
 }
 
 func taskProjID(t *task.Task) string {

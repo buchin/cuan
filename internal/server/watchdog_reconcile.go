@@ -433,7 +433,7 @@ func (s *Server) latestUnfinishedReviewSatisfiedByLiveRelease(ctx context.Contex
 		return false
 	}
 	unneededVerifierGate := strings.TrimSpace(latest.Finding) == "Hasil kode belum diperiksa dalam sesi verifikasi terpisah." &&
-		!task.RequiresVerify(detail.RequiredStages) && hasPassedChecksForCommit(detail)
+		!task.RequiresVerify(detail.RequiredStages) && hasPassedChecksForLiveRelease(detail)
 	if !pendingPublicationFromAssessment(latest) && !unneededVerifierGate {
 		return false
 	}

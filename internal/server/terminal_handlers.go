@@ -747,7 +747,9 @@ func (s *Server) handleResetActiveTerminalStatus(w http.ResponseWriter, r *http.
 		_ = terminal.TerminateProjectWorker(projectID)
 		_ = s.terminalManager.CloseProjectSession(projectID)
 		if s.taskSvc != nil {
-			_ = s.taskSvc.FinishTaskLaunches(r.Context(), projectID, "stopped")
+			if err := s.taskSvc.FinishTaskLaunches(r.Context(), projectID, "stopped"); err != nil {
+				log.Printf("[terminal] finish launches failed project=%s: %v", projectID, err)
+			}
 		}
 		s.kickTaskLaunches()
 		respondJSON(w, http.StatusOK, map[string]interface{}{
