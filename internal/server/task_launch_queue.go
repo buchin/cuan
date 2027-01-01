@@ -258,15 +258,15 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 
 	// Ensure task status is queued prior to creating/claiming launch to prevent race condition with terminal state checks
 	status := task.TaskStatusQueued
-	_, _ = s.taskSvc.UpdateTask(ctx, t.ID, "runner", task.UpdateTaskRequest{Status: &status})
+	if _, err := s.taskSvc.UpdateTask(ctx, t.ID, "runner", task.UpdateTaskRequest{Status: &status}); err != nil {
+		log.Printf("[TaskLaunch] task=%s set queued failed: %v", t.ID, err)
+	}
 
 	lane := t.ExecutionCategory
 	if lane == "" {
 		lane = task.ExecutionCategoryCode
 	}
 	if s.isProjectLaneActive(ctx, t.ProjectID, lane, t.ID) {
-		status := task.TaskStatusQueued
-		_, _ = s.taskSvc.UpdateTask(ctx, t.ID, "runner", task.UpdateTaskRequest{Status: &status})
 		if s.resolveOwnerLocale(ctx, q.OwnerID) == "id" {
 			return "Pekerjaan masuk dalam antrean menunggu tugas yang sedang aktif selesai. Saya akan memulainya secara otomatis dan mengabarkan progresnya di sini." + link
 		}
@@ -280,8 +280,6 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 		return "The work is saved. I’ll check its pending launch before starting anything." + link
 	}
 	if claimed == nil {
-		status := task.TaskStatusQueued
-		_, _ = s.taskSvc.UpdateTask(ctx, t.ID, "runner", task.UpdateTaskRequest{Status: &status})
 		if s.resolveOwnerLocale(ctx, q.OwnerID) == "id" {
 			return "Pekerjaan sedang menunggu untuk dimulai. Saya akan mengabarkan perkembangannya di sini." + link
 		}
@@ -759,7 +757,9 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 					// after verifying the other owner's active launch; keep the
 					// conversational result calm because approved work is underway.
 					saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-					_ = s.taskSvc.FinishLaunch(saveCtx, job.ID, job.LeaseToken, "stopped", time.Now().UTC(), "Another saved execution is already handling this task.")
+					if err := s.taskSvc.FinishLaunch(saveCtx, job.ID, job.LeaseToken, "stopped", time.Now().UTC(), "Another saved execution is already handling this task."); err != nil {
+						log.Printf("[TaskLaunch] task=%s launch=%s finish duplicate failed: %v", job.TaskID, job.ID, err)
+					}
 					cancel()
 					if s.resolveOwnerLocale(ctx, job.OwnerID) == "id" {
 						return "Pekerjaan ini sudah ditangani oleh peluncuran tersimpan. Tidak ada duplikat yang dijalankan." + link
@@ -788,7 +788,9 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 			log.Printf("[TaskLaunch] Auto-failover task %s from %s to alternative healthy agent %s (reason: %s)", job.TaskID, targetAgent, altAgent.ID, problem.Code)
 			newAgentID := altAgent.ID
 			if s.taskSvc != nil {
-				_, _ = s.taskSvc.UpdateTask(ctx, job.TaskID, "coordinator", task.UpdateTaskRequest{AssignedAgent: &newAgentID})
+				if _, err := s.taskSvc.UpdateTask(ctx, job.TaskID, "coordinator", task.UpdateTaskRequest{AssignedAgent: &newAgentID}); err != nil {
+					log.Printf("[TaskLaunch] task=%s failover assign agent=%s failed: %v", job.TaskID, newAgentID, err)
+				}
 			}
 			altResp := &delegationResponse{header: make(http.Header)}
 			altReq, _ := http.NewRequestWithContext(ctx, "POST", "http://localhost/internal-queued-launch", nil)
@@ -813,7 +815,9 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 			return finish("stopped", "The task reached maximum queue retry attempts waiting for project concurrency or provider availability. Check active work or run again.")
 		}
 		status := task.TaskStatusQueued
-		_, _ = s.taskSvc.UpdateTask(ctx, job.TaskID, "runner", task.UpdateTaskRequest{Status: &status})
+		if _, err := s.taskSvc.UpdateTask(ctx, job.TaskID, "runner", task.UpdateTaskRequest{Status: &status}); err != nil {
+			log.Printf("[TaskLaunch] task=%s requeue failed: %v", job.TaskID, err)
+		}
 		return finish("queued", problem.Error)
 	}
 	if problem.Error == "" {
@@ -1058,7 +1062,9 @@ func (s *Server) evaluateIdleRunnerQueues(ctx context.Context) {
 
 			if !hasActiveLaunch {
 				if candidate, cErr := s.ensureTaskLaunchCandidate(ctx, t.ID, "", "", t.AssignedAgent, ""); cErr == nil && candidate != nil {
-					_, _ = s.taskSvc.SaveLaunch(ctx, *candidate)
+					if _, err := s.taskSvc.SaveLaunch(ctx, *candidate); err != nil {
+						log.Printf("[TaskLaunch] task=%s save launch candidate failed: %v", t.ID, err)
+					}
 				}
 			}
 			s.kickTaskLaunches()

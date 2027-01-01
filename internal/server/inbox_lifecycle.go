@@ -55,10 +55,14 @@ func (s *Server) StartInboxDispatcher(ctx context.Context) {
 					if err := s.taskSvc.RecoverLocalAttempts(ctx); err != nil {
 						log.Print("local attempt recovery unavailable")
 					}
-					_ = s.taskSvc.ReconcileOrphanLaunches(ctx, time.Now().UTC(), s.isTaskActiveOnHost)
+					if err := s.taskSvc.ReconcileOrphanLaunches(ctx, time.Now().UTC(), s.isTaskActiveOnHost); err != nil {
+						log.Printf("[InboxLifecycle] reconcile orphan launches failed: %v", err)
+					}
 				}
 				if s.runnerSvc != nil {
-					_, _ = s.runnerSvc.ReconcileExpiredLeases(ctx)
+					if _, err := s.runnerSvc.ReconcileExpiredLeases(ctx); err != nil {
+						log.Printf("[InboxLifecycle] reconcile expired leases failed: %v", err)
+					}
 				}
 				s.kickTaskLaunches()
 			}
