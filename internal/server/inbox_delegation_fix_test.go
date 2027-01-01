@@ -515,3 +515,46 @@ func TestOwnerRevisionUpdatesPublicationPolicyAndRequiredStages(t *testing.T) {
 		t.Fatalf("expected publish stage in RequiredStages, got: %v", updated.RequiredStages)
 	}
 }
+
+func TestDelegationFailurePunctuationAndCrossProjectSupersedesStalePlan(t *testing.T) {
+	if got := formatDelegationFailure("the delegation differs from the approved plan"); got != "I could not start the work: the delegation differs from the approved plan. No new execution was started." {
+		t.Fatalf("unexpected formatted delegation failure: %q", got)
+	}
+	if got := formatDelegationFailure("already punctuated."); got != "I could not start the work: already punctuated. No new execution was started." {
+		t.Fatalf("unexpected double punctuation: %q", got)
+	}
+
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	projects := project.NewMemoryStore()
+	if err := projects.CreateProject(ctx, &project.Project{ID: "proj_a", Name: "Alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := projects.CreateProject(ctx, &project.Project{ID: "proj_b", Name: "Beta"}); err != nil {
+		t.Fatal(err)
+	}
+	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "").RoomID
+	now := time.Now().UTC()
+
+	// Seed an undecided proposal for proj_a.
+	pReq := db.InboxRequest{OwnerID: "owner", AgentID: "agent_lifecycle", RoomID: room, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), State: "completed", CreatedAt: now.Add(-time.Minute), Deadline: now.Add(time.Hour)}
+	if _, _, err := s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, pReq, &db.ProjectMessage{ID: pReq.MessageID, RoomID: room, AuthorID: "owner", AuthorType: "user", Content: "Cek alpha", CreatedAt: pReq.CreatedAt}); err != nil {
+		t.Fatal(err)
+	}
+	planJSON, _ := json.Marshal(inboxApprovalPlan{Title: "Fix login", Description: "Fix alpha login", ProjectID: "proj_a"})
+	if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{ID: pReq.ReplyID, RoomID: room, AuthorID: "agent_lifecycle", AuthorType: "agent", Content: "```cuan-approval\n" + string(planJSON) + "\n```", CreatedAt: now.Add(-time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Owner reports a bug on proj_b with the same title ("Fix login") without clicking the proj_a card.
+	uReq := db.InboxRequest{OwnerID: "owner", AgentID: "agent_lifecycle", RoomID: room, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), State: "completed", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	if _, _, err := s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, uReq, &db.ProjectMessage{ID: uReq.MessageID, RoomID: room, AuthorID: "owner", AuthorType: "user", Content: "coba login disini juga ga ada response", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(inboxDelegation{Title: "Fix login", Description: "Fix beta login no response", ProjectID: "proj_b", AuthorizationID: uReq.MessageID})
+	out := s.applyInboxDelegation(ctx, uReq, "Siap dicek.\n\n```cuan-delegate\n"+string(raw)+"\n```")
+	if strings.Contains(out, "differs from the approved plan") || strings.Contains(out, "I could not start the work") {
+		t.Fatalf("cross-project owner bug report must not be rejected against stale plan: %s", out)
+	}
+}

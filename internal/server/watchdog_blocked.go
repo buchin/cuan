@@ -220,9 +220,12 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			}
 		}
 		if currentAssessment, hasCurrent := reviewAssessment(detail, ""); hasCurrent &&
-			detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusSucceeded &&
-			(currentAssessment.RemainingWork == "publication" || currentAssessment.RemainingWork == "none" || strings.HasPrefix(currentAssessment.Revision, "Native publication reconciliation:")) &&
-			(currentAssessment.SourceReview == "pass" || currentAssessment.Decision == "pass" || strings.HasPrefix(currentAssessment.Revision, "Native publication reconciliation:")) &&
+			latestAttemptAllowsAutoApply(detail) &&
+			currentAssessment.SourceReview != "revise" &&
+			(pendingPublicationFromAssessment(currentAssessment) || currentAssessment.RemainingWork == "publication" || currentAssessment.RemainingWork == "none" || strings.HasPrefix(currentAssessment.Revision, "Native publication reconciliation:")) &&
+			(currentAssessment.SourceReview == "pass" || currentAssessment.Decision == "pass" || pendingPublicationFromAssessment(currentAssessment) || strings.HasPrefix(currentAssessment.Revision, "Native publication reconciliation:")) &&
+			(!s.independentCodeReviewMissing(ctx, detail) || s.independentVerificationCompletedForCommit(ctx, detail)) &&
+			!s.visualAcceptancePending(ctx, detail) &&
 			!strings.Contains(detail.CompleteNote, "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis") &&
 			!strings.Contains(detail.CompleteNote, deployProductionFailMarker) &&
 			!s.taskHasFailedDeployment(ctx, detail) &&

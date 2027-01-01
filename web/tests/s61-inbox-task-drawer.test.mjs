@@ -74,9 +74,11 @@ test('4. S61-T3: Progressive Disclosure SlideDrawer Integration for Task Referen
     inboxView.includes('InboxWorkPanel'),
     'InboxView.tsx must integrate SlideDrawer component'
   )
+  const workPanelSource = fs.readFileSync(path.resolve(repoRoot,'web/src/features/inbox/InboxWorkPanel.tsx'),'utf8')
   assert.ok(
-    fs.readFileSync(path.resolve(repoRoot,'web/src/features/inbox/InboxWorkPanel.tsx'),'utf8').includes('data-testid="inbox-work-panel"'),
-    'InboxView.tsx must render SlideDrawer with data-testid="inbox-task-drawer"'
+    workPanelSource.includes('data-testid="inbox-work-panel"') ||
+      workPanelSource.includes("data-testid={embedded ? 'inbox-inline-terminal' : 'inbox-work-panel'}"),
+    'InboxWorkPanel.tsx must render data-testid="inbox-work-panel" in drawer mode'
   )
   assert.ok(
     inboxView.includes('peekTask'),

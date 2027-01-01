@@ -895,3 +895,51 @@ func TestAutoApplyAndDeployTaskSkipsManagedReleaseClaim(t *testing.T) {
 		t.Fatal("stale managed_release_claim on superseded attempt must not veto newer attempt auto-apply")
 	}
 }
+
+func TestLatestAttemptAllowsAutoApplyAfterReadOnlyObservation(t *testing.T) {
+	obsAttID := "att_obs_readonly"
+	implAttID := "att_impl_ok"
+	readOnlyActivity := &task.TaskActivity{
+		ID:           "repository-observation:" + obsAttID,
+		AttemptID:    &obsAttID,
+		ActivityType: "repository_scope_observed",
+		Message:      `{"policy":"` + task.ScopeAuditPolicy + `"}`,
+	}
+
+	// Production pattern (msg_fae19236 / PR #55): earlier implementation attempt
+	// succeeded, then a read-only observation failed reporting that the PR was
+	// still open. Auto-apply must remain eligible.
+	d := &task.TaskDetailResponse{
+		Attempts: []*task.TaskAttempt{
+			{ID: implAttID, Kind: "execution", Status: task.AttemptStatusSucceeded},
+			{ID: obsAttID, Kind: "execution", Status: task.AttemptStatusFailed},
+		},
+		LatestAttempt: &task.TaskAttempt{ID: obsAttID, Kind: "execution", Status: task.AttemptStatusFailed},
+		Activities:    []*task.TaskActivity{readOnlyActivity},
+	}
+	if !latestAttemptAllowsAutoApply(d) {
+		t.Fatal("expected read-only observation failure after succeeded implementation to allow auto-apply")
+	}
+
+	// A failed *implementation* attempt must still block auto-apply.
+	dFailedImpl := &task.TaskDetailResponse{
+		Attempts: []*task.TaskAttempt{
+			{ID: implAttID, Kind: "execution", Status: task.AttemptStatusSucceeded},
+			{ID: "att_impl_fail", Kind: "execution", Status: task.AttemptStatusFailed},
+		},
+		LatestAttempt: &task.TaskAttempt{ID: "att_impl_fail", Kind: "execution", Status: task.AttemptStatusFailed},
+	}
+	if latestAttemptAllowsAutoApply(dFailedImpl) {
+		t.Fatal("expected failed implementation attempt to block auto-apply")
+	}
+
+	// A read-only observation failure with NO prior succeeded implementation must still block.
+	dNoImpl := &task.TaskDetailResponse{
+		Attempts:      []*task.TaskAttempt{{ID: obsAttID, Kind: "execution", Status: task.AttemptStatusFailed}},
+		LatestAttempt: &task.TaskAttempt{ID: obsAttID, Kind: "execution", Status: task.AttemptStatusFailed},
+		Activities:    []*task.TaskActivity{readOnlyActivity},
+	}
+	if latestAttemptAllowsAutoApply(dNoImpl) {
+		t.Fatal("expected read-only observation failure without succeeded implementation to block auto-apply")
+	}
+}

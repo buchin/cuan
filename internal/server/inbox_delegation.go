@@ -219,6 +219,17 @@ func delegationFailureCause(err error) string {
 	return truncateRunes(cause, 200)
 }
 
+func formatDelegationFailure(message string) string {
+	trimmed := strings.TrimSpace(message)
+	if trimmed != "" {
+		last := trimmed[len(trimmed)-1]
+		if last != '.' && last != '!' && last != '?' {
+			trimmed += "."
+		}
+	}
+	return "I could not start the work: " + trimmed + " No new execution was started."
+}
+
 func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, content string) string {
 	cleanText, d, err := parseInboxDelegation(content)
 	fail := func(message string) string {
@@ -227,7 +238,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			taskID, authID = d.TaskID, d.AuthorizationID
 		}
 		log.Printf("[delegation] room=%s task=%s auth=%s rejected: %s", q.RoomID, taskID, authID, message)
-		return "I could not start the work: " + message + " No new execution was started."
+		return formatDelegationFailure(message)
 	}
 	if err != nil {
 		// The reply referenced a delegation but its payload could not be
@@ -262,7 +273,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			taskID, authID = d.TaskID, d.AuthorizationID
 		}
 		log.Printf("[delegation] room=%s task=%s auth=%s rejected: %s", q.RoomID, taskID, authID, message)
-		return "I could not start the work: " + message + " No new execution was started."
+		return formatDelegationFailure(message)
 	}
 	wrapResult := func(res string) string {
 		clean := strings.TrimSpace(cleanText)
@@ -467,7 +478,9 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	// matching title). It must never block an owner's fresh unrelated bug
 	// report or request in the same room.
 	if approvedPlan != nil && !explicitPlanOrContinuation && currentUserTurn && authenticatedCurrentTurn &&
-		(approvedPlan.Plan.Continuation != nil || (d.Title != "" && !strings.EqualFold(strings.TrimSpace(d.Title), strings.TrimSpace(approvedPlan.Plan.Title)))) {
+		(approvedPlan.Plan.Continuation != nil ||
+			(d.Title != "" && !strings.EqualFold(strings.TrimSpace(d.Title), strings.TrimSpace(approvedPlan.Plan.Title))) ||
+			(d.ProjectID != "" && approvedPlan.Plan.ProjectID != "" && !strings.EqualFold(strings.TrimSpace(d.ProjectID), strings.TrimSpace(approvedPlan.Plan.ProjectID)))) {
 		approvedPlan = nil
 	}
 	if d.ProposalID != "" {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/buchin/cuan/internal/executionpolicy"
@@ -423,6 +424,59 @@ func (s *Server) commitAlreadyPublished(ctx context.Context, detail *task.TaskDe
 	return err == nil && contained
 }
 
+// attemptIsReadOnlyObservation reports whether an attempt ran strictly as a
+// read-only observation (typed verification/inspection kind or a runner
+// repository_scope_observed event recording readonly-scope-v2).
+func attemptIsReadOnlyObservation(a *task.TaskAttempt, activities []*task.TaskActivity) bool {
+	if a == nil {
+		return false
+	}
+	if task.ReadOnlyObservationAttempt(a) {
+		return true
+	}
+	for _, act := range activities {
+		if act == nil || act.ID != "repository-observation:"+a.ID || act.ActivityType != "repository_scope_observed" {
+			continue
+		}
+		var obs struct {
+			Policy string `json:"policy"`
+		}
+		if json.Unmarshal([]byte(act.Message), &obs) == nil && obs.Policy == task.ScopeAuditPolicy {
+			return true
+		}
+	}
+	return false
+}
+
+// latestAttemptAllowsAutoApply reports whether a task's attempt history allows
+// auto-applying its commit/PR: either the latest attempt succeeded, OR the
+// latest attempt was a read-only observation (e.g. reporting an unmerged PR on
+// a read-only session) after an earlier succeeded implementation attempt with
+// no failed native checks.
+func latestAttemptAllowsAutoApply(d *task.TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil {
+		return false
+	}
+	if d.LatestAttempt.Status == task.AttemptStatusSucceeded {
+		return true
+	}
+	if !attemptIsReadOnlyObservation(d.LatestAttempt, d.Activities) {
+		return false
+	}
+	if nativeProjectCheckFailure(d) != "" {
+		return false
+	}
+	for _, att := range d.Attempts {
+		if att == nil || att.ID == d.LatestAttempt.ID {
+			continue
+		}
+		if att.Status == task.AttemptStatusSucceeded && !attemptIsReadOnlyObservation(att, d.Activities) {
+			return true
+		}
+	}
+	return false
+}
+
 // autoApplyAndDeployTask is called when an agent completes a task on a project with auto_deploy enabled.
 // Returns true if auto-apply/deploy was attempted, or false if skipped by policy/preconditions.
 func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID string) bool {
@@ -434,9 +488,9 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s: status is already %s", taskID, taskDetail.Status)
 		return false
 	}
-	if taskDetail.LatestAttempt == nil || taskDetail.LatestAttempt.Status != task.AttemptStatusSucceeded {
+	if !latestAttemptAllowsAutoApply(taskDetail) {
 		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s: latest attempt not succeeded", taskID)
-		return false // Never publish from an unverified agent report or failed attempt.
+		return false // Never publish from an unverified agent report or failed implementation attempt.
 	}
 	if s.hasActiveManagedReleaseClaim(ctx, taskDetail) {
 		log.Printf("[AutoDeploy] Skipping legacy auto-apply for task %s: managed release owns publication after source review", taskID)

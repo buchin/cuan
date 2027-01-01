@@ -272,6 +272,11 @@ export function StudioView({
     setError('')
     try {
       if (terminalMode) {
+        if (uploads.items.length > 0) {
+          setError(t('Lampiran belum didukung di mode Terminal. Hapus lampiran atau matikan toggle Terminal untuk mengirim lewat chat.'))
+          setBusy(false)
+          return
+        }
         const trimmedGoal = goal.trim()
         const taskTitle = deriveTerminalTaskTitle(trimmedGoal)
         const room = await apiFetch<{ id?: string; conversation_id?: string }>(
@@ -461,7 +466,7 @@ export function StudioView({
               <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
                 <AttachmentPicker
                   uploads={uploads}
-                  disabled={busy}
+                  disabled={busy || terminalMode}
                   disableImages={!supportsVision}
                   compact={true}
                 />
@@ -504,7 +509,9 @@ export function StudioView({
           </div>
           {terminalMode && (
             <p className="text-xs text-muted-foreground text-center" data-testid="studio-terminal-mode-hint">
-              {t('Langsung buka sesi terminal dev di Inbox tanpa perantara chat.')}
+              {uploads.items.length > 0
+                ? t('Hapus lampiran atau matikan toggle Terminal sebelum mengirim.')
+                : t('Langsung buka sesi terminal dev di Inbox tanpa perantara chat.')}
             </p>
           )}
           {!supportsVision && (
