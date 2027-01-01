@@ -104,7 +104,27 @@ func (s *Service) ExecutionWorkspace(ctx context.Context, taskID string, p *Proj
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
+	settings := SettingsFromMetadata(p.Metadata)
+	if _, err = run("-C", source, "show-ref", "--verify", "refs/heads/"+branch); err == nil {
+		if err := s.restoreRetiredWorkspace(ctx, key, taskID, source, branch, destination); err != nil {
+			return "", err
+		}
+		_ = syncWorkspaceEnvironment(destination, settings.Environment)
+		return destination, nil
+	}
 	base := "refs/remotes/origin/" + p.DefaultBranch
+	// Always refresh origin/<defaultBranch> before creating a brand-new worktree so
+	// late-attempt or ops tasks never start from a stale cached base. Existing or
+	// retired worktrees return above without fetching or altering their base.
+	if s.store != nil && s.gitClient != nil && p.DefaultBranch != "" && !isLocalRepositoryURL(p.RepoURL) {
+		if current, e := s.store.GetProject(ctx, p.ID); e == nil && current != nil {
+			if token, tokErr := s.repositoryToken(ctx, current.EncryptedToken); tokErr == nil && token != "" {
+				fetch, cancel := context.WithTimeout(ctx, 20*time.Second)
+				_ = s.gitClient.FetchBoundBranch(fetch, source, p.RepoURL, p.DefaultBranch, token)
+				cancel()
+			}
+		}
+	}
 	if _, err = run("-C", source, "rev-parse", "--verify", base+"^{commit}"); err != nil {
 		if _, localErr := run("-C", source, "rev-parse", "--verify", "refs/heads/"+p.DefaultBranch+"^{commit}"); localErr == nil {
 			base = "refs/heads/" + p.DefaultBranch
@@ -136,14 +156,6 @@ func (s *Service) ExecutionWorkspace(ctx context.Context, taskID string, p *Proj
 				}
 			}
 		}
-	}
-	settings := SettingsFromMetadata(p.Metadata)
-	if _, err = run("-C", source, "show-ref", "--verify", "refs/heads/"+branch); err == nil {
-		if err := s.restoreRetiredWorkspace(ctx, key, taskID, source, branch, destination); err != nil {
-			return "", err
-		}
-		_ = syncWorkspaceEnvironment(destination, settings.Environment)
-		return destination, nil
 	}
 	if _, err = run("-C", source, "worktree", "add", "-b", branch, destination, base); err != nil {
 		return "", errors.New("Could not prepare the isolated task workspace")

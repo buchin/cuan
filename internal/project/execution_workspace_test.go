@@ -4,11 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/buchin/cuan/internal/crypto"
+	"github.com/buchin/cuan/internal/git"
 )
 
 func TestExecutionWorkspacesIsolateAndResume(t *testing.T) {
@@ -228,5 +232,84 @@ func TestExecutionWorkspacePreservesHeadWhenBaseAdvances(t *testing.T) {
 	after := run("-C", resumed, "rev-parse", "HEAD")
 	if after != before {
 		t.Fatalf("ExecutionWorkspace rewrote HEAD from %s to %s when origin/dev advanced", before, after)
+	}
+}
+
+func TestExecutionWorkspaceFetchesFreshRemoteDefaultBranchForNewWorktree(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	source := filepath.Join(root, "source")
+	seed := filepath.Join(root, "seed")
+	actualGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		out, e := exec.Command(actualGit, args...).CombinedOutput()
+		if e != nil {
+			t.Fatal(string(out), e)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "--bare", remote)
+	run("init", "--initial-branch=main", source)
+	run("-C", source, "config", "user.name", "Fixture")
+	run("-C", source, "config", "user.email", "fixture@example.invalid")
+	if err := os.WriteFile(filepath.Join(source, "README"), []byte("v1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("-C", source, "add", "README")
+	run("-C", source, "commit", "-m", "v1")
+	staleCommit := run("-C", source, "rev-parse", "HEAD")
+	run("-C", source, "remote", "add", "origin", "https://github.com/fixture/repo.git")
+	run("-C", source, "update-ref", "refs/remotes/origin/main", staleCommit)
+	run("-C", source, "push", remote, "HEAD:refs/heads/main")
+
+	// Advance the remote repository beyond the stale local cache in source.
+	run("clone", remote, seed)
+	run("-C", seed, "config", "user.name", "Fixture")
+	run("-C", seed, "config", "user.email", "fixture@example.invalid")
+	if err := os.WriteFile(filepath.Join(seed, "README"), []byte("v2"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("-C", seed, "add", "README")
+	run("-C", seed, "commit", "-m", "v2")
+	freshCommit := run("-C", seed, "rev-parse", "HEAD")
+	run("-C", seed, "push", "origin", "HEAD:refs/heads/main")
+
+	quote := func(value string) string { raw, _ := json.Marshal(value); return string(raw) }
+	bin := t.TempDir()
+	wrapper := "#!/usr/bin/env python3\nimport os,sys\na=sys.argv[1:]\na=[" + quote(remote) + " if x=='https://github.com/fixture/repo.git' else x for x in a]\nos.execv(" + quote(actualGit) + ",['git']+a)\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	encrypted, err := crypto.Encrypt("fixture-token", "fixture-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewMemoryStore()
+	if err := store.CreateProject(ctx, &Project{
+		ID:             "proj_fresh",
+		Name:           "Fresh",
+		RepoURL:        "https://github.com/fixture/repo",
+		LocalPath:      source,
+		DefaultBranch:  "main",
+		EncryptedToken: encrypted,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(store, git.NewClient(), "fixture-secret", filepath.Join(root, "ws"))
+	p := &ProjectResponse{ID: "proj_fresh", RepoURL: "https://github.com/fixture/repo", LocalPath: source, DefaultBranch: "main"}
+	ws, err := svc.ExecutionWorkspace(ctx, "late-ops-task", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotHead := run("-C", ws, "rev-parse", "HEAD")
+	if gotHead != freshCommit {
+		t.Fatalf("new worktree started from stale %s instead of fresh remote %s", gotHead, freshCommit)
 	}
 }
