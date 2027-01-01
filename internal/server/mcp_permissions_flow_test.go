@@ -19,6 +19,7 @@ import (
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/diagnostics"
 	"github.com/buchin/cuan/internal/mcp"
+	"github.com/buchin/cuan/internal/server/inboxruntime"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -526,13 +527,13 @@ func TestTebarGenericToolNames_EndToEndChatExposureContextAndExecution(t *testin
 	if !rtStream.AllowTool("cuan-inspect/tebar__create_post") || !rtStream.AllowTool("mcp__cuan-inspect__tebar__list_accounts") || !rtStream.AllowTool("cuan-inspect/create_post") {
 		t.Fatal("expected inboxRuntimeStream to allow namespaced and raw permitted remote tools")
 	}
-	if !isInspectionTool("cuan-inspect/tebar__list_accounts") || !isInspectionTool("mcp__cuan-inspect__tebar__list_conversations") {
+	if !inboxruntime.IsInspectionTool("cuan-inspect/tebar__list_accounts") || !inboxruntime.IsInspectionTool("mcp__cuan-inspect__tebar__list_conversations") {
 		t.Fatal("expected read-only prefixed remote tools to classify as inspection tools")
 	}
-	if isInspectionTool("cuan-inspect/tebar__create_post") {
+	if inboxruntime.IsInspectionTool("cuan-inspect/tebar__create_post") {
 		t.Fatal("expected mutating prefixed remote tool tebar__create_post not to classify as inspection tool")
 	}
-	if !isInspectionTool("cuan-inspect/read_inbox_attachment") {
+	if !inboxruntime.IsInspectionTool("cuan-inspect/read_inbox_attachment") {
 		t.Fatal("expected scoped Inbox attachment reading to classify as inspection")
 	}
 }

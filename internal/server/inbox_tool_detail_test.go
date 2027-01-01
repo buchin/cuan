@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/server/inboxtool"
 )
 
 func TestInboxToolDetailRetainsUsefulEvidenceAndRedactsBeforeBounding(t *testing.T) {
@@ -64,10 +65,10 @@ func TestInboxToolDetailWithholdsSensitiveFilesAndNonToolContent(t *testing.T) {
 
 func TestInboxHistoricalToolDetailsHideProviderReferencesWithoutChangingSource(t *testing.T) {
 	text := "Tool #4 · Read file activity ended.\n\nInput\n/home/runtime/.gemini/brain/session/transcript.jsonl\n\nOutput\nmetadata"
-	if got := visibleInboxToolText("runtime_tool_finished", text); strings.Contains(got, ".gemini") || !strings.Contains(got, "withheld") {
+	if got := inboxtool.VisibleToolText("runtime_tool_finished", text); strings.Contains(got, ".gemini") || !strings.Contains(got, "withheld") {
 		t.Fatal("historical reference visible", got)
 	}
-	if got := visibleInboxToolText("provider", text); got != text {
+	if got := inboxtool.VisibleToolText("provider", text); got != text {
 		t.Fatal("unrelated step changed")
 	}
 	source := []db.InboxRequest{{State: "completed", Steps: []db.InboxStep{{Kind: "runtime_tool_finished", Text: text}}}}

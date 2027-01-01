@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/server/inboxsandbox"
 	"github.com/buchin/cuan/internal/diagnostics"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
@@ -76,7 +77,7 @@ func TestInboxChatSession_PerTurnEphemeralAuthAndSandboxIsolation(t *testing.T) 
 
 	// Verify sandbox args mount /cuan-inbox-chat.json and mcp_config.json uses --inbox-chat without auth_token.
 	home := t.TempDir()
-	args, err := inboxSandboxArgsWithChat("/bin/sh", home, workspace, nil, "", sessionPath)
+	args, err := inboxsandbox.ArgsWithChat("/bin/sh", home, workspace, nil, "", sessionPath)
 	if err != nil {
 		t.Fatalf("inboxSandboxArgsWithChat failed: %v", err)
 	}
@@ -91,7 +92,7 @@ func TestInboxChatSession_PerTurnEphemeralAuthAndSandboxIsolation(t *testing.T) 
 		t.Fatal("expected CLI to receive only the private session path")
 	}
 
-	mcpConfigPath, err := prepareInboxChatMCPBoundary(home)
+	mcpConfigPath, err := inboxsandbox.PrepareChatMCPBoundary(home)
 	if err != nil {
 		t.Fatal(err)
 	}

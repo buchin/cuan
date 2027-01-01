@@ -42,7 +42,6 @@ func upsertEnvVar(env []string, key, value string) []string {
 
 func cleanInboxToolName(tool string) string { return inboxruntime.CleanToolName(tool) }
 func isSafeInboxTool(tool string) bool      { return inboxruntime.IsSafeTool(tool) }
-func isInspectionTool(tool string) bool     { return inboxruntime.IsInspectionTool(tool) }
 
 // Storage and execution must agree on the same request lifetime. Never renew a
 // claimed request by deriving a later local deadline from a new process start.
@@ -56,10 +55,6 @@ func inboxRequestExecutionDeadline(now, durable time.Time, maximum time.Duration
 
 func newInboxToolDetailRecorder(workspace string) *inboxToolDetailRecorder {
 	return inboxtool.NewRecorder(workspace, cleanInboxToolName, isSafeInboxTool)
-}
-
-func visibleInboxToolText(kind, text string) string {
-	return inboxtool.VisibleToolText(kind, text)
 }
 
 func visibleInboxSteps(steps []db.InboxStep) []db.InboxStep {
@@ -96,26 +91,10 @@ func clientPreviewMessage(messages []db.ProjectMessage) *db.ProjectMessage {
 
 const inboxSandboxChatSessionPath = inboxsandbox.ChatSessionPath
 
-func inboxSandboxArgs(binary, home, workspace string, attachments []string, crmSnapshots ...string) ([]string, error) {
-	return inboxsandbox.Args(binary, home, workspace, attachments, crmSnapshots...)
-}
-
-func inboxSandboxArgsWithChat(binary, home, workspace string, attachments []string, crmSnapshot, chatSession string) ([]string, error) {
-	return inboxsandbox.ArgsWithChat(binary, home, workspace, attachments, crmSnapshot, chatSession)
-}
-
 type inboxSandboxCommandOptions = inboxsandbox.CommandOptions
 
 func sandboxInboxCommand(opts inboxSandboxCommandOptions) (string, []string, error) {
 	return inboxsandbox.CommandWithOptions(opts)
-}
-
-func prepareInboxChatMCPBoundary(home string) (string, error) {
-	return inboxsandbox.PrepareChatMCPBoundary(home)
-}
-
-func prepareInboxMCPBoundary(home string, crm ...bool) (string, error) {
-	return inboxsandbox.PrepareMCPBoundary(home, crm...)
 }
 
 func findTrueBinary() string {

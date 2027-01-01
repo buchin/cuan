@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/server/inboxsandbox"
 	"github.com/buchin/cuan/internal/diagnostics"
 )
 
@@ -63,7 +64,7 @@ func TestInboxCRMSnapshotsArePerTurnAndDoNotBorrowProfileState(t *testing.T) {
 	// Only this snapshot is mounted; the second conversation and native profile
 	// directory are not mounted as CRM data. No native Owner configuration needed.
 	home := t.TempDir()
-	args, err := inboxSandboxArgs("/bin/sh", home, "", nil, first)
+	args, err := inboxsandbox.Args("/bin/sh", home, "", nil, first)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func TestInboxCRMSnapshotsArePerTurnAndDoNotBorrowProfileState(t *testing.T) {
 	if (!strings.Contains(joined, "--ro-bind "+first+" /cuan-inbox-crm.json") && !strings.Contains(joined, "--ro-bind "+canonicalFirst+" /cuan-inbox-crm.json")) || strings.Contains(joined, second) {
 		t.Fatal("CRM mount not per execution")
 	}
-	config, err := prepareInboxMCPBoundary(home, true)
+	config, err := inboxsandbox.PrepareMCPBoundary(home, true)
 	if err != nil {
 		t.Fatal(err)
 	}

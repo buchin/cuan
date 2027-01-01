@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/server/accountapi"
 )
 
 // The account DTO now carries the encrypted key on disk; it must never reach a
@@ -20,7 +21,7 @@ func TestAccountResponseNeverLeaksEncryptedKey(t *testing.T) {
 		OwnerID: "owner", EncryptedAPIKey: enc,
 		APIKeyMasked: "sk-...alue", BaseURL: "https://example.com/v1",
 	}
-	raw, err := json.Marshal(map[string]any{"account": sanitizeAccount(a)})
+	raw, err := json.Marshal(map[string]any{"account": accountapi.SanitizeAccount(a)})
 	if err != nil {
 		t.Fatal(err)
 	}

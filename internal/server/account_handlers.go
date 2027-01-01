@@ -32,10 +32,6 @@ func (s *Server) accountOwner(w http.ResponseWriter, r *http.Request) string {
 	return owner.ID
 }
 
-func sanitizeAccount(a *agent.ProviderAccount) *agent.ProviderAccount {
-	return accountapi.SanitizeAccount(a)
-}
-
 func (s *Server) handleListProviderAccounts(w http.ResponseWriter, r *http.Request) {
 	s.accountAPIHandler().ListProviderAccounts(w, r)
 }
