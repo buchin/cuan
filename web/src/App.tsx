@@ -1395,7 +1395,9 @@ export function App() {
             <div className="h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background">
               <StudioView
                 onAccepted={() => void refreshContacts()}
-                onConversationCreated={(id) => navigate('/inbox/' + encodeURIComponent(id))}
+                onConversationCreated={(id, opts) =>
+                  navigate('/inbox/' + encodeURIComponent(id) + (opts?.terminalMode ? '?mode=terminal' : ''))
+                }
                 agentSetup={
                   !agentsLoaded ? 'loading' : agentsError ? 'error' :
                   directoryAgents.some((a) => a.enabled !== false && a.status !== 'inactive')

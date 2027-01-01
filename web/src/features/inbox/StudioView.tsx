@@ -8,8 +8,10 @@ import { isSelectableProject } from '../../lib/system-project'
 import { TeamView } from '../team/TeamView'
 import { agentsApi, type Agent, isModelVisionCapable } from '../../api/agents'
 import { projectsApi } from '../../api/projects'
+import { tasksApi } from '../../api/tasks'
 import type { Project } from '../../api/types'
 import { StudioProjectSelector } from './StudioProjectSelector'
+import { TerminalModeSwitch, deriveTerminalTaskTitle, markTerminalModeRoom } from './terminal-mode'
 
 export function StudioView({
   onAccepted,
@@ -23,7 +25,7 @@ export function StudioView({
   projects: initialProjects,
 }: {
   onAccepted: () => void
-  onConversationCreated?: (conversationId: string) => void
+  onConversationCreated?: (conversationId: string, options?: { terminalMode?: boolean }) => void
   agentSetup: 'loading' | 'needed' | 'ready' | 'error'
   firstGoal: boolean
   hasProject: boolean
@@ -72,6 +74,7 @@ export function StudioView({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [retryCount, setRetryCount] = useState(0)
+  const [terminalMode, setTerminalMode] = useState(false)
   const [agents, setAgents] = useState<Agent[]>([])
   const [searchParams] = useSearchParams()
   const selectedAgentId = agents.find((a) => a.id === 'agent_cuan')?.id || ''
@@ -268,6 +271,50 @@ export function StudioView({
     setBusy(true)
     setError('')
     try {
+      if (terminalMode) {
+        const trimmedGoal = goal.trim()
+        const taskTitle = deriveTerminalTaskTitle(trimmedGoal)
+        const room = await apiFetch<{ id?: string; conversation_id?: string }>(
+          '/api/v1/chat/conversations',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              agent_id: selectedAgentId || 'agent_cuan',
+              request_id: crypto.randomUUID(),
+              ...(selectedProjectId ? { project_id: selectedProjectId } : {}),
+              title: taskTitle,
+            }),
+          },
+        )
+        const conversationId = room.conversation_id || room.id || ''
+        if (!conversationId) {
+          throw new Error(t('Could not create conversation for Terminal mode.'))
+        }
+        const createdTask = await tasksApi.create({
+          title: taskTitle,
+          description: trimmedGoal,
+          project_id: selectedProjectId || undefined,
+          source_room_id: conversationId,
+          assignee_id: selectedAgentId || 'agent_cuan',
+          priority: 'normal',
+        })
+        await tasksApi.runAgent(createdTask.id, {
+          request_id: crypto.randomUUID(),
+          agent_id: selectedAgentId || 'agent_cuan',
+        })
+        markTerminalModeRoom(conversationId, true)
+        localStorage.removeItem('cuan-studio-pending')
+        localStorage.removeItem('cuan-studio-draft')
+        setGoal('')
+        uploads.clear()
+        onAccepted()
+        if (onConversationCreated) {
+          onConversationCreated(conversationId, { terminalMode: true })
+        } else {
+          navigate('/inbox/' + encodeURIComponent(conversationId) + '?mode=terminal')
+        }
+        return
+      }
       let saved = null
       try {
         saved = JSON.parse(
@@ -388,7 +435,6 @@ export function StudioView({
               className="block min-h-[104px] max-h-80 w-full resize-none border-0 bg-transparent p-4 text-base leading-6 outline-none placeholder:text-muted-foreground disabled:opacity-50"
               placeholder={t('Write whatever is on your mind…')}
               value={goal}
-              maxLength={6000}
               disabled={busy}
               onChange={(e) => {
                 update(e.target.value)
@@ -428,6 +474,14 @@ export function StudioView({
                     disabled={busy}
                   />
                 )}
+                {projects.length > 0 && (
+                  <span aria-hidden="true" className="h-4 w-px bg-border/60 shrink-0" />
+                )}
+                <TerminalModeSwitch
+                  checked={terminalMode}
+                  onChange={setTerminalMode}
+                  disabled={busy}
+                />
               </div>
               <button
                 type="submit"
@@ -448,6 +502,11 @@ export function StudioView({
               </button>
             </div>
           </div>
+          {terminalMode && (
+            <p className="text-xs text-muted-foreground text-center" data-testid="studio-terminal-mode-hint">
+              {t('Langsung buka sesi terminal dev di Inbox tanpa perantara chat.')}
+            </p>
+          )}
           {!supportsVision && (
             <p className="mt-1 text-xs text-muted-foreground">
               ℹ {t('Model ini tidak mendukung input gambar (vision). Lampiran gambar dibatalkan; gunakan teks atau dokumen.')}

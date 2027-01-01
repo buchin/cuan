@@ -161,6 +161,7 @@ export interface CreateTaskRequest {
   status?: TaskStatus
   assignee?: string
   assignee_id?: string
+  source_room_id?: string
   execution_status?: string
   dod_checklist?: (DoDItem | string)[]
   tags?: string[]
@@ -178,6 +179,7 @@ export interface UpdateTaskRequest {
   status?: TaskStatus
   assignee?: string
   assignee_id?: string
+  source_room_id?: string
   execution_status?: string
   dod_checklist?: (DoDItem | string)[]
   tags?: string[]

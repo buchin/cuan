@@ -30,12 +30,14 @@ export function InboxWorkPanel({
   onBack,
   onSelectTerminal,
   onOpenDetails,
+  embedded = false,
 }: {
   task: Task
   view: 'details' | 'terminal'
   onBack: () => void
   onSelectTerminal?: (session: ActiveTerminalSession) => void
   onOpenDetails?: () => void
+  embedded?: boolean
 }) {
   const { t, language } = useLanguage()
   const id = language === 'id'
@@ -199,11 +201,12 @@ export function InboxWorkPanel({
     <aside
       ref={panel}
       aria-label={view === 'terminal' ? 'Terminal' : id ? 'Detail tugas' : 'Task details'}
-      role={mobile ? 'dialog' : undefined}
-      aria-modal={mobile || undefined}
-      data-testid="inbox-work-panel"
+      role={!embedded && mobile ? 'dialog' : undefined}
+      aria-modal={!embedded && mobile ? true : undefined}
+      data-testid={embedded ? 'inbox-inline-terminal' : 'inbox-work-panel'}
       data-work-view={view}
       onKeyDown={(event) => {
+        if (embedded) return
         if (event.key === 'Escape') {
           event.preventDefault()
           onBack()
@@ -225,10 +228,15 @@ export function InboxWorkPanel({
           }
         }
       }}
-      className="fixed inset-0 z-50 flex min-h-0 min-w-0 flex-col bg-background min-[1200px]:relative min-[1200px]:inset-auto min-[1200px]:z-auto min-[1200px]:h-full min-[1200px]:flex-1 min-[1600px]:w-[clamp(520px,38vw,760px)] min-[1600px]:flex-none min-[1600px]:border-l"
+      className={
+        embedded
+          ? 'flex min-h-0 min-w-0 flex-1 flex-col bg-background overflow-hidden'
+          : 'fixed inset-0 z-50 flex min-h-0 min-w-0 flex-col bg-background min-[1200px]:relative min-[1200px]:inset-auto min-[1200px]:z-auto min-[1200px]:h-full min-[1200px]:flex-1 min-[1600px]:w-[clamp(520px,38vw,760px)] min-[1600px]:flex-none min-[1600px]:border-l'
+      }
     >
       {view === 'terminal' ? (
         <>
+          {!embedded && (
           <TerminalSessionHeader
             taskId={task.id}
             title={title}
@@ -294,6 +302,7 @@ export function InboxWorkPanel({
             t={t}
             language={language}
           />
+          )}
           {error && (
             <p role="alert" className="px-4 py-3 text-sm text-muted-foreground">
               {error}

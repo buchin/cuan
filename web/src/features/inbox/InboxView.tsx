@@ -104,6 +104,7 @@ import {
 } from './inbox-cache'
 export type { CachedConversation }
 import { InboxWorkPanel } from './InboxWorkPanel'
+import { TerminalModeSwitch, isTerminalModeRoom, markTerminalModeRoom } from './terminal-mode'
 import { InboxTerminalShortcut } from './InboxTerminalShortcut'
 import { useActiveTerminals } from '../tasks/terminal/useActiveTerminals'
 import { ComposerTasks } from './ComposerTasks'
@@ -243,11 +244,17 @@ export function InboxView({
     }
   }, [location.pathname, activeContact])
 
-  const handleStudioConversationCreated = useCallback((conversationId: string) => {
+  const [paneModeOverride, setPaneModeOverride] = useState<'chat' | 'terminal' | null>(null)
+  const activeConvIdForMode = activeContact?.conversation_id || activeContact?.id || ''
+  useEffect(() => {
+    setPaneModeOverride(null)
+  }, [activeConvIdForMode])
+  const handleStudioConversationCreated = useCallback((conversationId: string, options?: { terminalMode?: boolean }) => {
     setCanvasMode('chat')
     setMobileView('chat')
     onMobileChatActiveChange?.(true)
     onContactUpdated?.()
+    setPaneModeOverride(options?.terminalMode ? 'terminal' : 'chat')
     const target = contacts.find(
       (c) => (c.conversation_id || c.id) === conversationId,
     )
@@ -265,7 +272,7 @@ export function InboxView({
         updated_at: new Date().toISOString(),
       })
     }
-    navigate('/inbox/' + encodeURIComponent(conversationId), { replace: true })
+    navigate('/inbox/' + encodeURIComponent(conversationId) + (options?.terminalMode ? '?mode=terminal' : ''), { replace: true })
   }, [contacts, onSelectContact, onMobileChatActiveChange, onContactUpdated, navigate])
 
   const handleOpenStudio = useCallback(() => {
@@ -326,6 +333,21 @@ export function InboxView({
   const activeConversationTasks = useMemo(() => {
     return linkedTasks.filter(isTaskActive)
   }, [linkedTasks])
+  const activeTerminalTask = activeConversationTasks[0] || linkedTasks[0] || null
+  const modeQueryIsTerminal = new URLSearchParams(location.search).get('mode') === 'terminal'
+  const showInlineTerminal = Boolean(
+    activeContact &&
+      activeContact.type === 'agent' &&
+      activeTerminalTask &&
+      (paneModeOverride === 'terminal' ||
+        (paneModeOverride === null && (modeQueryIsTerminal || isTerminalModeRoom(activeConvIdForMode)))),
+  )
+  const handleToggleInlineTerminal = useCallback((nextTerminal: boolean) => {
+    setPaneModeOverride(nextTerminal ? 'terminal' : 'chat')
+    if (activeConvIdForMode) {
+      markTerminalModeRoom(activeConvIdForMode, nextTerminal)
+    }
+  }, [activeConvIdForMode])
 
   // Track task completion transitions to trigger audio chime & background tab badge
   const prevActiveTasksRef = useRef<Set<string>>(new Set())
@@ -2765,7 +2787,14 @@ export function InboxView({
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-2">
+                {activeContact.type === 'agent' && activeTerminalTask && (
+                  <TerminalModeSwitch
+                    showChatLabel
+                    checked={showInlineTerminal}
+                    onChange={handleToggleInlineTerminal}
+                  />
+                )}
                 {activeConversationTasks.length > 0 && (
                   <button
                     type="button"
@@ -2853,6 +2882,18 @@ export function InboxView({
 
             {/* Sub-tabs: Obrolan (Chat) & Pekerjaan (Tasks) eliminated for serene canvas in S59-T6 */}
 
+            {showInlineTerminal && activeTerminalTask ? (
+              <InboxWorkPanel
+                embedded
+                key={activeTerminalTask.id + ':inline-terminal'}
+                task={activeTerminalTask}
+                view="terminal"
+                onBack={() => handleToggleInlineTerminal(false)}
+                onSelectTerminal={(session) => handleOpenTaskDrawer(session.task_id, 'terminal')}
+                onOpenDetails={() => handleOpenTaskDrawer(activeTerminalTask, 'details')}
+              />
+            ) : (
+            <>
             {/* ── Task Banner relocated below Navbar ── */}
             {linkedTasks.length > 0 && (
               <ComposerTasks
@@ -3352,6 +3393,8 @@ export function InboxView({
                 </Composer>
               </div>
             </div>
+            </>
+            )}
           </>
         )}
       </div>
