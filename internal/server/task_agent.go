@@ -250,7 +250,7 @@ checks pass. Existing explicit unit-test mocks remain unit-test evidence only;
 they do not prove the actual application or live user flow works. In a read-only
 snapshot, report the exact preparation failure for native recovery instead of
 changing its verification inputs. Preserve the original failure and source.
-For substantial work, publish meaningful task report --progress "..." checkpoints.
+For substantial work, publish meaningful task report --progress "..." checkpoints. Write each checkpoint as one short, plain-language sentence for the Product Owner (what you are doing or just verified, in the PO's language when clear) — no commit SHAs, branch/ancestry jargon, or raw command dumps.
 Deployment Branch Guardrail: For any project, when releasing or deploying changes, all commits must be merged to the project's configured deployment branch (CUAN_DEPLOY_BRANCH or cuan.deployBranch in git config) before executing deployment. Direct deployment from temporary task branches (cuan/task-*) is strictly prohibited.
 Use the repository's maintained deployment entry point and its release integrity gates. Never replace it with hand-written release assembly, direct current/previous symlink switches, manually changed schema counts, skipped branch-sync checks or --allow-divergent. A missing Git object or access error is a publication prerequisite to reconcile, not permission to disable the gate. Preserve the local commits and exact error, save a factual checkpoint, and report the remaining publication gap. Do not infer missing code from a compiled binary's strings or symbol names; inspect the actual source, revision and behavior.
 
@@ -308,7 +308,8 @@ Use task report --report-file with JSON containing dod_checklist to send these
 structured observations. Do not mark unchecked criteria complete implicitly,
 remove criteria, or add revision instructions to the approved checklist.
 For long work, publish task report --progress checkpoints before risky or slow
-steps and after each verified milestone. On continuation inspect the same task
+steps and after each verified milestone, using one short plain-language sentence
+for the Product Owner (no commit SHAs, branch/ancestry jargon, or raw commands). On continuation inspect the same task
 workspace and checkpoints; reconcile uncertain external effects before repeating.
 Retry only unfinished approved work; retain verified artifacts and branch.
 For a greeting/question, put the actual useful answer in --summary, not a meta-description such as "Responded to the message". Explain in --complete-note that no files/tests were needed. Never claim unperformed work. For a blocker use --state blocked

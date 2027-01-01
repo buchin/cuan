@@ -407,7 +407,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			// flapped the task status and duplicated the revision comment in
 			// production; answer from the stored verdict without side effects.
 			if s.tryAutoApplyPendingRelease(ctx, d, decision) {
-				return "Hasil perubahan sudah diperiksa. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
+				return "Udah lolos cek, lagi proses rilis ya.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			}
 			if text := strings.TrimSpace(decision.Explanation); text != "" {
 				return deduplicateWorkLinks(text + "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")")
@@ -421,7 +421,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 		decision = s.applyReviewPolicyGates(ctx, q, d, decision)
 	}
 	if s.tryAutoApplyPendingRelease(ctx, d, decision) {
-		return "Hasil perubahan sudah diperiksa. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
+		return "Udah lolos cek, lagi proses rilis ya.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 	}
 	decision = s.enforcePassEvidenceAndScope(ctx, d, decision)
 	if decision.Decision == "pass" {
@@ -505,7 +505,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 						needsMerge := unmergedDeployScript || (observation != nil && observation.Required && !observation.Verified)
 						if needsMerge {
 							if s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
-								return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
+								return "Udah lolos cek, lagi proses rilis ya.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 							}
 							reviewStatus := task.TaskStatusReview
 							if d.Status != task.TaskStatusReview {

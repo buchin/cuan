@@ -25,9 +25,13 @@ var (
 		"I'm checking the latest work update",
 		"Review the result for [",
 		"This update is no longer current",
+		"An older update was superseded and skipped",
+		"Ada pembaruan lama yang sudah kelewat",
+		"Pembaruan ini sudah tidak relevan dengan kondisi terbaru",
 	}
 	agentInternalInboxPrefixes = []string{
 		"Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.",
+		"Udah lolos cek, lagi proses rilis ya.",
 		PublicationGapUncontained,
 		"Keputusan review belum tersimpan. Status dan hasil pekerjaan belum diubah.",
 		"Files from this work session",
