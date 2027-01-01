@@ -70,7 +70,6 @@ const COMPONENTS_BY_AREA = {
   'agent-memory': ['web/src/features/settings/AgentMemoryView.tsx'],
   projects: [
     'web/src/features/projects/ProjectsWorkspace.tsx',
-    'web/src/features/projects/ProjectsView.tsx',
     'web/src/features/projects/project-sorting.ts',
     'web/src/features/projects/ProjectDeploymentsView.tsx',
   ],

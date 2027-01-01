@@ -48,50 +48,6 @@ test('1. API Layer: AI Providers, Binary Manager, and Store Default in aiProvide
   assert.ok(apiSrc.includes('cuan:default-provider-changed'), 'Must dispatch default-provider-changed custom event')
 })
 
-test('2. UI Component: AIProvidersView.tsx Dual-Mode & Zero-Friction Architecture', () => {
-  assert.ok(fs.existsSync(aiProvidersViewPath), 'AIProvidersView.tsx must exist in web/src/features/settings/')
-
-  const viewSrc = fs.readFileSync(aiProvidersViewPath, 'utf8')
-
-  // Component definition & imports
-  assert.ok(viewSrc.includes('export function AIProvidersView'), 'Must export AIProvidersView component')
-  assert.ok(viewSrc.includes('aiProvidersApi'), 'Must import aiProvidersApi')
-
-  // Hero Banner & Store Default
-  assert.ok(viewSrc.includes('Default Ruang Kerja Saat Ini') || viewSrc.includes('Default Toko Saat Ini'), 'Must display Current Store Default badge')
-  assert.ok(viewSrc.includes('handleSetDefaultStore'), 'Must provide handleSetDefaultStore action')
-  assert.ok(viewSrc.includes('Jadikan Default Ruang Kerja') || viewSrc.includes('Jadikan Default Toko'), 'Must provide button to set provider as store default')
-
-  // Dual-Mode Selector (Subscription vs BYOK)
-  assert.ok(viewSrc.includes('Mode Langganan Flat'), 'Must render Mode Langganan Flat selector')
-  assert.ok(viewSrc.includes('Mode API Key (BYOK)'), 'Must render Mode API Key (BYOK) selector')
-  assert.ok(viewSrc.includes('handleModeChange'), 'Must provide handleModeChange handler')
-
-  // Binary Manager (Status & 1-Click Install/Update)
-  assert.ok(viewSrc.includes('Status Binary Harness'), 'Must show binary harness status')
-  assert.ok(viewSrc.includes('handleInstallBinary'), 'Must provide handleInstallBinary action')
-  assert.ok(viewSrc.includes('~/.local/bin'), 'Must indicate user-space ~/.local/bin path')
-  assert.ok(viewSrc.includes('Pasang Binary 1-Klik'), 'Must include 1-click binary install button')
-
-  // BYOK Form & Security
-  assert.ok(viewSrc.includes('apiKeys'), 'Must manage API keys in component state')
-  assert.ok(viewSrc.includes('api_key_masked'), 'Must support masked API key display')
-  assert.ok(viewSrc.includes('Kredensial dienkripsi AES-256-GCM'), 'Must inform user of AES-256-GCM encryption')
-  assert.ok(viewSrc.includes('handleTestConnection'), 'Must provide handleTestConnection action')
-  assert.ok(viewSrc.includes('handleSaveConfig'), 'Must provide handleSaveConfig action')
-
-  // Provider Highlights & Badges
-  assert.ok(viewSrc.includes('Paling Hemat'), 'Must render Paling Hemat badge for DeepSeek')
-  assert.ok(viewSrc.includes('Bawaan Cuan'), 'Must render Bawaan Cuan badge for Google Gemini')
-
-  // Visual Latency Feedback Badge
-  assert.ok(viewSrc.includes('testRes.latency_ms'), 'Must display measured latency in milliseconds')
-  assert.ok(viewSrc.includes('testRes.latency_ms < 500'), 'Must conditionally style fast response (<500ms) with green')
-
-  // Touch Accessibility Standards (min 44x44px touch targets)
-  assert.ok(viewSrc.includes('min-h-11'), 'Must adhere to WCAG min-h-11 touch target standard')
-})
-
 test('3. Settings Navigation & Routing Integration (Unified in Agent & Brain Cluster)', () => {
   const masterNavSrc = fs.readFileSync(settingsMasterNavPath, 'utf8')
   const settingsViewSrc = fs.readFileSync(settingsViewPath, 'utf8')

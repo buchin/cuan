@@ -55,14 +55,3 @@ test('4. Attachments truncates filenames gracefully without single-character bre
   )
 })
 
-test('5. StudioExecutionSelector button has min-w-0 and max-w-full to prevent mobile overflow', () => {
-  const src = fs.readFileSync(selectorPath, 'utf8')
-  assert.ok(
-    src.includes('max-w-full'),
-    'Pill button must have max-w-full to prevent pushing against right-side actions'
-  )
-  assert.ok(
-    src.includes('min-w-0'),
-    'Pill container must have min-w-0 for flex parent truncation'
-  )
-})

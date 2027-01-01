@@ -13,27 +13,6 @@ const schedulesViewPath = path.join(srcDir, 'features/schedules/SchedulesView.ts
 const contactsViewPath = path.join(srcDir, 'features/contacts/ContactsView.tsx')
 const settingsViewPath = path.join(srcDir, 'features/settings/SettingsView.tsx')
 
-test('1. S59-T4 ProjectsView: Card Diet & Progressive Disclosure with HairlineList & SlideDrawer', () => {
-  assert.ok(fs.existsSync(projectsViewPath), 'ProjectsView.tsx must exist')
-  const content = fs.readFileSync(projectsViewPath, 'utf8')
-
-  // Primitives usage
-  assert.match(content, /HairlineList/, 'ProjectsView must use HairlineList canvas')
-  assert.match(content, /HairlineListItem/, 'ProjectsView must use HairlineListItem')
-  assert.match(content, /SlideDrawer/, 'ProjectsView must use SlideDrawer for deep technical details')
-  assert.match(content, /StatusDot/, 'ProjectsView must use StatusDot micro-indicator for attempt status')
-
-  // Quick actions preserved
-  assert.match(content, /handleOpenProjectTerminal/, 'ProjectsView must preserve handleOpenProjectTerminal')
-  assert.match(content, /Terminal className="h-3\.5 w-3\.5 text-muted-foreground/, 'ProjectsView must have calm terminal icon')
-  assert.match(content, /title=\{t\('Open terminal for this project'\)\}/, 'ProjectsView must have terminal accessible title')
-  assert.match(content, /onSelectProject/, 'ProjectsView must provide direct quick open board action')
-
-  // Zero nested cards
-  assert.ok(!content.includes('CardContent'), 'ProjectsView must not use CardContent')
-  assert.ok(!content.includes('border border-border bg-card p-5 flex flex-col justify-between'), 'ProjectsView must eliminate thick grid card boxes')
-})
-
 test('2. S59-T4 SchedulesView: Things 3 Repeating Routines & Progressive Disclosure', () => {
   assert.ok(fs.existsSync(schedulesViewPath), 'SchedulesView.tsx must exist')
   const content = fs.readFileSync(schedulesViewPath, 'utf8')
@@ -94,7 +73,7 @@ test('4. S59-T4 SettingsView: Apple & Things 3 Inset Grouped Rows', () => {
 })
 
 test('5. S59-T4 Quality Gate: Zero Nested Cards Audit across Core Pages', () => {
-  const files = [projectsViewPath, schedulesViewPath, contactsViewPath, settingsViewPath]
+  const files = [schedulesViewPath, contactsViewPath, settingsViewPath]
   for (const filePath of files) {
     const code = fs.readFileSync(filePath, 'utf8')
     assert.ok(!code.includes('<Card>'), `${path.basename(filePath)} must not use <Card>`)

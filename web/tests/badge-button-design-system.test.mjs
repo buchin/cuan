@@ -82,7 +82,6 @@ test('4. Shared task/room/report status badges reuse Badge without borders', asy
     'src/components/auth/AcceptInvitePage.tsx',
     'src/features/settings/NotificationSettings.tsx',
     'src/features/settings/AgentMemoryView.tsx',
-    'src/features/settings/AIProvidersView.tsx',
     'src/features/team/TeamMembersView.tsx',
     'src/features/team/TeamView.tsx',
     'src/features/agents/AddBrainModal.tsx',

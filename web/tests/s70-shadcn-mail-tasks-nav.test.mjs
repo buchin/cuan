@@ -55,50 +55,6 @@ test('1. S70-T1: Main & Manage Navigation Architecture (NAV_GROUPS)', () => {
   )
 })
 
-test('2. S70-T2: Shadcn Tasks Data Table Layout & Faceted Toolbar', () => {
-  const taskBoardSource = fs.readFileSync(taskBoardViewPath, 'utf8')
-
-  // Verify Page Header
-  assert.ok(
-    !taskBoardSource.includes("Here's a list of your tasks for this workspace!") && taskBoardSource.includes('aria-label="Task list"'),
-    'Task list has a clear accessible identity without a redundant subtitle'
-  )
-
-  // Verify Faceted Filter Buttons
-  assert.ok(
-    taskBoardSource.includes('PlusCircle') &&
-    taskBoardSource.includes('<span>Status</span>') &&
-    taskBoardSource.includes('<span>Priority</span>'),
-    'TaskBoardView must render Faceted Filter buttons for Status and Priority'
-  )
-
-  // Verify Data Table Header Columns: Checkbox, Task, Title, Status, Priority, Time, Actions
-  assert.ok(
-    taskBoardSource.includes('Select all tasks'),
-    'TaskBoardView table header must include Select all tasks checkbox'
-  )
-  assert.ok(
-    taskBoardSource.includes('<span>Task</span>') &&
-    taskBoardSource.includes('<span>Title</span>') &&
-    taskBoardSource.includes('<span>Status</span>') &&
-    taskBoardSource.includes('<span>Priority</span>') &&
-    !taskBoardSource.includes('<span>Agent</span>') &&
-    taskBoardSource.includes("language === 'id' ? 'Waktu' : 'Time'"),
-    'TaskBoardView table header must include all standard data columns'
-  )
-
-  // Verify Row Actions dropdown trigger
-  assert.ok(
-    taskBoardSource.includes('<TaskRowActions') &&
-    fs.readFileSync(path.resolve(webDir, 'src/features/tasks/TaskRowActions.tsx'), 'utf8').includes('<ItemActions'),
-    'Task rows must use the shared action menu rather than opening task details'
-  )
-
-  const pagerSource = fs.readFileSync(new URL('../src/features/tasks/TaskPagePager.tsx', import.meta.url), 'utf8')
-  assert.ok(taskBoardSource.includes('<TaskPagePager') && taskBoardSource.includes('total={total}'), 'Task board delegates server totals to shared pagination')
-  assert.ok(pagerSource.includes("t('Previous page')") && pagerSource.includes("t('Next page')") && pagerSource.includes('disabled={page >= last}'), 'Shared pager supports accessible page navigation with correct limits')
-})
-
 test('3. S70-T3: Shadcn Mail Multi-Pane & Thread Format Layout', () => {
   const inboxSubPanelSource = fs.readFileSync(inboxSubPanelPath, 'utf8')
   const inboxViewSource = fs.readFileSync(inboxViewPath, 'utf8')

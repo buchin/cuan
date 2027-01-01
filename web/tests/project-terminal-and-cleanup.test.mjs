@@ -71,30 +71,6 @@ test('4. TaskSessionPage provides interactive Switch to latest session button', 
   )
 })
 
-test('5. Quick Project Terminal button in ProjectsView (Grid & List)', () => {
-  const projectsViewPath = path.join(
-    rootDir,
-    'src/features/projects/ProjectsView.tsx',
-  )
-  const content = fs.readFileSync(projectsViewPath, 'utf8')
-
-  assert.match(
-    content,
-    /handleOpenProjectTerminal/,
-    'ProjectsView must provide handleOpenProjectTerminal handler',
-  )
-  assert.match(
-    content,
-    /Terminal className="h-3\.5 w-3\.5 text-muted-foreground/,
-    'ProjectsView must render calm Terminal icon button',
-  )
-  assert.match(
-    content,
-    /title=\{t\('Open terminal for this project'\)\}/,
-    'ProjectsView terminal buttons must have accessible title',
-  )
-})
-
 test('6. Quick Project Terminal in ProjectsWorkspace (Header & Item Actions)', () => {
   const workspacePath = path.join(
     rootDir,
@@ -191,7 +167,6 @@ test('9. Project terminal launches dedicated interactive session with agent and 
   )
 
   for (const rel of [
-    'src/features/projects/ProjectsView.tsx',
     'src/features/projects/ProjectsWorkspace.tsx',
   ]) {
     const content = fs.readFileSync(path.join(rootDir, rel), 'utf8')

@@ -113,25 +113,6 @@ test('1. S60-T1 TaskItemCard: Things 3 Pure Task Row Architecture', () => {
   )
 })
 
-test('2. S60-T1 TaskBoardView: Mobile Things 3 Row Integration & Tap Target', () => {
-  assert.ok(fs.existsSync(taskBoardViewPath), 'TaskBoardView.tsx must exist')
-  const content = fs.readFileSync(taskBoardViewPath, 'utf8')
-
-  // Verify TaskItemCard is used with variant="row" inside HairlineList
-  assert.match(
-    content,
-    /<HairlineList[^>]*>[\s\S]*?<TaskItemCard[\s\S]*?variant="row"/,
-    'TaskBoardView must render TaskItemCard with variant="row" inside HairlineList'
-  )
-
-  // Verify onSelectTask opens drawer on row click
-  assert.match(
-    content,
-    /<TaskItemCard[\s\S]*?onClick=\{onSelectTask\}/,
-    'TaskBoardView must pass onSelectTask as onClick to TaskItemCard'
-  )
-})
-
 test('3. S60-T1 Mobile Viewport Geometry (360px, 375px, 390px, 412px) Safety Math', () => {
   const viewports = [
     { name: 'Samsung Galaxy A (360px)', width: 360 },

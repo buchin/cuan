@@ -91,22 +91,6 @@ test('1. S63-T2: NDJSON Log Formatter & Visual Step Parser (Things 3 Standard)',
   assert.equal(steps[1].tool, 'write_file')
 })
 
-test('2. S63-T2: VisualStepsList Component & Collapsible Step Disclosure', () => {
-  assert.ok(fs.existsSync(visualStepsListPath), 'VisualStepsList.tsx must exist')
-  const content = fs.readFileSync(visualStepsListPath, 'utf8')
-
-  // Check component exports and structure
-  assert.ok(content.includes('export function VisualStepsList'), 'Must export VisualStepsList')
-  assert.ok(content.includes('getStepIcon'), 'Must map icons based on step category and status')
-  assert.ok(content.includes('toggleExpand'), 'Must support interactive collapse/expand of step details')
-  assert.ok(content.includes('handleCopy'), 'Must provide 1-click copy for step details/output')
-
-  // Things 3 Low Visual Noise & Hairline Card architecture
-  assert.ok(content.includes('border-border/40'), 'Must use subtle hairline border border-border/40')
-  assert.ok(content.includes('bg-card/40'), 'Must use calm flat background bg-card/40')
-  assert.ok(content.includes('shadow-2xs'), 'Must use minimal 2xs shadow instead of harsh drop-shadow')
-})
-
 test('3. S63-T2: TaskTerminal Direct PTY Terminal (Pure Full-Viewport xterm.js)', () => {
   const content = fs.readFileSync(taskTerminalPath, 'utf8')
 

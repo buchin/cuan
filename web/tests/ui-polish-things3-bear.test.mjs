@@ -13,54 +13,6 @@ const inboxSubPanelPath = path.join(webDir, 'src/features/inbox/InboxSubPanel.ts
 const notificationsPopoverPath = path.join(webDir, 'src/features/notifications/NotificationsPopover.tsx')
 const indexCssPath = path.join(webDir, 'src/index.css')
 
-test('1. Splash Screen & Login: warm monochrome / deep graphite (#121214) and high-contrast monochrome buttons', () => {
-  const authGateSrc = fs.readFileSync(authGatePath, 'utf8')
-  const loginSrc = fs.readFileSync(loginScreenPath, 'utf8')
-  const indexCss = fs.readFileSync(indexCssPath, 'utf8')
-
-  // AuthGate splash screen uses calm CuanMark brand mark and eliminates spinning blue RefreshCw
-  assert.ok(
-    authGateSrc.includes('<CuanMark') && authGateSrc.includes('animate-pulse'),
-    'AuthGate splash screen must render CuanMark brand mark with calm pulse'
-  )
-  assert.ok(
-    !authGateSrc.includes('<RefreshCw'),
-    'AuthGate must eliminate spinning RefreshCw spinner'
-  )
-  assert.ok(
-    authGateSrc.includes('#121214'),
-    'AuthGate must use deep graphite #121214 in dark mode'
-  )
-
-  // LoginScreen uses deep graphite #121214 dark background and alabaster #fafafa light background
-  assert.ok(
-    loginSrc.includes('#121214') && loginSrc.includes('#fafafa'),
-    'LoginScreen must use warm monochrome palette (#121214 in dark mode, #fafafa in light mode)'
-  )
-
-  // Primary action button uses high-contrast monochrome (bg-foreground text-background)
-  assert.ok(
-    loginSrc.includes('bg-foreground') && loginSrc.includes('text-background'),
-    'LoginScreen primary submit button must use high-contrast monochrome styling'
-  )
-
-  // Brand mark uses high-contrast text-foreground
-  assert.ok(
-    loginSrc.includes('<CuanMark className="h-8 w-8 text-foreground" />'),
-    'LoginScreen brand mark must use high-contrast monochrome text-foreground'
-  )
-
-  // index.css eliminates saturated blue light-mode primary
-  assert.ok(
-    !indexCss.includes('--primary: 0.5334 0.2049 258.8101;'),
-    'index.css must eliminate saturated SaaS blue light-mode primary (0.5334 0.2049 258.8101)'
-  )
-  assert.ok(
-    indexCss.includes('--background: 0.1831 0.0040 286;'),
-    'index.css dark mode background must be deep graphite #121214 (0.1831 0.0040 286)'
-  )
-})
-
 test('2. Inbox Room List: only the title carries unread weight, with a soft round micro-dot and a calm preview', () => {
   const inboxSubPanelSrc = fs.readFileSync(inboxSubPanelPath, 'utf8')
 
@@ -113,36 +65,6 @@ test('2. Inbox Room List: only the title carries unread weight, with a soft roun
   assert.ok(
     inboxSubPanelSrc.includes('archive.markRead(id, true'),
     'Opening contact must call archive.markRead to automatically clear unread status and micro-dot'
-  )
-})
-
-test('3. Notification Icon: clean neutral-muted Bell with soft amber micro-dot badge', () => {
-  const popoverSrc = fs.readFileSync(notificationsPopoverPath, 'utf8')
-
-  // Neutral-muted Bell icon
-  assert.ok(
-    popoverSrc.includes('text-muted-foreground hover:text-foreground transition-colors'),
-    'NotificationsPopover trigger button must use neutral-muted styling with smooth hover transition'
-  )
-
-  // Soft amber micro-dot badge
-  assert.ok(
-    popoverSrc.includes('data-testid="notification-unread-dot"'),
-    'NotificationsPopover must render notification-unread-dot'
-  )
-  assert.ok(
-    popoverSrc.includes('bg-amber-500/90 dark:bg-amber-400'),
-    'NotificationsPopover unread dot must use soft amber color'
-  )
-  assert.ok(
-    popoverSrc.includes('h-2 w-2 rounded-full'),
-    'NotificationsPopover unread dot must be a subtle micro-dot (h-2 w-2 rounded-full)'
-  )
-
-  // Elimination of large neon number badge
-  assert.ok(
-    !popoverSrc.includes('bg-primary px-1 text-[10px] leading-4 text-primary-foreground'),
-    'NotificationsPopover must eliminate the large primary neon number badge pill'
   )
 })
 

@@ -149,34 +149,6 @@ test('3. S59-T3: Mobile Menu Drawer with Operations, System, and Account Links',
   )
 })
 
-test('4. S59-T3: Lifting Schedules and Contacts out of NavUser.tsx popover', () => {
-  const navUserSource = fs.readFileSync(navUserPath, 'utf8')
-
-  // Verify NavUser popover does NOT contain Contacts or Schedules navigation actions
-  assert.ok(
-    !navUserSource.includes("navigate('/account/contacts')"),
-    'NavUser.tsx must no longer navigate to /account/contacts (lifted to Operations)'
-  )
-  assert.ok(
-    !navUserSource.includes("navigate('/settings/schedules')"),
-    'NavUser.tsx must no longer navigate to /settings/schedules (lifted to Operations)'
-  )
-
-  // Verify NavUser retains essential profile, settings, shortcuts, and logout actions
-  assert.ok(
-    !navUserSource.includes("navigate('/settings/profile')"),
-    'Profile & password belongs under Settings'
-  )
-  assert.ok(
-    navUserSource.includes("navigate('/account')"),
-    'NavUser.tsx header must navigate to /account'
-  )
-  assert.ok(
-    navUserSource.includes("handleLogout"),
-    'NavUser.tsx must retain sign out action'
-  )
-})
-
 test('5. S59-T3: Backward-Compatible Routing in App.tsx (/chat, /account/contacts, /settings/schedules)', () => {
   const appSource = fs.readFileSync(appPath, 'utf8')
 

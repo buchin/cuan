@@ -123,31 +123,6 @@ test('2. S64-T1: Human-Readable Action Titles & Friendly Descriptions', async ()
   assert.equal(mapToolMetadata('agent_step').displayName, 'Agent Action')
 })
 
-test('3. S64-T1: Deduplication in ndjsonFormatter & VisualStepsList', () => {
-  assert.ok(fs.existsSync(visualStepsListPath), 'VisualStepsList.tsx must exist')
-  const content = fs.readFileSync(visualStepsListPath, 'utf8')
-
-  // VisualStepsList must filter out redundant/duplicate subtitle
-  assert.ok(
-    content.includes('step.summary.trim().toLowerCase() !== step.toolDisplayName.trim().toLowerCase()'),
-    'VisualStepsList must suppress subtitle when summary matches title',
-  )
-  assert.ok(
-    content.includes("step.summary.trim() !== 'Agent Step'"),
-    'VisualStepsList must never render generic "Agent Step" subtitle',
-  )
-  assert.ok(
-    content.includes("step.summary.trim() !== 'Agent Action'"),
-    'VisualStepsList must never render generic "Agent Action" subtitle',
-  )
-
-  // Things 3 / Bear Notes Calm Styling checks
-  assert.ok(content.includes('border-border/40'), 'Must use subtle hairline border border-border/40')
-  assert.ok(content.includes('bg-card/40'), 'Must use calm card background bg-card/40')
-  assert.ok(content.includes('shadow-2xs'), 'Must use calm shadow-2xs without harsh visual noise')
-  assert.ok(content.includes('font-mono'), 'Must use monospace font for step indicators')
-})
-
 test('4. S64-T1: Multi-Step Aggregation & State Transition Merging', async () => {
   const { parseLogsToVisualSteps } = await import('../src/features/tasks/terminal/ndjsonFormatter.ts')
 

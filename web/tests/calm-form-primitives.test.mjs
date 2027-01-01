@@ -181,7 +181,6 @@ test('10. Universal adoption: key application views consume reusable calm form p
     'features/settings/ProjectSettings.tsx',
     'features/settings/InstaboxIntegration.tsx',
     'features/settings/NotificationSettings.tsx',
-    'features/settings/AIProvidersView.tsx',
     'features/settings/AgentMemoryView.tsx',
     'features/contacts/NewContactDialog.tsx',
     'features/contacts/BroadcastAudiencePanel.tsx',

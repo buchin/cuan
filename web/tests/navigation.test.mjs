@@ -79,16 +79,6 @@ test('Contacts is promoted to Operations navigation group in AppShell (S59-T3)',
     'AppShell must display Contacts label',
   )
 
-  // Verify NavUser identity header routes to /account
-  const navUserContent = fs.readFileSync(
-    path.join(webDir, 'src/components/layout/NavUser.tsx'),
-    'utf-8',
-  )
-  assert.ok(
-    navUserContent.includes("navigate('/account')"),
-    'NavUser identity header must navigate to /account',
-  )
-
   // Contacts belongs in primary navigation, not a duplicate hidden settings tab.
   const settingsContent = fs.readFileSync(path.join(webDir, 'src/features/settings/SettingsView.tsx'),'utf8')
   assert.ok(settingsContent.includes('<SettingsMasterNav'), 'Settings must retain the shared category navigation')

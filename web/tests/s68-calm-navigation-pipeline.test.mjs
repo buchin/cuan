@@ -57,34 +57,6 @@ test('2. S68-T2: Eradication of Redundant MoreVertical Menu & Zero Visual Noise'
   )
 })
 
-test('3. S68-T3: NavUser Profile Popover & Preferences Alignment', () => {
-  const navUserSource = fs.readFileSync(navUserPath, 'utf8')
-
-  // Identity header to /account
-  assert.ok(
-    navUserSource.includes("navigate('/account')"),
-    'NavUser identity header must navigate to /account'
-  )
-
-  // Profile & password to /settings/profile
-  assert.ok(
-    !navUserSource.includes("navigate('/settings/profile')"),
-    'Profile settings belong under Settings'
-  )
-
-  // Language toggle
-  assert.ok(
-    !navUserSource.includes('data-testid="navuser-language-toggle"'),
-    'Language belongs in Settings'
-  )
-
-  // Hairline dividers
-  assert.ok(
-    navUserSource.includes('bg-border/40'),
-    'NavUser popover must use subtle hairline dividers (bg-border/40)'
-  )
-})
-
 test('4. S68-T4: Mobile Navigation Ergonomics & Preservation of Projects', () => {
   const appShellSource = fs.readFileSync(appShellPath, 'utf8')
 

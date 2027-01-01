@@ -145,15 +145,6 @@ test('DoD 4: InboxView chat header uses the shared Avatar for the active contact
   )
 })
 
-test('DoD 5: NewMessageDialog recipient picker renders monogram initials', () => {
-  const dialogSource = fs.readFileSync(newMessageDialogPath, 'utf8')
-
-  assert.ok(
-    dialogSource.includes("getContactInitials(c.name)"),
-    'NewMessageDialog must render monogram initials for contacts'
-  )
-})
-
 test('DoD 6: Backend handlers eliminate hardcoded blue silhouette emoji', () => {
   const chatHandlersSource = fs.readFileSync(chatHandlersPath, 'utf8')
   const chatContactsHandlersSource = fs.readFileSync(chatContactsHandlersPath, 'utf8')

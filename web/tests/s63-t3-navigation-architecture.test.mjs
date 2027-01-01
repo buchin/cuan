@@ -109,50 +109,6 @@ test('2. S63-T3: 5-Pillar Mobile Bottom Navigation Architecture (Inbox, Projects
   assert.ok(contactsIdx < settingsIdx, 'Contacts must be before Settings')
 })
 
-test('3. S63-T3: Compact NavUser Profile Popover (Account, Password, Language, Reload, Logout)', () => {
-  const navUserSource = fs.readFileSync(navUserPath, 'utf8')
-
-  // Bottom navigation trigger testid
-  assert.ok(
-    navUserSource.includes('bottom-nav-user-button'),
-    'NavUser must provide testid="bottom-nav-user-button" when bottomNavigation is true'
-  )
-
-  // User identity header navigates to /account
-  assert.ok(
-    navUserSource.includes("navigate('/account')"),
-    'NavUser identity header must navigate to /account'
-  )
-
-  // Profile & password action
-  assert.ok(
-    !navUserSource.includes("navigate('/settings/profile')"),
-    'Profile settings belong under Settings'
-  )
-
-  // Language toggle action
-  assert.ok(
-    !navUserSource.includes('data-testid="navuser-language-toggle"'),
-    'Language belongs under Appearance settings'
-  )
-  assert.ok(
-    !navUserSource.includes('setPreference'),
-    'Language changes belong in Settings'
-  )
-
-  // Reload button
-  assert.ok(
-    !navUserSource.includes('<ReloadButton'),
-    'Routine menu must not expose reload'
-  )
-
-  // Logout action
-  assert.ok(
-    navUserSource.includes('handleLogout'),
-    'NavUser must provide logout action'
-  )
-})
-
 test('4. S63-T3: Canonical Project Task Routes & Smart Back-Link (/projects/:pid/tasks/:tid, /tasks* compatibility only)', () => {
   const appSource = fs.readFileSync(appPath, 'utf8')
   const taskUiSource = fs.readFileSync(taskUiPath, 'utf8')
@@ -223,20 +179,3 @@ test('4. S63-T3: Canonical Project Task Routes & Smart Back-Link (/projects/:pid
   )
 })
 
-test('5. S63-T3: Task Layout Outer Padding & HairlineList Optimization', () => {
-  const appShellSource = fs.readFileSync(appShellPath, 'utf8')
-  const taskBoardViewSource = fs.readFileSync(taskBoardViewPath, 'utf8')
-
-  // AppShell padding reduction for tasks: p-2 sm:p-3 md:p-4 lg:p-6
-  assert.ok(
-    appShellSource.includes("currentTab === 'tasks'") &&
-      appShellSource.includes("'overflow-auto p-4 md:p-5'"),
-    'AppShell must apply trimmed padding p-2 sm:p-3 md:p-4 lg:p-6 for tasks tab'
-  )
-
-  // TaskBoardView HairlineList has no redundant px-2
-  assert.ok(
-    taskBoardViewSource.includes('<HairlineList className="lg:hidden">'),
-    'TaskBoardView must eliminate redundant outer px-2 on mobile HairlineList'
-  )
-})

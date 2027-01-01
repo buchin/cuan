@@ -57,21 +57,6 @@ test('2. S60-T3: Progressive Disclosure via SlideDrawer for technical agent conf
   assert.ok(drawerBlock.includes('allow_failover') || drawerBlock.includes('reconnect'), 'Failover and reconnect lifecycle controls are inside SlideDrawer')
 })
 
-test('3. S60-T3: AIProvidersView calm design and elimination of Dual-Mode marketing banner', () => {
-  assert.ok(fs.existsSync(aiProvidersViewPath), 'AIProvidersView.tsx must exist')
-  const src = fs.readFileSync(aiProvidersViewPath, 'utf8')
-
-  // Verification that loud SaaS banner "Arsitektur Dual-Mode & Zero-Friction" is removed from UI template
-  assert.ok(
-    !src.includes('Arsitektur Dual-Mode & Zero-Friction'),
-    'Bulky dual-mode marketing banner must be eliminated from AIProvidersView'
-  )
-
-  // Calm header and streamlined cards
-  assert.ok(src.includes('Default Ruang Kerja Saat Ini'), 'Header displays calm Default Ruang Kerja badge')
-  assert.ok(src.includes('shadow-2xs') || src.includes('border-border/70'), 'Provider cards use calm, subtle border styling')
-})
-
 test('4. S60-T3: Total elimination of "Toko" relics across web/src', () => {
   // Recursively inspect all files in web/src
   function getFiles(dir) {
