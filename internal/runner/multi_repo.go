@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -164,6 +165,20 @@ func (r *Runner) postExecutionMultiRepoGitFlow(ctx context.Context, ws *git.Task
 				AbortOnBlocked:      true,
 			})
 			if reconcileErr != nil {
+				if errors.Is(reconcileErr, git.ErrMergeConflict) && reconcileRes != nil {
+					files := strings.Join(reconcileRes.ConflictFiles, ", ")
+					if reconcileRes.NeedsBlockedEscalation {
+						compReq.Status = task.AttemptStatusFailed
+						compReq.ErrorMessage = fmt.Sprintf("Merge conflict unresolved after retry in %s (%s); escalate task to blocked for Owner decision (%s).", item.Repo.Slug, defaultBranch, files)
+						r.streamLogLine(ctx, att.ID, "system", compReq.ErrorMessage)
+						return
+					}
+					compReq.Status = task.AttemptStatusFailed
+					compReq.ErrorMessage = fmt.Sprintf("Reconcile conflict in %s (%s): %s; resolve in subfolder worktree and rerun tests before push.", item.Repo.Slug, defaultBranch, files)
+					compReq.RequeueFeedback = fmt.Sprintf("Resolve merge conflict against %s inside subfolder '%s' for files: %s. Re-run relevant tests and commit before completing so Cuan can fast-forward push without a PR.", defaultBranch, item.Repo.Slug, files)
+					r.streamLogLine(ctx, att.ID, "system", compReq.ErrorMessage)
+					return
+				}
 				compReq.Status = task.AttemptStatusFailed
 				compReq.ErrorMessage = fmt.Sprintf("Pre-publish reconciliation failed in %s (%s): %v", item.Repo.Slug, defaultBranch, reconcileErr)
 				r.streamLogLine(ctx, att.ID, "system", compReq.ErrorMessage)
@@ -197,6 +212,15 @@ func (r *Runner) postExecutionMultiRepoGitFlow(ctx context.Context, ws *git.Task
 			continue
 		}
 		if err := r.publishCrossProjectRepo(ctx, claim.TaskAgent, item); err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "conflict rebasing onto") {
+				compReq.Status = task.AttemptStatusFailed
+				compReq.ErrorMessage = fmt.Sprintf("Remote conflict pushing %s: %v", item.Repo.Slug, err)
+				if att.AttemptNumber <= 1 {
+					compReq.RequeueFeedback = fmt.Sprintf("Remote default branch moved ahead with a merge conflict while pushing '%s': %v. Fetch/rebase inside subfolder '%s', resolve the conflict cleanly, re-run relevant tests, commit, and finish so Cuan can fast-forward push without creating a PR.", item.Repo.Slug, err, item.Repo.Slug)
+				}
+				r.streamLogLine(ctx, att.ID, "system", compReq.ErrorMessage)
+				return
+			}
 			r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Cross-project publication for %s not confirmed: %v. Local commit %s is preserved.", item.Repo.Slug, err, shortSHA(item.CommitSHA)))
 		} else {
 			r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Cross-project publication confirmed for %s (%s on branch %s).", item.Repo.Slug, shortSHA(item.CommitSHA), item.BranchName))
