@@ -402,8 +402,12 @@ func (c *Client) bindWorkspaceBase(ctx context.Context, source, destination, bra
 			continue
 		}
 		bound := "refs/remotes/cuan-base/" + branch
-		if exec.CommandContext(ctx, c.gitBinary, "-C", destination, "fetch", "--no-tags", "--no-write-fetch-head", "--", source, "+"+ref+":"+bound).Run() != nil {
-			return "", errors.New("current project base could not be read; retained task files were preserved")
+		if out, err := exec.CommandContext(ctx, c.gitBinary, "-C", destination, "fetch", "--no-tags", "--no-write-fetch-head", "--", source, "+"+ref+":"+bound).CombinedOutput(); err != nil {
+			detail := strings.TrimSpace(agent.MaskSecrets(string(out), nil))
+			if detail != "" {
+				return "", fmt.Errorf("current project base could not be read; retained task files were preserved: %w (%s)", err, detail)
+			}
+			return "", fmt.Errorf("current project base could not be read; retained task files were preserved: %w", err)
 		}
 		return bound, nil
 	}

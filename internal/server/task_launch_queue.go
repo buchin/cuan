@@ -125,6 +125,8 @@ func (s *Server) assignedBrainRetryAt(ctx context.Context, owner string, d *task
 	return retryAt, true
 }
 
+const maxCapacityRetryCap = 5 * time.Minute
+
 func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t *task.TaskDetailResponse, launchID, sourceRequestID, revision string, deadline ...time.Time) string {
 	// System-generated phase turns are execution context, never fresh consent.
 	// All continuation paths (capacity, interruption, inspection and review) must
@@ -149,7 +151,7 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 		if quotaStoppedAttempt(t.LatestAttempt) {
 			needsVision := s.taskExecutionRequiresVision(ctx, q.OwnerID, t, "", revision)
 			if earliest, healthy := agent.EarliestHealthyBrainRetryAt(q.OwnerID, needsVision); !healthy && earliest.After(now) {
-				availableAt = earlierTime(earliest, now.Add(15*time.Minute))
+				availableAt = earlierTime(earliest, now.Add(maxCapacityRetryCap))
 			}
 		}
 		// Repeated silence deaths back off instead of relaunching the same
@@ -164,7 +166,7 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 		// even when another brain on the account is already healthy.
 		if quotaStoppedAttempt(t.LatestAttempt) || task.ProgressStalledAttempt(t.LatestAttempt) {
 			if retryAt, ok := s.assignedBrainRetryAt(ctx, q.OwnerID, t); ok {
-				if at := earlierTime(retryAt, now.Add(15*time.Minute)); at.After(availableAt) {
+				if at := earlierTime(retryAt, now.Add(maxCapacityRetryCap)); at.After(availableAt) {
 					availableAt = at
 				}
 			}
@@ -361,7 +363,7 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 		// governs now that their bound account no longer pins the wait.
 		needsVision := detail != nil && s.taskExecutionRequiresVision(save, job.OwnerID, detail, "", job.Revision)
 		if earliest, healthy := agent.EarliestHealthyBrainRetryAt(job.OwnerID, needsVision); !healthy && earliest.After(now) {
-			nextAvailable = earlierTime(earliest, now.Add(15*time.Minute))
+			nextAvailable = earlierTime(earliest, now.Add(maxCapacityRetryCap))
 			if nextAvailable.Before(now.Add(time.Minute)) {
 				nextAvailable = now.Add(time.Minute)
 			}
@@ -374,7 +376,7 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 		// window, capped like launch creation in startAuthorizedLaunch.
 		if detail != nil {
 			if retryAt, ok := s.assignedBrainRetryAt(save, job.OwnerID, detail); ok {
-				if at := earlierTime(retryAt, now.Add(15*time.Minute)); at.After(nextAvailable) {
+				if at := earlierTime(retryAt, now.Add(maxCapacityRetryCap)); at.After(nextAvailable) {
 					nextAvailable = at
 				}
 			}

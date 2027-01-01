@@ -126,9 +126,9 @@ func stallResumeBackoff(d *task.TaskDetailResponse) time.Duration {
 	case count <= 1:
 		return 0
 	case count == 2:
-		return 10 * time.Minute
+		return 2 * time.Minute
 	default:
-		return 15 * time.Minute
+		return 5 * time.Minute
 	}
 }
 

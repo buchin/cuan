@@ -260,9 +260,9 @@ func TestStallResumeBackoffCountsConsecutiveSilenceDeaths(t *testing.T) {
 		want time.Duration
 	}{
 		{"single stall resumes immediately", []*task.TaskAttempt{stall("a1", 1)}, 0},
-		{"timeout then stall backs off 10m", []*task.TaskAttempt{timeout("a1", 1), stall("a2", 2)}, 10 * time.Minute},
-		{"three silence deaths back off 15m", []*task.TaskAttempt{timeout("a1", 1), stall("a2", 2), stall("a3", 3)}, 15 * time.Minute},
-		{"shuffled attempt order still counts trailing deaths", []*task.TaskAttempt{stall("a3", 3), timeout("a1", 1), stall("a2", 2)}, 15 * time.Minute},
+		{"timeout then stall backs off 2m", []*task.TaskAttempt{timeout("a1", 1), stall("a2", 2)}, 2 * time.Minute},
+		{"three silence deaths back off 5m", []*task.TaskAttempt{timeout("a1", 1), stall("a2", 2), stall("a3", 3)}, 5 * time.Minute},
+		{"shuffled attempt order still counts trailing deaths", []*task.TaskAttempt{stall("a3", 3), timeout("a1", 1), stall("a2", 2)}, 5 * time.Minute},
 		{"latest success resets the run", []*task.TaskAttempt{stall("a1", 1), mk("a2", 2, task.AttemptStatusSucceeded, 0, "")}, 0},
 		{"latest ordinary failure resets the run", []*task.TaskAttempt{stall("a1", 1), mk("a2", 2, task.AttemptStatusFailed, 1, "build failed")}, 0},
 		{"owner-cancelled stall earns no backoff", []*task.TaskAttempt{timeout("a1", 1), cancelledStall}, 0},
@@ -371,8 +371,8 @@ func TestFinishQueuedLaunchBacksOffPinnedBrainCooldown(t *testing.T) {
 		t.Fatalf("launch state=%s, want queued", saved.State)
 	}
 	wait := saved.AvailableAt.Sub(before)
-	if wait < 14*time.Minute || wait > 15*time.Minute+30*time.Second {
-		t.Fatalf("pinned requeue available in %v, want ~15m cap (not the 30s any-brain spin)", wait)
+	if wait < 4*time.Minute || wait > maxCapacityRetryCap+30*time.Second {
+		t.Fatalf("pinned requeue available in %v, want ~5m cap (not the 30s any-brain spin)", wait)
 	}
 }
 

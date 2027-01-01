@@ -99,8 +99,8 @@ func TestTaskLaunchPolicy(t *testing.T) {
 			}{
 				{"nil detail", nil, 0},
 				{"one stall", []*task.TaskAttempt{stall("a1", 1)}, 0},
-				{"two stalls", []*task.TaskAttempt{stall("a1", 1), stall("a2", 2)}, 10 * time.Minute},
-				{"three stalls", []*task.TaskAttempt{stall("a1", 1), stall("a2", 2), stall("a3", 3)}, 15 * time.Minute},
+				{"two stalls", []*task.TaskAttempt{stall("a1", 1), stall("a2", 2)}, 2 * time.Minute},
+				{"three stalls", []*task.TaskAttempt{stall("a1", 1), stall("a2", 2), stall("a3", 3)}, 5 * time.Minute},
 				{"ordinary latest resets", []*task.TaskAttempt{stall("a1", 1), {ID: "a2", AttemptNumber: 2, Status: task.AttemptStatusFailed, ExitCode: policyTestIntPtr(1)}}, 0},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
