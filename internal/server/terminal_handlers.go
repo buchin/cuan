@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -201,7 +202,9 @@ func (s *Server) handleTaskTerminalWebSocket(w http.ResponseWriter, r *http.Requ
 				// it, so the board reported work that did not exist and the fake
 				// run kept its lease until the deadline.
 				doing := task.TaskStatusDoing
-				_, _ = s.taskSvc.UpdateTask(r.Context(), taskID, "runner", task.UpdateTaskRequest{Status: &doing})
+				if _, err := s.taskSvc.UpdateTask(r.Context(), taskID, "runner", task.UpdateTaskRequest{Status: &doing}); err != nil {
+					log.Printf("[terminal] task=%s set doing on attach failed: %v", taskID, err)
+				}
 				if tDetail != nil && tDetail.LatestAttempt != nil && tDetail.LatestAttempt.Status == task.AttemptStatusRunning && s.isTaskActiveOnHost(taskID) {
 					_ = s.taskSvc.RenewLocalAttemptLease(r.Context(), tDetail.LatestAttempt.ID)
 				}

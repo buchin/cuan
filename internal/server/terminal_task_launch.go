@@ -285,13 +285,19 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 	if !isDedicatedTerminalTask && projID != "" && s.isProjectLaneActive(r.Context(), projID, taskCategory, taskID) {
 		status := task.TaskStatusQueued
 		if s.taskSvc != nil {
-			_, _ = s.taskSvc.UpdateTask(r.Context(), taskID, "runner", task.UpdateTaskRequest{Status: &status})
+			if _, err := s.taskSvc.UpdateTask(r.Context(), taskID, "runner", task.UpdateTaskRequest{Status: &status}); err != nil {
+				log.Printf("[terminal-launch] task=%s set queued failed: %v", taskID, err)
+			}
 			if candidate, cErr := s.ensureTaskLaunchCandidate(r.Context(), taskID, payload.RequestID, ownerID, payload.AgentID, payload.Revision); cErr == nil && candidate != nil {
-				_, _ = s.taskSvc.SaveLaunch(r.Context(), *candidate)
+				if _, err := s.taskSvc.SaveLaunch(r.Context(), *candidate); err != nil {
+					log.Printf("[terminal-launch] task=%s save launch candidate failed: %v", taskID, err)
+				}
 			}
 		}
 		if s.projectStudioRepo != nil {
-			_ = s.projectStudioRepo.UpdateTaskStatus(r.Context(), taskID, "queued")
+			if err := s.projectStudioRepo.UpdateTaskStatus(r.Context(), taskID, "queued"); err != nil {
+				log.Printf("[terminal-launch] task=%s sync studio status=queued failed: %v", taskID, err)
+			}
 		}
 		respondJSON(w, http.StatusConflict, map[string]string{
 			"error": "Another task is actively running in this project. This task is queued to run when it finishes.",
@@ -730,8 +736,12 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			}
 			pt.AssigneeID = &agentID
 			pt.ExecutionStatus = "running"
-			_ = s.projectStudioRepo.UpdateTask(r.Context(), pt)
-			_ = s.projectStudioRepo.UpdateTaskExecution(r.Context(), taskID, "running", pt.AgentOutput)
+			if err := s.projectStudioRepo.UpdateTask(r.Context(), pt); err != nil {
+				log.Printf("[terminal-launch] task=%s update studio task failed: %v", taskID, err)
+			}
+			if err := s.projectStudioRepo.UpdateTaskExecution(r.Context(), taskID, "running", pt.AgentOutput); err != nil {
+				log.Printf("[terminal-launch] task=%s update execution=running failed: %v", taskID, err)
+			}
 		}
 	}
 
@@ -759,8 +769,11 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				cleanTitle := strings.TrimSpace(detail.Title)
 				if isDedicatedTerminalTask || strings.HasPrefix(cleanTitle, "Terminal") {
 					doingStatus := task.TaskStatusDoing
-					_, _ = s.taskSvc.UpdateTask(r.Context(), detail.ID, "runner", task.UpdateTaskRequest{Status: &doingStatus})
-					detail.Status = task.TaskStatusDoing
+					if _, err := s.taskSvc.UpdateTask(r.Context(), detail.ID, "runner", task.UpdateTaskRequest{Status: &doingStatus}); err != nil {
+						log.Printf("[terminal-launch] task=%s reopen dedicated terminal to doing failed: %v", detail.ID, err)
+					} else {
+						detail.Status = task.TaskStatusDoing
+					}
 				} else if detail.Status == task.TaskStatusDone {
 					respondJSONError(w, 409, "Reopen the completed task before starting a new session")
 					return
@@ -1289,7 +1302,9 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
 				if s.projectStudioRepo != nil {
-					_ = s.projectStudioRepo.UpdateTaskExecution(ctx, taskID, h.Status, fmt.Sprintf("Runner exited with code %d (%s). Review the result and verification evidence.", h.ExitCode, h.Status))
+					if err := s.projectStudioRepo.UpdateTaskExecution(ctx, taskID, h.Status, fmt.Sprintf("Runner exited with code %d (%s). Review the result and verification evidence.", h.ExitCode, h.Status)); err != nil {
+						log.Printf("[terminal-launch] task=%s update exit status=%s failed: %v", taskID, h.Status, err)
+					}
 				}
 				if attempt != nil && s.taskSvc != nil {
 					state := task.AttemptStatusFailed
@@ -1459,10 +1474,14 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 					_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusQueued})
 				}
 				if s.taskSvc != nil {
-					_, _ = s.taskSvc.UpdateTask(context.Background(), taskID, "runner", task.UpdateTaskRequest{Status: &status})
+					if _, err := s.taskSvc.UpdateTask(context.Background(), taskID, "runner", task.UpdateTaskRequest{Status: &status}); err != nil {
+						log.Printf("[terminal-launch] task=%s requeue on ErrActive failed: %v", taskID, err)
+					}
 				}
 				if s.projectStudioRepo != nil {
-					_ = s.projectStudioRepo.UpdateTaskStatus(context.Background(), taskID, "queued")
+					if err := s.projectStudioRepo.UpdateTaskStatus(context.Background(), taskID, "queued"); err != nil {
+						log.Printf("[terminal-launch] task=%s sync studio queued on ErrActive failed: %v", taskID, err)
+					}
 				}
 				respondJSON(w, http.StatusConflict, map[string]string{
 					"error": "Another task is actively running in this project. This task is queued to run when it finishes.",
@@ -1473,14 +1492,18 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			if attempt != nil {
 				_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Could not start the CLI. Check its installation and the agent connection."})
 				status := task.TaskStatusBlocked
-				_, _ = s.taskSvc.UpdateTask(context.Background(), taskID, "runner", task.UpdateTaskRequest{Status: &status})
+				if _, err := s.taskSvc.UpdateTask(context.Background(), taskID, "runner", task.UpdateTaskRequest{Status: &status}); err != nil {
+					log.Printf("[terminal-launch] task=%s set blocked on CLI start failure failed: %v", taskID, err)
+				}
 			}
 			if s.taskSvc != nil {
 				_ = s.taskSvc.FinishTaskLaunches(context.Background(), taskID, "stopped")
 				s.kickTaskLaunches()
 			}
 			if s.projectStudioRepo != nil {
-				_ = s.projectStudioRepo.UpdateTaskExecution(context.Background(), taskID, "failed", "Could not start the CLI.")
+				if err := s.projectStudioRepo.UpdateTaskExecution(context.Background(), taskID, "failed", "Could not start the CLI."); err != nil {
+					log.Printf("[terminal-launch] task=%s sync studio failed on CLI start failed: %v", taskID, err)
+				}
 			}
 			respondJSONError(w, http.StatusInternalServerError, "Could not start the CLI. Check its installation and the agent connection.")
 			return
@@ -1561,10 +1584,14 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 	if attempt != nil {
 		_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Provider quota reached on all available accounts. Your message is saved. Try again after the limit resets."})
 		status := task.TaskStatusBlocked
-		_, _ = s.taskSvc.UpdateTask(context.Background(), taskID, "runner", task.UpdateTaskRequest{Status: &status})
+		if _, err := s.taskSvc.UpdateTask(context.Background(), taskID, "runner", task.UpdateTaskRequest{Status: &status}); err != nil {
+			log.Printf("[terminal-launch] task=%s set blocked on quota exhausted failed: %v", taskID, err)
+		}
 	}
 	if s.projectStudioRepo != nil {
-		_ = s.projectStudioRepo.UpdateTaskExecution(context.Background(), taskID, "failed", "Provider quota reached on all available accounts.")
+		if err := s.projectStudioRepo.UpdateTaskExecution(context.Background(), taskID, "failed", "Provider quota reached on all available accounts."); err != nil {
+			log.Printf("[terminal-launch] task=%s sync studio failed on quota exhausted failed: %v", taskID, err)
+		}
 	}
 	respondJSON(w, 409, map[string]string{"error": "All available agents reached usage limits. Your message is saved. Try again after the limit resets.", "code": "provider_quota_exhausted"})
 }
