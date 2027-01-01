@@ -436,7 +436,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	approvedPlan, planErr := s.delegationPlan(ctx, authorization, q.OwnerID, q.AgentID)
 	if planErr != nil {
 		if explicitPlanOrContinuation {
-			return fail("the saved proposal could not be verified")
+			return fail("the saved proposal could not be verified (" + delegationFailureCause(planErr) + ")")
 		}
 		approvedPlan = nil
 	}

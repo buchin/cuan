@@ -166,7 +166,7 @@ func (s *Server) phaseApproval(ctx context.Context, d *task.TaskDetailResponse, 
 				}
 			}
 			if parentPhase < 1 || lineage.Phase != parentPhase+1 {
-				return nil, phaseDenied("phase order could not be verified")
+				return nil, phaseDenied(fmt.Sprintf("phase order mismatch (parent=%d, next=%d)", parentPhase, lineage.Phase))
 			}
 			phase = lineage.Phase
 			approved := *root

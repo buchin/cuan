@@ -50,7 +50,7 @@ func (s *Server) runNativeInboxPlan(ctx context.Context, store db.InboxLifecycle
 		}
 		receipt := inboxPlanReceipt(q, source)
 		if receipt == nil || q.OwnerID == "" || q.AgentID == "" {
-			return nil, "The saved approval could not be verified.", true
+			return nil, fmt.Sprintf("The saved approval could not be verified (receipt=%t, owner=%t, agent=%t).", receipt != nil, q.OwnerID != "", q.AgentID != ""), true
 		}
 		if receipt.Action == "defer" {
 			return inboxResolutionReply(q, "The plan is saved for later. You can approve it here when you are ready."), "", true

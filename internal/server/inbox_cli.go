@@ -277,6 +277,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		if brandTaste != "" && !strings.Contains(prompt, brandTaste) {
 			prompt = brandTaste + "\n\n" + prompt
 		}
+		if !snapshotReview && s.projectSvc != nil {
+			if sharedNotes := s.projectSvc.SharedProjectNotes(ctx, ""); sharedNotes != "" && !strings.Contains(prompt, sharedNotes) {
+				prompt = sharedNotes + "\n\n" + prompt
+			}
+		}
 		const streamingInstruction = "\n\nCRITICAL OUTPUT STREAMING CONTRACT:\nGenerate the \"reply\" field as the FIRST key in the JSON object (e.g. {\"reply\": \"...\", \"topic_title\": \"...\", \"action\": ...}) so that your words stream progressively to the user without delay. Output ONLY the raw JSON object without markdown code fences."
 		guidance := cuanPrompt.GetCoordinatorPromptAdditions(workspace)
 		if workspace == "" {

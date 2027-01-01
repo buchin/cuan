@@ -185,9 +185,6 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 	}
 	// predecessor's completed checklist or leave the next worker without DoD.
 	criterionText := strings.TrimSpace(target.NextTitle)
-	if r := []rune(criterionText); len(r) > 500 {
-		criterionText = string(r[:499]) + "…"
-	}
 	criteria := []task.DoDItem{{Text: criterionText}}
 	created, err := s.taskSvc.CreateTaskFromMessage(ctx, q.OwnerID, inputMsgID, task.CreateTaskRequest{SourceRoomID: q.RoomID, ProjectID: d.ProjectID, Title: nextTitle, Instructions: nextInstructions, AssignedAgent: q.AgentID, ExecutionCategory: d.ExecutionCategory, DoDChecklist: criteria})
 	if err != nil || created == nil {

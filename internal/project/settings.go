@@ -399,6 +399,14 @@ func TaskReviewGuidance(instructions string) (goal, guidance string, err error) 
 	return snapshot.Goal, snapshot.Instructions, nil
 }
 
+// SharedProjectNotes returns the live Project Instructions of active projects
+// so both SM and Dev share one team memory instead of acting blind across
+// projects. When currentID is non-empty it excludes that project (already in
+// the task snapshot). It never includes environment values.
+func (s *Service) SharedProjectNotes(ctx context.Context, currentID string) string {
+	return s.siblingProjectNotes(ctx, currentID)
+}
+
 // siblingProjectNotes returns the live Project Instructions of the Owner's
 // other active projects so one task can use facts recorded anywhere in the
 // team's shared memory. It never includes environment values.
@@ -410,6 +418,10 @@ func (s *Service) siblingProjectNotes(ctx context.Context, currentID string) str
 	if err != nil {
 		return ""
 	}
+	header := "Other projects owned by this team (shared reference; use these facts before calling anything unknown):"
+	if currentID == "" {
+		header = "All active projects owned by this team (shared memory; use these facts before asking the PO or spawning checks):"
+	}
 	var b strings.Builder
 	for _, other := range projects {
 		if other == nil || other.IsArchived || other.ID == currentID || other.ID == ProjectIDOps || len(other.Metadata) == 0 {
@@ -420,7 +432,7 @@ func (s *Service) siblingProjectNotes(ctx context.Context, currentID string) str
 			continue
 		}
 		if b.Len() == 0 {
-			b.WriteString("Other projects owned by this team (shared reference; use these facts before calling anything unknown):\n")
+			b.WriteString(header + "\n")
 		}
 		fmt.Fprintf(&b, "\n### %s (%s)\n%s\n", other.Name, other.ID, notes)
 	}
