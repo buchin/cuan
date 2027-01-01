@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -68,20 +69,36 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 		return
 	}
 	now := time.Now().UTC()
-	resources := make([]taskResource, 0)
+	type scoredResource struct {
+		item  taskResource
+		score int
+	}
+	scored := make([]scoredResource, 0)
 	add := func(item taskResource) {
 		if category != "" && category != item.Category {
 			return
 		}
+		score := 1
 		if query != "" {
 			haystack := strings.ToLower(item.ID + " " + item.Name + " " + item.Summary + " " + item.Category)
-			for _, token := range strings.Fields(query) {
-				if !strings.Contains(haystack, token) {
-					return
+			tokens := strings.FieldsFunc(query, func(r rune) bool {
+				return r == ' ' || r == '\t' || r == '\n' || r == '/' || r == ',' || r == ';'
+			})
+			matched := 0
+			for _, token := range tokens {
+				if token != "" && strings.Contains(haystack, token) {
+					matched++
 				}
 			}
+			if matched == 0 {
+				return
+			}
+			score = matched
+			if strings.Contains(haystack, query) {
+				score += len(tokens) + 1
+			}
 		}
-		resources = append(resources, item)
+		scored = append(scored, scoredResource{item: item, score: score})
 	}
 	if category == "" || category == "secret" {
 		// Discover project-local credential metadata live. Values remain in the
@@ -176,7 +193,7 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 			ID:            sshID,
 			Category:      "tool",
 			Name:          builtinSSHExecToolName,
-			Summary:       "Server-side SSH command runner using leased SSH key credentials",
+			Summary:       "Server-side remote SSH command execution on VPS using leased SSH key or password credentials",
 			Scope:         "project",
 			AccessMode:    sshResolved,
 			Risk:          "remote_ssh",
@@ -348,6 +365,15 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 		for _, doc := range listProjectDocResources(projectLocalPath, settings, g.TaskID, now) {
 			add(doc)
 		}
+	}
+	if query != "" {
+		sort.SliceStable(scored, func(i, j int) bool {
+			return scored[i].score > scored[j].score
+		})
+	}
+	resources := make([]taskResource, 0, len(scored))
+	for _, entry := range scored {
+		resources = append(resources, entry.item)
 	}
 	if len(resources) > 50 {
 		resources = resources[:50]

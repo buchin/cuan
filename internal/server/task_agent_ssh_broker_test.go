@@ -61,13 +61,15 @@ func TestBuiltinSSHExecDiscoveryReadAndSafetyGuards(t *testing.T) {
 		return w
 	}
 
-	// 1. Discoverable via resource_search with multi-word query
-	searchReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+created.ID+"/resources/search?q=ssh+command", nil)
-	searchReq.Header.Set("Authorization", "Bearer "+token)
-	sw := httptest.NewRecorder()
-	s.Router().ServeHTTP(sw, searchReq)
-	if sw.Code != http.StatusOK || !strings.Contains(sw.Body.String(), builtinSSHExecToolName) {
-		t.Fatalf("expected %s in search result, got %d: %s", builtinSSHExecToolName, sw.Code, sw.Body.String())
+	// 1. Discoverable via resource_search with multi-word & slash-separated synonym queries
+	for _, q := range []string{"ssh+command", "SSH/project+remote+execution"} {
+		searchReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+created.ID+"/resources/search?q="+q, nil)
+		searchReq.Header.Set("Authorization", "Bearer "+token)
+		sw := httptest.NewRecorder()
+		s.Router().ServeHTTP(sw, searchReq)
+		if sw.Code != http.StatusOK || !strings.Contains(sw.Body.String(), builtinSSHExecToolName) {
+			t.Fatalf("expected %s in search result for q=%q, got %d: %s", builtinSSHExecToolName, q, sw.Code, sw.Body.String())
+		}
 	}
 
 	// 2. Schema readable via resource_read
