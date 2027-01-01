@@ -85,3 +85,76 @@ func TestDeleteMergedRemoteTaskBranches_OnlyDeletesMergedTaskBranches(t *testing
 		}
 	}
 }
+
+func TestFetchAndRebaseOntoRemoteBranch_RebasesCleanlyAndAbortsOnConflict(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	cloneA := filepath.Join(root, "a")
+	cloneB := filepath.Join(root, "b")
+
+	if err := os.MkdirAll(remote, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, remote, "init", "--bare", "-b", "main")
+	runGitTestCmd(t, root, "clone", remote, cloneA)
+	runGitTestCmd(t, cloneA, "config", "user.name", "A")
+	runGitTestCmd(t, cloneA, "config", "user.email", "a@example.com")
+	if err := os.WriteFile(filepath.Join(cloneA, "shared.txt"), []byte("base\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, cloneA, "add", "shared.txt")
+	runGitTestCmd(t, cloneA, "commit", "-m", "base")
+	runGitTestCmd(t, cloneA, "push", "-u", "origin", "main")
+
+	runGitTestCmd(t, root, "clone", remote, cloneB)
+	runGitTestCmd(t, cloneB, "config", "user.name", "B")
+	runGitTestCmd(t, cloneB, "config", "user.email", "b@example.com")
+
+	// Diverge cleanly: A writes a.txt, B writes b.txt.
+	if err := os.WriteFile(filepath.Join(cloneA, "a.txt"), []byte("from A\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, cloneA, "add", "a.txt")
+	runGitTestCmd(t, cloneA, "commit", "-m", "commit A")
+	runGitTestCmd(t, cloneA, "push", "origin", "main")
+
+	if err := os.WriteFile(filepath.Join(cloneB, "b.txt"), []byte("from B\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, cloneB, "add", "b.txt")
+	runGitTestCmd(t, cloneB, "commit", "-m", "commit B")
+
+	client := NewClient()
+	rebasedHead, err := client.FetchAndRebaseOntoRemoteBranch(ctx, cloneB, "file://"+remote, "main", "dummy-token")
+	if err != nil || !IsCommitHash(rebasedHead) {
+		t.Fatalf("expected clean rebase, got head=%q err=%v", rebasedHead, err)
+	}
+	runGitTestCmd(t, cloneB, "push", "origin", rebasedHead+":refs/heads/main")
+	if _, statErr := os.Stat(filepath.Join(cloneB, "a.txt")); statErr != nil {
+		t.Fatalf("expected rebased cloneB to contain a.txt from A: %v", statErr)
+	}
+
+	// Conflict case: A and B modify the same line of shared.txt.
+	runGitTestCmd(t, cloneA, "pull", "--ff-only", "origin", "main")
+	if err := os.WriteFile(filepath.Join(cloneA, "shared.txt"), []byte("from A conflict\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, cloneA, "add", "shared.txt")
+	runGitTestCmd(t, cloneA, "commit", "-m", "A conflict")
+	runGitTestCmd(t, cloneA, "push", "origin", "main")
+
+	if err := os.WriteFile(filepath.Join(cloneB, "shared.txt"), []byte("from B conflict\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, cloneB, "add", "shared.txt")
+	runGitTestCmd(t, cloneB, "commit", "-m", "B conflict")
+
+	_, conflictErr := client.FetchAndRebaseOntoRemoteBranch(ctx, cloneB, "file://"+remote, "main", "dummy-token")
+	if conflictErr == nil || !strings.Contains(conflictErr.Error(), "shared.txt") {
+		t.Fatalf("expected explicit conflict error mentioning shared.txt, got %v", conflictErr)
+	}
+	if dirty, _ := client.WorktreeHasForeignChanges(ctx, cloneB); dirty {
+		t.Fatal("expected rebase --abort to leave worktree clean after conflict")
+	}
+}

@@ -754,6 +754,14 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		},
 	})
 
+	if cfg.Environment != "testing" {
+		go func() {
+			if err := agent.DefaultBinaryManager().EnsurePinnedCodexIfInstalled(context.Background()); err != nil {
+				log.Printf("[codex] background upgrade to pinned version failed (retaining installed fallback): %v", err)
+			}
+		}()
+	}
+
 	termHandler.SetTaskResolver(s.resolveTaskID)
 	tSvc.SetProjectFinder(liveProjectFinder{server: s})
 	tSvc.SetLocalAttemptActiveChecker(s.isTaskActiveOnHost)

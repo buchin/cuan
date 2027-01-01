@@ -42,14 +42,50 @@ func (m *BinaryManager) codexInstallDir() string {
 	return filepath.Join(m.BinDir(), ".codex-"+codexInstallVersion)
 }
 
+func (m *BinaryManager) hasPinnedCodexBinary() bool {
+	managedBin := filepath.Join(m.codexInstallDir(), "bin", HarnessCodex)
+	fi, err := os.Stat(managedBin)
+	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0100 != 0
+}
+
+func (m *BinaryManager) pruneOldCodexVersions() {
+	entries, err := os.ReadDir(m.BinDir())
+	if err != nil {
+		return
+	}
+	keep := filepath.Base(m.codexInstallDir())
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), ".codex-") || entry.Name() == keep || strings.HasPrefix(entry.Name(), ".codex-install-") {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(m.BinDir(), entry.Name()))
+	}
+}
+
+// EnsurePinnedCodexIfInstalled upgrades an existing managed Codex installation
+// to the pinned codexInstallVersion in place and prunes older .codex-* folders.
+func (m *BinaryManager) EnsurePinnedCodexIfInstalled(ctx context.Context) error {
+	if m.hasPinnedCodexBinary() {
+		m.pruneOldCodexVersions()
+		return nil
+	}
+	if m.locateAnyManagedCodex() == "" {
+		return nil
+	}
+	_, err := m.ensureCodexBinary(ctx)
+	return err
+}
+
 func (m *BinaryManager) ensureCodexBinary(ctx context.Context) (HarnessBinaryStatus, error) {
-	if status := m.DetectHarness(HarnessCodex); status.Installed {
-		return status, nil
+	if m.hasPinnedCodexBinary() {
+		m.pruneOldCodexVersions()
+		return m.DetectHarness(HarnessCodex), nil
 	}
 	codexInstallMu.Lock()
 	defer codexInstallMu.Unlock()
-	if status := m.DetectHarness(HarnessCodex); status.Installed {
-		return status, nil
+	if m.hasPinnedCodexBinary() {
+		m.pruneOldCodexVersions()
+		return m.DetectHarness(HarnessCodex), nil
 	}
 	dist, ok := codexDistributions[runtime.GOOS+"/"+runtime.GOARCH]
 	if !ok {
@@ -61,6 +97,7 @@ func (m *BinaryManager) ensureCodexBinary(ctx context.Context) (HarnessBinarySta
 	if err := installCodexDistribution(ctx, url, dist, m.codexInstallDir()); err != nil {
 		return HarnessBinaryStatus{}, err
 	}
+	m.pruneOldCodexVersions()
 	return m.DetectHarness(HarnessCodex), nil
 }
 

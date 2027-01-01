@@ -141,3 +141,40 @@ func (c *Client) lsRemoteBranchTips(ctx context.Context, path, remoteURL, token 
 func (c *Client) commitPresentLocally(ctx context.Context, path, commit string) bool {
 	return exec.CommandContext(ctx, c.gitBinary, "-C", path, "cat-file", "-e", commit+"^{commit}").Run() == nil
 }
+
+// FetchAndRebaseOntoRemoteBranch fetches remote defaultBranch and rebases the
+// current clean HEAD onto it so small-team pushes can fast-forward directly to
+// defaultBranch without creating forgotten task/* branches or PRs. On conflict
+// it aborts the rebase cleanly and returns the conflicting paths.
+func (c *Client) FetchAndRebaseOntoRemoteBranch(ctx context.Context, path, repoURL, defaultBranch, token string) (string, error) {
+	defaultBranch = strings.TrimSpace(defaultBranch)
+	if defaultBranch == "" || strings.TrimSpace(token) == "" {
+		return "", errors.New("default branch and repository token required")
+	}
+	dirty, err := c.WorktreeHasForeignChanges(ctx, path)
+	if err != nil {
+		return "", fmt.Errorf("check worktree cleanliness before rebase: %w", err)
+	}
+	if dirty {
+		return "", errors.New("worktree has uncommitted changes; commit or stash before rebasing onto default branch")
+	}
+	remoteURL, err := c.remotePushURL(repoURL)
+	if err != nil {
+		return "", err
+	}
+	fetchCmd := exec.CommandContext(ctx, c.gitBinary, "-C", path, "fetch", "--no-tags", "--", remoteURL, "refs/heads/"+defaultBranch)
+	fetchCmd.Env = repositoryEnvironment(token)
+	if out, fErr := fetchCmd.CombinedOutput(); fErr != nil {
+		return "", fmt.Errorf("fetch %s before rebase: %w", defaultBranch, classifyPushFailure(ctx, out))
+	}
+	rebaseCmd := exec.CommandContext(ctx, c.gitBinary, "-C", path, "rebase", "FETCH_HEAD")
+	if _, rErr := rebaseCmd.CombinedOutput(); rErr != nil {
+		conflicts := c.listConflictedFiles(ctx, path)
+		_ = exec.CommandContext(ctx, c.gitBinary, "-C", path, "rebase", "--abort").Run()
+		if len(conflicts) > 0 {
+			return "", fmt.Errorf("%w: conflict rebasing onto %s (%s); resolve locally and retry", ErrMergeConflict, defaultBranch, strings.Join(conflicts, ", "))
+		}
+		return "", fmt.Errorf("rebase onto %s failed: %w", defaultBranch, rErr)
+	}
+	return c.GetLatestCommitSHA(ctx, path)
+}

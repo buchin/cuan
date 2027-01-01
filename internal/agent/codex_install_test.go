@@ -98,4 +98,14 @@ func TestLocateHarnessCodex_FallsBackToInstalledManagedVersion(t *testing.T) {
 	if got != pinnedBin {
 		t.Fatalf("expected pinned version %s to win over fallback, got %q", pinnedBin, got)
 	}
+	if !manager.hasPinnedCodexBinary() {
+		t.Fatal("expected hasPinnedCodexBinary() == true")
+	}
+	manager.pruneOldCodexVersions()
+	if _, err := os.Stat(oldBin); !os.IsNotExist(err) {
+		t.Fatalf("expected old .codex-0.177.3 pruned, got err=%v", err)
+	}
+	if _, err := os.Stat(pinnedBin); err != nil {
+		t.Fatalf("expected pinned .codex-%s retained, got err=%v", codexInstallVersion, err)
+	}
 }
