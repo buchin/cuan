@@ -565,38 +565,100 @@ func (c *CuanClient) GetBrandMemory(ctx context.Context) (map[string]any, error)
 	return res, nil
 }
 
-// UpdateBrandMemory appends a brand or technical memory item in Cuan Agent Memory.
-func (c *CuanClient) UpdateBrandMemory(ctx context.Context, guidelines string, opts ...string) (map[string]any, error) {
-	category := "brand"
-	topic := "guidelines"
-	if len(opts) > 0 && strings.TrimSpace(opts[0]) != "" {
-		category = strings.TrimSpace(strings.ToLower(opts[0]))
+// ManageBrandMemory adds, updates, or deletes an entry in Cuan Agent Memory.
+func (c *CuanClient) ManageBrandMemory(ctx context.Context, action, id, category, topic, content string) (map[string]any, error) {
+	action = strings.ToLower(strings.TrimSpace(action))
+	if action == "" {
+		action = "add"
 	}
-	if len(opts) > 1 && strings.TrimSpace(opts[1]) != "" {
-		topic = strings.TrimSpace(opts[1])
-	}
-	if category != "brand" && category != "technical" {
+	id = strings.TrimSpace(id)
+	category = strings.ToLower(strings.TrimSpace(category))
+	topic = strings.TrimSpace(topic)
+	content = strings.TrimSpace(content)
+
+	if category != "" && category != "brand" && category != "technical" {
 		return nil, fmt.Errorf("invalid memory category %q: must be 'brand' or 'technical'", category)
 	}
-	payload := map[string]any{
-		"category": category,
-		"topic":    topic,
-		"content":  guidelines,
+
+	var (
+		method  string
+		path    string
+		payload map[string]any
+	)
+	switch action {
+	case "add":
+		if content == "" {
+			return nil, fmt.Errorf("guidelines content is required to add an Agent Memory item")
+		}
+		if category == "" {
+			category = "brand"
+		}
+		if topic == "" {
+			topic = "guidelines"
+		}
+		method = http.MethodPost
+		path = "/api/v1/taste/items"
+		payload = map[string]any{
+			"category": category,
+			"topic":    topic,
+			"content":  content,
+		}
+	case "update":
+		if id == "" {
+			return nil, fmt.Errorf("id is required to update an Agent Memory item (call get_brand_memory first)")
+		}
+		payload = map[string]any{}
+		if category != "" {
+			payload["category"] = category
+		}
+		if topic != "" {
+			payload["topic"] = topic
+		}
+		if content != "" {
+			payload["content"] = content
+		}
+		if len(payload) == 0 {
+			return nil, fmt.Errorf("at least one of category, topic, or guidelines is required to update an Agent Memory item")
+		}
+		method = http.MethodPut
+		path = "/api/v1/taste/items/" + url.PathEscape(id)
+	case "delete":
+		if id == "" {
+			return nil, fmt.Errorf("id is required to delete an Agent Memory item (call get_brand_memory first)")
+		}
+		method = http.MethodDelete
+		path = "/api/v1/taste/items/" + url.PathEscape(id)
+	default:
+		return nil, fmt.Errorf("invalid action %q: must be 'add', 'update', or 'delete'", action)
 	}
-	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/taste/items", payload)
+
+	resp, err := c.doRequest(ctx, method, path, payload)
 	if err != nil {
-		return nil, fmt.Errorf("update brand memory: %w", err)
+		return nil, fmt.Errorf("manage agent memory (%s): %w", action, err)
 	}
 	defer resp.Body.Close()
 	bodyBytes, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("update brand memory failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+		return nil, fmt.Errorf("manage agent memory (%s) failed (status %d): %s", action, resp.StatusCode, string(bodyBytes))
 	}
 	var res map[string]any
 	if err := json.Unmarshal(bodyBytes, &res); err != nil {
-		return nil, fmt.Errorf("unmarshal update brand memory result: %w", err)
+		return nil, fmt.Errorf("unmarshal agent memory result: %w", err)
 	}
 	return res, nil
+}
+
+// UpdateBrandMemory appends a brand or technical memory item in Cuan Agent Memory.
+func (c *CuanClient) UpdateBrandMemory(ctx context.Context, guidelines string, opts ...string) (map[string]any, error) {
+	category := ""
+	topic := ""
+	if len(opts) > 0 {
+		category = opts[0]
+	}
+	if len(opts) > 1 {
+		topic = opts[1]
+	}
+	return c.ManageBrandMemory(ctx, "add", "", category, topic, guidelines)
 }
 
 // RunTask dispatches an execution attempt for a task in Cuan.

@@ -925,7 +925,7 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "get_brand_memory",
-		Description: "Retrieve brand taste guidelines, principles, tone, and memory settings in Cuan.",
+		Description: "List all entries (id, category, topic, content) in Cuan Agent Memory (Settings → Agent Memory, /settings/memory). Call this before updating or deleting an existing item to get its exact id.",
 		InputSchema: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{},
@@ -933,15 +933,16 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "update_brand_memory",
-		Description: "Add a global brand or technical memory entry to Cuan Agent Memory (Settings → Agent Memory, /settings/memory). Never store secret values here; put secrets in Secrets (/settings/secrets).",
+		Description: "Add, update, or delete entries in Cuan Agent Memory (Settings → Agent Memory, /settings/memory). For update/delete, call get_brand_memory first to get the exact id. Never store secret values here; put secrets in Secrets (/settings/secrets).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"guidelines": map[string]any{"type": "string", "description": "Memory content: brand tone, technical convention, or shared infra fact (no secret values)"},
-				"category":   map[string]any{"type": "string", "enum": []string{"brand", "technical"}, "description": "Memory category (default: brand)"},
-				"topic":      map[string]any{"type": "string", "description": "Short topic label (default: guidelines)"},
+				"action":     map[string]any{"type": "string", "enum": []string{"add", "update", "delete"}, "description": "Operation to perform (default: add)"},
+				"id":         map[string]any{"type": "string", "description": "Existing item ID from get_brand_memory (required for update and delete)"},
+				"guidelines": map[string]any{"type": "string", "description": "Memory content: brand tone, technical convention, or shared infra fact (no secret values). Required for add; optional for update."},
+				"category":   map[string]any{"type": "string", "enum": []string{"brand", "technical"}, "description": "Memory category (default: brand on add; optional on update to recategorize an item)"},
+				"topic":      map[string]any{"type": "string", "description": "Short topic label (default: guidelines on add; optional on update)"},
 			},
-			"required": []string{"guidelines"},
 		},
 	},
 	{

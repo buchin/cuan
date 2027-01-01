@@ -359,6 +359,8 @@ func TestPlatformMCPToolsExecution(t *testing.T) {
 		{"get_brand_memory", `{}`},
 		{"update_brand_memory", `{"guidelines":"Clean minimal tone"}`},
 		{"update_brand_memory", `{"guidelines":"Dojo and Nerd share the same prod server","category":"technical","topic":"infra"}`},
+		{"update_brand_memory", `{"action":"update","id":"item-123","category":"technical"}`},
+		{"update_brand_memory", `{"action":"delete","id":"item-123"}`},
 		{"run_task", `{"task_id":"test-task-123","agent_id":"agent_cuan","revision":"Continue with the current approved review."}`},
 		{"inspect_database_query", `{"query":"SELECT 1 AS num"}`},
 		{"inspect_database_schema", `{}`},
@@ -431,5 +433,71 @@ func TestInspectDatabaseQuerySafety(t *testing.T) {
 		if err == nil {
 			t.Errorf("expected error for mutation query %q, got nil", m)
 		}
+	}
+}
+
+func TestManageBrandMemoryClientActions(t *testing.T) {
+	var lastMethod, lastPath string
+	var lastBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastMethod = r.Method
+		lastPath = r.URL.EscapedPath()
+		lastBody = nil
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "id": "item-123"})
+	}))
+	defer srv.Close()
+
+	client := &CuanClient{BaseURL: srv.URL, AuthToken: "test-token", HTTPClient: srv.Client()}
+	ctx := t.Context()
+
+	// 1. Add (default action)
+	if _, err := client.ManageBrandMemory(ctx, "", "", "technical", "Infra", "Dojo and Nerd share prod"); err != nil {
+		t.Fatalf("add failed: %v", err)
+	}
+	if lastMethod != http.MethodPost || lastPath != "/api/v1/taste/items" {
+		t.Fatalf("unexpected add request: %s %s", lastMethod, lastPath)
+	}
+	if lastBody["category"] != "technical" || lastBody["topic"] != "Infra" || lastBody["content"] != "Dojo and Nerd share prod" {
+		t.Fatalf("unexpected add payload: %+v", lastBody)
+	}
+
+	// 2. Partial update (only category changes, content/topic omitted)
+	if _, err := client.ManageBrandMemory(ctx, "update", "item/123", "technical", "", ""); err != nil {
+		t.Fatalf("update failed: %v", err)
+	}
+	if lastMethod != http.MethodPut || lastPath != "/api/v1/taste/items/item%2F123" {
+		t.Fatalf("unexpected update request: %s %s (raw escaped check)", lastMethod, lastPath)
+	}
+	if len(lastBody) != 1 || lastBody["category"] != "technical" {
+		t.Fatalf("expected partial update payload with only category, got: %+v", lastBody)
+	}
+
+	// 3. Delete
+	if _, err := client.ManageBrandMemory(ctx, "delete", "item-123", "", "", ""); err != nil {
+		t.Fatalf("delete failed: %v", err)
+	}
+	if lastMethod != http.MethodDelete || lastPath != "/api/v1/taste/items/item-123" {
+		t.Fatalf("unexpected delete request: %s %s", lastMethod, lastPath)
+	}
+
+	// 4. Guards
+	if _, err := client.ManageBrandMemory(ctx, "update", "", "technical", "", ""); err == nil {
+		t.Fatal("expected error for update without id")
+	}
+	if _, err := client.ManageBrandMemory(ctx, "update", "item-123", "", "", ""); err == nil {
+		t.Fatal("expected error for update without any fields")
+	}
+	if _, err := client.ManageBrandMemory(ctx, "delete", "", "", "", ""); err == nil {
+		t.Fatal("expected error for delete without id")
+	}
+	if _, err := client.ManageBrandMemory(ctx, "bogus", "item-123", "", "", ""); err == nil {
+		t.Fatal("expected error for invalid action")
+	}
+	if _, err := client.ManageBrandMemory(ctx, "add", "", "invalid", "t", "c"); err == nil {
+		t.Fatal("expected error for invalid category")
 	}
 }

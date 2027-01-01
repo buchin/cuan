@@ -86,7 +86,7 @@ func (s *Server) applyInboxBrandMemory(ctx context.Context, q db.InboxRequest, c
 	case "list":
 		profile, err := s.getTasteProfile(owner)
 		if err != nil {
-			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal memuat profil brand memory: %v", err)
+			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal memuat Agent Memory: %v", err)
 		}
 
 		var sb strings.Builder
@@ -139,7 +139,7 @@ func (s *Server) applyInboxBrandMemory(ctx context.Context, q db.InboxRequest, c
 
 		created, err := s.createTasteItem(owner, category, topic, itemContent)
 		if err != nil {
-			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal menambahkan memori brand: %v", err)
+			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal menambahkan catatan Agent Memory: %v", err)
 		}
 
 		var sb strings.Builder
@@ -147,7 +147,7 @@ func (s *Server) applyInboxBrandMemory(ctx context.Context, q db.InboxRequest, c
 			sb.WriteString(cleanText)
 			sb.WriteString("\n\n")
 		}
-		sb.WriteString(fmt.Sprintf("✓ Pedoman berhasil disimpan ke memori **%s**.\n", strings.Title(category)))
+		sb.WriteString(fmt.Sprintf("✓ Catatan berhasil disimpan ke **Agent Memory (%s)**.\n", strings.Title(category)))
 		sb.WriteString(fmt.Sprintf("• **Topik:** %s (`%s`)\n", created.Topic, created.ID))
 		sb.WriteString(fmt.Sprintf("• **Pedoman:** %s", created.Content))
 		return strings.TrimSpace(sb.String())
@@ -171,7 +171,7 @@ func (s *Server) applyInboxBrandMemory(ctx context.Context, q db.InboxRequest, c
 
 		updated, err := s.updateTasteItem(owner, strings.TrimSpace(action.ID), catPtr, topicPtr, contentPtr)
 		if err != nil {
-			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal memperbarui memori: %v", err)
+			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal memperbarui catatan Agent Memory: %v", err)
 		}
 
 		var sb strings.Builder
@@ -187,7 +187,7 @@ func (s *Server) applyInboxBrandMemory(ctx context.Context, q db.InboxRequest, c
 	case "delete":
 		err := s.deleteTasteItem(owner, strings.TrimSpace(action.ID))
 		if err != nil {
-			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal menghapus pedoman: %v", err)
+			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal menghapus catatan Agent Memory: %v", err)
 		}
 
 		var sb strings.Builder
@@ -195,13 +195,13 @@ func (s *Server) applyInboxBrandMemory(ctx context.Context, q db.InboxRequest, c
 			sb.WriteString(cleanText)
 			sb.WriteString("\n\n")
 		}
-		sb.WriteString(fmt.Sprintf("✓ Pedoman (`%s`) berhasil dihapus dari memori.", action.ID))
+		sb.WriteString(fmt.Sprintf("✓ Catatan (`%s`) berhasil dihapus dari Agent Memory.", action.ID))
 		return strings.TrimSpace(sb.String())
 
 	case "reset":
 		_, err := s.resetTasteProfile(owner)
 		if err != nil {
-			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal mereset memori brand: %v", err)
+			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal mereset Agent Memory: %v", err)
 		}
 
 		var sb strings.Builder
@@ -209,10 +209,10 @@ func (s *Server) applyInboxBrandMemory(ctx context.Context, q db.InboxRequest, c
 			sb.WriteString(cleanText)
 			sb.WriteString("\n\n")
 		}
-		sb.WriteString("✓ Profil memori brand telah direset ke standar bawaan Cuan.")
+		sb.WriteString("✓ Agent Memory telah direset ke standar bawaan Cuan.")
 		return strings.TrimSpace(sb.String())
 
 	default:
-		return cleanText + fmt.Sprintf("\n\n⚠️ Aksi brand memory '%s' tidak didukung.", action.Action)
+		return cleanText + fmt.Sprintf("\n\n⚠️ Aksi Agent Memory '%s' tidak didukung.", action.Action)
 	}
 }

@@ -643,23 +643,43 @@ func GetBrandMemory(ctx context.Context) (any, error) {
 	return map[string]any{"content": ""}, nil
 }
 
-// UpdateBrandMemory appends a brand or technical guideline entry to Cuan Agent Memory.
-func UpdateBrandMemory(ctx context.Context, guidelines string, opts ...string) (any, error) {
+// ManageBrandMemory adds, updates, or deletes an entry in Cuan Agent Memory.
+func ManageBrandMemory(ctx context.Context, action, id, category, topic, guidelines string) (any, error) {
 	if err := taskSessionOwnerWriteError(); err != nil {
 		return nil, err
 	}
+	normAction := strings.ToLower(strings.TrimSpace(action))
+	if normAction == "" {
+		normAction = "add"
+	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
-		return client.UpdateBrandMemory(ctx, guidelines, opts...)
+		return client.ManageBrandMemory(ctx, normAction, id, category, topic, guidelines)
+	}
+	if normAction != "add" {
+		return nil, fmt.Errorf("Connect Cuan to %s Agent Memory items", normAction)
 	}
 	db := getPlatformDB()
 	if db == nil {
-		return nil, fmt.Errorf("Connect Cuan or configure database to update brand memory")
+		return nil, fmt.Errorf("Connect Cuan or configure database to update Agent Memory")
 	}
 	_, err := db.ExecContext(ctx, "INSERT INTO system_settings (key, content, updated_at) VALUES ('brand_taste', $1, NOW()) ON CONFLICT (key) DO UPDATE SET content = $1, updated_at = NOW()", guidelines)
 	if err != nil {
-		return nil, fmt.Errorf("update brand memory: %w", err)
+		return nil, fmt.Errorf("update Agent Memory: %w", err)
 	}
 	return map[string]any{"status": "updated", "content": guidelines}, nil
+}
+
+// UpdateBrandMemory appends a brand or technical guideline entry to Cuan Agent Memory.
+func UpdateBrandMemory(ctx context.Context, guidelines string, opts ...string) (any, error) {
+	category := ""
+	topic := ""
+	if len(opts) > 0 {
+		category = opts[0]
+	}
+	if len(opts) > 1 {
+		topic = opts[1]
+	}
+	return ManageBrandMemory(ctx, "add", "", category, topic, guidelines)
 }
 
 // RunTask dispatches an execution attempt for a task in Cuan.

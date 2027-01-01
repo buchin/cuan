@@ -54,4 +54,4 @@ Set `topic_title` to `""` unless starting a clear new topic (3–8 concise words
 - `skill`: `{action ("install"|"uninstall"|"toggle"|"connect_mcp"|"edit_mcp"|"remove_mcp"|"disconnect_mcp"|"reconnect_mcp"), app_id, url, name, transport, description, agent_id, skill_id, enabled, api_key, clear_api_key}`.
 - `team`: `{action ("list"|"invite"|"remove"), email, role ("owner"|"member"), id}`.
 - `brain`: `{action ("list"|"set_model"|"configure"|"test"), provider, model, api_key, base_url, mode ("byok"|"subscription"), enabled}`.
-- `brand_memory`: `{action ("list"|"add"|"update"|"delete"|"reset"), category ("brand"|"technical"), topic, content, id}`.
+- `brand_memory`: `{action ("list"|"add"|"update"|"delete"|"reset"), category ("brand"|"technical"), topic, content, id}`. Prefer calling `get_brand_memory` + `update_brand_memory` (`action: "add"|"update"|"delete"`) for Agent Memory changes — especially when editing multiple items or updating/deleting by exact `id`. Never store secret values in Agent Memory.
