@@ -265,8 +265,8 @@ func (s *Service) createTaskWithID(ctx context.Context, author string, req Creat
 		projectIDs = []string{projectID}
 	}
 
-	if len([]rune(req.Instructions)) > 24000 {
-		return nil, fmt.Errorf("%w: instructions may contain up to 24000 characters", ErrInvalidTaskInput)
+	if len([]rune(req.Instructions)) > 200000 {
+		return nil, fmt.Errorf("%w: instructions may contain up to 200000 characters", ErrInvalidTaskInput)
 	}
 	if err := validateChecklist(req.DoDChecklist); err != nil {
 		return nil, err
@@ -300,8 +300,8 @@ func (s *Service) createTaskWithID(ctx context.Context, author string, req Creat
 		} else if project.HasPlaintextEnvironmentSnapshot(instructions) {
 			return nil, fmt.Errorf("%w: project context contains unprotected environment values", ErrInvalidTaskInput)
 		}
-		if len([]rune(instructions)) > 24000 {
-			return nil, fmt.Errorf("%w: instructions and project guidance exceed 24000 characters", ErrInvalidTaskInput)
+		if len([]rune(instructions)) > 200000 {
+			return nil, fmt.Errorf("%w: instructions and project guidance exceed 200000 characters", ErrInvalidTaskInput)
 		}
 	}
 	executionCategory := NormalizeExecutionCategory(req.ExecutionCategory)
@@ -711,12 +711,12 @@ func (s *Service) updateTask(ctx context.Context, id string, author string, req 
 	}
 
 	if req.Instructions != nil {
-		if len([]rune(*req.Instructions)) > 24000 {
-			return nil, fmt.Errorf("%w: instructions may contain up to 24000 characters", ErrInvalidTaskInput)
+		if len([]rune(*req.Instructions)) > 200000 {
+			return nil, fmt.Errorf("%w: instructions may contain up to 200000 characters", ErrInvalidTaskInput)
 		}
 		t.Instructions = project.PreserveProjectGuidance(t.Instructions, *req.Instructions)
-		if len([]rune(t.Instructions)) > 24000 {
-			return nil, fmt.Errorf("%w: instructions and saved project guidance exceed 24000 characters", ErrInvalidTaskInput)
+		if len([]rune(t.Instructions)) > 200000 {
+			return nil, fmt.Errorf("%w: instructions and saved project guidance exceed 200000 characters", ErrInvalidTaskInput)
 		}
 	}
 
@@ -1042,8 +1042,8 @@ func validateChecklist(items []DoDItem) error {
 		if items[i].NotApplicable && strings.TrimSpace(items[i].Evidence) == "" {
 			return fmt.Errorf("%w: a not-applicable criterion requires a reason", ErrInvalidTaskInput)
 		}
-		if items[i].Text == "" || len([]rune(items[i].Text)) > 500 {
-			return fmt.Errorf("%w: acceptance criteria must contain 1–500 characters", ErrInvalidTaskInput)
+		if items[i].Text == "" || len([]rune(items[i].Text)) > 4000 {
+			return fmt.Errorf("%w: acceptance criteria must contain 1–4000 characters", ErrInvalidTaskInput)
 		}
 	}
 	return nil
