@@ -38,6 +38,7 @@ import (
 	"github.com/buchin/cuan/internal/scheduler"
 	"github.com/buchin/cuan/internal/sponsorship"
 	"github.com/buchin/cuan/internal/studio"
+	"github.com/buchin/cuan/internal/server/workspacegc"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/terminal"
 	"github.com/buchin/cuan/internal/updater"
@@ -792,6 +793,16 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 				log.Printf("[codex] background upgrade to pinned version failed (retaining installed fallback): %v", err)
 			}
 		}()
+		base := cfg.ProjectsDir
+		if base == "" {
+			base = filepath.Join("data", "projects")
+		}
+		if usedPct, ok := workspacegc.DiskUsedPercent(base); ok && usedPct > 70.0 {
+			go func() {
+				log.Printf("[gc] startup disk usage %.1f%% > 70%%: running immediate task workspace GC", usedPct)
+				s.runTaskWorkspaceGC()
+			}()
+		}
 	}
 
 	termHandler.SetTaskResolver(s.resolveTaskID)

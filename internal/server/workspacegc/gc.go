@@ -2,6 +2,8 @@ package workspacegc
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"log"
 	"os"
 	"path/filepath"
@@ -78,6 +80,8 @@ func (r *Runner) RunTaskWorkspaceGC() {
 		log.Printf("[gc] task workspace GC: pruned %d stale workspace(s)", pruned)
 	}
 
+	r.RunTerminalTaskWorkspaceGC(workspacesBase, taskMaxAge, batchLimit)
+
 	reconstructedBase := filepath.Join(base, "reconstructed-workspaces")
 	if rPruned, rErr := gc.PruneReconstructedWorkspaces(reconstructedBase, reconstructedMaxAge, batchLimit); rErr != nil {
 		log.Printf("[gc] reconstructed workspace prune error: %v", rErr)
@@ -112,6 +116,154 @@ func (r *Runner) RunTaskWorkspaceGC() {
 			}
 		}
 	}
+}
+
+// RunTerminalTaskWorkspaceGC removes task-workspaces/<sha256> directories that
+// belong strictly to terminal (done/cancelled/canceled) tasks older than maxAge
+// and not holding an active execution lock — even when ignored build artifacts
+// like vendor/, .vite/, or .phpunit.result.cache prevented git-status pruning.
+// Active, queued, review, and blocked tasks are strictly protected.
+func (r *Runner) RunTerminalTaskWorkspaceGC(workspacesBase string, maxAge time.Duration, batchLimit int) int {
+	if r == nil || r.TaskSvc == nil || r.ProjectSvc == nil || workspacesBase == "" {
+		return 0
+	}
+	entries, err := os.ReadDir(workspacesBase)
+	if err != nil {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	projects, pErr := r.ProjectSvc.List(ctx)
+	if pErr != nil || len(projects) == 0 {
+		return 0
+	}
+	sources := make([]string, 0, len(projects))
+	for _, p := range projects {
+		if p == nil || strings.TrimSpace(p.LocalPath) == "" {
+			continue
+		}
+		if resolved, rErr := filepath.EvalSymlinks(p.LocalPath); rErr == nil && resolved != "" {
+			sources = append(sources, resolved)
+		}
+	}
+	if len(sources) == 0 {
+		return 0
+	}
+
+	hashKeysFor := func(taskID string, into map[string]string) {
+		for _, src := range sources {
+			digest := sha256.Sum256([]byte(taskID + "\x00" + src))
+			into[hex.EncodeToString(digest[:])] = src
+		}
+	}
+
+	terminal := make(map[string]string)
+	for _, status := range []string{"done", "cancelled", "canceled"} {
+		items, listErr := r.TaskSvc.ListTasks(ctx, task.TaskFilter{Status: status})
+		if listErr != nil {
+			log.Printf("[gc] terminal task-workspace list (%s) error: %v", status, listErr)
+			return 0
+		}
+		for _, item := range items {
+			hashKeysFor(item.ID, terminal)
+		}
+	}
+	if len(terminal) == 0 {
+		return 0
+	}
+	protected := make(map[string]string)
+	for _, status := range []string{"backlog", "queued", "doing", "review", "blocked"} {
+		items, listErr := r.TaskSvc.ListTasks(ctx, task.TaskFilter{Status: status})
+		if listErr != nil {
+			log.Printf("[gc] active task-workspace list (%s) error: %v", status, listErr)
+			return 0
+		}
+		for _, item := range items {
+			hashKeysFor(item.ID, protected)
+		}
+	}
+
+	locksDir := filepath.Join(workspacesBase, ".task-execution-locks")
+	if err := os.MkdirAll(locksDir, 0700); err != nil {
+		return 0
+	}
+	gc := git.NewClient()
+	type candidate struct {
+		key     string
+		path    string
+		baseSrc string
+		modTime time.Time
+	}
+	var cands []candidate
+	totalDirs := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || strings.HasPrefix(name, ".") {
+			continue
+		}
+		totalDirs++
+		if _, isProtected := protected[name]; isProtected {
+			continue
+		}
+		baseSrc, isTerminal := terminal[name]
+		if !isTerminal {
+			continue
+		}
+		info, iErr := entry.Info()
+		if iErr != nil {
+			continue
+		}
+		if maxAge > 0 && time.Since(info.ModTime()) <= maxAge {
+			continue
+		}
+		lockFile := filepath.Join(locksDir, name+".lock")
+		if active, aErr := taskprocess.Active(lockFile); aErr == nil && active {
+			continue
+		}
+		cands = append(cands, candidate{key: name, path: filepath.Join(workspacesBase, name), baseSrc: baseSrc, modTime: info.ModTime()})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		return cands[i].modTime.Before(cands[j].modTime)
+	})
+	limit := len(cands)
+	if batchLimit > 0 && batchLimit < limit {
+		limit = batchLimit
+	}
+	pruned := 0
+	for i := 0; i < limit; i++ {
+		cand := cands[i]
+		lockPath := filepath.Join(locksDir, cand.key+".lock")
+		lock, lErr := taskprocess.Acquire(lockPath)
+		if lErr != nil {
+			continue
+		}
+		if git.IsMultiRepoContainer(cand.path) {
+			if repos, dErr := gc.DiscoverWorkspaceRepos(ctx, cand.path); dErr == nil {
+				for _, repo := range repos {
+					if repo.BaseRepoDir != "" {
+						_ = gc.RemoveRepoWorktree(ctx, repo.BaseRepoDir, repo.Path)
+					}
+				}
+			}
+			if os.RemoveAll(cand.path) == nil {
+				pruned++
+			}
+		} else {
+			if fi, sErr := os.Lstat(filepath.Join(cand.path, ".git")); sErr == nil && fi.Mode().IsRegular() {
+				if gc.RemoveRepoWorktree(ctx, cand.baseSrc, cand.path) == nil {
+					pruned++
+				}
+			} else if os.RemoveAll(cand.path) == nil {
+				pruned++
+			}
+		}
+		lock.Close()
+	}
+	if pruned > 0 {
+		log.Printf("[gc] terminal task-workspaces GC: pruned %d/%d terminal workspace(s) (total dirs before=%d after=%d)", pruned, len(cands), totalDirs, totalDirs-pruned)
+	}
+	return pruned
 }
 
 // runAgentWorkspaceGC prunes per-task isolated agent workspaces under
