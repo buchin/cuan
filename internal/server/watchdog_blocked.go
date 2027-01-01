@@ -291,8 +291,11 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			if detail.Launch != nil && detail.Launch.State == "stopped" && detail.Launch.SafeError == "The verification scope could not be validated." {
 				log.Printf("[Watchdog AI Orchestrator] Re-queueing stopped verification recovery task %s (attempt=%s)", detail.ID, detail.LatestAttempt.ID)
 				queued := task.TaskStatusQueued
-				_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &queued})
-				handled = true
+				if _, err := s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &queued}); err != nil {
+					log.Printf("[Watchdog AI Orchestrator] Re-queue failed task=%s: %v", detail.ID, err)
+				} else {
+					handled = true
+				}
 			} else if s.queueInboxTaskReviewWithRelease(ctx, detail, s.activePlatformRelease()) {
 				log.Printf("[Watchdog AI Orchestrator] Autonomously queueing interrupted %s task %s (attempt=%s)", t.Status, detail.ID, detail.LatestAttempt.ID)
 				handled = true

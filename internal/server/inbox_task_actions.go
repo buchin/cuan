@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"strings"
 	"time"
 
@@ -241,7 +242,9 @@ func (s *Server) applyInboxTaskClose(ctx context.Context, q db.InboxRequest, con
 		return cleanText + fmt.Sprintf("\n\n⚠️ Could not close task %s: %v", action.TaskID, updateErr)
 	}
 	if s.projectStudioRepo != nil {
-		_ = s.projectStudioRepo.UpdateTaskStatus(ctx, action.TaskID, task.TaskStatusDone)
+		if err := s.projectStudioRepo.UpdateTaskStatus(ctx, action.TaskID, task.TaskStatusDone); err != nil {
+			log.Printf("[inbox-task-action] task=%s sync studio status=done failed: %v", action.TaskID, err)
+		}
 	}
 	if detail.SourceRoomID != "" {
 		s.publishInbox(detail.SourceRoomID)
@@ -351,14 +354,18 @@ func (s *Server) applyInboxTaskCancel(ctx context.Context, q db.InboxRequest, co
 		}
 	} else if action.Reason != "" {
 		note := action.Reason
-		_, _ = s.taskSvc.UpdateTask(ctx, action.TaskID, author, task.UpdateTaskRequest{
+		if _, err := s.taskSvc.UpdateTask(ctx, action.TaskID, author, task.UpdateTaskRequest{
 			CompleteNote: &note,
-		})
+		}); err != nil {
+			log.Printf("[inbox-task-action] task=%s update cancel reason failed: %v", action.TaskID, err)
+		}
 	}
 
 	if detail, err := s.taskSvc.GetTaskDetail(ctx, action.TaskID); err == nil && detail != nil {
 		if s.projectStudioRepo != nil && detail.Status == task.TaskStatusCancelled {
-			_ = s.projectStudioRepo.UpdateTaskStatus(ctx, action.TaskID, task.TaskStatusCancelled)
+			if err := s.projectStudioRepo.UpdateTaskStatus(ctx, action.TaskID, task.TaskStatusCancelled); err != nil {
+				log.Printf("[inbox-task-action] task=%s sync studio status=cancelled failed: %v", action.TaskID, err)
+			}
 		}
 		s.closeOpenTaskPullRequestAsync(ctx, author, detail)
 		if detail.SourceRoomID != "" {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -715,14 +716,16 @@ func (s *Server) maybeAutoContinueAfterDone(ctx context.Context, q db.InboxReque
 		SeenResultFingerprints: nextSeenResults,
 		CompletedTitles:        nextTitles,
 	})
-	_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+	if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
 		ID:           delegationMessageID(key + ":lineage"),
 		TaskID:       created.ID,
 		ActivityType: activityAutoContinueChain,
 		Author:       "coordinator",
 		Message:      string(receiptBytes),
 		CreatedAt:    now,
-	})
+	}); err != nil {
+		log.Printf("[auto-continue] task=%s create lineage activity failed: %v", created.ID, err)
+	}
 	_, _ = s.syncRoomTitleOnTaskCreated(ctx, q.RoomID, nextTitle, q.OwnerID)
 	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
 	if err != nil || detail == nil {
@@ -747,7 +750,9 @@ func (s *Server) maybeAutoContinueAfterDone(ctx context.Context, q db.InboxReque
 	if stored, e := s.projectStudioRepo.GetMessageByID(ctx, inputMsgID); e == nil && stored != nil {
 		stored.Content = result
 		stored.UpdatedAt = time.Now().UTC()
-		_ = s.projectStudioRepo.UpdateMessage(ctx, stored)
+		if err := s.projectStudioRepo.UpdateMessage(ctx, stored); err != nil {
+			log.Printf("[auto-continue] message=%s update failed: %v", inputMsgID, err)
+		}
 	}
 	return result, true
 }

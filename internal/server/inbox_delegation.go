@@ -222,7 +222,11 @@ func delegationFailureCause(err error) string {
 func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, content string) string {
 	cleanText, d, err := parseInboxDelegation(content)
 	fail := func(message string) string {
-		log.Printf("[delegation] room=%s task=%s auth=%s rejected: %s", q.RoomID, d.TaskID, d.AuthorizationID, message)
+		taskID, authID := "", ""
+		if d != nil {
+			taskID, authID = d.TaskID, d.AuthorizationID
+		}
+		log.Printf("[delegation] room=%s task=%s auth=%s rejected: %s", q.RoomID, taskID, authID, message)
 		return "I could not start the work: " + message + " No new execution was started."
 	}
 	if err != nil {
@@ -253,7 +257,11 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 
 func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequest, cleanText string, d *inboxDelegation) string {
 	fail := func(message string) string {
-		log.Printf("[delegation] room=%s task=%s auth=%s rejected: %s", q.RoomID, d.TaskID, d.AuthorizationID, message)
+		taskID, authID := "", ""
+		if d != nil {
+			taskID, authID = d.TaskID, d.AuthorizationID
+		}
+		log.Printf("[delegation] room=%s task=%s auth=%s rejected: %s", q.RoomID, taskID, authID, message)
 		return "I could not start the work: " + message + " No new execution was started."
 	}
 	wrapResult := func(res string) string {
@@ -692,8 +700,11 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	}
 	if d.TaskID != "" {
 		if targetAgent != "" && targetAgent != t.AssignedAgent {
-			_, _ = s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", task.UpdateTaskRequest{AssignedAgent: &targetAgent})
-			t.AssignedAgent = targetAgent
+			if _, err := s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", task.UpdateTaskRequest{AssignedAgent: &targetAgent}); err != nil {
+				log.Printf("[delegation] task=%s assign agent=%s failed: %v", t.ID, targetAgent, err)
+			} else {
+				t.AssignedAgent = targetAgent
+			}
 		}
 		if !s.taskContinuationAfterCancel(ctx, q, t) {
 			return fail("the work was cancelled; a new user instruction is required to continue")
@@ -723,8 +734,11 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		// starts a fresh cycle; everything else parks for reassessment.
 		if !freshOwnerContinuation && strings.TrimSpace(d.Revision) != "" && (taskInfrastructureAttemptCount(t) >= task.MaxInfrastructureAttempts || (taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, t)) >= task.MaxAttemptsFor() && !s.managerContinuationAllowed(ctx, q, t, d.Revision))) {
 			reviewStatus := task.TaskStatusBlocked
-			_, _ = s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus})
-			t.Status = task.TaskStatusBlocked
+			if _, err := s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus}); err != nil {
+				log.Printf("[delegation] task=%s set blocked after budget stop failed: %v", t.ID, err)
+			} else {
+				t.Status = task.TaskStatusBlocked
+			}
 			if s.queueManagerFromConversation(ctx, q, t) {
 				return wrapResult("Cuan menilai langkah berikutnya dari hasil terakhir.\n\n[View work](" + taskWebPath(t.ProjectID, t.ID) + ")")
 			}
@@ -1083,9 +1097,9 @@ func formatConversationHistoryContext(messages []db.ProjectMessage, authMsgID st
 		startIdx = endIdx - maxTurns + 1
 	}
 
-	const maxTotalBudget = 6000
-	const maxUserRunes = 1500
-	const maxAgentRunes = 600
+	const maxTotalBudget = 60000
+	const maxUserRunes = 8000
+	const maxAgentRunes = 3000
 
 	type turnItem struct {
 		line string

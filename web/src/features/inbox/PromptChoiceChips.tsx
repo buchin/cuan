@@ -20,10 +20,6 @@ function formatDateTimeValue(value: string): string {
   return value.replace('T', ' ').slice(0, 16)
 }
 
-function truncateOptionLabel(text: string): string {
-  return text.trim()
-}
-
 function resolveSystemOptionLabel(
   opt: PromptOption,
   optionCount: number,
@@ -35,8 +31,8 @@ function resolveSystemOptionLabel(
   }
   const title = opt.title?.trim()
   if (title) {
-    if (opt.id.startsWith('open_blocked:')) return truncateOptionLabel(`${t('Unblock:')} ${title}`)
-    if (opt.id.startsWith('start_backlog:')) return truncateOptionLabel(`${t('Start:')} ${title}`)
+    if (opt.id.startsWith('open_blocked:')) return `${t('Unblock:')} ${title}`.trim()
+    if (opt.id.startsWith('start_backlog:')) return `${t('Start:')} ${title}`.trim()
   }
   return opt.label
 }

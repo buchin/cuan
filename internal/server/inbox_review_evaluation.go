@@ -509,7 +509,9 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 							}
 							reviewStatus := task.TaskStatusReview
 							if d.Status != task.TaskStatusReview {
-								_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus})
+								if _, err := s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus}); err != nil {
+									log.Printf("[review-eval] task=%s set review failed: %v", d.ID, err)
+								}
 							}
 							if d.SourceRoomID != "" {
 								s.publishInbox(d.SourceRoomID)
@@ -637,7 +639,9 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 					return s.formatAcceptedTaskDoneForInbox(ctx, q.RoomID, fresh, false)
 				}
 				blocked := task.TaskStatusBlocked
-				_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &blocked})
+				if _, err := s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &blocked}); err != nil {
+					log.Printf("[review-eval] task=%s set blocked failed: %v", d.ID, err)
+				}
 			}
 			return strings.TrimSpace(decision.Finding) + "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 		}
@@ -660,7 +664,9 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				}
 			}
 			review := task.TaskStatusBlocked
-			_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &review})
+			if _, err := s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &review}); err != nil {
+				log.Printf("[review-eval] task=%s set blocked at budget stop failed: %v", d.ID, err)
+			}
 			taskLink := "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			// Only request a separate manager assessment when this review did not
 			// already produce one, the failure is not a deterministic acceptance/

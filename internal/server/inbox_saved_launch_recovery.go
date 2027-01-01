@@ -177,7 +177,7 @@ func (s *Server) recoverUnstartedInboxTask(ctx context.Context, d *task.TaskDeta
 		}
 		text, _ := decodeAttachmentMessage(message.Content)
 		approvedPlan := inboxPlanReceipt(trigger, message)
-		if (approvedPlan == nil || approvedPlan.Action == "defer") && !isDirectProjectWork(text) {
+		if (approvedPlan == nil || approvedPlan.Action == "defer") && !isDirectProjectWork(text) && !isSavedLaunchConfirmation(text) {
 			return false
 		}
 	}
@@ -190,4 +190,14 @@ func (s *Server) recoverUnstartedInboxTask(ctx context.Context, d *task.TaskDeta
 		s.publishInbox(d.SourceRoomID)
 	}
 	return true
+}
+
+func isSavedLaunchConfirmation(text string) bool {
+	trimmed := strings.ToLower(strings.Trim(strings.TrimSpace(text), ".!"))
+	switch trimmed {
+	case "gas", "gaspol", "lanjut", "lanjutkan", "jalanin", "jalankan", "oke", "ok", "oke gas", "ya", "yes", "go", "go ahead", "proceed", "continue", "do it", "ship it":
+		return true
+	default:
+		return false
+	}
 }
