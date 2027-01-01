@@ -390,6 +390,14 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 								if tDetail.SourceMessageID != "" && (request.MessageID == tDetail.SourceMessageID || matchMessageID(request.MessageID, tDetail.SourceMessageID)) && request.OwnerID == q.OwnerID && request.State != "canceled" && request.State != "cancelled" && request.State != "cancelling" {
 									authenticatedApproval = true
 									authorizationRequestID = request.RequestID
+									if authorization == nil {
+										for i := range messages {
+											if (messages[i].ID == tDetail.SourceMessageID || matchMessageID(messages[i].ID, tDetail.SourceMessageID)) && !messages[i].CreatedAt.After(q.CreatedAt) {
+												authorization = &messages[i]
+												break
+											}
+										}
+									}
 									break
 								}
 							}
