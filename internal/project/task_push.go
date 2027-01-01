@@ -195,9 +195,35 @@ func (s *Service) PushProjectBranch(ctx context.Context, projectID, branch strin
 	return s.pushProjectBranch(ctx, projectID, branch, "", "", allowDefault)
 }
 
+func terminalDestinationBranch(branch, defaultBranch string) (string, error) {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		branch = strings.TrimSpace(defaultBranch)
+	}
+	if branch == "" {
+		return "", errors.New("The project has no configured default branch")
+	}
+	return branch, nil
+}
+
 func (s *Service) PushProjectTerminalBranch(ctx context.Context, projectID, branch, commit, scope string, allowDefault bool) (string, string, error) {
-	if !git.IsCommitHash(commit) || strings.TrimSpace(branch) == "" {
-		return "", "", errors.New("An exact terminal commit and destination branch are required")
+	if !git.IsCommitHash(commit) {
+		return "", "", errors.New("An exact terminal commit is required")
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		current, err := s.store.GetProject(ctx, projectID)
+		if err != nil {
+			return "", "", err
+		}
+		if current == nil {
+			return "", "", ErrProjectNotFound
+		}
+		branch = current.DefaultBranch
+	}
+	branch, err := terminalDestinationBranch(branch, "")
+	if err != nil {
+		return "", "", err
 	}
 	return s.pushProjectBranch(ctx, projectID, branch, commit, scope, allowDefault)
 }
@@ -205,8 +231,8 @@ func (s *Service) PushProjectTerminalBranch(ctx context.Context, projectID, bran
 // PushProjectTerminalWorkspaceBranch publishes the exact HEAD from an
 // authenticated Owner terminal task's execution workspace.
 func (s *Service) PushProjectTerminalWorkspaceBranch(ctx context.Context, projectID, branch, commit, workspace string, allowDefault bool) (string, string, error) {
-	if !git.IsCommitHash(commit) || strings.TrimSpace(branch) == "" || strings.TrimSpace(workspace) == "" {
-		return "", "", errors.New("An exact terminal commit, destination branch, and task workspace are required")
+	if !git.IsCommitHash(commit) || strings.TrimSpace(workspace) == "" {
+		return "", "", errors.New("An exact terminal commit and task workspace are required")
 	}
 	current, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
@@ -224,6 +250,10 @@ func (s *Service) PushProjectTerminalWorkspaceBranch(ctx context.Context, projec
 	}
 	if token == "" {
 		return "", "", ErrGitHubConnectionRequired
+	}
+	branch, err = terminalDestinationBranch(branch, current.DefaultBranch)
+	if err != nil {
+		return "", "", err
 	}
 	if err := s.gitClient.PushProjectTerminalHead(ctx, workspace, current.RepoURL, branch, current.DefaultBranch, commit, token, allowDefault); err != nil {
 		return strings.TrimSpace(branch), commit, err
