@@ -358,6 +358,7 @@ func TestPlatformMCPToolsExecution(t *testing.T) {
 		{"update_provider_account", `{"account_id":"acc_123","label":"Custom Brain"}`},
 		{"get_brand_memory", `{}`},
 		{"update_brand_memory", `{"guidelines":"Clean minimal tone"}`},
+		{"update_brand_memory", `{"guidelines":"Dojo and Nerd share the same prod server","category":"technical","topic":"infra"}`},
 		{"run_task", `{"task_id":"test-task-123","agent_id":"agent_cuan","revision":"Continue with the current approved review."}`},
 		{"inspect_database_query", `{"query":"SELECT 1 AS num"}`},
 		{"inspect_database_schema", `{}`},

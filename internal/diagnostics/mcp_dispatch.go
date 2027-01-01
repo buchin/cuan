@@ -655,7 +655,9 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			toolResult, toolErr = GetBrandMemory(ctx)
 		case "update_brand_memory":
 			guidelines, _ := callParams.Arguments["guidelines"].(string)
-			toolResult, toolErr = UpdateBrandMemory(ctx, guidelines)
+			category, _ := callParams.Arguments["category"].(string)
+			topic, _ := callParams.Arguments["topic"].(string)
+			toolResult, toolErr = UpdateBrandMemory(ctx, guidelines, category, topic)
 		case projectTerminalVisualTool:
 			toolResult, toolErr = verifyProjectTerminalUI(ctx, callParams.Arguments)
 		case projectTerminalFetchTool:

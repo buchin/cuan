@@ -565,11 +565,22 @@ func (c *CuanClient) GetBrandMemory(ctx context.Context) (map[string]any, error)
 	return res, nil
 }
 
-// UpdateBrandMemory updates brand taste guidelines in Cuan.
-func (c *CuanClient) UpdateBrandMemory(ctx context.Context, guidelines string) (map[string]any, error) {
+// UpdateBrandMemory appends a brand or technical memory item in Cuan Agent Memory.
+func (c *CuanClient) UpdateBrandMemory(ctx context.Context, guidelines string, opts ...string) (map[string]any, error) {
+	category := "brand"
+	topic := "guidelines"
+	if len(opts) > 0 && strings.TrimSpace(opts[0]) != "" {
+		category = strings.TrimSpace(strings.ToLower(opts[0]))
+	}
+	if len(opts) > 1 && strings.TrimSpace(opts[1]) != "" {
+		topic = strings.TrimSpace(opts[1])
+	}
+	if category != "brand" && category != "technical" {
+		return nil, fmt.Errorf("invalid memory category %q: must be 'brand' or 'technical'", category)
+	}
 	payload := map[string]any{
-		"category": "brand",
-		"topic":    "guidelines",
+		"category": category,
+		"topic":    topic,
 		"content":  guidelines,
 	}
 	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/taste/items", payload)

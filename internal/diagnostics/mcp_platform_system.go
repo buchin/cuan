@@ -643,13 +643,13 @@ func GetBrandMemory(ctx context.Context) (any, error) {
 	return map[string]any{"content": ""}, nil
 }
 
-// UpdateBrandMemory updates brand guidelines and taste memory in Cuan.
-func UpdateBrandMemory(ctx context.Context, guidelines string) (any, error) {
+// UpdateBrandMemory appends a brand or technical guideline entry to Cuan Agent Memory.
+func UpdateBrandMemory(ctx context.Context, guidelines string, opts ...string) (any, error) {
 	if err := taskSessionOwnerWriteError(); err != nil {
 		return nil, err
 	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
-		return client.UpdateBrandMemory(ctx, guidelines)
+		return client.UpdateBrandMemory(ctx, guidelines, opts...)
 	}
 	db := getPlatformDB()
 	if db == nil {

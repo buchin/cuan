@@ -933,11 +933,13 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "update_brand_memory",
-		Description: "Update brand taste guidelines, tone, and quality standards in Cuan memory.",
+		Description: "Add a global brand or technical memory entry to Cuan Agent Memory (Settings → Agent Memory, /settings/memory). Never store secret values here; put secrets in Secrets (/settings/secrets).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"guidelines": map[string]any{"type": "string", "description": "Brand tone, guidelines, or quality criteria"},
+				"guidelines": map[string]any{"type": "string", "description": "Memory content: brand tone, technical convention, or shared infra fact (no secret values)"},
+				"category":   map[string]any{"type": "string", "enum": []string{"brand", "technical"}, "description": "Memory category (default: brand)"},
+				"topic":      map[string]any{"type": "string", "description": "Short topic label (default: guidelines)"},
 			},
 			"required": []string{"guidelines"},
 		},
