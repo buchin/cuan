@@ -117,3 +117,39 @@ func TestPostContinuationActionCardIgnoresLegacyAutoApplyNoteForManagedRelease(t
 		t.Fatalf("managed release task must not emit legacy auto-apply blocker card: %s", msgs[0].Content)
 	}
 }
+
+func TestPostContinuationActionCardSuppressesReapprovalForAuthorizedPublication(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_pub", Title: "Project Activity"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{projectStudioRepo: repo}
+	detail := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:            "msg_pub_1",
+			ProjectID:     "proj_pub",
+			SourceRoomID:  room.ID,
+			AssignedAgent: "agent_cuan",
+			Status:        task.TaskStatusBlocked,
+			Instructions:  "Cuan managed delegation v1.\nPublication policy contract: allow_push=true allow_deploy=true read_only_repository=false\nFix Activity branch.",
+		},
+		LatestAttempt: &task.TaskAttempt{ID: "att_pub_1"},
+	}
+	assessment := inboxReviewEvaluation{
+		Decision:      "revise",
+		RemainingWork: "publication",
+		Finding:       "Rilis hasil yang diperiksa belum tuntas.",
+		Explanation:   "Rilis hasil yang diperiksa belum tuntas.",
+		Revision:      "Publish verified commit to live.",
+	}
+	srv.postContinuationActionCard(ctx, detail, "req_pub", assessment)
+	msgs, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 0 {
+		t.Fatalf("expected redundant publication re-approval card suppressed when allow_push/allow_deploy already granted, got: %s", msgs[0].Content)
+	}
+}

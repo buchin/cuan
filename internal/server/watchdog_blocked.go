@@ -801,8 +801,10 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	// genuine PO decisions, missing access, or external prerequisites belong
 	// in the PO's conversation.
 	finding = enrichGenericPublicationGap(finding, detail)
+	pol := executionpolicy.FromInstructions(detail.Instructions)
+	alreadyAuthorizedPublication := assessment.RemainingWork == "publication" && !pol.DenyPush && !pol.DenyDeploy && !s.hasActiveManagedReleaseClaim(ctx, detail)
 	if assessment.Decision == "revise" &&
-		(assessment.RemainingWork == "verification" || assessment.RemainingWork == "implementation") &&
+		(assessment.RemainingWork == "verification" || assessment.RemainingWork == "implementation" || alreadyAuthorizedPublication) &&
 		assessment.ManagerAction != "needs_owner" &&
 		assessment.ManagerAction != "wait" {
 		log.Printf("[Watchdog] Suppressing internal revise notice from PO room task=%s attempt=%s remaining=%s: %s", detail.ID, attemptID, assessment.RemainingWork, finding)
