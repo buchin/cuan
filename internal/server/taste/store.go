@@ -2,6 +2,7 @@ package taste
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 // Service owns owner-scoped explicit Agent Memory preferences, grounding, and HTTP handlers.
 type Service struct {
 	Store             *Store
+	DB                *sql.DB
 	ProjectStudioRepo db.ProjectStudioRepository
 	MessageGrounding  *sync.Map
 	AccountOwner      func(http.ResponseWriter, *http.Request) string
@@ -253,6 +255,49 @@ func writeTastePreferences(owner string, items []TasteItem) error {
 	return err
 }
 
+func (svc *Service) loadTasteItems(ownerKey string) ([]TasteItem, bool, error) {
+	if svc.DB != nil {
+		var raw []byte
+		err := svc.DB.QueryRowContext(context.Background(), "SELECT items FROM taste_profiles WHERE owner_id = $1", ownerKey).Scan(&raw)
+		if err == nil {
+			var items []TasteItem
+			if unmarshalErr := json.Unmarshal(raw, &items); unmarshalErr != nil {
+				return nil, false, unmarshalErr
+			}
+			return items, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, false, err
+		}
+		// One-time auto-import from legacy local JSON file on first read after migration.
+		if legacy, legErr := readTastePreferences(ownerKey); legErr == nil && len(legacy) > 0 {
+			_ = svc.saveTasteItems(ownerKey, legacy)
+			return legacy, true, nil
+		}
+		return nil, false, nil
+	}
+	items, err := readTastePreferences(ownerKey)
+	if err == nil && len(items) > 0 {
+		return items, true, nil
+	}
+	return nil, false, nil
+}
+
+func (svc *Service) saveTasteItems(ownerKey string, items []TasteItem) error {
+	if svc.DB != nil {
+		raw, err := json.Marshal(items)
+		if err != nil {
+			return err
+		}
+		_, err = svc.DB.ExecContext(context.Background(),
+			"INSERT INTO taste_profiles (owner_id, items, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (owner_id) DO UPDATE SET items = EXCLUDED.items, updated_at = NOW()",
+			ownerKey, string(raw),
+		)
+		return err
+	}
+	return writeTastePreferences(ownerKey, items)
+}
+
 func (svc *Service) GetTasteProfile(owner string) (TasteProfile, error) {
 	if svc.Store == nil {
 		svc.Store = NewStore()
@@ -277,15 +322,20 @@ func (svc *Service) GetTasteProfile(owner string) (TasteProfile, error) {
 		return buildTasteProfile(cached), nil
 	}
 
-	items, err := readTastePreferences(ownerKey)
-	if err == nil && len(items) > 0 {
+	items, found, err := svc.loadTasteItems(ownerKey)
+	if err != nil {
+		return TasteProfile{}, err
+	}
+	if found && len(items) > 0 {
 		svc.Store.profiles[ownerKey] = items
 		return buildTasteProfile(items), nil
 	}
 
 	items = defaultTasteItems()
+	if saveErr := svc.saveTasteItems(ownerKey, items); saveErr != nil {
+		return TasteProfile{}, saveErr
+	}
 	svc.Store.profiles[ownerKey] = items
-	_ = writeTastePreferences(ownerKey, items)
 
 	return buildTasteProfile(items), nil
 }
@@ -300,7 +350,9 @@ func (svc *Service) CreateTasteItem(owner, category, topic, content string) (Tas
 	}
 
 	// Ensure profile is loaded
-	_, _ = svc.GetTasteProfile(ownerKey)
+	if _, err := svc.GetTasteProfile(ownerKey); err != nil {
+		return TasteItem{}, err
+	}
 
 	svc.Store.Lock()
 	defer svc.Store.Unlock()
@@ -327,9 +379,11 @@ func (svc *Service) CreateTasteItem(owner, category, topic, content string) (Tas
 		UpdatedAt: now,
 	}
 
-	updated := append(current, item)
+	updated := append(append([]TasteItem(nil), current...), item)
+	if err := svc.saveTasteItems(ownerKey, updated); err != nil {
+		return TasteItem{}, err
+	}
 	svc.Store.profiles[ownerKey] = updated
-	_ = writeTastePreferences(ownerKey, updated)
 
 	return item, nil
 }
@@ -343,12 +397,14 @@ func (svc *Service) UpdateTasteItem(owner, id string, category, topic, content *
 		ownerKey = "default"
 	}
 
-	_, _ = svc.GetTasteProfile(ownerKey)
+	if _, err := svc.GetTasteProfile(ownerKey); err != nil {
+		return TasteItem{}, err
+	}
 
 	svc.Store.Lock()
 	defer svc.Store.Unlock()
 
-	current := svc.Store.profiles[ownerKey]
+	current := append([]TasteItem(nil), svc.Store.profiles[ownerKey]...)
 	foundIdx := -1
 	for i, it := range current {
 		if it.ID == id {
@@ -385,8 +441,10 @@ func (svc *Service) UpdateTasteItem(owner, id string, category, topic, content *
 
 	item.UpdatedAt = time.Now().UTC()
 	current[foundIdx] = item
+	if err := svc.saveTasteItems(ownerKey, current); err != nil {
+		return TasteItem{}, err
+	}
 	svc.Store.profiles[ownerKey] = current
-	_ = writeTastePreferences(ownerKey, current)
 
 	return item, nil
 }
@@ -400,7 +458,9 @@ func (svc *Service) DeleteTasteItem(owner, id string) error {
 		ownerKey = "default"
 	}
 
-	_, _ = svc.GetTasteProfile(ownerKey)
+	if _, err := svc.GetTasteProfile(ownerKey); err != nil {
+		return err
+	}
 
 	svc.Store.Lock()
 	defer svc.Store.Unlock()
@@ -418,9 +478,11 @@ func (svc *Service) DeleteTasteItem(owner, id string) error {
 		return ErrTasteItemNotFound
 	}
 
-	updated := append(current[:foundIdx], current[foundIdx+1:]...)
+	updated := append(append([]TasteItem(nil), current[:foundIdx]...), current[foundIdx+1:]...)
+	if err := svc.saveTasteItems(ownerKey, updated); err != nil {
+		return err
+	}
 	svc.Store.profiles[ownerKey] = updated
-	_ = writeTastePreferences(ownerKey, updated)
 
 	return nil
 }
@@ -438,8 +500,10 @@ func (svc *Service) ResetTasteProfile(owner string) (TasteProfile, error) {
 	defer svc.Store.Unlock()
 
 	items := defaultTasteItems()
+	if err := svc.saveTasteItems(ownerKey, items); err != nil {
+		return TasteProfile{}, err
+	}
 	svc.Store.profiles[ownerKey] = items
-	_ = writeTastePreferences(ownerKey, items)
 
 	return buildTasteProfile(items), nil
 }

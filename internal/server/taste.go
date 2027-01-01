@@ -35,6 +35,7 @@ func newTasteStore() *tasteStore { return taste.NewStore(ownerPreferencesPath) }
 func (s *Server) tasteSvc() *taste.Service {
 	return &taste.Service{
 		Store:             s.taste,
+		DB:                s.db,
 		ProjectStudioRepo: s.projectStudioRepo,
 		MessageGrounding:  &s.messageGrounding,
 		AccountOwner:      s.accountOwner,
