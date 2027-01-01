@@ -38,7 +38,7 @@ export function AutoContinueBar({
       aria-label={isID ? 'Hentikan lanjut otomatis' : 'Stop auto-continue'}
       onClick={() => void handleStop()}
       disabled={stopping}
-      className="shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted/30 transition-colors disabled:opacity-50"
+      className="shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/30 transition-colors disabled:opacity-50"
     >
       {stopping
         ? (isID ? 'Menghentikan...' : 'Stopping...')

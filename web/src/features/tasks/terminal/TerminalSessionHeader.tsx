@@ -198,14 +198,14 @@ export function TerminalSessionHeader({
             t={t}
           />
           {branchName && (
-            <span className="hidden xs:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-muted/80 text-muted-foreground shrink-0 max-w-[120px] truncate border border-border/40">
+            <span className="hidden xs:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-normal font-mono bg-muted/50 text-muted-foreground shrink-0 max-w-[120px] truncate">
               <GitBranch className="h-2.5 w-2.5 shrink-0" />
               <span className="truncate">{branchName}</span>
             </span>
           )}
           {assistantName && (
             <span
-              className="hidden xs:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary shrink-0 border border-primary/20 max-w-[110px] truncate"
+              className="hidden xs:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-normal bg-primary/10 text-primary shrink-0 max-w-[110px] truncate"
               title={`Agent: ${assistantName}`}
             >
               <Bot className="h-2.5 w-2.5 shrink-0" />
@@ -217,7 +217,7 @@ export function TerminalSessionHeader({
             activeBrain &&
             (activeBrain.account_label || activeBrain.model_id) && (
               <span
-                className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted/80 text-muted-foreground shrink-0 max-w-[160px] truncate border border-border/40"
+                className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-normal bg-muted/50 text-muted-foreground shrink-0 max-w-[160px] truncate"
                 title={[activeBrain.account_label, activeBrain.model_id]
                   .filter(Boolean)
                   .join(' · ')}

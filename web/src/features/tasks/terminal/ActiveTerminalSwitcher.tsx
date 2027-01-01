@@ -108,7 +108,7 @@ export function ActiveTerminalSwitcher({
     return (
       <h2
         {...(titleDataWorkAttr ? { 'data-work-title': '' } : {})}
-        className="truncate text-xs sm:text-sm font-semibold text-foreground min-w-0 tracking-tight"
+        className="truncate text-xs font-medium text-foreground min-w-0 leading-snug"
         title={currentTitleRaw || currentTitle}
       >
         {currentTitle}
@@ -141,7 +141,7 @@ export function ActiveTerminalSwitcher({
       >
         <h2
           {...(titleDataWorkAttr ? { 'data-work-title': '' } : {})}
-          className="truncate text-xs sm:text-sm font-semibold text-foreground min-w-0 tracking-tight"
+          className="truncate text-xs font-medium text-foreground min-w-0 leading-snug"
           title={currentTitleRaw || currentTitle}
         >
           {currentTitle}
