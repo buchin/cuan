@@ -205,6 +205,24 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 			sshItem.GrantStatus, sshItem.ExpiresAt = sshGrant.Status, sshGrant.ExpiresAt
 		}
 		add(sshItem)
+		httpID := "tool:" + builtinHTTPRequestToolName
+		httpOK, httpResolved, _, httpGrant := project.EvaluateResourceAccess(settings, httpID, g.TaskID, "pull", now)
+		httpItem := taskResource{
+			ID:            httpID,
+			Category:      "tool",
+			Name:          builtinHTTPRequestToolName,
+			Summary:       "Server-side HTTPS/HTTP API request (e.g. Cloudflare DNS, REST APIs) with leased secret bearer token or headers",
+			Scope:         "project",
+			AccessMode:    httpResolved,
+			Risk:          "external_api",
+			RiskLevel:     "high",
+			Authorized:    httpOK,
+			PolicyVersion: settings.ResourcePolicyVersion,
+		}
+		if httpGrant != nil {
+			httpItem.GrantStatus, httpItem.ExpiresAt = httpGrant.Status, httpGrant.ExpiresAt
+		}
+		add(httpItem)
 		for _, tool := range s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(agentID, detail.ProjectID).Tools {
 			id := "tool:" + tool.Name
 			mode, configured := remoteToolConfiguredAccessMode(settings.ResourceAccessModes, tool)
@@ -571,6 +589,16 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 			respondJSON(w, http.StatusOK, map[string]any{"id": req.ID, "schema": builtinSSHExecToolSchema()})
 			return
 		}
+		if name == builtinHTTPRequestToolName {
+			evalOK, _, reason, _ := project.EvaluateResourceAccess(settings, req.ID, g.TaskID, "pull", now)
+			if !evalOK {
+				recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "tool", ResourceName: name, Operation: "read", Decision: "approval_required", ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion})
+				respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
+				return
+			}
+			respondJSON(w, http.StatusOK, map[string]any{"id": req.ID, "schema": builtinHTTPRequestToolSchema()})
+			return
+		}
 		for _, tool := range s.MCPRegistry().DiscoverRemoteMCPToolsForAgentInProject(s.taskAgentGrantEffectiveID(g), detail.ProjectID).Tools {
 			if tool.Name == name {
 				evalOK, _, reason, _ := project.EvaluateResourceAccess(settings, req.ID, g.TaskID, "pull", now)
@@ -663,6 +691,10 @@ func (s *Server) handleTaskAgentResourceInvoke(w http.ResponseWriter, r *http.Re
 	now := time.Now().UTC()
 	if req.Name == builtinSSHExecToolName {
 		s.handleTaskAgentBuiltinSSHExec(w, r, g, detail, settings, req.InvocationID, req.Arguments)
+		return
+	}
+	if req.Name == builtinHTTPRequestToolName {
+		s.handleTaskAgentBuiltinHTTPRequest(w, r, g, detail, settings, req.InvocationID, req.Arguments)
 		return
 	}
 	resolvedMode, configured := s.remoteMCPAccessPolicy(r.Context(), detail.ProjectID, s.taskAgentGrantEffectiveID(g), req.Name)
