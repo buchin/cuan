@@ -26,16 +26,6 @@ func cliHarnessSubscriptionProviders() []string {
 	}
 }
 
-func isCLIHarnessSubscriptionProvider(provider string) bool {
-	p := strings.ToLower(strings.TrimSpace(provider))
-	for _, known := range cliHarnessSubscriptionProviders() {
-		if p == known {
-			return true
-		}
-	}
-	return false
-}
-
 // EnsureCLIHarnessSubscriptionAccount returns the CLI-harness subscription
 // account for this owner on the given provider. A subscription's identity is
 // its label and model: each distinct label/model pair is a distinct brain with

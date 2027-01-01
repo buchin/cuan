@@ -15,14 +15,6 @@ const independentAcceptanceGuidance = "For each original criterion, identify the
 
 const inboxVerificationReviewPolicy = "Verification review policy: v1"
 
-func verificationClassificationMissing(d *task.TaskDetailResponse) bool {
-	if d == nil {
-		return false
-	}
-	assessment, found := reviewAssessment(d, "")
-	return found && assessment.RemainingWork == "" && d.LatestAttempt != nil && d.LatestAttempt.Status == task.AttemptStatusSucceeded && inboxReportEvidence(d).Provenance == "current_attempt_report"
-}
-
 // verificationAdmission resolves the exact implemented source one independent
 // verifier would inspect and reports a refusal reason when admission is
 // impossible. The refusal is a permanent eligibility outcome: capacity and

@@ -772,12 +772,6 @@ func slugify(s string) string {
 	return slug
 }
 
-// Helper functions for path verification
-func PathExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
-}
-
 func DirExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()

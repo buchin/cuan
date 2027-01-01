@@ -6,10 +6,6 @@ import (
 	"github.com/buchin/cuan/internal/server/workspacegc"
 )
 
-func diskUsedPercent(path string) (float64, bool) {
-	return workspacegc.DiskUsedPercent(path)
-}
-
 func (s *Server) workspaceGC() *workspacegc.Runner {
 	return &workspacegc.Runner{Cfg: s.cfg, ProjectSvc: s.projectSvc, TaskSvc: s.taskSvc}
 }

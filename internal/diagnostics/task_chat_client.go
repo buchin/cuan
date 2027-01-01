@@ -307,10 +307,6 @@ func createTaskSessionConversation(ctx context.Context, agentID, projectID, titl
 	return res, nil
 }
 
-func listTaskSessionConversations(ctx context.Context, projectID string, limit int) (any, error) {
-	return listTaskSessionConversationsWithSearch(ctx, projectID, "", "", limit, 0)
-}
-
 // listTaskSessionConversationsWithSearch lists only the bound task's isolated
 // test rooms (via its capability endpoint) and applies the same query/status
 // filters to that isolated list. It never contacts the Owner API or host DB.

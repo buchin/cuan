@@ -30,10 +30,6 @@ func (s *Server) domainAPIHandler() *domainapi.Handler {
 	}
 }
 
-func (s *Server) buildDNSInstructions(domainName, verificationToken string) CustomDomainInstructions {
-	return s.domainAPIHandler().BuildDNSInstructions(domainName, verificationToken)
-}
-
 func (s *Server) handleCreateDeploymentDomain(w http.ResponseWriter, r *http.Request) {
 	s.domainAPIHandler().CreateDeploymentDomain(w, r)
 }

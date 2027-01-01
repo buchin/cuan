@@ -36,10 +36,6 @@ func inboxReportEvidence(d *task.TaskDetailResponse) inboxReportedEvidence {
 	return inboxreview.ReportEvidence(d)
 }
 
-func inboxReviewNeedsProvenanceRepair(d *task.TaskDetailResponse) bool {
-	return inboxreview.ReviewNeedsProvenanceRepair(d)
-}
-
 // Review context distinguishes owner limits from a stricter automatic verifier
 // stage. It never authorizes execution or changes the current attempt's policy.
 func (s *Server) inboxApprovedTaskScope(ctx context.Context, d *task.TaskDetailResponse) (*executionpolicy.PublicationPolicy, string) {

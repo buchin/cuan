@@ -839,13 +839,6 @@ func (s *Server) resolveResourceSecretReferences(ctx context.Context, settings p
 	}
 }
 
-func resourceAccessMode(modes map[string]string, id, fallback string) string {
-	if mode := modes[id]; mode == "auto" || mode == "pull" || mode == "approval" {
-		return mode
-	}
-	return fallback
-}
-
 func (s *Server) remoteMCPAccessPolicy(ctx context.Context, projectID, agentID, toolName string) (string, bool) {
 	resourceID := "tool:" + toolName
 	var resolved *mcp.ToolDefinition
@@ -868,14 +861,6 @@ func (s *Server) remoteMCPAccessPolicy(ctx context.Context, projectID, agentID, 
 	}
 	mode := modes[resourceID]
 	return mode, mode == "auto" || mode == "pull" || mode == "approval"
-}
-
-func (s *Server) remoteMCPAccessMode(ctx context.Context, projectID, agentID, toolName string) string {
-	mode, configured := s.remoteMCPAccessPolicy(ctx, projectID, agentID, toolName)
-	if configured {
-		return mode
-	}
-	return "auto"
 }
 
 type taskResourceBrokerCallKey struct{}

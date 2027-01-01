@@ -43,21 +43,6 @@ func boundTaskProjectIDs(detail *task.TaskDetailResponse) []string {
 	return out
 }
 
-func taskInBoundProjects(t *task.Task, bound map[string]bool) bool {
-	if t == nil {
-		return false
-	}
-	if bound[strings.TrimSpace(t.ProjectID)] {
-		return true
-	}
-	for _, id := range t.ProjectIDs {
-		if bound[strings.TrimSpace(id)] {
-			return true
-		}
-	}
-	return false
-}
-
 type boundTaskReadAttempt struct {
 	ID            string `json:"id"`
 	Status        string `json:"status"`

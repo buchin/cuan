@@ -55,17 +55,6 @@ func reviewAssessmentWithTime(d *task.TaskDetailResponse, requestID string) (inb
 	}
 	return assessment, selected.CreatedAt, true
 }
-func reviewAssessmentMissing(d *task.TaskDetailResponse) bool {
-	if d == nil || d.LatestAttempt == nil {
-		return false
-	}
-	if !inboxReportEvidenceCurrent(d) {
-		return false
-	}
-	_, found := reviewAssessment(d, "")
-	return !found
-}
-
 // reviewAssessmentSettled reports whether a saved assessment already judged this
 // exact attempt evidence.
 //

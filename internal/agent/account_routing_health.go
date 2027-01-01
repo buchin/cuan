@@ -115,10 +115,6 @@ func RecordProviderAccountQuotaWithDuration(owner, id string, dur time.Duration,
 	return saveProviderAccount(a)
 }
 
-func RecordProviderAccountQuota(owner, id string) error {
-	return RecordProviderAccountQuotaWithDuration(owner, id, 5*time.Minute, "")
-}
-
 func SetProviderAccountModelFallback(owner, id string, enabled bool) (*ProviderAccount, error) {
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()

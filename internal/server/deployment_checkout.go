@@ -11,10 +11,3 @@ func prepareIsolatedDeploymentCheckout(ctx context.Context, source, projectID, b
 	return deploycheckout.Prepare(ctx, source, projectID, branch, commit, log, gitEnv, redactGitCredentials)
 }
 
-func hasGitAskpassEnvironment(env []string) bool {
-	return deploycheckout.HasAskpassEnvironment(env)
-}
-
-func isGitFetchAuthenticationFailure(output string) bool {
-	return deploycheckout.IsFetchAuthenticationFailure(output)
-}

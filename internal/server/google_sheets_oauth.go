@@ -62,21 +62,6 @@ var googleWorkspaceOAuthFlows = struct {
 var googleWorkspaceOAuthHTTP = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 var googleWorkspaceOAuthTokenURL = googleWorkspaceTokenURL
 
-func googleWorkspaceOAuthConfig(serviceID string) (clientID, clientSecret, callback string, ok bool) {
-	if _, exists := googleWorkspaceServices[serviceID]; !exists {
-		return "", "", "", false
-	}
-	config, source, present := googleWorkspaceEnvironmentConfig(serviceID)
-	if !present {
-		return "", "", "", false
-	}
-	expectedPath := googleWorkspaceCallbackPath
-	if source == "legacy_environment" {
-		expectedPath = googleSheetsLegacyCallback
-	}
-	return config.ClientID, config.ClientSecret, config.RedirectURL, googleWorkspaceOAuthConfigValid(config, expectedPath)
-}
-
 func (s *Server) handleGoogleSheetsOAuth(w http.ResponseWriter, r *http.Request) {
 	s.handleGoogleWorkspaceOAuth(w, r, mcp.AppGoogleSheetsID)
 }
