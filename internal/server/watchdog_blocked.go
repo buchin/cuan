@@ -792,23 +792,21 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		return
 	}
 
-	// A saved manager verdict that explicitly continues or replans internal
-	// work is already covered by the task's original approval. If its launch
-	// admission failed, asking the Owner to approve that same revision again
-	// only hides the launch failure and creates a second permission stop.
-	// Report the scheduling gap and let the watchdog's bounded recovery path
-	// retry it; keep the genuine blocked/needs-owner cases above interactive.
-	if assessment.Decision == "revise" && (assessment.ManagerAction == "continue" || assessment.ManagerAction == "replan") {
-		content := fmt.Sprintf("%s\n\nKelanjutan dalam lingkup yang sudah disetujui belum berhasil dijadwalkan. Tidak perlu menyetujui ulang; Cuan akan memeriksa kembali peluncurannya.\n\n[View work](%s)", finding, taskPath)
-		post(content, "", "approved continuation scheduling status")
+	// 4. Internal work with a concrete revision: never ask the Owner to
+	// re-approve already-approved verification or implementation work with a
+	// misleading "Perlu persetujuan" card. Only genuine owner decisions,
+	// missing access, or external prerequisites should request approval.
+	finding = enrichGenericPublicationGap(finding, detail)
+	if assessment.Decision == "revise" &&
+		(assessment.RemainingWork == "verification" || assessment.RemainingWork == "implementation") &&
+		assessment.ManagerAction != "needs_owner" &&
+		assessment.ManagerAction != "wait" {
+		content := fmt.Sprintf("%s\n\nPekerjaan ini sudah disetujui dan tidak perlu izin ulang. Sistem menahan pengulangan otomatis karena batas percobaan/kendala internal; rincian lengkap ada di tautan berikut.\n\n[View work](%s)", finding, taskWebPath(detail.ProjectID, detail.ID))
+		post(content, attemptID, "internal revise blocker notification")
 		return
 	}
-
-	// 4. Internal work with a concrete revision: build the authentic continuation
-	// plan matching continuationPresentation.
 	planBlock := continuationPlan(detail, requestID, assessment)
 	var content string
-	finding = enrichGenericPublicationGap(finding, detail)
 	if planBlock != "" {
 		content = fmt.Sprintf("%s\n\nUntuk melanjutkan perbaikan, silakan konfirmasi melalui tombol di bawah:%s\n\n[View work](%s)", finding, planBlock, taskWebPath(detail.ProjectID, detail.ID))
 	} else {
@@ -816,3 +814,4 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	}
 	post(content, attemptID, "1-click continuation action card")
 }
+

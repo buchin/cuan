@@ -3016,7 +3016,7 @@ func TestProactiveWatchdogContinuationStartFailureDoesNotAskForRepeatApproval(t 
 		if strings.Contains(m.Content, "```cuan-approval") {
 			foundCard = true
 		}
-		if strings.Contains(m.Content, "belum berhasil dijadwalkan") && strings.Contains(m.Content, "Tidak perlu menyetujui ulang") {
+		if strings.Contains(m.Content, "tidak perlu izin ulang") {
 			foundStatus = true
 		}
 	}
