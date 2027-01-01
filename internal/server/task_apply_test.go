@@ -878,4 +878,20 @@ func TestAutoApplyAndDeployTaskSkipsManagedReleaseClaim(t *testing.T) {
 	if strings.Contains(after.CompleteNote, "Auto-apply tidak dapat menggabungkan") {
 		t.Fatalf("must not stamp auto-apply failure note onto managed release task: %q", after.CompleteNote)
 	}
+	// A superseded older attempt's managed_release_claim must not block a newer
+	// attempt with its own commit/PR from auto-applying.
+	newerAttID := "att_newer_pr"
+	if err := taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{
+		ID:        newerAttID,
+		TaskID:    taskID,
+		RunnerID:  "runner",
+		Status:    task.AttemptStatusSucceeded,
+		ExitCode:  &zero,
+		CreatedAt: time.Now().UTC().Add(2 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !srv.autoApplyAndDeployTask(ctx, taskID, "project") {
+		t.Fatal("stale managed_release_claim on superseded attempt must not veto newer attempt auto-apply")
+	}
 }

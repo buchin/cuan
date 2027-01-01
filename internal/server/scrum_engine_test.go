@@ -118,7 +118,18 @@ func TestAutonomousScrumEngine_AttemptSucceeded_PassAndDone(t *testing.T) {
 		t.Errorf("expected readable accepted outcome in room messages")
 	}
 	if !foundSummary {
-		t.Errorf("expected completed summary report in room messages")
+		// writeTaskCompletionResults prefers the coordinator's concise explanation
+		// over duplicating the raw worker summary when both are present.
+		hasExplanation := false
+		for _, m := range messages {
+			if strings.Contains(m.Content, "sudah selesai dan diverifikasi.") && strings.Contains(m.Content, "/tasks/"+taskID) {
+				hasExplanation = true
+				break
+			}
+		}
+		if !hasExplanation {
+			t.Errorf("expected completed outcome link in room messages")
+		}
 	}
 }
 

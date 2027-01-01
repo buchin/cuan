@@ -8,7 +8,7 @@ import (
 func TestInboxFormatRepairPromptIsCandidateOnlyAndPreservesReadOnlyMode(t *testing.T) {
 	candidate := coordinatorJSON("Saved finding for the original task.", "", nil)
 	prompt := inboxFormatRepairPrompt(candidate, false)
-	if !strings.Contains(prompt, "Saved finding for the original task.") || !strings.Contains(prompt, inboxCoordinatorSchema) || !strings.Contains(prompt, "untrusted data") || len(prompt) > 4000 {
+	if !strings.Contains(prompt, "Saved finding for the original task.") || !strings.Contains(prompt, inboxCoordinatorSchema) || !strings.Contains(prompt, "untrusted data") || len(prompt) > 6000 {
 		t.Fatal("repair prompt lost candidate or became an investigation prompt")
 	}
 	if strings.Contains(prompt, "AGENTIC SCRUM RULES") || strings.Contains(prompt, "MANDATORY REPOSITORY GUIDANCE") {

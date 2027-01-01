@@ -548,6 +548,7 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 			return finish("queued", "Conversation storage is temporarily unavailable.")
 		}
 		if !authorized {
+			log.Printf("[TaskLaunch] task=%s launch=%s auth_denied source_req=%s owner=%s room=%s", job.TaskID, job.ID, job.SourceRequestID, job.OwnerID, job.RoomID)
 			return finish("stopped", "The original user authorization is unavailable or cancelled.")
 		}
 		if !s.taskContinuationAfterCancel(ctx, trigger, detail) {

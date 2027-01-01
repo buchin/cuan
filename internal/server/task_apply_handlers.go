@@ -379,9 +379,26 @@ func (s *Server) triggerAutoDeployWithCommit(ctx context.Context, projectID, tas
 	}
 }
 
-func hasManagedReleaseClaim(activities []*task.TaskActivity) bool {
-	for _, act := range activities {
-		if act != nil && act.ActivityType == "managed_release_claim" {
+// hasActiveManagedReleaseClaim reports whether the current attempt (or, when
+// the latest attempt is a read-only verifier, its verified source attempt)
+// holds a managed_release_claim. Claims from superseded/failed older attempts
+// must not veto auto-apply for a newer attempt with its own branch/PR.
+func (s *Server) hasActiveManagedReleaseClaim(ctx context.Context, d *task.TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil {
+		return false
+	}
+	latestID := d.LatestAttempt.ID
+	sourceID := ""
+	if s != nil && s.taskSvc != nil && s.taskSvc.Store() != nil {
+		if proof, err := task.ValidateVerificationSource(ctx, s.taskSvc.Store(), &d.Task, latestID); err == nil && proof != nil {
+			sourceID = proof.SourceAttemptID
+		}
+	}
+	for _, act := range d.Activities {
+		if act == nil || act.ActivityType != "managed_release_claim" || act.AttemptID == nil {
+			continue
+		}
+		if *act.AttemptID == latestID || (sourceID != "" && *act.AttemptID == sourceID) {
 			return true
 		}
 	}
@@ -421,7 +438,7 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s: latest attempt not succeeded", taskID)
 		return false // Never publish from an unverified agent report or failed attempt.
 	}
-	if hasManagedReleaseClaim(taskDetail.Activities) {
+	if s.hasActiveManagedReleaseClaim(ctx, taskDetail) {
 		log.Printf("[AutoDeploy] Skipping legacy auto-apply for task %s: managed release owns publication after source review", taskID)
 		return false
 	}

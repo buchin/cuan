@@ -606,8 +606,9 @@ func (s *Server) recoverPendingAutoApplyRelease(ctx context.Context, d *task.Tas
 	}
 	// Do not auto-apply while independent verification is still owed for the
 	// source commit; overwriting task.CommitSHA with the merge commit breaks
-	// the verifier's exact-source claim.
-	if latest.RemainingWork == "verification" || s.visualAcceptancePending(ctx, d) {
+	// the verifier's exact-source claim. Once independent verification already
+	// succeeded for d.CommitSHA, auto-apply is safe to proceed.
+	if (latest.RemainingWork == "verification" && !s.independentVerificationCompletedForCommit(ctx, d)) || s.visualAcceptancePending(ctx, d) {
 		return false
 	}
 	// Publication already satisfied (exact live commit, containment or a
