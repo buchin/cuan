@@ -57,7 +57,7 @@ func (s *Server) reopenWatchdogClosedInboxTasks(ctx context.Context) {
 			continue
 		}
 		verdictActivity, unfinished := currentUnfinishedInboxReview(detail)
-		if !unfinished {
+		if !unfinished || s.latestUnfinishedReviewSatisfiedByLiveRelease(ctx, detail) {
 			continue
 		}
 		var latestStatus *task.TaskActivity

@@ -372,6 +372,72 @@ func (s *Server) reconcileTaskToDone(ctx context.Context, detail *task.TaskDetai
 // and checks if their applied or result commit is already verified and contained
 // in the running live release. If so, it autonomously transitions the task to 'done',
 // marks all DoD items completed, and posts the completion delivery report to the chat room.
+func (s *Server) taskPublicationVerifiedLive(ctx context.Context, detail *task.TaskDetailResponse) (string, bool) {
+	if s == nil || detail == nil {
+		return "", false
+	}
+	if obs := s.inboxReviewPublication(ctx, detail); obs != nil && obs.Verified && obs.Provenance != "verified_current_project_snapshot" && (obs.ResultCommitContained == nil || *obs.ResultCommitContained) {
+		return obs.Commit, true
+	}
+	if detail.ProjectID == "" {
+		return "", false
+	}
+	handoffCommit := extractNativeReleaseHandoffCommit(detail.Activities)
+	candidates := []string{detail.CommitSHA, extractAppliedCommitSHA(detail.CompleteNote), handoffCommit}
+	if s.projectSvc != nil {
+		if running := s.runningProjectRelease(ctx, detail); running != nil && running.Commit != "" {
+			for _, cand := range candidates {
+				if cand == "" || !releaseObjectID.MatchString(cand) {
+					continue
+				}
+				if cand == running.Commit {
+					return cand, true
+				}
+				if contained, err := s.projectSvc.PublishedCommitContained(ctx, detail.ProjectID, cand, running.Commit); err == nil && contained {
+					return cand, true
+				}
+			}
+		}
+	}
+	if s.projectDeploymentRepo != nil {
+		for _, cand := range candidates {
+			if cand == "" || !releaseObjectID.MatchString(cand) {
+				continue
+			}
+			if dep, err := s.findSucceededDeploymentForCommit(ctx, detail.ProjectID, cand, ""); err == nil && dep != nil {
+				return cand, true
+			}
+		}
+	}
+	return "", false
+}
+
+// latestUnfinishedReviewSatisfiedByLiveRelease reports whether a stale
+// non-pass review verdict only complained about pending publication and the
+// task's exact/applied commit is now verified live with no failed code attempt.
+// Once merged and deployed live, the task must close deterministically to done
+// without spinning another AI review round (production: msg_fae19236 / PR #55).
+func (s *Server) latestUnfinishedReviewSatisfiedByLiveRelease(ctx context.Context, detail *task.TaskDetailResponse) bool {
+	if detail == nil || detail.ExecutionCategory != "" && detail.ExecutionCategory != task.ExecutionCategoryCode {
+		return false
+	}
+	if !latestAttemptAllowsAutoApply(detail) {
+		return false
+	}
+	latest, ok := reviewAssessment(detail, "")
+	if !ok || latest.SourceReview == "revise" || latest.RequestedOutcome == "needs_input" {
+		return false
+	}
+	if !pendingPublicationFromAssessment(latest) {
+		return false
+	}
+	if s.visualAcceptancePending(ctx, detail) {
+		return false
+	}
+	_, live := s.taskPublicationVerifiedLive(ctx, detail)
+	return live
+}
+
 func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 	if s.taskSvc == nil || s.projectStudioRepo == nil {
 		return
@@ -394,11 +460,9 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			continue
 		}
 		// A current coordinator verdict is authoritative for every task type,
-		// including code whose commit is already live. Recovery above may have
-		// just reopened a prematurely closed task; allowing publication evidence
-		// to close it again in this same pass creates an endless done/review loop
-		// and queues the same review on every watchdog cycle.
-		if _, unfinished := currentUnfinishedInboxReview(detail); unfinished {
+		// EXCEPT when its only gap was pending publication and that exact/applied
+		// commit is now verified live on production.
+		if _, unfinished := currentUnfinishedInboxReview(detail); unfinished && !s.latestUnfinishedReviewSatisfiedByLiveRelease(ctx, detail) {
 			continue
 		}
 		// A reconciler must only complete work the service can approve. Golden
@@ -427,18 +491,15 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			// Never autonomously mark a code task done while its latest attempt
 			// failed or its latest review assessment explicitly asked for
 			// non-publication revision (e.g. failed live-inspection project checks).
-			// The one exception is a native release lane that failed after the
-			// reviewed source was already published by the concurrent webhook
-			// lane: that is a bookkeeping loss on the activation lock, not
-			// evidence about the code. The live-containment check below still has
-			// to prove the exact commit shipped before anything is completed.
-			if detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed && !nativeReleaseLaneFailure(detail.LatestAttempt) {
+			// Exceptions: a native release lane bookkeeping loss, OR a read-only
+			// observer after a succeeded implementation attempt whose commit is
+			// now verified live.
+			if detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed && !nativeReleaseLaneFailure(detail.LatestAttempt) && !latestAttemptAllowsAutoApply(detail) {
 				continue
 			}
-			if latest, ok := reviewAssessment(detail, ""); ok && (latest.Decision == "revise" || latest.Decision == "blocked") && latest.RemainingWork != "" && latest.RemainingWork != "publication" {
+			if latest, ok := reviewAssessment(detail, ""); ok && (latest.Decision == "revise" || latest.Decision == "blocked") && latest.RemainingWork != "" && latest.RemainingWork != "publication" && !pendingPublicationFromAssessment(latest) {
 				continue
 			}
-			handoffCommit := extractNativeReleaseHandoffCommit(detail.Activities)
 			obs := s.inboxReviewPublication(ctx, detail)
 			// A code task on a publish-capable auto-deploy project is only "done"
 			// when a real commit is verified in the live release. Compute this
@@ -451,34 +512,10 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			actuallyPublishedInLive := false
 			verifiedCommit := ""
 
-			if obs != nil && obs.Verified && obs.Provenance != "verified_current_project_snapshot" && (obs.ResultCommitContained == nil || *obs.ResultCommitContained) {
+			if liveCommit, live := s.taskPublicationVerifiedLive(ctx, detail); live {
 				isVerified = true
 				actuallyPublishedInLive = true
-				verifiedCommit = obs.Commit
-			} else if s.projectSvc != nil && detail.ProjectID != "" {
-				if running := s.runningProjectRelease(ctx, detail); running != nil && running.Commit != "" {
-					checkList := []string{detail.CommitSHA, extractAppliedCommitSHA(detail.CompleteNote), handoffCommit}
-					for _, cand := range checkList {
-						if cand != "" && releaseObjectID.MatchString(cand) {
-							if cand == running.Commit {
-								isVerified = true
-								actuallyPublishedInLive = true
-								verifiedCommit = cand
-								break
-							}
-							if contained, err := s.projectSvc.PublishedCommitContained(ctx, detail.ProjectID, cand, running.Commit); err == nil && contained {
-								isVerified = true
-								actuallyPublishedInLive = true
-								verifiedCommit = cand
-								break
-							}
-						}
-					}
-				}
-				// No running release observed. An applied commit recorded in the
-				// completion note is a merge fact, not evidence that the release
-				// serving production contains it; the structured deployment
-				// evidence above (and inboxReviewPublication) is the only proof.
+				verifiedCommit = liveCommit
 			}
 
 			// Autonomous reconciliation for tasks whose verification is confirmed or whose DoD is 100% satisfied.
