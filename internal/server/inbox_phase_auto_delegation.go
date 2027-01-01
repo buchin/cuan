@@ -138,7 +138,7 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 		limits += "Do not deploy.\n"
 	}
 	phaseLabel := fmt.Sprintf("Phase %d: %s", target.NextPhase, target.NextTitle)
-	inputs, err := s.acceptedPhaseInputs(ctx, q.OwnerID, d)
+	inputs, err := s.deliveredFileInputs(ctx, q.OwnerID, d, "Accepted preceding-phase input", "Accepted preceding-phase inputs")
 	if err != nil {
 		return fail("The accepted preceding-phase inputs could not be prepared.", err)
 	}
@@ -241,4 +241,42 @@ func (s *Server) inboxAutoDelegationPrompt(ctx context.Context, q db.InboxReques
 		return "", false
 	}
 	return m.Content, true
+}
+
+func multiPhaseOutcomes(content string) map[int]string {
+	phases := map[int]string{}
+	for _, m := range multiPhaseRegex.FindAllStringSubmatch(content, -1) {
+		n, err := strconv.Atoi(m[1])
+		if err != nil || n <= 0 {
+			continue
+		}
+		if _, exists := phases[n]; !exists {
+			phases[n] = strings.Trim(strings.TrimSpace(m[2]), `"':;., `)
+		}
+	}
+	return phases
+}
+
+func approvedPhaseStart(plan inboxApprovalPlan) (int, string, bool) {
+	phases := multiPhaseOutcomes(plan.Description)
+	if len(phases) < 2 {
+		return 0, "", false
+	}
+	phase := 1
+	if m := multiPhaseRegex.FindStringSubmatch(plan.Title); len(m) > 1 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			phase = n
+		}
+	}
+	outcome, ok := phases[phase]
+	return phase, outcome, ok && outcome != ""
+}
+
+// The API title limit applies only to display text, never approved scope/evidence.
+func phaseTaskTitle(phase int, outcome string) string {
+	title := []rune(fmt.Sprintf("Phase %d: %s", phase, outcome))
+	if len(title) > 200 {
+		title = append(title[:199], '…')
+	}
+	return string(title)
 }

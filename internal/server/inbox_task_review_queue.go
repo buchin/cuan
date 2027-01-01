@@ -214,7 +214,7 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 		return true
 	}
 	recoverSnapshot := s.reviewSnapshotRecoveryAuthorized(ctx, detail, *origin)
-	if recoverSnapshot && taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, detail)) >= 3 {
+	if recoverSnapshot && taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, detail)) >= task.MaxAttemptsFor() {
 		latest, found := reviewAssessment(detail, "")
 		if found && latest.RemainingWork == "verification" {
 			for _, reviewed := range requests {

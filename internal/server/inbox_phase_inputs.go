@@ -14,11 +14,6 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
-// Only the accepted attempt's delivery can supply the next phase's inputs.
-func (s *Server) acceptedPhaseInputs(ctx context.Context, owner string, d *task.TaskDetailResponse) (string, error) {
-	return s.deliveredFileInputs(ctx, owner, d, "Accepted preceding-phase input", "Accepted preceding-phase inputs")
-}
-
 // Delivery is not acceptance. Verification receives the same owner-scoped,
 // hashed files without describing the developer's result as already approved.
 func (s *Server) deliveredFileInputs(ctx context.Context, owner string, d *task.TaskDetailResponse, label, heading string) (string, error) {
