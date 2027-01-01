@@ -222,8 +222,11 @@ Run task get only when additional task context is needed. Metadata and checklist
 are optional; keep simple requests simple. Use task --help for supported flags.
 Task-specific prohibitions on push or deployment override the generic delivery defaults below. If publication is forbidden, retain and report the local artifact instead.
 For repository implementation, commit only your scoped changes. Save the task
-branch with "$CUAN_TASK_EXECUTABLE" task push before reporting delivery. This
-pushes only the bound branch; it does not commit files, merge or deploy. A failed
+branch with "$CUAN_TASK_EXECUTABLE" task push only as a mid-task checkpoint (it
+pushes only the bound branch; it does not commit files, merge or deploy). On
+auto_deploy projects, once checks pass and you submit your final report, the
+runner's final publish step fast-forwards verified commits straight to the
+project's default branch (rebasing cleanly on divergence with no PR). A failed
 push retains local work; report the concrete access/conflict blocker. Never
 print credentials or force-push.
 Definition of Done & Automated Deployment:
@@ -521,6 +524,15 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			commit, pr, err = s.projectSvc.PushNativeTaskBranch(ctx, latest.ID, latest.ProjectID, latest.Instructions, root.Name(), branch, publish, latest.Title)
+			if err == nil && publish && pr == nil {
+				if p, pErr := s.projectSvc.Get(ctx, latest.ProjectID); pErr == nil && p != nil {
+					settings := project.SettingsFromMetadata(p.Metadata)
+					if settings.AutoDeploy != nil && *settings.AutoDeploy && !limits.DenyDeploy && strings.TrimSpace(p.DefaultBranch) != "" {
+						branch = strings.TrimSpace(p.DefaultBranch)
+						remoteRef = "refs/heads/" + branch
+					}
+				}
+			}
 		} else if publish {
 			err = errors.New("The native execution workspace could not be verified. Local work is preserved")
 		} else {
