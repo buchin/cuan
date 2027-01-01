@@ -15,6 +15,7 @@ import (
 	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/server/deploycheckout"
+	"github.com/buchin/cuan/internal/server/deploycoord"
 )
 
 // enqueueProjectDeployment places a deployment job into the project's dedicated lane.
@@ -448,26 +449,14 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		fmt.Sprintf("CUAN_COMMIT_SHA=%s", commitSHA),
 		fmt.Sprintf("CUAN_DEPLOY_BRANCH=%s", branch),
 	)
+	var mergedEnv map[string]string
 	var deploySecrets []string
 	if s.projectSvc != nil {
-		mergedEnv, secretVals := s.projectSvc.DeployEnvironmentForProject(projectID, proj.Metadata)
-		for k, v := range mergedEnv {
-			deployEnv = append(deployEnv, fmt.Sprintf("%s=%s", k, v))
-		}
-		deploySecrets = secretVals
-	} else if strings.TrimSpace(settings.Environment) != "" {
-		for k, v := range project.ParseEnvironment(settings.Environment) {
-			deployEnv = append(deployEnv, fmt.Sprintf("%s=%s", k, v))
-		}
+		mergedEnv, deploySecrets = s.projectSvc.DeployEnvironmentForProject(projectID, proj.Metadata)
 	}
+	deployEnv = deploycoord.BuildDeployEnv(deployEnv, mergedEnv, settings.Environment)
 	redactDeployLog := func(raw string) string {
-		out := raw
-		for _, val := range deploySecrets {
-			if val != "" && strings.Contains(out, val) {
-				out = strings.ReplaceAll(out, val, "[REDACTED]")
-			}
-		}
-		return out
+		return deploycoord.RedactSecrets(raw, deploySecrets)
 	}
 
 	flushBuildProgress := func(chunk []byte) {
