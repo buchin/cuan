@@ -355,7 +355,27 @@ func (s *Server) activeSystemNotices(roomID string, now time.Time) []SystemNotic
 }
 
 // Infrastructure failures do not spend the business correction budget, but
-// still need their own finite recovery bound.
+// retryBudgetExhausted is the single source of truth for whether an automated
+// continuation must stop: either the infrastructure fault cap was reached, or
+// the business revision budget was spent without a fresh manager continuation.
+func (s *Server) retryBudgetExhausted(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, revision string) bool {
+	if d == nil {
+		return false
+	}
+	if taskInfrastructureAttemptCount(d) >= task.MaxInfrastructureAttempts {
+		return true
+	}
+	return s.revisionBudgetExhausted(ctx, q, d, revision)
+}
+
+func (s *Server) revisionBudgetExhausted(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, revision string) bool {
+	if d == nil {
+		return false
+	}
+	return taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, d)) >= task.MaxAttemptsFor() && !s.managerContinuationAllowed(ctx, q, d, revision)
+}
+
+// taskInfrastructureAttemptCount counts runner/infra faults against their own finite cap.
 func taskInfrastructureAttemptCount(d *task.TaskDetailResponse) int {
 	if d == nil {
 		return 0
@@ -403,10 +423,10 @@ func taskRevisionAttemptCount(d *task.TaskDetailResponse) int {
 		if a.Status == task.AttemptStatusCanceled || a.CancelRequested || a.CanceledAt != nil {
 			continue
 		}
-		// A typed verification or live inspection observes the revision it was
-		// launched for. It is part of that revision's cycle, never a new business
+		// A typed verification, live inspection, or readonly-scope-v2 observer
+		// checks the revision it was launched for. It is never a new business
 		// revision, so it must not spend the owner's correction budget.
-		if task.ReadOnlyObservationAttempt(a) {
+		if attemptIsReadOnlyObservation(a, d.Activities) {
 			continue
 		}
 		// Intentional PTY shutdown after a recorded success is a work attempt,

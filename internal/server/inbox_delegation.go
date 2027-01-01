@@ -751,7 +751,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		// nil (or not the source message) for exactly the continuations this
 		// budget exists to bound. A genuine owner turn is exempt above and
 		// starts a fresh cycle; everything else parks for reassessment.
-		if !freshOwnerContinuation && strings.TrimSpace(d.Revision) != "" && (taskInfrastructureAttemptCount(t) >= task.MaxInfrastructureAttempts || (taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, t)) >= task.MaxAttemptsFor() && !s.managerContinuationAllowed(ctx, q, t, d.Revision))) {
+		if !freshOwnerContinuation && strings.TrimSpace(d.Revision) != "" && s.retryBudgetExhausted(ctx, q, t, d.Revision) {
 			reviewStatus := task.TaskStatusBlocked
 			if _, err := s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus}); err != nil {
 				log.Printf("[delegation] task=%s set blocked after budget stop failed: %v", t.ID, err)

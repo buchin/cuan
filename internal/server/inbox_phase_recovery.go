@@ -188,7 +188,7 @@ func (s *Server) recoverReviewedPhaseHandoff(ctx context.Context, d *task.TaskDe
 		if bound := s.inboxReviewedTask(ctx, q); bound == nil || bound.ID != d.ID {
 			continue
 		}
-		if taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, d)) >= task.MaxAttemptsFor() && !s.managerContinuationAllowed(ctx, q, d, assessment.Revision) {
+		if s.revisionBudgetExhausted(ctx, q, d, assessment.Revision) {
 			continue
 		}
 		if launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, q.RequestID)); !errors.Is(err, task.ErrTaskNotFound) || launch != nil {

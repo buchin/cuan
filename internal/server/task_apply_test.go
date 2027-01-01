@@ -920,6 +920,9 @@ func TestLatestAttemptAllowsAutoApplyAfterReadOnlyObservation(t *testing.T) {
 	if !latestAttemptAllowsAutoApply(d) {
 		t.Fatal("expected read-only observation failure after succeeded implementation to allow auto-apply")
 	}
+	if got := taskRevisionAttemptCount(d); got != 1 {
+		t.Fatalf("readonly-scope-v2 observer must not count against revision budget, got %d want 1", got)
+	}
 
 	// A failed *implementation* attempt must still block auto-apply.
 	dFailedImpl := &task.TaskDetailResponse{
