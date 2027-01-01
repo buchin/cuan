@@ -46,6 +46,9 @@ func TestRepoProjectsAndOpenCLI(t *testing.T) {
 			if req["publish"] != true {
 				t.Errorf("expected publish=true, got %+v", req)
 			}
+			if _, hasPath := req["path"]; hasPath {
+				seen = append(seen, "HAS_PATH="+req["path"].(string))
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name":       "termapi",
 				"branch":     "main",
@@ -93,7 +96,14 @@ func TestRepoProjectsAndOpenCLI(t *testing.T) {
 	if !strings.Contains(out.String(), "Pushed termapi (main @ abcdef123456)") {
 		t.Fatalf("unexpected push output:\n%s", out.String())
 	}
-	if len(seen) != 3 || seen[0] != "GET /api/v1/task-agent/task-1/workspace/projects" || seen[1] != "POST /api/v1/task-agent/task-1/workspace/projects/termapi/open" || seen[2] != "POST /api/v1/task-agent/task-1/workspace/projects/termapi/push" {
+
+	explicitDir := filepath.Join(t.TempDir(), "custom-termapi")
+	out.Reset()
+	errOut.Reset()
+	if code := RunRepoCLI([]string{"push", "--project", "termapi", "--path", explicitDir, "--allow-default"}, &out, &errOut); code != 0 {
+		t.Fatalf("cuan repo push with --path failed (%d): %s", code, errOut.String())
+	}
+	if len(seen) != 5 || seen[0] != "GET /api/v1/task-agent/task-1/workspace/projects" || seen[1] != "POST /api/v1/task-agent/task-1/workspace/projects/termapi/open" || seen[2] != "POST /api/v1/task-agent/task-1/workspace/projects/termapi/push" || seen[3] != "POST /api/v1/task-agent/task-1/workspace/projects/termapi/push" || seen[4] != "HAS_PATH="+explicitDir {
 		t.Fatalf("unexpected requests: %v", seen)
 	}
 }

@@ -320,7 +320,8 @@ func runRepoPush(args []string, out, errOut io.Writer) int {
 
 	if boundTaskSession() && (GetCuanClient() == nil || !GetCuanClient().IsConfigured()) {
 		targetRef := strings.TrimSpace(*projectFlag)
-		targetDir := strings.TrimSpace(*pathFlag)
+		explicitPath := strings.TrimSpace(*pathFlag)
+		targetDir := explicitPath
 		if targetDir == "" {
 			targetDir, _ = os.Getwd()
 		}
@@ -335,7 +336,7 @@ func runRepoPush(args []string, out, errOut io.Writer) int {
 			}
 			cancelB()
 		}
-		return runRepoPushTaskSession(targetRef, branch, *allowDefaultFlag, *jsonFlag, out, errOut)
+		return runRepoPushTaskSession(targetRef, explicitPath, branch, *allowDefaultFlag, *jsonFlag, out, errOut)
 	}
 
 	client := GetCuanClient()

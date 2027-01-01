@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -125,7 +126,7 @@ func runRepoOpen(args []string, out, errOut io.Writer) int {
 	return 0
 }
 
-func runRepoPushTaskSession(targetRef, branch string, publish, jsonOutput bool, out, errOut io.Writer) int {
+func runRepoPushTaskSession(targetRef, explicitPath, branch string, publish, jsonOutput bool, out, errOut io.Writer) int {
 	capData, err := loadTaskSessionCapability()
 	if err != nil {
 		fmt.Fprintf(errOut, "repo push requires an active task session capability: %v\n", err)
@@ -137,6 +138,13 @@ func runRepoPushTaskSession(targetRef, branch string, publish, jsonOutput bool, 
 		return 2
 	}
 	payload := map[string]any{"publish": publish}
+	if strings.TrimSpace(explicitPath) != "" {
+		if absPath, absErr := filepath.Abs(strings.TrimSpace(explicitPath)); absErr == nil {
+			payload["path"] = absPath
+		} else {
+			payload["path"] = strings.TrimSpace(explicitPath)
+		}
+	}
 	if strings.TrimSpace(branch) != "" {
 		payload["branch"] = strings.TrimSpace(branch)
 	}

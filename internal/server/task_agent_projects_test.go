@@ -193,6 +193,27 @@ func TestTaskAgentWorkspaceProjects_CrossProjectOpenAndCustomerIsolation(t *test
 		t.Fatalf("cross-project push termapi failed: %d %s", pushRec.Code, pushRec.Body.String())
 	}
 
+	// Mismatched explicit --path MUST return 409 instead of silently pushing a stale clone.
+	wrongPath := filepath.Join(t.TempDir(), "other-checkout")
+	badPushBody := `{"publish":true,"path":` + `"` + wrongPath + `"` + `}`
+	badPushReq := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+internalTask.ID+"/workspace/projects/termapi/push", strings.NewReader(badPushBody))
+	badPushReq.Header.Set("Authorization", "Bearer "+internalToken)
+	badPushRec := httptest.NewRecorder()
+	router.ServeHTTP(badPushRec, badPushReq)
+	if badPushRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for mismatched --path, got %d %s", badPushRec.Code, badPushRec.Body.String())
+	}
+
+	// Matching explicit --path succeeds.
+	okPathBody := `{"publish":true,"path":` + `"` + termapiWorkDir + `"` + `}`
+	okPushReq := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+internalTask.ID+"/workspace/projects/termapi/push", strings.NewReader(okPathBody))
+	okPushReq.Header.Set("Authorization", "Bearer "+internalToken)
+	okPushRec := httptest.NewRecorder()
+	router.ServeHTTP(okPushRec, okPushReq)
+	if okPushRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for matching --path, got %d %s", okPushRec.Code, okPushRec.Body.String())
+	}
+
 	// 2. Customer/visitor room MUST be blocked with 403 and receive NO catalog prompt.
 	customerRoom := &db.ProjectRoom{
 		ID:        db.GenerateUUID(),

@@ -332,6 +332,7 @@ func (s *Server) handleTaskAgentWorkspaceProjectPush(w http.ResponseWriter, r *h
 		Branch  string `json:"branch"`
 		Publish bool   `json:"publish"`
 		Slug    string `json:"slug"`
+		Path    string `json:"path"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
@@ -346,9 +347,44 @@ func (s *Server) handleTaskAgentWorkspaceProjectPush(w http.ResponseWriter, r *h
 		return
 	}
 	repoDir := filepath.Join(absContainer, filepath.Base(slug))
-	if !strings.HasPrefix(repoDir, absContainer+string(os.PathSeparator)) || !git.HasGitDir(repoDir) {
-		respondJSONError(w, http.StatusNotFound, fmt.Sprintf("Project %q is not opened in this task workspace", p.Name))
-		return
+	hasCrossRepo := strings.HasPrefix(repoDir, absContainer+string(os.PathSeparator)) && git.HasGitDir(repoDir)
+	cleanCanonical := func(dir string) string {
+		cleaned := filepath.Clean(dir)
+		if resolved, symErr := filepath.EvalSymlinks(cleaned); symErr == nil {
+			cleaned = resolved
+		}
+		return cleaned
+	}
+	var taskRootDir string
+	if d.ProjectID == p.ID && g.ArtifactRoot != nil && strings.TrimSpace(g.ArtifactRoot.Name()) != "" {
+		root := strings.TrimSpace(g.ArtifactRoot.Name())
+		if git.HasGitDir(root) {
+			taskRootDir = root
+		}
+	}
+	if reqPath := strings.TrimSpace(req.Path); reqPath != "" {
+		absReq, absErr := filepath.Abs(reqPath)
+		if absErr != nil {
+			respondJSONError(w, http.StatusBadRequest, "Invalid --path value")
+			return
+		}
+		cleanReq := cleanCanonical(absReq)
+		switch {
+		case hasCrossRepo && cleanReq == cleanCanonical(repoDir):
+			// Explicit path matches the opened cross-project checkout.
+		case taskRootDir != "" && cleanReq == cleanCanonical(taskRootDir):
+			repoDir = taskRootDir
+		default:
+			respondJSONError(w, http.StatusConflict, fmt.Sprintf("Requested path %q does not match the active checkout for project %q; refusing to push a different directory", reqPath, p.Name))
+			return
+		}
+	} else if !hasCrossRepo {
+		if taskRootDir != "" {
+			repoDir = taskRootDir
+		} else {
+			respondJSONError(w, http.StatusNotFound, fmt.Sprintf("Project %q is not opened in this task workspace", p.Name))
+			return
+		}
 	}
 	branch := strings.TrimSpace(req.Branch)
 	if branch == "" {
