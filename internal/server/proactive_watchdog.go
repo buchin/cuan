@@ -532,6 +532,7 @@ func (s *Server) drainQueuedProjectDeployments(ctx context.Context) {
 				building.CompletedAt = &now
 				if err := s.projectDeploymentRepo.Update(ctx, building); err == nil {
 					s.publishDeploymentExtensionEvent(ctx, p.ID, building.ID, db.DeploymentStatusFailed)
+					s.DispatchDeploymentFailurePush(ctx, p.Name, building)
 				}
 			} else {
 				continue

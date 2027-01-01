@@ -623,6 +623,64 @@ func (s *Server) broadcastPushNotification(ctx context.Context, item ownerNotifi
 	}
 }
 
+// DispatchDeploymentFailurePush notifies owners through the existing bell +
+// Web Push channel when a project deployment fails, instead of recording the
+// failure silently in the deployments table.
+func (s *Server) DispatchDeploymentFailurePush(ctx context.Context, projectName string, dep *db.ProjectDeployment) {
+	if s == nil || dep == nil || dep.ProjectID == "" || dep.ID == "" {
+		return
+	}
+	name := strings.TrimSpace(projectName)
+	if name == "" {
+		name = dep.ProjectID
+	}
+	shortSHA := strings.TrimSpace(dep.CommitSHA)
+	if len(shortSHA) > 7 {
+		shortSHA = shortSHA[:7]
+	}
+	contextLabel := name
+	if shortSHA != "" {
+		contextLabel += " · " + shortSHA
+	}
+	summary := deploymentFailureHeadline(dep)
+	item := ownerNotification{
+		ID:          "deploy-failed:" + dep.ProjectID + ":" + dep.ID,
+		Kind:        "blocker",
+		Title:       "Deploy gagal: " + name,
+		Context:     contextLabel,
+		Summary:     summary,
+		Status:      "Needs attention",
+		ActionLabel: "Cek deploy",
+		Href:        "/projects/" + url.PathEscape(dep.ProjectID),
+		At:          time.Now().UTC(),
+	}
+	pushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s.broadcastPushNotification(pushCtx, item)
+}
+
+func deploymentFailureHeadline(dep *db.ProjectDeployment) string {
+	for _, step := range dep.Steps {
+		if step.Status != db.StepStatusFailed {
+			continue
+		}
+		for _, raw := range strings.Split(step.Log, "\n") {
+			line := strings.TrimSpace(raw)
+			lower := strings.ToLower(line)
+			if strings.HasPrefix(lower, "not ok ") || strings.HasPrefix(lower, "error:") || strings.HasPrefix(lower, "fail\t") {
+				return cleanNotificationSnippet(line)
+			}
+		}
+		if s := strings.TrimSpace(step.Summary); s != "" && !strings.EqualFold(s, "Build pipeline failed") {
+			return cleanNotificationSnippet(s)
+		}
+	}
+	if msg := strings.TrimSpace(dep.ErrorMessage); msg != "" {
+		return cleanNotificationSnippet(msg)
+	}
+	return "Deployment gagal. Buka proyek untuk melihat log."
+}
+
 // DispatchCustomerMessagePush sends an instant push notification for visitor live chat messages.
 func (s *Server) DispatchCustomerMessagePush(ctx context.Context, roomID, messageID, authorName, content string) {
 	visitorName := strings.TrimSpace(authorName)

@@ -572,3 +572,39 @@ func TestGitRemoteBranchHeadWithTokenUsesGitHubHeaderEnv(t *testing.T) {
 		t.Fatalf("expected GitHub extraheader auth env vars, got:\n%s", envText)
 	}
 }
+
+func TestDeploymentFailureIsEnvironmentalIgnoresPassingTestNamesAndRealTestFailures(t *testing.T) {
+	// Production regression (e4ff7fb / c1a208b): passing tests whose names contain
+	// "timeout" or "server restart" preceded a real failing assertion (`not ok` + `# fail 1`).
+	// It must NOT be classified as environmental and retried endlessly.
+	testFail := &cuanDB.ProjectDeployment{
+		CommitSHA:    strings.Repeat("c", 40),
+		Status:       cuanDB.DeploymentStatusFailed,
+		ErrorMessage: "Build step failed",
+		Steps: []cuanDB.ProjectDeploymentStep{{
+			ID: "step-2", Name: "Compile & Build", Status: cuanDB.StepStatusFailed,
+			Summary: "Build pipeline failed",
+			Log: strings.Join([]string{
+				"ok 10 - handles timeout cleanly",
+				"ok 11 - survives server restart without losing state",
+				"not ok 521 - 4. S61-T3: Progressive Disclosure SlideDrawer Integration",
+				"AssertionError: InboxView.tsx must render SlideDrawer",
+				"# fail 1",
+				"Repository deploy script returned error: exit status 1",
+			}, "\n"),
+		}},
+	}
+	if deploymentFailureIsEnvironmental(testFail) {
+		t.Fatal("deterministic test failure must not be retried as environmental")
+	}
+
+	// Genuine activation-lock failure in the tail must still be environmental.
+	if !deploymentFailureIsEnvironmental(environmentalFailureDep(strings.Repeat("d", 40))) {
+		t.Fatal("activation lock failure must remain environmental")
+	}
+
+	// Failure headline extracts the concrete failing test line instead of generic "Build step failed".
+	if got := deploymentFailureHeadline(testFail); !strings.Contains(got, "not ok 521") {
+		t.Fatalf("expected headline to include failing test line, got %q", got)
+	}
+}

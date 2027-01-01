@@ -1076,6 +1076,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
 		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
+		s.DispatchDeploymentFailurePush(ctx, proj.Name, dep)
 
 		// Process next queued deployment even if current failed
 		s.processNextQueuedDeployment(projectID, sourceDir, proj)
@@ -1104,6 +1105,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.DurationSeconds = int(step2End.Sub(startTime).Seconds())
 		persistDep(dep)
 		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
+		s.DispatchDeploymentFailurePush(ctx, proj.Name, dep)
 		s.processNextQueuedDeployment(projectID, sourceDir, proj)
 		return
 	}
@@ -1153,6 +1155,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
 		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
+		s.DispatchDeploymentFailurePush(ctx, proj.Name, dep)
 		s.processNextQueuedDeployment(projectID, sourceDir, proj)
 		return
 	}

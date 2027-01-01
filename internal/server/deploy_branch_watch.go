@@ -203,7 +203,7 @@ func deployEnvironmentalRetriesSpent(commitSHA string, deployments []*cuanDB.Pro
 // evidence about the host rather than about the commit: it was interrupted by a
 // restart, timed out, lost the release lock, or its build stalled because the
 // machine was busy. Those commits deserve another attempt; a genuine compile
-// error does not, and retrying it would rebuild the same broken tree forever.
+// or test error does not, and retrying it would rebuild the same broken tree forever.
 func deploymentFailureIsEnvironmental(d *cuanDB.ProjectDeployment) bool {
 	if d == nil || d.Status != cuanDB.DeploymentStatusFailed {
 		return false
@@ -216,11 +216,46 @@ func deploymentFailureIsEnvironmental(d *cuanDB.ProjectDeployment) bool {
 		return true
 	}
 	for _, step := range d.Steps {
-		if containsAnyFold(step.Log, evidence) || containsAnyFold(step.Summary, evidence) {
+		if containsAnyFold(step.Summary, evidence) {
+			return true
+		}
+		if step.Status != "" && step.Status != cuanDB.StepStatusFailed {
+			continue
+		}
+		// Never classify a deterministic test/build failure as environmental just
+		// because an unrelated passing test name earlier in the suite mentioned
+		// "timeout" or "server restart" (production: e4ff7fb & c1a208b retried).
+		if stepLogHasTestFailure(step.Log) {
+			continue
+		}
+		// Real host aborts appear at the end of the step log where it stopped.
+		if containsAnyFold(logTailLines(step.Log, 30), evidence) {
 			return true
 		}
 	}
 	return false
+}
+
+func stepLogHasTestFailure(logText string) bool {
+	for _, raw := range strings.Split(logText, "\n") {
+		line := strings.TrimSpace(raw)
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "not ok ") || strings.HasPrefix(lower, "fail\t") || strings.Contains(lower, "assertionerror") {
+			return true
+		}
+		if strings.HasPrefix(lower, "# fail ") && lower != "# fail 0" {
+			return true
+		}
+	}
+	return false
+}
+
+func logTailLines(logText string, maxLines int) string {
+	lines := strings.Split(logText, "\n")
+	if len(lines) <= maxLines {
+		return logText
+	}
+	return strings.Join(lines[len(lines)-maxLines:], "\n")
 }
 
 func containsAnyFold(text string, needles []string) bool {
