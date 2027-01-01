@@ -62,6 +62,18 @@ func TestRecentlyRestoredToBlocked(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "healthy deployment receipt after block allows immediate reconcile",
+			detail: &task.TaskDetailResponse{
+				Task:          task.Task{Status: task.TaskStatusBlocked},
+				LatestAttempt: &task.TaskAttempt{CreatedAt: olderAttempt, FinishedAt: &olderAttempt},
+				Activities: []*task.TaskActivity{
+					{ActivityType: "status_change", OldStatus: task.TaskStatusReview, NewStatus: task.TaskStatusBlocked, CreatedAt: recent},
+					{ActivityType: "deployment_verified", Author: "cuan-deploy", Message: `{"health":"healthy","release_sha":"9be81fd4ccc7137ebceb244865fdd0ea0719ab2c"}`, CreatedAt: newerAttempt},
+				},
+			},
+			want: false,
+		},
+		{
 			name: "newer attempt after block allows immediate reconcile",
 			detail: &task.TaskDetailResponse{
 				Task:          task.Task{Status: task.TaskStatusBlocked},

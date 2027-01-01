@@ -311,8 +311,9 @@ func recentlyRestoredToBlocked(detail *task.TaskDetailResponse, now time.Time) b
 	if latestBlockAt.IsZero() || latestBlockAt.Before(cutoff) {
 		return false
 	}
-	// A newer attempt finished after the bounce back to blocked means fresh
-	// evidence arrived, so allow immediate reconciliation.
+	// A newer attempt finished OR a fresh healthy deployment receipt arrived
+	// after the bounce back to blocked means new evidence arrived, so allow
+	// immediate reconciliation (production: msg_fae19236 deployed 64s after block).
 	if detail.LatestAttempt != nil {
 		attemptAt := detail.LatestAttempt.CreatedAt
 		if detail.LatestAttempt.FinishedAt != nil {
@@ -321,6 +322,9 @@ func recentlyRestoredToBlocked(detail *task.TaskDetailResponse, now time.Time) b
 		if attemptAt.After(latestBlockAt) {
 			return false
 		}
+	}
+	if _, verifiedAt, ok := latestHealthyDeploymentReceipt(detail); ok && verifiedAt.After(latestBlockAt) {
+		return false
 	}
 	return true
 }
