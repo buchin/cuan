@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -88,6 +89,8 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 	fail := func(reason string, cause error) (string, error) {
 		if cause == nil {
 			cause = phaseDenied(reason)
+		} else {
+			log.Printf("[auto-phase] task=%s failed: %s: %v", d.ID, reason, cause)
 		}
 		text := explanation + "\n\n" + reason
 		if launchRecorded {
@@ -168,14 +171,28 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 	if approval.Plan.Plan.Description != "" {
 		inherited = strings.ReplaceAll(inherited, approval.Plan.Plan.Description, "[See the approved plan above.]")
 	}
+	if r := []rune(inherited); len(r) > 6000 {
+		inherited = string(r[:5999]) + "…"
+	}
 	nextInstructions := fmt.Sprintf("Cuan managed delegation v1.\nActive Phase: %d\n%s\n\nApproved phase: %s\n\nOriginal approved plan:\n%s\n\nHistorical root context (reference only; the active approved phase above controls):\n%s\n\nApproval message: %s\nConversation: %s\nExecute only the active phase and report actual verification evidence.", target.NextPhase, limits, phaseLabel, approval.Plan.Plan.Description, inherited, approval.Root.SourceMessageID, q.RoomID)
 	// Each new phase must prove its own approved outcome. Never inherit a
 	nextInstructions = strings.TrimSpace(nextInstructions + inputs)
+	if r := []rune(nextInstructions); len(r) > 16000 {
+		nextInstructions = string(r[:15999]) + "…"
+	}
 	// predecessor's completed checklist or leave the next worker without DoD.
-	criteria := []task.DoDItem{{Text: target.NextTitle}}
+	criterionText := strings.TrimSpace(target.NextTitle)
+	if r := []rune(criterionText); len(r) > 500 {
+		criterionText = string(r[:499]) + "…"
+	}
+	criteria := []task.DoDItem{{Text: criterionText}}
 	created, err := s.taskSvc.CreateTaskFromMessage(ctx, q.OwnerID, inputMsgID, task.CreateTaskRequest{SourceRoomID: q.RoomID, ProjectID: d.ProjectID, Title: nextTitle, Instructions: nextInstructions, AssignedAgent: q.AgentID, ExecutionCategory: d.ExecutionCategory, DoDChecklist: criteria})
 	if err != nil || created == nil {
-		return fail("The next phase task could not be saved.", err)
+		reason := "The next phase task could not be saved."
+		if err != nil {
+			reason = fmt.Sprintf("The next phase task could not be saved (%s).", err.Error())
+		}
+		return fail(reason, err)
 	}
 	_, _ = s.syncRoomTitleOnTaskCreated(ctx, q.RoomID, nextTitle, q.OwnerID)
 	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
