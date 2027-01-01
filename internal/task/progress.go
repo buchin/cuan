@@ -27,3 +27,10 @@ func progressTextOf(message string) string {
 	}
 	return strings.TrimSpace(lines[start])
 }
+
+// isStagedReportMessage matches the internal pending-delivery checkpoint both
+// in its legacy bare form and inside the canonical "Agent report: progress"
+// producer envelope.
+func isStagedReportMessage(message string) bool {
+	return strings.HasPrefix(progressTextOf(message), StagedReportProgress)
+}

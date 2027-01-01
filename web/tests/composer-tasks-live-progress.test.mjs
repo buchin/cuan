@@ -9,12 +9,12 @@ const composerSrc = fs.readFileSync(path.join(__dirname, '../src/features/inbox/
 const activitySrc = fs.readFileSync(path.join(__dirname, '../src/features/inbox/InboxActivity.tsx'), 'utf8')
 const inboxSrc = fs.readFileSync(path.join(__dirname, '../src/features/inbox/InboxView.tsx'), 'utf8')
 
-test('ComposerTasks shows human-readable status subtitle across active/checking/deploying phases and filters runner boilerplate', () => {
+test('ComposerTasks shows human-readable status subtitle across active/checking/deploying phases with no language-specific regex filter', () => {
   assert.match(composerSrc, /resolveActiveBannerSubtitle\(latestTask, isID\)/)
   assert.match(composerSrc, /Sedang merilis ke produksi/)
   assert.match(composerSrc, /Sedang memeriksa hasil/)
-  assert.match(composerSrc, /INTERNAL_PROGRESS_PATTERN/)
-  assert.match(composerSrc, /result saved;/i)
+  assert.doesNotMatch(composerSrc, /INTERNAL_PROGRESS_PATTERN/)
+  assert.doesNotMatch(composerSrc, /result saved;/i)
   assert.match(composerSrc, /data-testid="composer-tasks-live-progress"/)
 })
 

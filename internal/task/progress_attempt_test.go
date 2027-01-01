@@ -85,6 +85,8 @@ func latestProgressAttemptContract(t *testing.T, store Store, project string) {
 	check("Menyiapkan laporan terbaru")
 	add("_stage_later", current.ID, StagedReportProgress+"\n\nSaved report", now.Add(4*time.Minute))
 	check("Menyiapkan laporan terbaru")
+	add("_stage_enveloped", current.ID, "Agent report: progress\n\n"+StagedReportProgress+"\n\nSaved report", now.Add(4*time.Minute+30*time.Second))
+	check("Menyiapkan laporan terbaru")
 	activities, err := store.ListActivities(ctx, created.ID)
 	if err != nil {
 		t.Fatal(err)

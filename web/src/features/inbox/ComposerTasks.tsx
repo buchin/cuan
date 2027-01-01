@@ -247,8 +247,6 @@ export function ComposerTasks({ tasks, onDetails, onTerminal, modes, trailing, r
   </section>
 }
 
-const INTERNAL_PROGRESS_PATTERN = /^(result saved;|output file delivery|baseline checked\b|checkpoint\b|read-only repository scope\b|project verification\b)/i
-
 export function formatCalmLiveProgress(raw?: string): string {
   const clean = (raw || '')
     .replace(/`+/g, '')
@@ -257,7 +255,6 @@ export function formatCalmLiveProgress(raw?: string): string {
     .trim()
   if (!clean) return ''
   const firstSentence = clean.split(/(?<=[.!?])\s+/)[0] || clean
-  if (INTERNAL_PROGRESS_PATTERN.test(firstSentence)) return ''
   if (firstSentence.length <= 110) return firstSentence
   return `${firstSentence.slice(0, 107).trimEnd()}…`
 }
