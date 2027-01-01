@@ -19,7 +19,7 @@ import (
 // sessions and independently bound inspection snapshots retain their own roots.
 func (s *Server) taskExecutionRoot(ctx context.Context, grant taskAgentGrant, detail *task.TaskDetailResponse) (*os.Root, func(), error) {
 	keep := func() {}
-	if grant.ArtifactRoot == nil || s.cfg == nil || s.cfg.WorkspacesDir == "" || s.runnerSvc == nil || s.projectSvc == nil || detail == nil || detail.LatestAttempt == nil || (detail.ExecutionCategory != "" && detail.ExecutionCategory != task.ExecutionCategoryCode) {
+	if grant.ArtifactRoot == nil || s.cfg == nil || s.cfg.WorkspacesDir == "" || s.runnerSvc == nil || s.projectSvc == nil || detail == nil || detail.LatestAttempt == nil || detail.ExecutionCategory == task.ExecutionCategoryReadOnly {
 		return grant.ArtifactRoot, keep, nil
 	}
 	attempt := detail.LatestAttempt
@@ -78,13 +78,16 @@ func (s *Server) taskExecutionRoot(ctx context.Context, grant taskAgentGrant, de
 	path := filepath.Join(base, grant.TaskID)
 	info, err := os.Lstat(path)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		if detail.ExecutionCategory == task.ExecutionCategoryOps {
+			return grant.ArtifactRoot, keep, nil
+		}
 		if s.isExternalCodeRunner(attempt.RunnerID) {
 			return nil, keep, errors.New("Task workspace lives on remote runner '" + attempt.RunnerID + "' and is not present on the server host; commit locally and hand off for remote publication")
 		}
 		return nil, keep, errors.New("The native task workspace is not available yet; saved files are preserved")
 	}
 	gitInfo, err := os.Lstat(filepath.Join(path, ".git"))
-	if err != nil || !gitInfo.IsDir() || gitInfo.Mode()&os.ModeSymlink != 0 {
+	if err != nil || gitInfo.Mode()&os.ModeSymlink != 0 || (!gitInfo.IsDir() && !git.HasGitDir(path)) {
 		return nil, keep, errors.New("The native task repository could not be verified")
 	}
 	root, err := os.OpenRoot(path)
