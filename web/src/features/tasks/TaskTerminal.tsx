@@ -337,7 +337,7 @@ export function TaskTerminal({
         window.location.href,
       )
       probeUrl.searchParams.set('attach', '1')
-      if (liveIdRef.current) {
+      if (liveIdRef.current && liveIdRef.current !== 'active' && liveIdRef.current !== 'project-terminal') {
         probeUrl.searchParams.set('session_id', liveIdRef.current)
       }
       const token = getAuthToken()
@@ -885,7 +885,7 @@ export function TaskTerminal({
       url.searchParams.set('mode', 'interactive')
       // NOTE: Do not request output_ack. Client-side createTerminalWriteQueue handles
       // render task yielding via MessageChannel, eliminating WAN stop-and-wait stalling.
-      if (currentLiveId) {
+      if (currentLiveId && currentLiveId !== 'active' && currentLiveId !== 'project-terminal') {
         url.searchParams.set('attach', '1')
         url.searchParams.set('session_id', currentLiveId)
       }

@@ -458,3 +458,48 @@ func TestHandler_WebSocketBinaryFraming(t *testing.T) {
 		t.Fatalf("session missing or closed")
 	}
 }
+
+func TestHandler_ProxySocketAcceptsOwnTaskSessionIDAndRejectsForeign(t *testing.T) {
+	taskID := "task_reconnect_self"
+	tmpDir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	proc, err := SpawnPTY(ctx, PTYConfig{TaskID: taskID, WorkDir: tmpDir, Shell: "/bin/sh", InitialCols: 80, InitialRows: 24})
+	if err != nil {
+		t.Fatalf("spawn pty: %v", err)
+	}
+	defer proc.Close()
+	sess := NewSession("runner-sess-self", taskID, proc, ModeInteractive)
+	defer sess.Close()
+	bridge, err := NewSocketBridge(sess, SocketPath(taskID))
+	if err != nil {
+		t.Fatalf("new socket bridge: %v", err)
+	}
+	defer bridge.Close()
+
+	mgr := NewManager(ManagerConfig{WorkspacesDir: tmpDir})
+	defer mgr.CloseAll()
+	handler := NewHandler(HandlerConfig{AttachOnly: true, Manager: mgr})
+	ts := httptest.NewServer(http.HandlerFunc(handler.ServeHTTP))
+	defer ts.Close()
+
+	// Reconnecting with the task's own socket ID (what ProxySocketToWebSocket itself emits) must succeed.
+	selfURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/tasks/" + taskID + "/terminal?mode=interactive&attach=1&session_id=" + taskID
+	conn, _, err := websocket.DefaultDialer.Dial(selfURL, nil)
+	if err != nil {
+		t.Fatalf("reconnect with own task session_id failed: %v", err)
+	}
+	_ = conn.Close()
+
+	// A foreign task session ID must still be rejected with 409 Conflict.
+	foreignURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/tasks/" + taskID + "/terminal?mode=interactive&attach=1&session_id=task_foreign"
+	_, resp, err := websocket.DefaultDialer.Dial(foreignURL, nil)
+	if err == nil || resp == nil || resp.StatusCode != http.StatusConflict {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("expected 409 for foreign session_id, got err=%v status=%d", err, status)
+	}
+}

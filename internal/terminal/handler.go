@@ -535,7 +535,9 @@ func (h *Handler) ProxySocketToWebSocket(w http.ResponseWriter, r *http.Request,
 	socketID := taskID
 	expected := strings.TrimPrefix(r.URL.Query().Get("session_id"), "runner-sess-")
 	if expected != "" && !strings.HasPrefix(taskID, "project-term-") {
-		if !strings.HasPrefix(expected, "att_") && !strings.HasPrefix(expected, "proj-") {
+		// Accept the task's own socket ID because ProxySocketToWebSocket emits it
+		// as session_id when a client attaches by task ID; foreign IDs still 409.
+		if !strings.HasPrefix(expected, "att_") && !strings.HasPrefix(expected, "proj-") && expected != taskID {
 			http.Error(w, "The selected terminal session is no longer live", http.StatusConflict)
 			return
 		}
