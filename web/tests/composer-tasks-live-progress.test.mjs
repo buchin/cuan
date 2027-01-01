@@ -33,3 +33,14 @@ test('resolveConversationStatus respects explicit empty contact.active_substage 
   const statusSrc = fs.readFileSync(path.join(__dirname, '../src/features/inbox/conversation-status.ts'), 'utf8')
   assert.match(statusSrc, /contact\?\.active_substage !== undefined/)
 })
+
+test('Needs attention task surfaces reason in banner, hides Stop when idle, avoids duplicate bubble badge, and clears stale checking notice', () => {
+  const autoBarSrc = fs.readFileSync(path.join(__dirname, '../src/features/inbox/AutoContinueBar.tsx'), 'utf8')
+  const previewSrc = fs.readFileSync(path.join(__dirname, '../src/features/inbox/conversation-work-preview.ts'), 'utf8')
+  const subPanelSrc = fs.readFileSync(path.join(__dirname, '../src/features/inbox/InboxSubPanel.tsx'), 'utf8')
+  assert.match(composerSrc, /workStatus\(task\) === 'Needs attention'/)
+  assert.match(inboxSrc, /workStatus\(task\) === 'Needs attention' \|\|/)
+  assert.match(autoBarSrc, /hasActiveWork/)
+  assert.match(previewSrc, /Cuan memeriksa hasil pekerjaan/)
+  assert.match(subPanelSrc, /!workConversationPreview\(reason, counts\)/)
+})

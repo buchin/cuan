@@ -88,7 +88,7 @@ export function conversationPreview(message?: string, counts?: ChatContact, t: (
   }
   if (resolved.status === 'failed') {
     const reason = message?.trim()
-    if (reason && !isFailedPreviewPlaceholder(reason)) {
+    if (reason && !isFailedPreviewPlaceholder(reason) && !workConversationPreview(reason, counts)) {
       const unwrapped = stripCompletionEnvelope(reason)
       const firstLine = (unwrapped || reason)
         .split(/\r?\n/)

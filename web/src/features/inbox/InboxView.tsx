@@ -2423,6 +2423,7 @@ export function InboxView({
                         const inTopBanner =
                           linkedTasks.length > 0 &&
                           (isActive ||
+                            workStatus(task) === 'Needs attention' ||
                             displayStatus === 'Deploying' ||
                             displayStatus === 'Waiting to deploy' ||
                             displayStatus === 'Checking result' ||
@@ -2900,6 +2901,10 @@ export function InboxView({
                   <AutoContinueBar
                     roomId={activeContact.conversation_id || activeContact.id}
                     summary={autoContinue}
+                    hasActiveWork={linkedTasks.some(task => {
+                      const w = workStatus(task)
+                      return taskExecutionActive(task) || w === 'Working' || w === 'Queued'
+                    })}
                     onStopped={() => {
                       const convId = activeContact.conversation_id || activeContact.id
                       setAutoContinue(null)

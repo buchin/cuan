@@ -5,17 +5,19 @@ import { useLanguage } from '../../context/LanguageContext'
 export function AutoContinueBar({
   roomId,
   summary,
+  hasActiveWork = true,
   onStopped,
 }: {
   roomId: string
   summary: AutoContinueSummary | null | undefined
+  hasActiveWork?: boolean
   onStopped?: () => void
 }) {
   const { language } = useLanguage()
   const isID = language === 'id'
   const [stopping, setStopping] = useState(false)
 
-  if (!summary?.enabled || !roomId) {
+  if (!summary?.enabled || !roomId || !hasActiveWork) {
     return null
   }
 
