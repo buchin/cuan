@@ -91,6 +91,16 @@ func CodexInteractiveArgs() []string {
 	return append(args, "-c", "tui.disable_paste_burst=true")
 }
 
+// CodexAutonomousArgs disables interactive TUI user-input prompts so
+// headless background tasks never freeze waiting for someone in Terminal.
+// Genuine PO questions must be reported via report_current_task (blocked).
+func CodexAutonomousArgs() []string {
+	return []string{
+		"-c", "features.default_mode_request_user_input=false",
+		"-c", "tools.experimental_request_user_input.enabled=false",
+	}
+}
+
 // CodexWorkspaceTrustArgs scopes trust to this launch of a Cuan workspace.
 // Leave consent to the user when trust also activates repository-controlled
 // configuration. In particular, linked worktrees can load the main checkout.

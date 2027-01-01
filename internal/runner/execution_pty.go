@@ -649,6 +649,9 @@ func codexTaskApprovedMCPTools(limits executionpolicy.PublicationPolicy) []strin
 	if !limits.DenyPush && !limits.ReadOnlyRepository {
 		tools = append(tools, "push_current_task", "create_current_project_repository")
 	}
+	if !limits.DenyDeploy && !limits.ReadOnlyRepository {
+		tools = append(tools, "update_project_deployment_config")
+	}
 	return tools
 }
 
@@ -803,6 +806,7 @@ func (r *Runner) executeHarnessInPTY(
 			if binary == "" {
 				binary = agent.ResolveCuanMCPBinary()
 			}
+			ptyArgs = append(ptyArgs, agent.CodexAutonomousArgs()...)
 			ptyArgs = append(ptyArgs, agent.CodexMCPArgs(binary, []string{"mcp"}, keys)...)
 			// Bound task tools and read-only inspection tools must not be
 			// rejected under --ask-for-approval=never.
@@ -824,7 +828,7 @@ func (r *Runner) executeHarnessInPTY(
 			}
 			initialPrompt := prompt
 			if hasTaskCapability {
-				initialPrompt = "Use the bound Cuan MCP tools get_current_task, report_current_task and push_current_task for task operations. They use the same authorization and reporting contract as the Cuan CLI.\n\n" + initialPrompt
+				initialPrompt = "Use the bound Cuan MCP tools get_current_task, report_current_task and push_current_task for task operations. They use the same authorization and reporting contract as the Cuan CLI. This is an autonomous background task: NEVER ask interactive terminal questions or wait for input in the terminal. If genuine PO input or consent is required (e.g., creating a missing production account), finish cleanly via report_current_task (state=blocked) with a short plain-language question and clear options so Cuan asks the PO in Chat.\n\n" + initialPrompt
 			}
 			ptyArgs = append(ptyArgs, "--", initialPrompt)
 		}
