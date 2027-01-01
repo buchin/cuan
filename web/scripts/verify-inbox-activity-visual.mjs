@@ -54,7 +54,9 @@ try {
     await page.evaluate(() => document.documentElement.classList.add('dark'))
 
     const activityTextEl = page.locator('[data-testid="inbox-activity-text"]')
-    await activityTextEl.waitFor({ state: 'visible', timeout: 5000 })
+    await activityTextEl.waitFor({ state: 'attached', timeout: 5000 })
+    const statusCls = await activityTextEl.locator('..').getAttribute('class')
+    assert.ok(statusCls && statusCls.includes('sr-only'), `Running typing indicator must hide visible words next to dots (got class="${statusCls}")`)
 
     const typingDotsEl = page.locator('[data-testid="inbox-activity-typing-dots"]')
     await typingDotsEl.waitFor({ state: 'visible', timeout: 5000 })
@@ -120,28 +122,29 @@ try {
     )
     await page.screenshot({ path: path.join(output, `message-actions-${width}-dark.png`), fullPage: true })
 
-    // Initial phrase must be Exploring workspace…
-    const initialText = await activityTextEl.innerText()
-    console.log(`[${width}px Dark] Initial text: "${initialText}"`)
+    // Keep sr-only accessible status text accurate without showing words next to dots.
+    const initialText = await activityTextEl.textContent()
+    console.log(`[${width}px Dark] Initial sr-only text: "${initialText}"`)
     assert.equal(initialText, 'Exploring workspace…', 'Initial activity text must be Exploring workspace…')
+    assert.ok(activityBubbleBox.width <= 120, `Running dots-only bubble must stay compact (<=120px), got ${activityBubbleBox.width}px`)
 
-    const boxBefore = await activityTextEl.boundingBox()
+    const boxBefore = await typingDotsEl.boundingBox()
 
-    // Take screenshot of Initial State (Exploring workspace…)
+    // Take screenshot of Initial State (dots-only)
     const initialCaptureName = `inbox-activity-exploring-workspace-${width}-dark.png`
     await page.screenshot({ path: path.join(output, initialCaptureName) })
     await page.screenshot({ path: path.join(output, `inbox-activity-thinking-${width}-dark.png`) })
     console.log(`Saved: ${initialCaptureName}`)
 
-    // Wait 3.8s for rotation to trigger Analyzing tasks…
+    // Wait 3.8s for rotation (still sr-only, zero layout shift)
     console.log(`Waiting for rotation at ${width}px...`)
     await page.waitForTimeout(3800)
 
-    const rotatedText = await activityTextEl.innerText()
-    console.log(`[${width}px Dark] Rotated text: "${rotatedText}"`)
+    const rotatedText = await activityTextEl.textContent()
+    console.log(`[${width}px Dark] Rotated sr-only text: "${rotatedText}"`)
     assert.equal(rotatedText, 'Analyzing tasks…', 'After rotation, activity text must be Analyzing tasks…')
 
-    const boxAfter = await activityTextEl.boundingBox()
+    const boxAfter = await typingDotsEl.boundingBox()
     // Verify zero layout shift: y position must be identical
     assert.ok(
       Math.abs(boxBefore.y - boxAfter.y) < 1.0,

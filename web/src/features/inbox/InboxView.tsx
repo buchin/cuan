@@ -3077,8 +3077,10 @@ export function InboxView({
                 <div
                   className="flex flex-col items-start animate-fade-in my-2"
                   data-testid="inbox-working-indicator"
+                  role="status"
+                  aria-label={`${t('Sending message to')} ${activeContact.name}`}
                 >
-                  <div className="bg-card text-card-foreground border border-border/80 rounded-2xl rounded-tl-xs p-3 shadow-xs flex items-center gap-2.5">
+                  <div className="bg-card text-card-foreground border border-border/80 rounded-2xl rounded-tl-xs px-3.5 py-2.5 shadow-xs flex items-center gap-2">
                     <div data-avatar="true" className="h-6 w-6 rounded-full bg-secondary flex items-center justify-center text-xs shrink-0">
                       {activeContact.avatar ? (
                         <span>{activeContact.avatar}</span>
@@ -3086,10 +3088,7 @@ export function InboxView({
                         <Bot className="h-3.5 w-3.5 text-primary" />
                       )}
                     </div>
-                    <span className="text-xs text-muted-foreground font-medium">
-                      {t('Sending message to')} {activeContact.name}...
-                    </span>
-                    <div className="flex items-center gap-1 ml-1 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0" aria-hidden="true">
                       <span
                         className="h-1.5 w-1.5 rounded-full typing-dot bg-primary/70 animate-bounce"
                         style={{ animationDelay: '0ms' }}

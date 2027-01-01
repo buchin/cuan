@@ -40,25 +40,22 @@ export async function runInboxActivityChecks({
   const detailBtn = activityControls.getByRole('button', { name: /Detail/i })
   await detailBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const activityTextEl = activityBubble.getByTestId('inbox-activity-text')
-  await activityTextEl.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await activityTextEl.waitFor({ state: 'attached', timeout:setupTimeoutMs })
+  const activityStatusClass = await activityTextEl.locator('..').getAttribute('class')
+  assert.ok(activityStatusClass && activityStatusClass.includes('sr-only'), `Running activity text must stay screen-reader only (no visible words next to typing dots), got class="${activityStatusClass}"`)
   const bubbleBox = await activityBubble.boundingBox()
   const controlsBox = await activityControls.boundingBox()
   assert.ok(controlsBox && bubbleBox && controlsBox.y >= bubbleBox.y + bubbleBox.height - 1, 'Detail and Stop controls must be a separate row below the reply bubble')
-  assert.ok(bubbleBox && bubbleBox.width >= 270, `Assistant progress bubble width must be >= 270px, got ${bubbleBox?.width}`)
-  if (width >= 1200) {
-    assert.ok(bubbleBox.width < width * 0.85, `Assistant progress bubble on desktop must not span full width, got ${bubbleBox.width}px`)
-  }
-  for (const [name, loc] of [['typingDots', typingDots], ['activityText', activityTextEl]]) {
-    const elBox = await loc.boundingBox()
-    assert.ok(
-      elBox &&
-        elBox.x >= bubbleBox.x - 1 &&
-        elBox.x + elBox.width <= bubbleBox.x + bubbleBox.width + 1 &&
-        elBox.y >= bubbleBox.y - 1 &&
-        elBox.y + elBox.height <= bubbleBox.y + bubbleBox.height + 1,
-      `${name} must be contained inside assistant chat bubble`,
-    )
-  }
+  assert.ok(bubbleBox && bubbleBox.width <= 120, `Compact dots-only typing bubble width must stay <= 120px, got ${bubbleBox?.width}`)
+  const dotsBox = await typingDots.boundingBox()
+  assert.ok(
+    dotsBox &&
+      dotsBox.x >= bubbleBox.x - 1 &&
+      dotsBox.x + dotsBox.width <= bubbleBox.x + bubbleBox.width + 1 &&
+      dotsBox.y >= bubbleBox.y - 1 &&
+      dotsBox.y + dotsBox.height <= bubbleBox.y + bubbleBox.height + 1,
+    'typingDots must be contained inside assistant chat bubble',
+  )
   const dotStyles = await typingDots.locator('span').evaluateAll(els =>
     els.map(el => {
       const s = getComputedStyle(el)

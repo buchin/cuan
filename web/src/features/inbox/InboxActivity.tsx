@@ -560,7 +560,15 @@ export function InboxActivity({
     >
       <div
         data-bubble-tail={bubble ? 'incoming' : undefined}
-        className={bubble ? 'wa-message-bubble wa-incoming relative min-w-[min(100%,272px)] rounded-2xl text-xs break-words' : ''}
+        className={
+          bubble
+            ? `wa-message-bubble wa-incoming relative rounded-2xl text-xs break-words ${
+                isRunning && q.state === 'running' && !(displayedText || streamingText)
+                  ? 'w-fit px-3.5 py-2.5'
+                  : 'min-w-[min(100%,272px)]'
+              }`
+            : ''
+        }
         aria-label={t('Response status')}
         data-response-state={q.state}
       >
@@ -592,7 +600,11 @@ export function InboxActivity({
           )}
           <span
             role="status"
-            className="min-w-0 flex-1 font-medium break-words"
+            className={
+              isRunning && q.state === 'running'
+                ? 'sr-only'
+                : 'min-w-0 flex-1 font-medium break-words'
+            }
             aria-live="polite"
           >
             {autoPending || (q.state === 'queued' && autoRecovery)
@@ -616,7 +628,7 @@ export function InboxActivity({
                 : isEmptyCompletedDispatch ? (language === 'id' ? 'Diteruskan' : 'Dispatched')
                 : t(label)}
           </span>
-          {!autoPending && seconds !== null && (
+          {!autoPending && !isRunning && seconds !== null && (
             <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">
               {seconds}s
             </span>
