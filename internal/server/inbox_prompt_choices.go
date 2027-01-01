@@ -368,6 +368,26 @@ func populateMessagePromptChoices(msg *db.ProjectMessage) {
 	}
 }
 
+func promptOptionReason(t *task.TaskItemResponse) string {
+	if t == nil {
+		return ""
+	}
+	if s := strings.Join(strings.Fields(strings.TrimSpace(t.Summary)), " "); s != "" {
+		return s
+	}
+	for _, line := range strings.Split(t.Instructions, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "Cuan managed delegation") || strings.HasPrefix(trimmed, "Approved scope digest:") || strings.HasPrefix(trimmed, "Publication policy contract:") || strings.HasPrefix(trimmed, "Active Phase:") {
+			continue
+		}
+		if r := []rune(trimmed); len(r) > 220 {
+			return string(r[:219]) + "…"
+		}
+		return trimmed
+	}
+	return ""
+}
+
 func truncatePromptLabel(prefix, title string) string {
 	clean := strings.Join(strings.Fields(strings.TrimSpace(title)), " ")
 	if clean == "" {
@@ -443,6 +463,7 @@ func (s *Server) resolveFallbackNextOptions(ctx context.Context, projectID, excl
 				ID:      nextOptionsOpenBlockedPrefix + t.ID,
 				Label:   label,
 				Title:   strings.Join(strings.Fields(strings.TrimSpace(t.Title)), " "),
+				Reason:  promptOptionReason(t),
 				Variant: "outline",
 			})
 			if len(opts) >= 2 {
@@ -490,6 +511,7 @@ func (s *Server) resolveFallbackNextOptions(ctx context.Context, projectID, excl
 			ID:      nextOptionsStartBacklogPrefix + t.ID,
 			Label:   label,
 			Title:   strings.Join(strings.Fields(strings.TrimSpace(t.Title)), " "),
+			Reason:  promptOptionReason(t),
 			Variant: "outline",
 		})
 		if len(opts) >= 2 {

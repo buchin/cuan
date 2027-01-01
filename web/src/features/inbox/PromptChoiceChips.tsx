@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { Eye, EyeOff, Send } from 'lucide-react'
+import { ChevronDown, Eye, EyeOff, Play, Send } from 'lucide-react'
 import { Button } from '../../components/ui/button'
 import { cn } from '../../lib/utils'
 import type { PromptChoices, PromptOption } from '../../api/chat'
@@ -50,6 +50,7 @@ export function PromptChoiceChips({
 }: PromptChoiceChipsProps) {
   const { t } = useLanguage()
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [expandedId, setExpandedId] = useState<string | null>(null)
   const [otherOpen, setOtherOpen] = useState(false)
   const [otherText, setOtherText] = useState('')
   const [inputValue, setInputValue] = useState('')
@@ -61,7 +62,14 @@ export function PromptChoiceChips({
 
   const options = prompt?.options ?? []
   const typedInput = prompt?.input
-  const recommendedReason = options.find((opt) => opt.variant === 'primary' && opt.reason?.trim())?.reason?.trim()
+  const isAccordionOption = (opt: PromptOption) =>
+    Boolean(opt.reason?.trim()) && opt.variant !== 'ghost' && opt.id !== 'stop_here'
+  const accordionOptions = options.filter(isAccordionOption)
+  const chipOptions = options.filter((opt) => !isAccordionOption(opt))
+  const recommendedReason =
+    accordionOptions.length === 0
+      ? options.find((opt) => opt.variant === 'primary' && opt.reason?.trim())?.reason?.trim()
+      : undefined
   if (!prompt || (options.length === 0 && !typedInput)) {
     return null
   }
@@ -145,9 +153,84 @@ export function PromptChoiceChips({
         </p>
       )}
 
-      {options.length > 0 && (
+      {accordionOptions.length > 0 && (
+        <div
+          data-testid="prompt-choice-accordion"
+          className="divide-y divide-border/25 border-t border-b border-border/25"
+        >
+          {accordionOptions.map((opt) => {
+            const isSelected = selectedId === opt.id
+            const isExpanded = expandedId === opt.id || isSelected
+            const isPrimary = opt.variant === 'primary' || (!opt.variant && opt === options[0])
+            const label = resolveSystemOptionLabel(opt, options.length, t)
+            return (
+              <div key={opt.id} className="py-1">
+                <button
+                  type="button"
+                  aria-expanded={isExpanded}
+                  disabled={disabled || (selectedId !== null && !isSelected)}
+                  onClick={() => setExpandedId(isExpanded && !isSelected ? null : opt.id)}
+                  data-testid={`prompt-choice-toggle-${opt.id}`}
+                  className={cn(
+                    'flex w-full items-start justify-between gap-3 py-2 text-left text-xs leading-snug transition-colors',
+                    isPrimary ? 'font-medium text-foreground' : 'font-normal text-foreground/90',
+                    'hover:text-foreground cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed',
+                  )}
+                >
+                  <span className="min-w-0 flex-1 whitespace-normal break-words">
+                    {isSelected && <span className="mr-1.5 text-primary">✓</span>}
+                    {label}
+                  </span>
+                  <ChevronDown
+                    aria-hidden
+                    className={cn(
+                      'mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150',
+                      isExpanded && 'rotate-180',
+                    )}
+                  />
+                </button>
+                {isExpanded && (
+                  <div className="space-y-2.5 pb-2.5 pl-0.5 pr-1">
+                    <p className="text-xs leading-relaxed text-muted-foreground whitespace-normal break-words">
+                      {opt.reason}
+                    </p>
+                    <div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={isPrimary ? 'outline' : 'outline'}
+                        disabled={disabled || (selectedId !== null && !isSelected)}
+                        onClick={() => handleChoose(opt)}
+                        data-testid={`prompt-choice-${opt.id}`}
+                        data-primary-action={isSelected || (!otherOpen && !selectedId && isPrimary) ? true : undefined}
+                        aria-pressed={isSelected}
+                        className={cn(
+                          'prompt-choice-option h-9 px-3.5 text-xs font-medium shadow-none cursor-pointer',
+                          isPrimary
+                            ? 'bg-primary/12 hover:bg-primary/18 border-primary/40 hover:border-primary/65 text-foreground'
+                            : 'bg-muted/10 hover:bg-muted/25 border-border/40 hover:border-border/70 text-foreground/90',
+                          isSelected && 'border-primary/60 bg-primary/15 text-primary font-semibold',
+                        )}
+                      >
+                        {isSelected ? (
+                          <span className="mr-1.5 text-xs">✓</span>
+                        ) : (
+                          <Play aria-hidden className="mr-1.5 h-3 w-3" />
+                        )}
+                        {t('Run now')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {(chipOptions.length > 0 || prompt.allow_other) && (
         <div className="flex flex-wrap items-center gap-2">
-          {options.map((opt) => {
+          {chipOptions.map((opt) => {
             const isSelected = selectedId === opt.id
             const isGhost = opt.variant === 'ghost'
             const isPrimary = opt.variant === 'primary' || (!opt.variant && opt === options[0])
