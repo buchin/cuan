@@ -141,8 +141,9 @@ test('5. TeamView integration: Direct pencil edit button and AgentActions menu o
     source.includes('onClick={() => setEditingAgent(a)}'),
     'Agent cards must provide trigger to open EditAgentModal'
   )
+  const actionsSrc = fs.readFileSync(path.join(path.dirname(teamViewPath), 'AgentActions.tsx'), 'utf8')
   assert.ok(
-    source.includes('onEdit?: () => void'),
+    actionsSrc.includes('onEdit?: () => void'),
     'AgentActions must support onEdit callback'
   )
   assert.ok(
