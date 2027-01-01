@@ -177,6 +177,11 @@ func (m *BinaryManager) locateHarness(name string) (string, string) {
 		if fi, err := os.Stat(managedBin); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0100 != 0 {
 			return managedBin, "user_local_bin"
 		}
+		// Keep an already-installed managed Codex version usable after a
+		// codexInstallVersion bump until the newer package is downloaded.
+		if fallback := m.locateAnyManagedCodex(); fallback != "" {
+			return fallback, "user_local_bin"
+		}
 	}
 
 	defaultDir := filepath.Join(ConfigHome(), ".local", "bin")
@@ -219,6 +224,34 @@ func (m *BinaryManager) locateHarness(name string) (string, string) {
 func ResolveHarnessExecutable(name string) string {
 	path, _ := DefaultBinaryManager().locateHarness(name)
 	return path
+}
+
+func (m *BinaryManager) locateAnyManagedCodex() string {
+	entries, err := os.ReadDir(m.BinDir())
+	if err != nil {
+		return ""
+	}
+	best := ""
+	bestVersion := ""
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), ".codex-") {
+			continue
+		}
+		ver := strings.TrimPrefix(entry.Name(), ".codex-")
+		if ver == "" || strings.HasPrefix(ver, "install-") {
+			continue
+		}
+		candidate := filepath.Join(m.BinDir(), entry.Name(), "bin", HarnessCodex)
+		fi, statErr := os.Stat(candidate)
+		if statErr != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0100 == 0 {
+			continue
+		}
+		if best == "" || ver > bestVersion {
+			best = candidate
+			bestVersion = ver
+		}
+	}
+	return best
 }
 
 // DetectHarness inspects ~/.local/bin, system PATH and the installer's

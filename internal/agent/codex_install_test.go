@@ -66,3 +66,36 @@ func TestInstallCodexDistributionVerifiesBeforePublishing(t *testing.T) {
 		t.Fatalf("The bundled runtime helper is missing: %v", err)
 	}
 }
+
+func TestLocateHarnessCodex_FallsBackToInstalledManagedVersion(t *testing.T) {
+	binDir := t.TempDir()
+	manager := NewBinaryManager(binDir)
+
+	oldDir := filepath.Join(binDir, ".codex-0.177.3", "bin")
+	if err := os.MkdirAll(oldDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	oldBin := filepath.Join(oldDir, "codex")
+	if err := os.WriteFile(oldBin, []byte("#!/bin/sh\necho 'codex-cli 0.177.3'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, source := manager.locateHarness(HarnessCodex)
+	if got != oldBin || source != "user_local_bin" {
+		t.Fatalf("expected fallback to installed .codex-0.177.3 (%s), got %q (%q)", oldBin, got, source)
+	}
+
+	// Once the pinned version is installed, it must take priority.
+	pinnedDir := filepath.Join(manager.codexInstallDir(), "bin")
+	if err := os.MkdirAll(pinnedDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	pinnedBin := filepath.Join(pinnedDir, "codex")
+	if err := os.WriteFile(pinnedBin, []byte("#!/bin/sh\necho 'codex-cli "+codexInstallVersion+"'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = manager.locateHarness(HarnessCodex)
+	if got != pinnedBin {
+		t.Fatalf("expected pinned version %s to win over fallback, got %q", pinnedBin, got)
+	}
+}

@@ -22,6 +22,7 @@ const MultiRepoManifestFile = ".cuan-workspace.json"
 var multiRepoSlugRe = regexp.MustCompile(`[^a-z0-9._-]+`)
 
 var multiRepoManifestMu sync.Mutex
+var worktreeBaseMu sync.Mutex
 
 // RepoSpec describes a registered synced repository that can be opened lazily
 // inside a task's multi-repo container workspace (<ws>/<slug>/).
@@ -274,10 +275,8 @@ func (c *Client) OpenRepoInContainer(ctx context.Context, containerDir string, s
 		if entries, readErr := os.ReadDir(targetDir); readErr == nil && len(entries) == 0 {
 			_ = os.Remove(targetDir)
 		}
-		cloneCmd := exec.CommandContext(ctx, c.gitBinary, "clone", "--no-hardlinks", absBase, targetDir)
-		if out, cloneErr := cloneCmd.CombinedOutput(); cloneErr != nil {
-			_ = os.RemoveAll(targetDir)
-			return nil, fmt.Errorf("clone repository %s into workspace: %s (%w)", slug, agent.MaskSecrets(strings.TrimSpace(string(out)), nil), cloneErr)
+		if err := c.addRepoWorktree(ctx, absBase, targetDir, branchName, defaultBranch); err != nil {
+			return nil, fmt.Errorf("create worktree for %s in workspace: %w", slug, err)
 		}
 	}
 
@@ -292,20 +291,29 @@ func (c *Client) OpenRepoInContainer(ctx context.Context, containerDir string, s
 		AuthorEmail:   authorEmail,
 	}
 
-	baseRef, err := c.bindWorkspaceBase(ctx, absBase, targetDir, defaultBranch)
-	if err != nil {
-		return nil, err
-	}
-	ws.BaseRef = baseRef
-	if c.hasCommits(ctx, targetDir) {
-		if !reused {
-			if err := c.checkoutRetainedTaskBranch(ctx, targetDir, branchName, ""); err != nil {
-				return nil, err
+	if isGitWorktreeCheckout(targetDir) {
+		ws.BaseRef = c.worktreeBaseRef(ctx, absBase, defaultBranch)
+		if c.hasCommits(ctx, targetDir) {
+			if head, hErr := c.GetLatestCommitSHA(ctx, targetDir); hErr == nil {
+				ws.BaseCommit = head
 			}
-			_ = c.pinWorkspaceBase(ctx, ws)
-		} else {
-			if err := c.pinWorkspaceBase(ctx, ws); err != nil {
-				return nil, err
+		}
+	} else {
+		baseRef, err := c.bindWorkspaceBase(ctx, absBase, targetDir, defaultBranch)
+		if err != nil {
+			return nil, err
+		}
+		ws.BaseRef = baseRef
+		if c.hasCommits(ctx, targetDir) {
+			if !reused {
+				if err := c.checkoutRetainedTaskBranch(ctx, targetDir, branchName, ""); err != nil {
+					return nil, err
+				}
+				_ = c.pinWorkspaceBase(ctx, ws)
+			} else {
+				if err := c.pinWorkspaceBase(ctx, ws); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -527,4 +535,68 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func isGitWorktreeCheckout(dir string) bool {
+	fi, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+func (c *Client) worktreeBaseRef(ctx context.Context, baseRepoDir, defaultBranch string) string {
+	if defaultBranch != "" {
+		remoteRef := "refs/remotes/origin/" + defaultBranch
+		if exec.CommandContext(ctx, c.gitBinary, "-C", baseRepoDir, "show-ref", "--verify", "--quiet", remoteRef).Run() == nil {
+			return "origin/" + defaultBranch
+		}
+		if exec.CommandContext(ctx, c.gitBinary, "-C", baseRepoDir, "show-ref", "--verify", "--quiet", "refs/heads/"+defaultBranch).Run() == nil {
+			return defaultBranch
+		}
+	}
+	return "HEAD"
+}
+
+func (c *Client) addRepoWorktree(ctx context.Context, baseRepoDir, targetDir, branchName, defaultBranch string) error {
+	worktreeBaseMu.Lock()
+	defer worktreeBaseMu.Unlock()
+
+	_ = exec.CommandContext(ctx, c.gitBinary, "-C", baseRepoDir, "worktree", "prune").Run()
+	startPoint := c.worktreeBaseRef(ctx, baseRepoDir, defaultBranch)
+
+	branchExists := exec.CommandContext(ctx, c.gitBinary, "-C", baseRepoDir, "show-ref", "--verify", "--quiet", "refs/heads/"+branchName).Run() == nil
+	var cmd *exec.Cmd
+	if !branchExists {
+		cmd = exec.CommandContext(ctx, c.gitBinary, "-C", baseRepoDir, "worktree", "add", "-b", branchName, targetDir, startPoint)
+	} else {
+		cmd = exec.CommandContext(ctx, c.gitBinary, "-C", baseRepoDir, "worktree", "add", targetDir, branchName)
+	}
+	if out, err := cmd.CombinedOutput(); err == nil {
+		return nil
+	} else if branchExists {
+		// If the branch is already checked out in another active worktree,
+		// create a unique task worktree branch rather than failing.
+		fallbackBranch := fmt.Sprintf("%s-%d", branchName, time.Now().UnixNano()%1000000)
+		retryCmd := exec.CommandContext(ctx, c.gitBinary, "-C", baseRepoDir, "worktree", "add", "-b", fallbackBranch, targetDir, startPoint)
+		if retryOut, retryErr := retryCmd.CombinedOutput(); retryErr == nil {
+			return nil
+		} else {
+			_ = os.RemoveAll(targetDir)
+			return fmt.Errorf("%s (%w)", agent.MaskSecrets(strings.TrimSpace(string(retryOut)), nil), retryErr)
+		}
+	} else {
+		_ = os.RemoveAll(targetDir)
+		return fmt.Errorf("%s (%w)", agent.MaskSecrets(strings.TrimSpace(string(out)), nil), err)
+	}
+}
+
+// RemoveRepoWorktree detaches a multi-repo container subfolder worktree and
+// prunes stale metadata from the shared base repository.
+func (c *Client) RemoveRepoWorktree(ctx context.Context, baseRepoDir, worktreePath string) error {
+	worktreeBaseMu.Lock()
+	defer worktreeBaseMu.Unlock()
+
+	if baseRepoDir != "" && HasGitDir(baseRepoDir) {
+		_ = exec.CommandContext(ctx, c.gitBinary, "-C", baseRepoDir, "worktree", "remove", "--force", worktreePath).Run()
+		_ = exec.CommandContext(ctx, c.gitBinary, "-C", baseRepoDir, "worktree", "prune").Run()
+	}
+	return os.RemoveAll(worktreePath)
 }

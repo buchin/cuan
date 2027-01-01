@@ -88,6 +88,9 @@ func TestMultiRepoContainer_CrossProjectEditCommitsOnlyChangedRepo(t *testing.T)
 	if err != nil {
 		t.Fatalf("open termapi failed: %v", err)
 	}
+	if fi, statErr := os.Lstat(filepath.Join(termapiRepo.Path, ".git")); statErr != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("expected real git worktree (.git file) for zero-duplication disk usage, got err=%v mode=%v", statErr, fi.Mode())
+	}
 	dojoRepo, err := client.OpenRepoInContainer(ctx, containerDir, RepoSpec{
 		ProjectID:     "proj_dojo",
 		Name:          "dojo",

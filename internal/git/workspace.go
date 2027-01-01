@@ -468,6 +468,12 @@ func (c *Client) configureWorkspaceGitIdentity(workspacePath, name, email string
 // installBranchProtectionHook places an executable pre-push hook in the workspace repository
 // that rejects direct pushes to the default branch (main/master).
 func (c *Client) installBranchProtectionHook(workspacePath, defaultBranch string) error {
+	if isGitWorktreeCheckout(workspacePath) {
+		// Linked worktrees share .git/hooks with their base repo; never mutate
+		// the base repo's hooks from a task subfolder. Server-side push APIs
+		// enforce branch protection for linked worktrees.
+		return nil
+	}
 	hooksDir := filepath.Join(workspacePath, ".git", "hooks")
 	if err := os.MkdirAll(hooksDir, 0755); err != nil {
 		return fmt.Errorf("create hooks dir: %w", err)
