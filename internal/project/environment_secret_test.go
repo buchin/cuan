@@ -76,3 +76,42 @@ func TestEncryptedEnvironmentImportStaysOutOfNewTaskContextByDefault(t *testing.
 		t.Fatal("approval-gated encrypted credential entered a new task context")
 	}
 }
+
+func TestDeployEnvironmentForProjectMergesSharedAndProjectSecrets(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	if err := store.CreateProject(ctx, &Project{ID: ProjectIDOps, Name: "ops", DefaultBranch: "main", Metadata: json.RawMessage(`{}`), UpdatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateProject(ctx, &Project{ID: "proj_app", Name: "termapi", DefaultBranch: "main", Metadata: json.RawMessage(`{"cuan_settings":{"environment":"SHARED_KEY=project-plain\nPLAIN_ONLY=hello-world"}}`), UpdatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(store, nil, "deploy-env-key", t.TempDir())
+	if err := service.UpsertSharedEnvironmentSecrets(ctx, map[string]string{
+		"NEW_VPS_HOST": "43.133.148.60",
+		"NEW_VPS_PASS": "super-secret-vps-pass",
+		"SHARED_KEY":   "from-shared-pool",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ImportEnvironmentSecret(ctx, "proj_app", "PROJ_ENC", "project-encrypted-val"); err != nil {
+		t.Fatal(err)
+	}
+	proj, err := service.Get(ctx, "proj_app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, secrets := service.DeployEnvironmentForProject(proj.ID, proj.Metadata)
+	if env["NEW_VPS_HOST"] != "43.133.148.60" || env["NEW_VPS_PASS"] != "super-secret-vps-pass" {
+		t.Fatalf("expected shared Secrets injected into deploy env, got: %+v", env)
+	}
+	if env["PROJ_ENC"] != "project-encrypted-val" {
+		t.Fatalf("expected project encrypted secret injected, got: %+v", env)
+	}
+	if env["SHARED_KEY"] != "project-plain" || env["PLAIN_ONLY"] != "hello-world" {
+		t.Fatalf("expected project env to override shared pool, got: %+v", env)
+	}
+	if len(secrets) < 3 {
+		t.Fatalf("expected secret values returned for log redaction, got: %+v", secrets)
+	}
+}

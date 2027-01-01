@@ -680,6 +680,51 @@ func (s *Service) sharedSecretsForNewTask(currentID string) map[string]string {
 	return decrypted
 }
 
+// DeployEnvironmentForProject returns the merged environment for a project's
+// automated deployment script: global encrypted Secrets first, then the
+// project's own encrypted environment, then the project's plaintext
+// environment (so project-local values win). Also returns the list of secret
+// values that callers must redact from deployment logs.
+func (s *Service) DeployEnvironmentForProject(projectID string, metadata json.RawMessage) (env map[string]string, secrets []string) {
+	env = make(map[string]string)
+	secretSet := make(map[string]struct{})
+	addSecret := func(v string) {
+		if len(v) >= 6 {
+			secretSet[v] = struct{}{}
+		}
+	}
+	if shared := s.sharedSecretsForNewTask(projectID); len(shared) > 0 {
+		for k, v := range shared {
+			env[k] = v
+			addSecret(v)
+		}
+	}
+	if s != nil && s.authSecret != "" && len(metadata) > 0 {
+		var root map[string]json.RawMessage
+		if json.Unmarshal(metadata, &root) == nil {
+			var encrypted map[string]string
+			if json.Unmarshal(root["cuan_encrypted_environment"], &encrypted) == nil {
+				for k, ciphertext := range encrypted {
+					if plain, err := crypto.Decrypt(ciphertext, s.authSecret); err == nil && ValidateImportedEnvironmentSecret(k, plain) == nil {
+						env[k] = plain
+						addSecret(plain)
+					}
+				}
+			}
+		}
+	}
+	settings := SettingsFromMetadata(metadata)
+	for k, v := range ParseEnvironment(settings.Environment) {
+		env[k] = v
+		addSecret(v)
+	}
+	for v := range secretSet {
+		secrets = append(secrets, v)
+	}
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	return env, secrets
+}
+
 func (s *Service) environmentForNewTask(_ string, metadata json.RawMessage) (string, error) {
 	settings := SettingsFromMetadata(metadata)
 	projectPlain := ParseEnvironment(settings.Environment)

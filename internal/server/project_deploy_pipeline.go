@@ -448,10 +448,26 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		fmt.Sprintf("CUAN_COMMIT_SHA=%s", commitSHA),
 		fmt.Sprintf("CUAN_DEPLOY_BRANCH=%s", branch),
 	)
-	if strings.TrimSpace(settings.Environment) != "" {
+	var deploySecrets []string
+	if s.projectSvc != nil {
+		mergedEnv, secretVals := s.projectSvc.DeployEnvironmentForProject(projectID, proj.Metadata)
+		for k, v := range mergedEnv {
+			deployEnv = append(deployEnv, fmt.Sprintf("%s=%s", k, v))
+		}
+		deploySecrets = secretVals
+	} else if strings.TrimSpace(settings.Environment) != "" {
 		for k, v := range project.ParseEnvironment(settings.Environment) {
 			deployEnv = append(deployEnv, fmt.Sprintf("%s=%s", k, v))
 		}
+	}
+	redactDeployLog := func(raw string) string {
+		out := raw
+		for _, val := range deploySecrets {
+			if val != "" && strings.Contains(out, val) {
+				out = strings.ReplaceAll(out, val, "[REDACTED]")
+			}
+		}
+		return out
 	}
 
 	flushBuildProgress := func(chunk []byte) {
@@ -459,7 +475,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 			return
 		}
 		header := buildLog.String()
-		full := header + string(chunk)
+		full := redactDeployLog(header + string(chunk))
 		dep.Steps[1].Log = full
 		// Extract latest release stage or status line for live summary
 		summary := ""
@@ -578,7 +594,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		}
 		dep.Steps[1].Status = cuanDB.StepStatusFailed
 		dep.Steps[1].Summary = "Build pipeline failed"
-		dep.Steps[1].Log = buildLog.String()
+		dep.Steps[1].Log = redactDeployLog(buildLog.String())
 		dep.Status = cuanDB.DeploymentStatusFailed
 		dep.ErrorMessage = "Build step failed"
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
@@ -596,7 +612,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 
 	dep.Steps[1].Status = cuanDB.StepStatusSuccess
 	dep.Steps[1].Summary = "Application compiled successfully"
-	dep.Steps[1].Log = buildLog.String()
+	dep.Steps[1].Log = redactDeployLog(buildLog.String())
 	persistDep(dep)
 
 	if !ranDeployScript {
