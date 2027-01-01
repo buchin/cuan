@@ -344,12 +344,14 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	// Support cross-room task delegation & revision:
 	// If authorization was not found in current room and task_id is present, look in the task's source room
 	// or fallback to original task's SourceMessageID.
+	sameRoomExistingTask := false
 	if (authorization == nil || !authenticatedApproval) && d.TaskID != "" {
 		if tDetail, err := s.taskSvc.GetTaskDetail(ctx, d.TaskID); err == nil && tDetail != nil {
 			targetRoom := q.RoomID
 			if tDetail.SourceRoomID != "" {
 				targetRoom = tDetail.SourceRoomID
 			}
+			sameRoomExistingTask = tDetail.SourceRoomID != "" && tDetail.SourceRoomID == q.RoomID
 			lookupIDs := []string{d.AuthorizationID, tDetail.SourceMessageID}
 			if targetRoom != q.RoomID {
 				if srcMessages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, targetRoom); err == nil {
@@ -417,9 +419,11 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			}
 		}
 	}
-	// Fallback to the latest authentic user message in the room. Only for a
-	// delegation that cited no authorization at all (see explicitAuthorizationID).
-	if explicitAuthorizationID == "" && (authorization == nil || !authenticatedApproval) {
+	// Fallback to the latest authentic user message in the room for either a
+	// delegation that cited no authorization at all, or a same-room continuation
+	// of an already-approved task where the coordinator cited a stale/system ID
+	// (e.g. a task handoff or delivery message) while the Owner actually spoke.
+	if (explicitAuthorizationID == "" || sameRoomExistingTask) && !d.Reconcile && (authorization == nil || !authenticatedApproval) {
 		for i := len(messages) - 1; i >= 0; i-- {
 			if messages[i].AuthorType == "user" && !messages[i].CreatedAt.After(q.CreatedAt) {
 				if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
