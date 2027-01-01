@@ -792,11 +792,21 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		return
 	}
 
-	// 4. Internal work with a concrete revision: build the authentic continuation
-	// plan matching continuationPresentation.
+	// 4. Internal work with a concrete revision: never ask the Owner to
+	// re-approve already-approved verification or implementation work with a
+	// misleading "Perlu persetujuan" card. Only genuine owner decisions,
+	// missing access, or external prerequisites should request approval.
+	finding = enrichGenericPublicationGap(finding, detail)
+	if assessment.Decision == "revise" &&
+		(assessment.RemainingWork == "verification" || assessment.RemainingWork == "implementation") &&
+		assessment.ManagerAction != "needs_owner" &&
+		assessment.ManagerAction != "wait" {
+		content := fmt.Sprintf("%s\n\nPekerjaan ini sudah disetujui dan tidak perlu izin ulang. Sistem menahan pengulangan otomatis karena batas percobaan/kendala internal; rincian lengkap ada di tautan berikut.\n\n[View work](%s)", finding, taskWebPath(detail.ProjectID, detail.ID))
+		post(content, attemptID, "internal revise blocker notification")
+		return
+	}
 	planBlock := continuationPlan(detail, requestID, assessment)
 	var content string
-	finding = enrichGenericPublicationGap(finding, detail)
 	if planBlock != "" {
 		content = fmt.Sprintf("%s\n\nUntuk melanjutkan perbaikan, silakan konfirmasi melalui tombol di bawah:%s\n\n[View work](%s)", finding, planBlock, taskWebPath(detail.ProjectID, detail.ID))
 	} else {

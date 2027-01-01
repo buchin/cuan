@@ -122,12 +122,15 @@ if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
         [[ -n "$pkg" ]] && CHANGED_GO_PKGS+=("$pkg")
       done < <(
         printf '%s\n' "$CHANGED_FILES" \
-          | grep -E '^(internal|pkg|extensions|examples)/.*\.(go|md)$' \
+          | grep -E '^(internal|pkg|extensions|examples)/.*\.go$' \
           | grep -Ev '^internal/server/' \
           | grep -Ev '^internal/workflow/' \
           | xargs -r -n1 dirname \
           | awk 'NF && !seen[$0]++ { print "./" $0 }'
       )
+      if printf '%s\n' "$CHANGED_FILES" | grep -qE '^internal/prompt/souls/.*\.md$'; then
+        CHANGED_GO_PKGS+=("./internal/prompt")
+      fi
       if [[ ${#CHANGED_GO_PKGS[@]} -gt 0 ]]; then
         MOD_PATH=$(go -C "$ROOT_DIR" list -m 2>/dev/null || echo "github.com/buchin/cuan")
         REV_DEP_PKGS=()
