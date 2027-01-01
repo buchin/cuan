@@ -1205,6 +1205,7 @@ export function App() {
     'ai-providers': 'Assistant & AI Brain',
     memory: 'Agent Memory',
     integrations: 'Integrations',
+    secrets: 'Secrets',
     appearance: 'Appearance',
     profile: 'Profile',
     notifications: 'Notifications',

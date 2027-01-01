@@ -549,6 +549,9 @@ export async function runSettingsAndAccountChecks({
 
   // Verify standalone /account route continues to show Personal Account without regression
   if(wantsArea('settings')){
+    await page.goto(new URL('/settings/secrets', origin).href, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('heading', { level: 3, name: 'Secrets', exact: true }).waitFor({ state: 'visible', timeout: setupTimeoutMs })
+    await page.screenshot({ path: path.join(output, `settings-secrets-${width}.png`), fullPage: true })
     await page.goto(new URL('/settings/integrations', origin).href, { waitUntil: 'domcontentloaded' })
     const customTools = page.getByRole('region', { name: 'Tool tambahan untuk proyek' })
     await customTools.waitFor({ state: 'visible', timeout: setupTimeoutMs })

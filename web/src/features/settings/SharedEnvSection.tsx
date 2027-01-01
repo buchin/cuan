@@ -65,7 +65,7 @@ export function SharedEnvSection() {
 
   return (
     <GroupedSection
-      title={isID ? 'Kredensial Bersama' : 'Shared Credentials'}
+      title="Secrets"
       description={
         isID
           ? 'Tersimpan terenkripsi dan otomatis dipakai oleh semua proyek (nilai rahasia tidak pernah ditampilkan ulang).'
@@ -79,7 +79,7 @@ export function SharedEnvSection() {
         />
       ) : keys.length === 0 ? (
         <GroupedRow
-          label={isID ? 'Belum ada kredensial bersama.' : 'No shared credentials yet.'}
+          label={isID ? 'Belum ada secret.' : 'No secrets yet.'}
           icon={<KeyRound className="h-4 w-4 text-muted-foreground" />}
         />
       ) : (

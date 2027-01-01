@@ -313,7 +313,7 @@ func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconcilia
 			}
 		}
 		if sharedKeys, err := s.projectSvc.ListSharedEnvironmentKeys(ctx); err == nil && len(sharedKeys) > 0 {
-			b.WriteString("\nSaved Owner shared credentials (key names only, isolated from new task snapshots — request scoped access via Resource Broker when needed):\n")
+			b.WriteString("\nSaved Secrets (Settings → Secrets / /settings/secrets; key names only, isolated from new task snapshots — request scoped access via Resource Broker when needed):\n")
 			b.WriteString(strings.Join(sharedKeys, ", "))
 			b.WriteByte('\n')
 		}

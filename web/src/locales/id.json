@@ -2746,5 +2746,8 @@
   "Mark resolved": "Tandai selesai",
   "That's enough, stop here": "Cukup, berhenti di sini",
   "Unblock:": "Bereskan:",
-  "Start:": "Kerjakan:"
+  "Start:": "Kerjakan:",
+  "Secrets": "Secrets",
+  "Encrypted keys inherited by all projects": "Key terenkripsi yang dipakai semua proyek",
+  "Encrypted credentials inherited by all projects.": "Kredensial terenkripsi yang diwariskan ke semua proyek."
 }

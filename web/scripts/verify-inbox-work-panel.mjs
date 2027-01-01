@@ -885,6 +885,9 @@ try{
      }
      data={tasks:scheduledTasksFixture}
    }
+   else if(pathname==='/api/v1/settings/shared-env'){
+     data={keys:['NERD_API_SECRET','NEW_VPS_SSH_PASSWORD']}
+   }
    else if(pathname==='/api/v1/settings/instabox'){
      data={settings:{endpoint_url:'https://api.instabox.sh',has_api_key:true,masked_api_key:'***test',enabled:true,validation_status:'valid'}}
    }

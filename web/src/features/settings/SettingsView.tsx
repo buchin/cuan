@@ -6,6 +6,7 @@ import { GitHubIntegration } from './GitHubIntegration'
 import { IntegrationsView } from './IntegrationsView'
 import { ResendSettingsCard } from './ResendSettingsCard'
 import { InstaboxIntegration } from './InstaboxIntegration'
+import { SharedEnvSection } from './SharedEnvSection'
 import { ProjectSettings } from './ProjectSettings'
 import { ProfileSettings } from './ProfileSettings'
 import { NotificationSettings } from './NotificationSettings'
@@ -114,7 +115,7 @@ export function SettingsView({
         }`}
       >
         <DetailLayout
-          description={t(({ general: 'Application status, updates, and installation.', memory: 'Review learned brand guidelines, copywriting style, and workflow preferences.', schedules: 'Automated recurring background routines.', appearance: 'Theme modes, interface language, and display.', notifications: 'Choose which updates reach you and when.', profile: 'Manage your profile and sign-in details.', team: 'Manage human staff, members, and collaborators', integrations: 'Connect the services your projects need.', 'apps-skills': 'Apps and capabilities available to your assistant.' } as Record<string,string>)[section] || '')}>
+          description={t(({ general: 'Application status, updates, and installation.', memory: 'Review learned brand guidelines, copywriting style, and workflow preferences.', schedules: 'Automated recurring background routines.', appearance: 'Theme modes, interface language, and display.', notifications: 'Choose which updates reach you and when.', profile: 'Manage your profile and sign-in details.', team: 'Manage human staff, members, and collaborators', integrations: 'Connect the services your projects need.', secrets: 'Encrypted credentials inherited by all projects.', 'apps-skills': 'Apps and capabilities available to your assistant.' } as Record<string,string>)[section] || '')}>
           {section === 'profile' ? (
             <ProfileSettings />
           ) : section === 'team' ? (
@@ -131,6 +132,8 @@ export function SettingsView({
             <SchedulesView embedded />
           ) : section === 'notifications' ? (
             <NotificationSettings />
+          ) : section === 'secrets' ? (
+            <SharedEnvSection />
           ) : section === 'integrations' ? (
             location.pathname.split('/')[3] === 'github' ? <GitHubIntegration /> : location.pathname.split('/')[3] === 'live-chat' ? <IntegrationsView /> : location.pathname.split('/')[3] === 'resend' ? <ResendSettingsCard /> : location.pathname.split('/')[3] === 'instabox' ? <InstaboxIntegration /> : <IntegrationOverview />
           ) : section === 'apps-skills' ? (

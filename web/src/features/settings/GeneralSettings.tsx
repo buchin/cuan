@@ -5,7 +5,6 @@ import { useLanguage } from '../../context/LanguageContext'
 import { WorkerHealthCard } from './WorkerHealthCard'
 import { AppUpdateCard } from './AppUpdateCard'
 import { InstallAppCard } from './InstallAppCard'
-import { SharedEnvSection } from './SharedEnvSection'
 
 export interface GeneralSettingsProps {
   projects?: Project[]
@@ -22,9 +21,6 @@ export function GeneralSettings({ projects: _projects = [] }: GeneralSettingsPro
         <AppUpdateCard />
         <InstallAppCard />
       </div>
-
-      {/* Owner-level Shared Credentials (Single Source of Truth) */}
-      <SharedEnvSection />
 
       {/* Productivity & Shortcuts */}
       <GroupedSection

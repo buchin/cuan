@@ -7,6 +7,7 @@ import {
   Brain,
   Bot,
   Plug,
+  KeyRound,
   Boxes,
   Contact,
   User,
@@ -157,6 +158,7 @@ export function getSettingsNavCategories(isAccount = false, _userRole?: string):
 
         },
         { id: 'integrations', labelKey: 'Integrations', labelFallback: 'Integrasi', subtitleKey: 'Connect the services your projects need.', subtitleFallback: 'Koneksi GitHub, chat website, dan pengiriman email', to: '/settings/integrations', icon: Plug },
+        { id: 'secrets', labelKey: 'Secrets', labelFallback: 'Secrets', subtitleKey: 'Encrypted keys inherited by all projects', subtitleFallback: 'Key terenkripsi yang dipakai semua proyek', to: '/settings/secrets', icon: KeyRound },
       ],
     },
   ]
