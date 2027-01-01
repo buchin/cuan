@@ -42,6 +42,16 @@ func TestEmbeddedSoulsAreConciseAndComplete(t *testing.T) {
 			required: []string{"targeted tests", "pre-existing test failure", "Never suppress, skip, or bypass"},
 			maxBytes: 700,
 		},
+		{
+			name:     "review_evaluation",
+			body:     ReviewEvaluationInstruction(),
+			required: []string{"never use Spanish", "canonical task-completion delivery", "decision"},
+		},
+		{
+			name:     "scrum_rules",
+			body:     EmbeddedScrumRules,
+			required: []string{"Agentic Scrum Rules", "PO", "RCA"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -49,7 +59,7 @@ func TestEmbeddedSoulsAreConciseAndComplete(t *testing.T) {
 			if tc.body == "" {
 				t.Fatalf("%s soul is empty", tc.name)
 			}
-			if len(tc.body) > tc.maxBytes {
+			if tc.maxBytes > 0 && len(tc.body) > tc.maxBytes {
 				t.Fatalf("%s soul grew too large: %d bytes > %d", tc.name, len(tc.body), tc.maxBytes)
 			}
 			for _, sub := range tc.required {
