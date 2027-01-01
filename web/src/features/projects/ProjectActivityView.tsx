@@ -58,6 +58,7 @@ export function ProjectActivityView({ project }: ProjectActivityViewProps) {
   const { t } = useLanguage()
   const activeProjectId = useRef(project.id)
   activeProjectId.current = project.id
+  const latestLoadId = useRef(0)
   const [data, setData] = useState<ProjectGitLogResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -70,6 +71,7 @@ export function ProjectActivityView({ project }: ProjectActivityViewProps) {
 
   const loadLog = async (silent = false) => {
     const projectId = project.id
+    const loadId = ++latestLoadId.current
     if (!silent) setLoading(true)
     setError('')
     try {
@@ -77,21 +79,21 @@ export function ProjectActivityView({ project }: ProjectActivityViewProps) {
         projectsApi.getGitLog(projectId, 50, project.default_branch || 'main'),
         projectsApi.getDeployments(projectId, 10),
       ])
-      if (activeProjectId.current !== projectId) return
+      if (activeProjectId.current !== projectId || latestLoadId.current !== loadId) return
       if (res.status === 'fulfilled') {
         setData(res.value)
       } else {
         throw res.reason
       }
-      if (depRes.status === 'fulfilled' && depRes.value?.live_sha) {
-        setLiveSha(depRes.value.live_sha)
+      if (depRes.status === 'fulfilled') {
+        setLiveSha(depRes.value?.live_sha || null)
       }
     } catch (e: any) {
-      if (activeProjectId.current === projectId) {
+      if (activeProjectId.current === projectId && latestLoadId.current === loadId) {
         setError(e?.message || t('Gagal memuat riwayat Git proyek.'))
       }
     } finally {
-      if (!silent && activeProjectId.current === projectId) setLoading(false)
+      if (activeProjectId.current === projectId && latestLoadId.current === loadId) setLoading(false)
     }
   }
 
