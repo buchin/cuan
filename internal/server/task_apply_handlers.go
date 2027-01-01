@@ -502,7 +502,9 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 				failNote += fmt.Sprintf("%s (%v). Hasil pekerjaan tetap tersimpan untuk ditinjau.", autoApplyFailMarker, err)
 				req.CompleteNote = &failNote
 			}
-			_, _ = s.taskSvc.UpdateTask(ctx, taskID, "system", req)
+			if _, err := s.taskSvc.UpdateTask(ctx, taskID, "system", req); err != nil {
+				log.Printf("[AutoDeploy] task=%s persist auto-apply failure note failed: %v", taskID, err)
+			}
 		}
 		return false
 	}
@@ -544,7 +546,9 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 	if appliedSHA != "" && !(verifiesErr == nil && verifiesOtherSource) {
 		autoUpdateReq.CommitSHA = &appliedSHA
 	}
-	_, _ = s.taskSvc.UpdateTask(ctx, taskID, "system", autoUpdateReq)
+	if _, err := s.taskSvc.UpdateTask(ctx, taskID, "system", autoUpdateReq); err != nil {
+		log.Printf("[AutoDeploy] task=%s persist applied state failed: %v", taskID, err)
+	}
 	s.triggerAutoDeployWithCommit(ctx, projectID, taskID, appliedSHA)
 	return true
 }

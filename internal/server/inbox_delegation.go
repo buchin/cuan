@@ -840,14 +840,14 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		if plan := approvedPlan; plan != nil {
 			if phase, outcome, ok := approvedPhaseStart(plan.Plan); ok {
 				taskTitle = phaseTaskTitle(phase, outcome)
-				dodChecklist = []task.DoDItem{{Text: truncateRunes(strings.TrimSpace(outcome), 500)}}
+				dodChecklist = []task.DoDItem{{Text: truncateRunes(strings.TrimSpace(outcome), 4000)}}
 				instructions += fmt.Sprintf("\n\nActive Phase: %d\nApproved active outcome: %s\nExecute and verify ONLY this active phase. The complete approved plan above preserves context and limits; later phases are not this task's deliverables. The coordinator starts the next phase after this result is accepted.", phase, outcome)
 			}
 		}
-		maxInstructionsRunes := 20000
+		maxInstructionsRunes := 180000
 		if p != nil {
 			if snapshotLen := len([]rune(project.SnapshotProjectGuidance("", p))); snapshotLen > 0 {
-				if budget := 24000 - snapshotLen - 64; budget < maxInstructionsRunes {
+				if budget := 200000 - snapshotLen - 64; budget < maxInstructionsRunes {
 					maxInstructionsRunes = budget
 				}
 				if maxInstructionsRunes < 1000 {
@@ -1058,7 +1058,7 @@ func normalizeStructuredDoD(raw []string) []task.DoDItem {
 	seen := make(map[string]struct{}, len(raw))
 	items := make([]task.DoDItem, 0, min(len(raw), 25))
 	for _, entry := range raw {
-		text := truncateRunes(strings.Join(strings.Fields(strings.TrimSpace(entry)), " "), 500)
+		text := truncateRunes(strings.Join(strings.Fields(strings.TrimSpace(entry)), " "), 4000)
 		if text == "" || isDoDSectionHeader(text) {
 			continue
 		}

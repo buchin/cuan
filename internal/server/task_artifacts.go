@@ -13,6 +13,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"log"
 	"mime"
 	"os"
 	"path/filepath"
@@ -327,7 +328,9 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 					attemptID := d.LatestAttempt.ID
 					activityID := taskActivityID("task-files", d.ID, key)
 					manifest := encodeAttachmentMessage("Files from this work session", reusedIDs)
-					_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: activityID, TaskID: d.ID, AttemptID: &attemptID, ActivityType: "work_files", Author: "Cuan", Message: manifest, CreatedAt: time.Now().UTC()})
+					if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: activityID, TaskID: d.ID, AttemptID: &attemptID, ActivityType: "work_files", Author: "Cuan", Message: manifest, CreatedAt: time.Now().UTC()}); err != nil {
+						log.Printf("[artifacts] task=%s attempt=%s record reused work_files failed: %v", d.ID, attemptID, err)
+					}
 				}
 				return nil
 			}
@@ -359,7 +362,9 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 		activityID := taskActivityID("task-files", d.ID, key)
 		combined := append(append([]string{}, reusedIDs...), ids...)
 		manifest := encodeAttachmentMessage("Files from this work session", combined)
-		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: activityID, TaskID: d.ID, AttemptID: &attemptID, ActivityType: "work_files", Author: "Cuan", Message: manifest, CreatedAt: time.Now().UTC()})
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: activityID, TaskID: d.ID, AttemptID: &attemptID, ActivityType: "work_files", Author: "Cuan", Message: manifest, CreatedAt: time.Now().UTC()}); err != nil {
+			log.Printf("[artifacts] task=%s attempt=%s record combined work_files failed: %v", d.ID, attemptID, err)
+		}
 	}
 	content := encodeAttachmentMessage("Files from this work session", ids)
 	if d.SourceRoomID == "" {
@@ -431,7 +436,9 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 	if len(reusedIDs) == 0 && d.LatestAttempt != nil && s.taskSvc != nil && s.taskSvc.Store() != nil {
 		attemptID := d.LatestAttempt.ID
 		activityID := taskActivityID("task-files", d.ID, key)
-		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: activityID, TaskID: d.ID, AttemptID: &attemptID, ActivityType: "work_files", Author: "Cuan", Message: content, CreatedAt: now})
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: activityID, TaskID: d.ID, AttemptID: &attemptID, ActivityType: "work_files", Author: "Cuan", Message: content, CreatedAt: now}); err != nil {
+			log.Printf("[artifacts] task=%s attempt=%s record work_files failed: %v", d.ID, attemptID, err)
+		}
 	}
 	s.publishInbox(d.SourceRoomID)
 	return nil

@@ -156,7 +156,7 @@ func (s *Server) handleDeployCoordinatorSuccess(ctx context.Context, job DeployJ
 			Health:      "healthy",
 		}
 		raw, _ := json.Marshal(receipt)
-		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
 			ID:           task.DeploymentReceiptID(detail.ID, detail.LatestAttempt.ID, commitSHA),
 			TaskID:       detail.ID,
 			AttemptID:    &detail.LatestAttempt.ID,
@@ -164,7 +164,9 @@ func (s *Server) handleDeployCoordinatorSuccess(ctx context.Context, job DeployJ
 			Author:       "cuan-deploy",
 			Message:      string(raw),
 			CreatedAt:    now,
-		})
+		}); err != nil {
+			log.Printf("[scrum-engine] task=%s commit=%s record deployment_verified failed: %v", detail.ID, commitSHA, err)
+		}
 	}
 
 	completedDoD := make([]task.DoDItem, len(detail.DoDChecklist))
@@ -276,10 +278,12 @@ func (s *Server) handleDeployCoordinatorFailure(ctx context.Context, job DeployJ
 		note += "\n" + autoRepairDeployMarker + "\nAuto-repair: queued one bounded review attempt for this clean-checkout dependency failure."
 	}
 	blockedStatus := task.TaskStatusBlocked
-	_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "system", task.UpdateTaskRequest{
+	if _, err := s.taskSvc.UpdateTask(ctx, detail.ID, "system", task.UpdateTaskRequest{
 		Status:       &blockedStatus,
 		CompleteNote: &note,
-	})
+	}); err != nil {
+		log.Printf("[scrum-engine] task=%s set blocked after deploy error failed: %v", detail.ID, err)
+	}
 	if autoRepair {
 		if updated, uErr := s.taskSvc.GetTaskDetail(ctx, detail.ID); uErr == nil && updated != nil {
 			s.queueInboxTaskReview(ctx, updated)
@@ -370,7 +374,9 @@ func (s *Server) handleRunnerAttemptCompleted(ctx context.Context, evt runner.At
 	if detail.SourceRoomID == "" && targetRoomID != "" {
 		detail.SourceRoomID = targetRoomID
 		if s.taskSvc != nil {
-			_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &targetRoomID})
+			if _, err := s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &targetRoomID}); err != nil {
+				log.Printf("[scrum-engine] task=%s bind source_room_id=%s failed: %v", detail.ID, targetRoomID, err)
+			}
 		}
 	}
 
