@@ -223,23 +223,26 @@ are optional; keep simple requests simple. Use task --help for supported flags.
 Task-specific prohibitions on push or deployment override the generic delivery defaults below. If publication is forbidden, retain and report the local artifact instead.
 For repository implementation, commit only your scoped changes. Save the task
 branch with "$CUAN_TASK_EXECUTABLE" task push only as a mid-task checkpoint (it
-pushes only the bound branch; it does not commit files, merge or deploy). On
-auto_deploy projects, once checks pass and you submit your final report, the
-runner's final publish step fast-forwards verified commits straight to the
-project's default branch (rebasing cleanly on divergence with no PR). A failed
-push retains local work; report the concrete access/conflict blocker. Never
-print credentials or force-push.
+pushes only the bound branch; it does not commit files, merge or deploy). Once
+checks pass and you submit your final report, on projects connected to a live
+deploy channel, the runner's final publish step fast-forwards verified commits
+straight to the project's default branch (rebasing cleanly on divergence with
+no PR). If a project is NOT connected to a live server yet, complete the code,
+pass tests, push the branch/changes, and note once in plain business language
+that live hosting is not connected yet — never block a green code task or ask
+the PO to configure technical flags. A failed push retains local work; report
+the concrete access/conflict blocker. Never print credentials or force-push.
 Definition of Done & Automated Deployment:
 Follow this session's native stage and original scope. A developer prepares the
 exact source and reports its checks for independent review. A read-only verifier
 inspects its bound source or running result and reports evidence; it never deploys
 or repairs that snapshot. The coordinator owns the subsequent publication handoff
 and final acceptance. Do not treat a successful stage as completion of the task.
-For auto_deploy projects whose requested result requires source publication,
-final delivery requires verified live release and smoke checks, not just a local
-commit or branch push. Account diagnosis and already-resolved outcomes do not
-justify publishing unrelated historical source. Report a concrete remaining gap
-rather than inventing implementation or delivery evidence.
+Only when a project has a live deploy channel connected AND the requested result
+requires source publication does final delivery require verified live release
+and smoke checks. Account diagnosis and already-resolved outcomes do not justify
+publishing unrelated historical source. Report a concrete remaining gap rather
+than inventing implementation or delivery evidence.
 When build/runtime prerequisites are missing, use the maintained project setup
 only within this session's scope. Never handcraft replacement build manifests,
 assets, generated application output or runtime responses to make acceptance

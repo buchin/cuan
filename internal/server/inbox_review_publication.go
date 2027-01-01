@@ -362,8 +362,8 @@ func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetai
 		if decision.CustomerReplyDraft != "" {
 			customerDraft = decision.CustomerReplyDraft
 		}
-		explanation := "Perubahan kode sudah selesai dan memenuhi seluruh kriteria pengujian. Agar Cuan dapat menyiapkan jalur rilis dan menayangkannya otomatis ke produksi, cukup kirimkan akses server/hosting atau token rilis di chat ini (atau konfirmasi jika rilis dikelola di luar Cuan)."
-		finding := "Perubahan sudah selesai dan lulus uji; koneksi rilis ke server produksi belum tersedia."
+		explanation := "Perubahan sudah selesai dan lulus pengujian. Project ini belum tersambung ke server live — kalau mau langsung ditayangkan otomatis, kasih tahu target hosting atau kirim akses servernya. Kalau memang pakai hosting luar, nggak perlu apa-apa lagi."
+		finding := "Perubahan sudah selesai dan lulus uji; belum tersambung ke server live."
 		if s.projectSvc != nil {
 			if sharedKeys, err := s.projectSvc.ListSharedEnvironmentKeys(ctx); err == nil && len(sharedKeys) > 0 {
 				if observation.ConnectionState == "not_configured" && decision.Decision == "pass" {
@@ -372,8 +372,8 @@ func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetai
 					// project's auto_deploy panel isn't enabled.
 					return decision
 				}
-				finding = "Perubahan sudah selesai dan lulus uji; auto-deploy proyek ini belum aktif."
-				explanation = "Perubahan kode sudah selesai dan memenuhi seluruh kriteria pengujian. Kredensial server bersama sudah tersimpan di Cuan, tetapi jalur rilis otomatis (auto-deploy) untuk proyek ini belum diaktifkan — tidak perlu kirim ulang akses server. Mau ane siapkan konfigurasi auto-deploy-nya, atau rilis tetap dikelola manual?"
+				finding = "Perubahan sudah selesai dan lulus uji; belum tersambung ke server live."
+				explanation = "Perubahan sudah selesai dan lulus pengujian. Akses server sudah tersimpan di Cuan, tinggal mau ane sambungkan supaya rilis berikutnya otomatis tayang, atau tetap manual?"
 			}
 		}
 		return inboxReviewEvaluation{

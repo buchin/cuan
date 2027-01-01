@@ -16,6 +16,7 @@ import (
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
@@ -1224,8 +1225,10 @@ func TestRunner_Daemon_ParallelLanesExecution(t *testing.T) {
 	if !strings.HasPrefix(adapter.codeWorkingDir, cfg.WorkspacesDir+string(filepath.Separator)) {
 		t.Fatal("daemon fixture generated its checkout outside the temporary workspace", adapter.codeWorkingDir)
 	}
-	if _, err := os.Stat(filepath.Join(adapter.codeWorkingDir, ".git")); err != nil {
-		t.Fatal("fixture did not use a real isolated checkout", err)
+	if !git.IsMultiRepoContainer(adapter.codeWorkingDir) {
+		if _, err := os.Stat(filepath.Join(adapter.codeWorkingDir, ".git")); err != nil {
+			t.Fatal("fixture did not use a real isolated checkout or multi-repo container", err)
+		}
 	}
 
 	// 2. Second poll: While Code task is RUNNING, Ops lane is free -> claims ops task concurrently!
