@@ -983,4 +983,59 @@ func TestLatestAttemptAllowsAutoApplyAfterReadOnlyObservation(t *testing.T) {
 	if srv.independentCodeReviewMissing(context.Background(), dPassedEarlier) {
 		t.Fatal("expected independentCodeReviewMissing=false when verify stage is not required and commit already passed native checks")
 	}
+
+	// taskPublicationPolicy must resolve the succeeded implementation attempt's
+	// policy (allow_push=true allow_deploy=true) instead of the read-only
+	// observer attempt's clamped policy.
+	store := task.NewMemoryStore()
+	svc := task.NewService(store, nil)
+	ctx := context.Background()
+	taskID := "msg_dojo_pr55"
+	roTask := &task.Task{
+		ID:           taskID,
+		ProjectID:    "proj_dojo",
+		Title:        "PR #55",
+		Status:       task.TaskStatusBlocked,
+		Instructions: "Publication policy contract: allow_push=true allow_deploy=true read_only_repository=false",
+	}
+	if err := store.CreateTask(ctx, roTask); err != nil {
+		t.Fatal(err)
+	}
+	zero := 0
+	roAttID := task.AttemptRequestID(taskID, "req_ro")
+	if err := store.CreateAttempt(ctx, &task.TaskAttempt{ID: implAttID, TaskID: taskID, RunnerID: "runner", Kind: "execution", Status: task.AttemptStatusSucceeded, ExitCode: &zero, CreatedAt: time.Now().UTC().Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAttempt(ctx, &task.TaskAttempt{ID: roAttID, TaskID: taskID, RunnerID: "runner", Kind: "execution", Status: task.AttemptStatusFailed, ExitCode: &zero, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveLaunch(ctx, task.TaskLaunch{
+		TaskID: taskID, ProjectID: "proj_dojo", RequestID: "req_ro",
+		OwnerID: "owner", RoomID: "room_ro", SourceRequestID: "req_ro", AgentID: "agent_cuan",
+		InstructionsHash: task.LaunchInstructionsHash(roTask.Instructions),
+		Revision:         "Read-only inspection scope: do not modify repository, push, merge, or deploy.",
+		CreatedAt:        time.Now().UTC(), AvailableAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	roObsActivity := &task.TaskActivity{
+		ID:           "repository-observation:" + roAttID,
+		TaskID:       taskID,
+		AttemptID:    &roAttID,
+		ActivityType: "repository_scope_observed",
+		Message:      `{"policy":"` + task.ScopeAuditPolicy + `"}`,
+	}
+	srv.taskSvc = svc
+	detail, err := svc.GetTaskDetail(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail.Activities = append(detail.Activities, roObsActivity)
+	policy, err := srv.taskPublicationPolicy(ctx, detail)
+	if err != nil {
+		t.Fatalf("taskPublicationPolicy failed: %v", err)
+	}
+	if policy.ReadOnlyRepository || policy.DenyPush || policy.DenyDeploy {
+		t.Fatalf("expected implementation attempt policy to allow push/deploy, got: %+v", policy)
+	}
 }

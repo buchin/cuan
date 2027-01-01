@@ -217,6 +217,19 @@ func (s *Server) taskPublicationPolicy(ctx context.Context, detail *task.TaskDet
 			attemptID = proof.SourceAttemptID
 		} else if liveProof, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &detail.Task, attemptID); err == nil && liveProof != nil && liveProof.SourceAttemptID != "" && detail.CommitSHA == liveProof.SourceCommit {
 			attemptID = liveProof.SourceAttemptID
+		} else if attemptIsReadOnlyObservation(detail.LatestAttempt, detail.Activities) {
+			// A read-only observation attempt (readonly-scope-v2) carries a
+			// read-only launch policy even when the task itself authorizes push
+			// and deploy. Evaluate publication policy from the latest succeeded
+			// implementation attempt so we neither grant excess authority nor
+			// let the observer's read-only clamp block merging the verified PR.
+			for i := len(detail.Attempts) - 1; i >= 0; i-- {
+				att := detail.Attempts[i]
+				if att != nil && att.ID != detail.LatestAttempt.ID && att.Status == task.AttemptStatusSucceeded && !attemptIsReadOnlyObservation(att, detail.Activities) {
+					attemptID = att.ID
+					break
+				}
+			}
 		}
 	}
 	return s.taskSvc.AttemptPublicationPolicy(ctx, detail.ID, attemptID)
