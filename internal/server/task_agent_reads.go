@@ -241,20 +241,27 @@ type boundProjectReadItem struct {
 	CloneStatus   string `json:"clone_status,omitempty"`
 	// Deployment facts only: the deploy script itself (which may embed
 	// credentials) stays an Owner-only read.
-	AutoDeploy   bool   `json:"auto_deploy"`
-	DeployBranch string `json:"deploy_branch,omitempty"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
+	AutoDeploy          bool   `json:"auto_deploy"`
+	LiveDeployConnected bool   `json:"live_deploy_connected"`
+	DirectPushToDefault bool   `json:"direct_push_to_default"`
+	DeployBranch        string `json:"deploy_branch,omitempty"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
 }
 
 func boundProjectReadItemFrom(p *project.ProjectResponse) boundProjectReadItem {
 	settings := project.SettingsFromMetadata(p.Metadata)
+	liveConnected := project.HasLiveDeployChannel(p.Metadata, p.LocalPath)
+	directPush := settings.IsAutoDeployEnabled()
 	return boundProjectReadItem{
 		ID: p.ID, Name: p.Name, RepoURL: p.RepoURL, DefaultBranch: p.DefaultBranch,
 		LocalPath: p.LocalPath, CloneStatus: p.CloneStatus,
-		AutoDeploy: settings.IsAutoDeployEnabled(), DeployBranch: settings.DeployBranch,
-		CreatedAt: p.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
-		UpdatedAt: p.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
+		AutoDeploy:          directPush && liveConnected,
+		LiveDeployConnected: liveConnected,
+		DirectPushToDefault: directPush,
+		DeployBranch:        settings.DeployBranch,
+		CreatedAt:           p.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
+		UpdatedAt:           p.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
 	}
 }
 

@@ -69,11 +69,8 @@ func TestFormatNextOptionsPromptFence(t *testing.T) {
 		if body != "Selesai." || parsed == nil {
 			t.Fatalf("failed to parse next_options fence: body=%q parsed=%+v fence=%q", body, parsed, fence)
 		}
-		if len(parsed.Options) != 5 {
-			t.Fatalf("expected 3 options + do_all + 1 stop option, got %d: %+v", len(parsed.Options), parsed.Options)
-		}
-		if parsed.Options[3].ID != nextOptionsDoAllID || parsed.Options[3].Label != nextOptionsDoAllLabelID {
-			t.Fatalf("expected do_all before stop option, got %+v", parsed.Options[3])
+		if len(parsed.Options) != 4 {
+			t.Fatalf("expected 3 options + 1 stop option (no auto do_all), got %d: %+v", len(parsed.Options), parsed.Options)
 		}
 		if parsed.Options[0].Variant != "primary" || parsed.Options[1].Variant != "outline" {
 			t.Fatalf("expected only first option to stay primary, got %+v", parsed.Options)
@@ -301,21 +298,18 @@ func TestSplitMessagePromptChoices_PrefersStructuredColumn(t *testing.T) {
 	}
 }
 
-func TestFormatNextOptionsPromptFence_AddsDoAllForMultipleActions(t *testing.T) {
-	// Two concrete actions -> emits do_all before stop_here.
+func TestFormatNextOptionsPromptFence_DoesNotAutoInjectDoAll(t *testing.T) {
+	// Multiple options may be mutually exclusive alternatives -> never auto-inject do_all.
 	fence := formatNextOptionsPromptFence([]InboxPromptOption{
 		{ID: "opt_1", Label: "Rapikan validasi OTP", Variant: "primary"},
 		{ID: "opt_2", Label: "Tambahkan tes regresi", Variant: "outline"},
 	}, "id")
 	_, parsed := splitInboxPromptChoices("agent", "Selesai."+fence)
-	if parsed == nil || len(parsed.Options) != 4 {
-		t.Fatalf("expected 4 options (2 + do_all + stop_here), got %+v", parsed)
+	if parsed == nil || len(parsed.Options) != 3 {
+		t.Fatalf("expected 3 options (2 + stop_here, no auto do_all), got %+v", parsed)
 	}
-	if parsed.Options[2].ID != nextOptionsDoAllID || parsed.Options[2].Label != nextOptionsDoAllLabelID {
-		t.Fatalf("expected do_all at index 2, got %+v", parsed.Options[2])
-	}
-	if parsed.Options[3].ID != nextOptionsStopID {
-		t.Fatalf("expected stop_here last, got %+v", parsed.Options[3])
+	if parsed.Options[2].ID != nextOptionsStopID {
+		t.Fatalf("expected stop_here last, got %+v", parsed.Options[2])
 	}
 
 	// Single action -> no do_all.

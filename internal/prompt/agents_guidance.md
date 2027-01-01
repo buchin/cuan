@@ -38,10 +38,8 @@ runtime evidence.
 ## Autonomous Deployment Lane & Agent Scope Decoupling
 Deployment is fully decoupled from developer and verifier agent execution:
 1. **Zero Manual Deployments by Agents:** Agents in chat, tasks, or terminals MUST NEVER execute `./scripts/deploy.sh` or perform manual VPS SSH/rsync releases.
-2. **Backlog to Done Lifecycle:** An agent's Definition of Done ends at: implementing the solution, verifying tests and fixtures locally (`./scripts/test.sh --fast` or component fixtures), and committing & pushing to the approved Git branch.
-3. **Automated Pipeline Execution:** Once pushed, Cuan's Webhook Engine and dedicated FIFO Deployment Lane automatically pick up the commit, check `auto_deploy`, and execute the project's configured Deployment Script in isolation.
+2. **Backlog to Done Lifecycle:** An agent's Definition of Done ends at: implementing the solution, verifying tests and fixtures locally (`./scripts/test.sh --fast` or component fixtures), and committing & pushing straight to the project's default branch (no PRs unless `auto_deploy: false` is set explicitly).
+3. **Automated Pipeline Execution:** If the project has a live deployment channel configured (deploy script, managed release, or verifier), Cuan's Webhook Engine and dedicated FIFO Deployment Lane pick up the commit and run its deploy script in isolation:
    - Sequential stages: 1. Source Checkout, 2. Compile & Build, 3. Database Migration, 4. Atomic Switch, 5. Health Verification.
-4. **Conversational Deployment Setup in Chat:** When onboarding or discussing a project that lacks auto-deploy configuration, agents proactively propose release setup in conversational Indonesian:
-   - Ask if user wants to auto-deploy on Cuan or if they already use another hosting (e.g. Laravel Cloud, Vercel, or shared hosting/cPanel WordPress).
-   - If user accepts: generate the build script and configure `auto_deploy: true` via `set_deployment` action or `update_project_deployment_config` tool.
-   - If user declines / uses other hosting: respect external architecture, set `auto_deploy: false`, and offer relevant integrations (e.g., WordPress REST API for shared hosting, or focusing on task dev for Laravel Cloud).
+   - If NO live deployment channel is configured yet, do NOT block green code tasks: finish code + tests + push, and mention once in plain Indonesian (zero jargon) that live hosting is not connected yet.
+4. **Conversational Deployment Setup in Chat:** When onboarding or discussing a project without live deployment configured, agents ask once in plain Indonesian whether to connect hosting on Cuan or keep external hosting (e.g., Laravel Cloud, Vercel, cPanel). Never leak internal flags or git/HTTP jargon (`auto_deploy`, `CUAN_MANAGED_RELEASE`, `SHA`, `GET/POST`) to non-technical POs.

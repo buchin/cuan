@@ -296,24 +296,9 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 		return ""
 	}
 	isID := strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "id")
-	actionableCount := 0
-	for _, opt := range cleaned {
-		if opt.ID == "retry_task" || strings.HasPrefix(opt.ID, nextOptionsOpenBlockedPrefix) {
-			continue
-		}
-		actionableCount++
-	}
-	if actionableCount >= 2 {
-		doAllLabel := nextOptionsDoAllLabelEN
-		if isID {
-			doAllLabel = nextOptionsDoAllLabelID
-		}
-		cleaned = append(cleaned, InboxPromptOption{
-			ID:      nextOptionsDoAllID,
-			Label:   doAllLabel,
-			Variant: "outline",
-		})
-	}
+	// Do not auto-append a generic "Do all" button: PO next_options are often
+	// mutually exclusive alternatives (e.g. "release live" vs "keep code only"),
+	// so auto-injecting "Do all" creates ambiguous/contradictory choices.
 	stopLabel := nextOptionsStopLabelEN
 	if isID {
 		stopLabel = nextOptionsStopLabelID
