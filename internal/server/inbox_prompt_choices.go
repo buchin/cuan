@@ -581,27 +581,6 @@ func (s *Server) handleStructuredPromptChoiceAction(ctx context.Context, q db.In
 		return makeReply(body), "", true
 	}
 
-	if strings.HasPrefix(opt.ID, nextOptionsOpenBlockedPrefix) {
-		taskID := strings.TrimPrefix(opt.ID, nextOptionsOpenBlockedPrefix)
-		if s.taskSvc == nil {
-			return makeReply("Daftar task belum tersedia."), "", true
-		}
-		detail, err := s.taskSvc.GetTaskDetail(ctx, taskID)
-		if err != nil || detail == nil {
-			return makeReply("Task blocked tidak ditemukan."), "", true
-		}
-		summary := strings.TrimSpace(detail.ReviewFinding)
-		if summary == "" {
-			summary = strings.TrimSpace(detail.Summary)
-		}
-		body := fmt.Sprintf("Task **%s** berstatus `%s`.", detail.Title, detail.Status)
-		if summary != "" {
-			body += "\n\n" + summary
-		}
-		body += fmt.Sprintf("\n\n[Lihat pekerjaan](%s)", taskWebPath(detail.ProjectID, detail.ID))
-		return makeReply(body), "", true
-	}
-
 	if opt.ID == nextOptionsDoAllID {
 		return s.handleDoAllBacklogChoice(ctx, q, makeReply)
 	}
@@ -610,7 +589,7 @@ func (s *Server) handleStructuredPromptChoiceAction(ctx context.Context, q db.In
 }
 
 func (s *Server) isStructuredPromptChoice(ctx context.Context, q db.InboxRequest, opt InboxPromptOption) bool {
-	if strings.HasPrefix(opt.ID, nextOptionsStartBacklogPrefix) || strings.HasPrefix(opt.ID, nextOptionsOpenBlockedPrefix) {
+	if strings.HasPrefix(opt.ID, nextOptionsStartBacklogPrefix) {
 		return true
 	}
 	if opt.ID == nextOptionsDoAllID {
