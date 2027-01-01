@@ -46,6 +46,7 @@ var defaultCuanMCPToolNames = []string{
 	"update_project_deployment_config",
 	"list_project_deployments",
 	"get_project_deployment",
+	"trigger_project_deployment",
 	"inspect_deployment_status",
 	"rotate_terminal_git_token",
 	// Project terminal tools

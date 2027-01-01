@@ -758,6 +758,15 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			deployID, _ := callParams.Arguments["deployment_id"].(string)
 			toolResult, toolErr = GetCuanClient().GetProjectDeployment(ctx, projectID, deployID)
+		case "trigger_project_deployment":
+			if err := taskSessionOwnerWriteError(); err != nil {
+				toolErr = err
+				break
+			}
+			projectID, _ := callParams.Arguments["project_id"].(string)
+			branch, _ := callParams.Arguments["branch"].(string)
+			commitSHA, _ := callParams.Arguments["commit_sha"].(string)
+			toolResult, toolErr = GetCuanClient().TriggerProjectDeployment(ctx, projectID, branch, commitSHA)
 		case "rotate_terminal_git_token":
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			toolResult, toolErr = GetCuanClient().RotateProjectTerminalGitToken(ctx, projectID)

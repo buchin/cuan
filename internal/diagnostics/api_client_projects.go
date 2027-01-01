@@ -270,6 +270,43 @@ func (c *CuanClient) GetProjectDeployment(ctx context.Context, projectID, deploy
 	return res, nil
 }
 
+// TriggerProjectDeployment enqueues a new deployment for a project (optionally pinned to a branch/commit SHA).
+func (c *CuanClient) TriggerProjectDeployment(ctx context.Context, projectID, branch, commitSHA string) (map[string]any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, fmt.Errorf("project_id is required")
+	}
+	payload := map[string]any{
+		"trigger_source": "manual",
+	}
+	if b := strings.TrimSpace(branch); b != "" {
+		payload["branch"] = b
+	}
+	if sha := strings.TrimSpace(commitSHA); sha != "" {
+		payload["commit_sha"] = sha
+	}
+	endpoint := fmt.Sprintf("/api/v1/projects/%s/deployments", url.PathEscape(projectID))
+	resp, err := c.doRequest(ctx, http.MethodPost, endpoint, payload)
+	if err != nil {
+		return nil, fmt.Errorf("trigger project deployment: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("trigger project deployment failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal trigger deployment result: %w", err)
+	}
+	return res, nil
+}
+
 // GetProjectTerminalStatus queries the project terminal status, upstream integrity, and worker log tail.
 func (c *CuanClient) GetProjectTerminalStatus(ctx context.Context, projectID string) (map[string]any, error) {
 	return c.projectTerminalStatus(ctx, projectID, false)

@@ -63,6 +63,7 @@ func TestPlatformMCPToolsList(t *testing.T) {
 		"update_project",
 		"get_project_deployment_config",
 		"update_project_deployment_config",
+		"trigger_project_deployment",
 		"get_project_server_metrics",
 		"get_project_environment",
 		"update_project_environment",
@@ -337,6 +338,7 @@ func TestPlatformMCPToolsExecution(t *testing.T) {
 		{"update_project", `{"project_id":"default","name":"Default"}`},
 		{"get_project_deployment_config", `{"project_id":"default"}`},
 		{"update_project_deployment_config", `{"project_id":"default","auto_deploy":true,"deploy_branch":"main","deploy_script":"./scripts/deploy.sh"}`},
+		{"trigger_project_deployment", `{"project_id":"default","branch":"main","commit_sha":"0ccd778dff7b4145f4d013a218dc17d8684a5e4b"}`},
 		{"list_tasks", `{"status":"doing","limit":5}`},
 		{"get_task", `{"task_id":"test-task-123"}`},
 		{"update_task_status", `{"task_id":"test-task-123","status":"in_progress","summary":"Testing","complete_note":"Verifying"}`},
@@ -499,5 +501,37 @@ func TestManageBrandMemoryClientActions(t *testing.T) {
 	}
 	if _, err := client.ManageBrandMemory(ctx, "add", "", "invalid", "t", "c"); err == nil {
 		t.Fatal("expected error for invalid category")
+	}
+}
+
+func TestTriggerProjectDeploymentClient(t *testing.T) {
+	var lastMethod, lastPath string
+	var lastBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastMethod = r.Method
+		lastPath = r.URL.EscapedPath()
+		_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"message": "Deployment enqueued", "deployment": map[string]any{"id": "dep_1"}})
+	}))
+	defer srv.Close()
+
+	client := &CuanClient{BaseURL: srv.URL, AuthToken: "test-token", HTTPClient: srv.Client()}
+	res, err := client.TriggerProjectDeployment(t.Context(), "proj_08618ab3c2d3", "main", "0ccd778dff7b4145f4d013a218dc17d8684a5e4b")
+	if err != nil {
+		t.Fatalf("trigger failed: %v", err)
+	}
+	if lastMethod != http.MethodPost || lastPath != "/api/v1/projects/proj_08618ab3c2d3/deployments" {
+		t.Fatalf("unexpected request: %s %s", lastMethod, lastPath)
+	}
+	if lastBody["branch"] != "main" || lastBody["commit_sha"] != "0ccd778dff7b4145f4d013a218dc17d8684a5e4b" || lastBody["trigger_source"] != "manual" {
+		t.Fatalf("unexpected body: %+v", lastBody)
+	}
+	if res["message"] != "Deployment enqueued" {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+	if _, err := client.TriggerProjectDeployment(t.Context(), "", "main", ""); err == nil {
+		t.Fatal("expected error when project_id is empty")
 	}
 }

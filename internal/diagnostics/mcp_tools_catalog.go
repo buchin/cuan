@@ -1164,6 +1164,28 @@ var nativeMCPTools = []mcpToolDefinition{
 			"required": []string{"project_id", "deployment_id"},
 		},
 	},
+	{
+		Name:        "trigger_project_deployment",
+		Description: "Enqueue a new deployment in a project's deployment lane (optionally targeting a specific branch and commit SHA) without requiring an empty git commit.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"project_id": map[string]any{
+					"type":        "string",
+					"description": "Project ID or project name",
+				},
+				"branch": map[string]any{
+					"type":        "string",
+					"description": "Optional target git branch (defaults to project's deploy_branch)",
+				},
+				"commit_sha": map[string]any{
+					"type":        "string",
+					"description": "Optional exact commit SHA to deploy",
+				},
+			},
+			"required": []string{"project_id"},
+		},
+	},
 }
 
 // Stable task broker primitives keep runtime discovery independent of the
