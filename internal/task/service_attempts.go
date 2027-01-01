@@ -48,6 +48,9 @@ func (s *Service) CreateAttempt(ctx context.Context, taskID string, author strin
 				if i, _ := LiveInspectionForLaunch(t, launch); i != nil {
 					launchIsTypedContinuation = true
 				}
+				if n, _ := NativeReleaseIntentForLaunch(t, launch); n != nil {
+					launchIsTypedContinuation = true
+				}
 			}
 		}
 	}

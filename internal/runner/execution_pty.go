@@ -124,7 +124,7 @@ func idleWatchdogPollInterval(idle time.Duration) time.Duration {
 // launch queue's existing cap on capacity delays and frees the lane for
 // other queued work in the meantime. A stall after real output records no
 // cooldown — that hang says nothing about the route.
-const stallRouteCooldownDuration = 15 * time.Minute
+const stallRouteCooldownDuration = 5 * time.Minute
 
 // executeWithBrains spawns agy inside a native pseudo-terminal (creack/pty) and binds
 // Unix domain sockets for decoupled streaming to cuan-server.

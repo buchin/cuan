@@ -144,7 +144,7 @@ func TestExecuteWithBrainsZeroOutputStallCoolsRouteAndFailsOver(t *testing.T) {
 	for _, p := range profiles {
 		if time.Now().Before(p.ModelCooldowns[""]) {
 			cooled++
-			if time.Until(p.ModelCooldowns[""]) < 14*time.Minute {
+			if time.Until(p.ModelCooldowns[""]) < 4*time.Minute {
 				t.Fatalf("stall cooldown too short: %v", time.Until(p.ModelCooldowns[""]))
 			}
 		}

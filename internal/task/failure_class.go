@@ -113,7 +113,7 @@ func businessAttempts(attempts []*TaskAttempt) (count int, latest, previous *Tas
 		if a == nil || a.Status == AttemptStatusCanceled || a.CancelRequested || a.CanceledAt != nil {
 			continue
 		}
-		if a.Status == AttemptStatusInterrupted {
+		if a.Status == AttemptStatusInterrupted || ReadOnlyObservationAttempt(a) || a.Kind == "native_release" {
 			continue
 		}
 		// A progress-watchdog stall stopped the agent, not the work: its saved

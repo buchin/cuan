@@ -124,3 +124,16 @@ func TestMaxAttemptsSharedSource(t *testing.T) {
 		t.Fatal("CanRequeue must follow the shared budget")
 	}
 }
+
+func TestBusinessAttemptsExcludesObservationAndReleaseStages(t *testing.T) {
+	attempts := []*TaskAttempt{
+		{ID: "exec-1", Kind: "execution", Status: AttemptStatusSucceeded},
+		{ID: "ver-1", Kind: "verification", Status: AttemptStatusSucceeded},
+		{ID: "insp-1", Kind: "inspection", Status: AttemptStatusFailed, ErrorMessage: "quota limit"},
+		{ID: "rel-1", Kind: "native_release", Status: AttemptStatusSucceeded},
+	}
+	count, latest, _ := businessAttempts(attempts)
+	if count != 1 || latest == nil || latest.ID != "exec-1" {
+		t.Fatalf("expected only execution attempt to count, got count=%d latest=%v", count, latest)
+	}
+}
