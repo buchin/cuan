@@ -63,7 +63,7 @@ func TestCodexConnectMakesOnlyVerifiedCredentialsRoutable(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin:/bin")
 	cli := `#!/bin/sh
-if [ "$1" = --version ]; then echo 'codex-cli 0.177.3'; exit 0; fi
+if [ "$1" = --version ]; then echo 'codex-cli 0.180.0'; exit 0; fi
 [ "$1" = exec ] && [ "$CODEX_HOME" = "$HOME/.codex" ] || exit 5
 if [ "$OPENAI_API_KEY" != 'fixture-codex-key' ]; then
   echo '401 Unauthorized fixture rejected key' >&2

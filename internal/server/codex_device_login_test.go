@@ -79,7 +79,7 @@ func TestCodexDeviceLoginRequiresBrowserAuthorizationAndIsolatesCredentials(t *t
 	confirmed := filepath.Join(fixtureRoot, "browser-approved")
 	auth := `{"auth_mode":"chatgpt","tokens":{"access_token":"private-fixture-access","refresh_token":"private-fixture-refresh"}}`
 	script := `#!/bin/sh
-if [ "$1" = --version ]; then echo 'codex-cli 0.177.3'; exit 0; fi
+if [ "$1" = --version ]; then echo 'codex-cli 0.180.0'; exit 0; fi
 [ -z "$OPENAI_API_KEY" ] && [ "$CODEX_HOME" != "/ambient-codex" ] || exit 31
 case "$*" in
  *'login --device-auth')
