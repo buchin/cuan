@@ -205,6 +205,24 @@ func (s *Server) handleTaskAgentResourceSearch(w http.ResponseWriter, r *http.Re
 			sshItem.GrantStatus, sshItem.ExpiresAt = sshGrant.Status, sshGrant.ExpiresAt
 		}
 		add(sshItem)
+		importID := "tool:" + builtinImportEnvSecretToolName
+		importOK, importResolved, _, importGrant := project.EvaluateResourceAccess(settings, importID, g.TaskID, "pull", now)
+		importItem := taskResource{
+			ID:            importID,
+			Category:      "tool",
+			Name:          builtinImportEnvSecretToolName,
+			Summary:       "Import one KEY=value from a remote .env over SSH straight into global encrypted Secrets (/settings/secrets) without exposing the value",
+			Scope:         "global",
+			AccessMode:    importResolved,
+			Risk:          "remote_ssh",
+			RiskLevel:     "high",
+			Authorized:    importOK,
+			PolicyVersion: settings.ResourcePolicyVersion,
+		}
+		if importGrant != nil {
+			importItem.GrantStatus, importItem.ExpiresAt = importGrant.Status, importGrant.ExpiresAt
+		}
+		add(importItem)
 		httpID := "tool:" + builtinHTTPRequestToolName
 		httpOK, httpResolved, _, httpGrant := project.EvaluateResourceAccess(settings, httpID, g.TaskID, "pull", now)
 		httpItem := taskResource{
@@ -589,6 +607,16 @@ func (s *Server) handleTaskAgentResourceRead(w http.ResponseWriter, r *http.Requ
 			respondJSON(w, http.StatusOK, map[string]any{"id": req.ID, "schema": builtinSSHExecToolSchema()})
 			return
 		}
+		if name == builtinImportEnvSecretToolName {
+			evalOK, _, reason, _ := project.EvaluateResourceAccess(settings, req.ID, g.TaskID, "pull", now)
+			if !evalOK {
+				recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: req.ID, Category: "tool", ResourceName: name, Operation: "read", Decision: "approval_required", ReasonCode: reason, PolicyVersion: settings.ResourcePolicyVersion})
+				respondJSONError(w, http.StatusForbidden, "resource requires owner approval")
+				return
+			}
+			respondJSON(w, http.StatusOK, map[string]any{"id": req.ID, "schema": builtinImportEnvSecretToolSchema()})
+			return
+		}
 		if name == builtinHTTPRequestToolName {
 			evalOK, _, reason, _ := project.EvaluateResourceAccess(settings, req.ID, g.TaskID, "pull", now)
 			if !evalOK {
@@ -691,6 +719,10 @@ func (s *Server) handleTaskAgentResourceInvoke(w http.ResponseWriter, r *http.Re
 	now := time.Now().UTC()
 	if req.Name == builtinSSHExecToolName {
 		s.handleTaskAgentBuiltinSSHExec(w, r, g, detail, settings, req.InvocationID, req.Arguments)
+		return
+	}
+	if req.Name == builtinImportEnvSecretToolName {
+		s.handleTaskAgentBuiltinImportEnvSecret(w, r, g, detail, settings, req.InvocationID, req.Arguments)
 		return
 	}
 	if req.Name == builtinHTTPRequestToolName {

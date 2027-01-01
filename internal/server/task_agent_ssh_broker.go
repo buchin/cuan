@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -31,8 +33,9 @@ func builtinSSHExecToolSchema() map[string]any {
 				"port":         map[string]any{"type": "integer", "description": "SSH port (default 22)."},
 				"username":     map[string]any{"type": "string", "description": "SSH username (default ubuntu)."},
 				"command":      map[string]any{"type": "string", "description": "Shell command to run (max 4096 chars)."},
-				"key_ref":      map[string]any{"type": "string", "description": "Resource ID of the SSH private key credential (default secret:SSH_PRIVATE_KEY when password_ref is omitted)."},
-				"password_ref": map[string]any{"type": "string", "description": "Resource ID of the SSH password credential (e.g. secret:NEW_VPS_PASSWORD), leased server-side only."},
+				"key_ref":          map[string]any{"type": "string", "description": "Resource ID of the SSH private key credential (default secret:SSH_PRIVATE_KEY when password_ref is omitted)."},
+				"password_ref":     map[string]any{"type": "string", "description": "Resource ID of the SSH password credential (e.g. secret:NEW_VPS_PASSWORD), leased server-side only."},
+				"stdin_secret_ref": map[string]any{"type": "string", "description": "Optional secret ref (e.g. secret:NERD_API_SECRET) piped directly to SSH stdin server-side without ever exposing its value to the model or logs."},
 			},
 			"required":             []string{"host", "command"},
 			"additionalProperties": false,
@@ -165,7 +168,23 @@ func (s *Server) handleTaskAgentBuiltinSSHExec(
 	}
 	defer client.Close()
 
-	stdout, stderr, runErr := client.RunCommandWithInput(execCtx, command, nil)
+	var stdinReader io.Reader
+	if stdinRef, _ := arguments["stdin_secret_ref"].(string); strings.TrimSpace(stdinRef) != "" {
+		stdinRef = strings.TrimSpace(stdinRef)
+		if !strings.HasPrefix(stdinRef, "secret:") {
+			respondJSONError(w, http.StatusBadRequest, "stdin_secret_ref must reference a secret: resource")
+			return
+		}
+		stdinName := strings.TrimPrefix(stdinRef, "secret:")
+		if _, err := s.resolveResourceSecretReferences(r.Context(), settings, detail.ProjectID, g.TaskID, map[string]any{"stdin": map[string]any{"$cuan_secret": stdinRef}}, secrets); err != nil || secrets.byKey[stdinName] == "" {
+			recordResourceAudit(ResourceAuditEvent{TaskID: g.TaskID, ProjectID: detail.ProjectID, ResourceID: stdinRef, Category: "secret", ResourceName: stdinName, Operation: "lease", Decision: "deny", ReasonCode: "credential_unavailable", PolicyVersion: settings.ResourcePolicyVersion, InvocationID: invocationID})
+			respondJSONError(w, http.StatusForbidden, "stdin secret "+stdinRef+" is unavailable or not granted")
+			return
+		}
+		stdinReader = bytes.NewReader([]byte(secrets.byKey[stdinName] + "\n"))
+	}
+
+	stdout, stderr, runErr := client.RunCommandWithInput(execCtx, command, stdinReader)
 	stdout = redactResourceSecretValues(truncateSSHOutput(stdout), secrets.byKey)
 	stderr = redactResourceSecretValues(truncateSSHOutput(stderr), secrets.byKey)
 	decision := "allow"
