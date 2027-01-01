@@ -47,6 +47,22 @@ func (s *Service) PushNativeTaskBranch(ctx context.Context, taskID, projectID, i
 	if token == "" {
 		return "", nil, ErrGitHubConnectionRequired
 	}
+	settings := SettingsFromMetadata(current.Metadata)
+	policy := executionpolicy.FromInstructions(instructions)
+	if publish && settings.AutoDeploy != nil && *settings.AutoDeploy && !policy.DenyDeploy && p.DefaultBranch != "" {
+		if head, headErr := s.gitClient.GetLatestCommitSHA(ctx, workspace); headErr == nil && git.IsCommitHash(head) {
+			// Small-team fast path: try a non-force fast-forward push straight
+			// to the project's default branch so finished tasks do not pile up
+			// stale remote task/* branches or empty PRs. If another task moved
+			// defaultBranch first, fall through cleanly to task/<id> + PR.
+			if directErr := s.gitClient.PushCommitToBranch(ctx, workspace, p.RepoURL, p.DefaultBranch, head, token); directErr == nil {
+				_, _ = s.gitClient.DeleteRemoteBranchIfMerged(ctx, workspace, p.RepoURL, branch, p.DefaultBranch, token)
+				return head, nil, nil
+			} else if !errors.Is(directErr, git.ErrRemoteBranchDiverged) {
+				return "", nil, directErr
+			}
+		}
+	}
 	commit, err := s.gitClient.PushExecutionBranch(ctx, workspace, p.RepoURL, branch, p.DefaultBranch, token)
 	if errors.Is(err, git.ErrRemoteBranchDiverged) {
 		// Baseline reconciliation may rebase a retained checkpoint. Save its
