@@ -1105,7 +1105,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		return
 	}
 
-	isOwnerInteractiveTerminal := isDedicatedTerminalTask && payload.ownerInteractive && sourceRoom == ""
+	isOwnerInteractiveTerminal := isDedicatedTerminalTask && payload.ownerInteractive && (sourceRoom == "" || !s.isCustomerRoom(r.Context(), sourceRoom))
 	var reportEnv []string
 	reportToken := ""
 	reportCleanup := func() {}
@@ -1177,7 +1177,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			taskPrompt += extra
 			// Native runners add guidance in BuildRunnerPromptWithDoD. Local
 			// terminal launches use this entry point and need the target copy.
-			if detail != nil && !executionpolicy.StandaloneArtifactWork(detail.Instructions) {
+			if !isOwnerInteractiveTerminal && detail != nil && !executionpolicy.StandaloneArtifactWork(detail.Instructions) {
 				taskPrompt = cuanPrompt.GetRunnerPromptAdditions(workDir) + "\n\n" + taskPrompt
 			}
 		}

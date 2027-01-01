@@ -278,7 +278,8 @@ export function StudioView({
           return
         }
         const trimmedGoal = goal.trim()
-        const taskTitle = deriveTerminalTaskTitle(trimmedGoal)
+        const roomTitle = deriveTerminalTaskTitle(trimmedGoal)
+        const taskTitle = `Terminal · ${roomTitle}`
         const room = await apiFetch<{ id?: string; conversation_id?: string }>(
           '/api/v1/chat/conversations',
           {
@@ -287,7 +288,7 @@ export function StudioView({
               agent_id: selectedAgentId || 'agent_cuan',
               request_id: crypto.randomUUID(),
               ...(selectedProjectId ? { project_id: selectedProjectId } : {}),
-              title: taskTitle,
+              title: roomTitle,
             }),
           },
         )
@@ -306,6 +307,8 @@ export function StudioView({
         await tasksApi.runAgent(createdTask.id, {
           request_id: crypto.randomUUID(),
           agent_id: selectedAgentId || 'agent_cuan',
+          runner_id: 'local_terminal',
+          prompt: trimmedGoal,
         })
         markTerminalModeRoom(conversationId, true)
         localStorage.removeItem('cuan-studio-pending')
