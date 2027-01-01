@@ -84,16 +84,7 @@ func emptyMemorySearch(result string) bool {
 }
 
 func (s *Server) inboxMemorySearchFallback(ctx context.Context, q db.InboxRequest, empty bool) string {
-	indonesian := false
-	if message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID); err == nil && message.RoomID == q.RoomID {
-		text := " " + strings.ToLower(message.Content) + " "
-		for _, word := range []string{" ane ", " kita ", " berapa ", " brp ", " apa ", " tolong ", " siapa ", " coba ", " catatan ", " yang "} {
-			if strings.Contains(text, word) {
-				indonesian = true
-				break
-			}
-		}
-	}
+	indonesian := s.resolveOwnerLocale(ctx, q.OwnerID) == "id"
 	if empty {
 		if indonesian {
 			return "Saya belum menemukan informasi itu dalam catatan tersimpan yang dicari. Bisa beri nama, domain, atau detail lain agar saya bisa memastikan jawabannya?"
