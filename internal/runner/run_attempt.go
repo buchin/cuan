@@ -180,24 +180,37 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			}
 		}
 
-		var wsErr error
-		ws, wsErr = r.gitClient.PrepareTaskWorkspace(ctx, git.WorkspaceConfig{
-			TaskID:            t.ID,
-			ProjectID:         t.ProjectID,
-			BaseRepoDir:       baseRepoDir,
-			WorkspacesBaseDir: r.cfg.WorkspacesDir,
-			BranchName:        branchName,
-			DefaultBranch:     defaultBranch,
-			AuthorName:        r.cfg.GitAuthorName,
-			AuthorEmail:       r.cfg.GitAuthorEmail,
-			RemoteURL:         claim.RepoURL,
-		})
-		if wsErr != nil {
-			r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Gagal menyiapkan workspace: %v", wsErr))
-			err = fmt.Errorf("prepare task workspace: %w", wsErr)
-		} else if ws != nil {
-			workingDir = ws.Path
-			r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Workspace terisolasi siap di '%s' pada branch '%s'.", ws.Path, ws.BranchName))
+		if r.shouldUseContainerWorkspace(t, claim, baseRepoDir) {
+			var opened []git.WorkspaceRepo
+			var wsErr error
+			ws, opened, wsErr = r.prepareMultiRepoTaskWorkspace(ctx, t, claim, baseRepoDir, branchName, defaultBranch)
+			if wsErr != nil {
+				r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Gagal menyiapkan workspace multi-repo: %v", wsErr))
+				err = fmt.Errorf("prepare multi-repo workspace: %w", wsErr)
+			} else if ws != nil {
+				workingDir = ws.Path
+				r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Workspace multi-repo siap di '%s' (%d repo terbuka).", ws.Path, len(opened)))
+			}
+		} else {
+			var wsErr error
+			ws, wsErr = r.gitClient.PrepareTaskWorkspace(ctx, git.WorkspaceConfig{
+				TaskID:            t.ID,
+				ProjectID:         t.ProjectID,
+				BaseRepoDir:       baseRepoDir,
+				WorkspacesBaseDir: r.cfg.WorkspacesDir,
+				BranchName:        branchName,
+				DefaultBranch:     defaultBranch,
+				AuthorName:        r.cfg.GitAuthorName,
+				AuthorEmail:       r.cfg.GitAuthorEmail,
+				RemoteURL:         claim.RepoURL,
+			})
+			if wsErr != nil {
+				r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Gagal menyiapkan workspace: %v", wsErr))
+				err = fmt.Errorf("prepare task workspace: %w", wsErr)
+			} else if ws != nil {
+				workingDir = ws.Path
+				r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Workspace terisolasi siap di '%s' pada branch '%s'.", ws.Path, ws.BranchName))
+			}
 		}
 	} else if lane != task.ExecutionCategoryCode {
 		workingDir, err = operationalWorkingDir(r.cfg.ProjectsDir, claim, t.ProjectID)
@@ -725,7 +738,14 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			}
 			if compReq.Status == task.AttemptStatusSucceeded && claim.AutoDeploy && lane == task.ExecutionCategoryCode && !policy.ReadOnlyRepository && r.gitClient != nil {
 				if hasCodeChanges, diffSummary, comparisonErr := r.detectRepoCodeChanges(ctx, ws, claim.DefaultBranch); comparisonErr == nil && hasCodeChanges {
-					if dirty, cleanErr := r.gitClient.WorktreeHasForeignChanges(ctx, workingDir); cleanErr == nil && dirty {
+					var dirty bool
+					var cleanErr error
+					if git.IsMultiRepoContainer(workingDir) {
+						dirty, cleanErr = r.multiRepoHasDirtyWorktrees(ctx, workingDir)
+					} else {
+						dirty, cleanErr = r.gitClient.WorktreeHasForeignChanges(ctx, workingDir)
+					}
+					if cleanErr == nil && dirty {
 						requiresDeploy := true
 						compReq.HasCodeChanges = &hasCodeChanges
 						compReq.RequiresDeploy = &requiresDeploy
@@ -854,7 +874,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 					}
 				}
 			}
-			if compReq.Status == task.AttemptStatusSucceeded && !claim.AutoDeploy && lane == task.ExecutionCategoryCode && !policy.ReadOnlyRepository && claim.Verification == nil && claim.LiveInspection == nil {
+			if compReq.Status == task.AttemptStatusSucceeded && !claim.AutoDeploy && lane == task.ExecutionCategoryCode && !policy.ReadOnlyRepository && claim.Verification == nil && claim.LiveInspection == nil && !git.IsMultiRepoContainer(workingDir) {
 				if err := r.observeLocalImplementationSource(ctx, ws, claim.DefaultBranch, &compReq); err != nil {
 					compReq.Status = task.AttemptStatusFailed
 					compReq.ErrorMessage = "Local source identity could not be verified; saved work is preserved."
@@ -874,41 +894,53 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 					}
 
 					if requiresDeploy {
-						commit, commitErr := r.gitClient.GetLatestCommitSHA(ctx, workingDir)
-						dirty, cleanErr := r.gitClient.WorktreeHasForeignChanges(ctx, workingDir)
-						deployed, errNote := false, "Kepatuhan auto_deploy: deployment evidence must match the committed repository state; uncommitted files are preserved for continuation"
-						if commitErr == nil && cleanErr == nil && !dirty {
-							// Preserve the independently observed result identity even if
-							// publication fails. A commit is not a deployment receipt;
-							// reconciliation needs both facts kept separately.
-							compReq.CommitSHA = commit
-							if ws != nil && compReq.BranchName == "" && strings.TrimSpace(ws.BranchName) != "" {
-								// Always preserve the workspace branch identity for BOTH managed
-								// and auto-deploy projects so DB task rows retain branch_name;
-								// otherwise autoApplyAndDeployTask skips verified work because
-								// BranchName is empty.
-								compReq.BranchName = ws.BranchName
-							}
-							if claim.ManagedRelease != nil && ws != nil {
-								source, sourceErr := observeManagedReleaseSource(ctx, workingDir, commit, ws.BranchName, compReq.TestSummary)
-								if sourceErr != nil {
-									r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Managed release source verification failed: %v", sourceErr))
-									errNote = fmt.Sprintf("Managed release source could not be verified (%v); local work is preserved", sourceErr)
-								} else {
-									compReq.ManagedReleaseSource = source
-									compReq.BranchName = source.Branch
-									deployed = true // Source handoff only; server keeps publication pending.
-								}
+						if git.IsMultiRepoContainer(workingDir) {
+							changes, chErr := r.gitClient.InspectMultiRepoChanges(ctx, workingDir)
+							dirty, cleanErr := r.multiRepoHasDirtyWorktrees(ctx, workingDir)
+							if chErr != nil || cleanErr != nil || dirty || len(changes) == 0 {
+								compReq.Status = task.AttemptStatusFailed
+								compReq.ErrorMessage = "Kepatuhan auto_deploy: deployment evidence must match the committed repository state; uncommitted files are preserved for continuation"
 							} else {
-								deployed, errNote = r.confirmAutoDeployCompliance(ctx, claim, true, commit)
+								compReq.CommitSHA = changes[0].CommitSHA
+								compReq.BranchName = changes[0].BranchName
+								deployed, errNote := r.confirmAutoDeployCompliance(ctx, claim, true, changes[0].CommitSHA)
+								if !deployed {
+									compReq.Status = task.AttemptStatusFailed
+									compReq.ErrorMessage = errNote
+								} else {
+									compReq.LiveDeploymentConfirmed = claim.ManagedRelease == nil && strings.TrimSpace(claim.DeployScript) == ""
+								}
 							}
-						}
-						if !deployed {
-							compReq.Status = task.AttemptStatusFailed
-							compReq.ErrorMessage = errNote
 						} else {
-							compReq.CommitSHA = commit
-							compReq.LiveDeploymentConfirmed = claim.ManagedRelease == nil && strings.TrimSpace(claim.DeployScript) == ""
+							commit, commitErr := r.gitClient.GetLatestCommitSHA(ctx, workingDir)
+							dirty, cleanErr := r.gitClient.WorktreeHasForeignChanges(ctx, workingDir)
+							deployed, errNote := false, "Kepatuhan auto_deploy: deployment evidence must match the committed repository state; uncommitted files are preserved for continuation"
+							if commitErr == nil && cleanErr == nil && !dirty {
+								compReq.CommitSHA = commit
+								if ws != nil && compReq.BranchName == "" && strings.TrimSpace(ws.BranchName) != "" {
+									compReq.BranchName = ws.BranchName
+								}
+								if claim.ManagedRelease != nil && ws != nil {
+									source, sourceErr := observeManagedReleaseSource(ctx, workingDir, commit, ws.BranchName, compReq.TestSummary)
+									if sourceErr != nil {
+										r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Managed release source verification failed: %v", sourceErr))
+										errNote = fmt.Sprintf("Managed release source could not be verified (%v); local work is preserved", sourceErr)
+									} else {
+										compReq.ManagedReleaseSource = source
+										compReq.BranchName = source.Branch
+										deployed = true
+									}
+								} else {
+									deployed, errNote = r.confirmAutoDeployCompliance(ctx, claim, true, commit)
+								}
+							}
+							if !deployed {
+								compReq.Status = task.AttemptStatusFailed
+								compReq.ErrorMessage = errNote
+							} else {
+								compReq.CommitSHA = commit
+								compReq.LiveDeploymentConfirmed = claim.ManagedRelease == nil && strings.TrimSpace(claim.DeployScript) == ""
+							}
 						}
 					} else if claim.ManagedRelease != nil && lane == task.ExecutionCategoryCode {
 						if err := observeUnchangedManagedSource(ctx, ws, &compReq); err != nil {

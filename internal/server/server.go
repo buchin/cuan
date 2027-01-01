@@ -962,6 +962,9 @@ func (s *Server) routes() {
 	s.router.Get("/api/v1/task-agent/{id}/reads/deployments", s.handleTaskAgentReadDeployments)
 	s.router.Get("/api/v1/task-agent/{id}/reads/deployments/{depID}", s.handleTaskAgentReadDeployment)
 	s.router.Get("/api/v1/task-agent/{id}/reads/server-metrics", s.handleTaskAgentReadProjectServerMetrics)
+	s.router.Get("/api/v1/task-agent/{id}/workspace/projects", s.handleTaskAgentWorkspaceProjects)
+	s.router.Post("/api/v1/task-agent/{id}/workspace/projects/{projectRef}/open", s.handleTaskAgentWorkspaceProjectOpen)
+	s.router.Post("/api/v1/task-agent/{id}/workspace/projects/{projectRef}/push", s.handleTaskAgentWorkspaceProjectPush)
 	s.router.Get("/api/v1/projects/{id}/terminal/git-credentials", s.handleProjectTerminalGitCredentials)
 	s.router.With(auth.Middleware(s.authSvc)).Post("/api/v1/projects/{id}/terminal/rotate-git-token", s.handleProjectTerminalRotateGitToken)
 

@@ -22,7 +22,7 @@ import (
 const inboxDelegationInstruction = `Execution is available through application-managed delegation, not native shell tools in chat.
 A clear user instruction to perform work already authorizes its stated scope; no separate task/run wording or planning turn is required. For approved work end your reply with exactly ONE cuan-delegate fenced JSON block:
 ` + "```cuan-delegate\n{\"title\":\"Audit project security\",\"description\":\"Approved scope, constraints and acceptance criteria, self-contained\",\"project_id\":\"registered ID\",\"authorization_message_id\":\"ID of the user's explicit execution instruction or approval\"}\n```" + `
-For a new product/project that has no suitable registered project, omit project_id and supply project_name (up to100 characters). Only do this after the user authorizes that work. Reuse a registered project when appropriate; use Default for general work. Never create a project for a greeting or an unapproved plan.
+For internal team work, project_id is optional: when the scope spans multiple repos or no specific project is pinned yet, omit project_id (or pass "default") to launch a multi-repo container workspace where the team can open any synced project repo on demand. Only ask the Owner which project to target if the request is genuinely ambiguous. For a brand-new product/project that has no suitable registered project, omit project_id and supply project_name (up to 100 characters) after the user authorizes that work. Never create a project for a greeting or an unapproved plan.
 The application creates and starts the task with this conversation's agent and reports actual status here.
 If the user explicitly asks to save work without running it, include action: "save". Otherwise omit action. Never treat permission to save as permission to execute.
 Do not claim execution before application confirmation. Do not tell the user to create a task or assign a runner.
@@ -194,7 +194,7 @@ func parseInboxDelegation(content string) (string, *inboxDelegation, error) {
 			return "", nil, bad
 		}
 	}
-	if (d.TaskID == "" && d.ProjectID == "" && strings.TrimSpace(d.ProjectName) == "") || (d.TaskID == "" && d.AuthorizationID == "") {
+	if d.TaskID == "" && d.AuthorizationID == "" {
 		return "", nil, bad
 	}
 	if d.TaskID == "" && (strings.TrimSpace(d.Title) == "" || strings.TrimSpace(d.Description) == "") || d.TaskID != "" && strings.TrimSpace(d.Revision) == "" {
@@ -641,6 +641,21 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		}
 		// A generic Default label may use the active conversation project or
 		// the sole active registered project, never an arbitrary list entry.
+		if d.ProjectID == "" && strings.TrimSpace(d.ProjectName) == "" {
+			if room.ProjectID != "" && !project.IsSystemProjectID(room.ProjectID) {
+				if rp, rpErr := s.projectSvc.Get(ctx, room.ProjectID); rpErr == nil && isSelectableUserProject(rp) {
+					d.ProjectID = rp.ID
+				}
+			}
+			if d.ProjectID == "" && !s.isCustomerRoom(ctx, q.RoomID) && s.projectSvc != nil {
+				if def, defErr := s.projectSvc.EnsureDefault(ctx); defErr == nil && def != nil {
+					d.ProjectID = def.ID
+				}
+			}
+		}
+		if d.ProjectID == "" && strings.TrimSpace(d.ProjectName) == "" {
+			return fail("choose a project before starting customer work")
+		}
 		if d.ProjectID == "" && strings.EqualFold(strings.TrimSpace(d.ProjectName), project.ProjectIDDefault) {
 			if room.ProjectID != "" && !project.IsSystemProjectID(room.ProjectID) {
 				if p, err := s.projectSvc.Get(ctx, room.ProjectID); err == nil && isSelectableUserProject(p) {
@@ -665,7 +680,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 				return fail("no active project matches Default; propose a named project before starting work")
 			}
 		}
-		if d.ProjectID == "" {
+		if d.ProjectID == "" && strings.TrimSpace(d.ProjectName) != "" {
 			id := "proj_" + strings.ReplaceAll(delegationMessageID("project:"+q.RoomID+":"+d.AuthorizationID+":"+d.ProjectName), "-", "")
 			project, e := s.projectSvc.CreateManagedWorkspace(ctx, id, d.ProjectName)
 			if e != nil {

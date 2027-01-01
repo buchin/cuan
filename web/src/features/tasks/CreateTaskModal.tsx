@@ -191,7 +191,7 @@ export function CreateTaskModal({
           onChange={(e) => change({ project: e.target.value })}
           disabled={loading}
         >
-          <option value="">No project</option>
+          <option value="">Auto / Any project (optional)</option>
           {draft.project && !projects.some((p) => p.id === draft.project) && (
             <option value={draft.project}>Project unavailable</option>
           )}
@@ -221,7 +221,7 @@ export function CreateTaskModal({
             draft.project &&
             !projects.some((p) => p.id === draft.project && !p.is_archived)
           ) {
-            setError('Choose an available project or No project.')
+            setError('Choose an available project or Auto / Any project.')
             return
           }
           if (draft.agent && !eligible.some((a) => a.id === draft.agent)) {

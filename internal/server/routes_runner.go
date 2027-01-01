@@ -277,21 +277,29 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 			resp.WorkingDir, resp.Environment, resp.AutoDeploy = path, "", false
 			resp.ProjectRepo, resp.RepoURL, resp.RepoOwner, resp.RepoName = "", "", "", ""
 			resp.DefaultBranch, resp.DeployBranch = "", ""
-		} else if !external && s.projectSvc != nil && resp.Verification == nil && resp.LiveInspection == nil && detailErr == nil && detail != nil && detail.ProjectID != "" {
+		} else if !external && s.projectSvc != nil && resp.Verification == nil && resp.LiveInspection == nil && detailErr == nil && detail != nil {
 			if lane := task.NormalizeExecutionCategory(detail.ExecutionCategory); lane == "" || lane == task.ExecutionCategoryCode {
-				if projectContext, contextErr := s.projectSvc.TaskContext(r.Context(), detail.ProjectID, detail.Instructions); contextErr == nil && projectContext != nil && projectContext.LocalPath != "" {
-					if _, stErr := os.Stat(filepath.Join(projectContext.LocalPath, ".git")); stErr == nil {
-						if len(detail.Attempts) <= 1 {
-							_ = s.projectSvc.RefreshExecutionBase(r.Context(), projectContext)
+				if detail.ProjectID != "" {
+					if projectContext, contextErr := s.projectSvc.TaskContext(r.Context(), detail.ProjectID, detail.Instructions); contextErr == nil && projectContext != nil && projectContext.LocalPath != "" {
+						if _, stErr := os.Stat(filepath.Join(projectContext.LocalPath, ".git")); stErr == nil {
+							if len(detail.Attempts) <= 1 {
+								_ = s.projectSvc.RefreshExecutionBase(r.Context(), projectContext)
+							}
+							workDir, wsErr := s.projectSvc.TaskExecutionWorkspace(r.Context(), detail.ID, detail.Instructions, projectContext)
+							if errors.Is(wsErr, project.ErrExecutionWorkspaceMissing) {
+								workDir, wsErr = s.projectSvc.ReconstructTaskExecutionWorkspace(r.Context(), detail.ID, projectContext)
+							}
+							if wsErr == nil && workDir != "" {
+								resp.WorkingDir = workDir
+								resp.PrebuiltTaskWorkspace = true
+							}
 						}
-						workDir, wsErr := s.projectSvc.TaskExecutionWorkspace(r.Context(), detail.ID, detail.Instructions, projectContext)
-						if errors.Is(wsErr, project.ErrExecutionWorkspaceMissing) {
-							workDir, wsErr = s.projectSvc.ReconstructTaskExecutionWorkspace(r.Context(), detail.ID, projectContext)
-						}
-						if wsErr == nil && workDir != "" {
-							resp.WorkingDir = workDir
-							resp.PrebuiltTaskWorkspace = true
-						}
+					}
+				}
+				if resp.WorkingDir == "" && !s.taskIsCustomerScoped(r.Context(), detail) && s.cfg != nil && strings.TrimSpace(s.cfg.WorkspacesDir) != "" {
+					if containerDir, _, cErr := s.taskGitClient().PrepareMultiRepoContainer(r.Context(), s.cfg.WorkspacesDir, detail.ID, nil); cErr == nil && containerDir != "" {
+						resp.WorkingDir = containerDir
+						resp.MultiRepoWorkspace = true
 					}
 				}
 			}
@@ -303,6 +311,9 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		claimContextParts := []string{claimRevision}
 		if reconstruction := project.WorkspaceReconstructionContext(resp.WorkingDir); reconstruction != "" {
 			claimContextParts = append(claimContextParts, reconstruction)
+		}
+		if catalog := s.syncedProjectsCatalogPrompt(r.Context(), detail); catalog != "" {
+			claimContextParts = append(claimContextParts, catalog)
 		}
 		env, prompt, _, cleanupCap, err := s.issueTaskAgent(claimCtx, resp.Task.ID, resp.Attempt.ID, resp.Attempt.AgentName, claimContextParts...)
 		if err != nil {

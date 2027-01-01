@@ -214,6 +214,9 @@ func (r *Runner) detectRepoCodeChanges(ctx context.Context, ws *git.TaskWorkspac
 	if ws == nil || r.gitClient == nil || ws.Path == "" {
 		return false, "", nil
 	}
+	if git.IsMultiRepoContainer(ws.Path) {
+		return r.detectMultiRepoCodeChanges(ctx, ws.Path)
+	}
 	if defaultBranch == "" {
 		defaultBranch = "main"
 	}
@@ -320,6 +323,10 @@ func (r *Runner) streamLogLine(ctx context.Context, attemptID, stream, line stri
 }
 
 func (r *Runner) postExecutionGitFlow(ctx context.Context, ws *git.TaskWorkspace, t *task.Task, att *task.TaskAttempt, claim ClaimTaskResponse, compReq *CompleteAttemptRequest, lane string) {
+	if ws != nil && git.IsMultiRepoContainer(ws.Path) {
+		r.postExecutionMultiRepoGitFlow(ctx, ws, t, att, claim, compReq, lane)
+		return
+	}
 	policy := executionpolicy.FromInstructions(t.Instructions).Restrict(claim.PublicationLimits)
 	if claim.ManagedRelease != nil {
 		// The clean source was observed before this point. Publication belongs

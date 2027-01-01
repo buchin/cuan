@@ -31,7 +31,12 @@ func TestInboxDelegationProtocol(t *testing.T) {
 	if err != nil || dAgent == nil || dAgent.AgentID != "@dev2" {
 		t.Fatal("agent_id in delegation rejected", dAgent, err)
 	}
-	for _, bad := range []string{valid + valid, strings.Replace(valid, "\"p1\"", "\"\"", 1), strings.Replace(valid, "\"title\":", "\"shell\":\"dangerous\",\"title\":", 1), strings.Replace(valid, "}\n```", "} {}\n```", 1), valid + "\n```cuan-task\n{}\n```"} {
+	// Optional initial project_id is valid for internal multi-repo container tasks.
+	optionalProject := strings.Replace(valid, "\"p1\"", "\"\"", 1)
+	if _, dOpt, err := parseInboxDelegation(optionalProject); err != nil || dOpt == nil || dOpt.ProjectID != "" {
+		t.Fatal("optional project_id should be accepted", dOpt, err)
+	}
+	for _, bad := range []string{valid + valid, strings.Replace(valid, "\"user-id\"", "\"\"", 1), strings.Replace(valid, "\"title\":", "\"shell\":\"dangerous\",\"title\":", 1), strings.Replace(valid, "}\n```", "} {}\n```", 1), valid + "\n```cuan-task\n{}\n```"} {
 		if _, _, err := parseInboxDelegation(bad); err == nil {
 			t.Fatal("invalid action accepted", bad)
 		}
