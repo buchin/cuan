@@ -241,12 +241,14 @@ func (s *Server) roomAutoContinueSummary(ctx context.Context, roomID string) *au
 		}
 		return tasks[i].UpdatedAt.After(tasks[j].UpdatedAt)
 	})
+	// Only inspect active tasks (queued/doing/review/blocked) so completed/cancelled
+	// rooms do not show a stale Stop auto-continue button or trigger N+1 lookups.
 	candidates := make([]*task.Task, 0, 4)
-	for idx, item := range tasks {
+	for _, item := range tasks {
 		if item == nil {
 			continue
 		}
-		if idx == 0 || (item.Status != task.TaskStatusDone && item.Status != task.TaskStatusCancelled && item.Status != task.TaskStatusFailed) {
+		if item.Status != task.TaskStatusDone && item.Status != task.TaskStatusCancelled && item.Status != task.TaskStatusFailed {
 			candidates = append(candidates, item)
 			if len(candidates) >= 5 {
 				break

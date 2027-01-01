@@ -428,6 +428,11 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 	if err := s.projectStudioRepo.CreateMessage(ctx, m); err != nil {
 		return err
 	}
+	if len(reusedIDs) == 0 && d.LatestAttempt != nil && s.taskSvc != nil && s.taskSvc.Store() != nil {
+		attemptID := d.LatestAttempt.ID
+		activityID := taskActivityID("task-files", d.ID, key)
+		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: activityID, TaskID: d.ID, AttemptID: &attemptID, ActivityType: "work_files", Author: "Cuan", Message: content, CreatedAt: now})
+	}
 	s.publishInbox(d.SourceRoomID)
 	return nil
 }
