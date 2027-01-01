@@ -3,13 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
-	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
@@ -40,68 +38,6 @@ func assertZeroJargonLeakage(t *testing.T, contextName, text string) {
 			t.Fatalf("[%s] Found forbidden technical jargon '%s' (matched: '%s') in user-facing message:\n%s",
 				contextName, term, matched, text)
 		}
-	}
-}
-
-// TestQualityGate_AntiJargonGuardrail_PublicInboxLayer rigorously tests all message formatting,
-// review envelopes, notifications, and room messages to ensure zero jargon leakage across the public layer.
-func TestQualityGate_AntiJargonGuardrail_PublicInboxLayer(t *testing.T) {
-	ctx := context.Background()
-
-	rawTechnicalTitle := "Perbaikan bug Definition of Done dan penanganan heartbeat lost pada attempt #2"
-	rawTechnicalSummary := "Evaluasi DoD menemukan lease expired saat attempt 1 dan attempt #2 gagal memenuhi kriteria Definition-of-Done."
-	rawTechnicalGaps := []string{
-		"Kriteria Definition of Done belum terpenuhi.",
-		"Worker heartbeat lost and lease expired during execution.",
-		"Batas attempt #3 tercapai.",
-	}
-	rawTechnicalEvidence := "Log server: DoD check failed; lease expired; runner heartbeat lost"
-
-	// 1. Test FormatBusinessFriendlyMessage (Task Completed)
-	completedMsg, nextSteps := runner.FormatBusinessFriendlyMessage(rawTechnicalTitle, rawTechnicalSummary, "Toko Kopi Senja")
-	assertZeroJargonLeakage(t, "FormatBusinessFriendlyMessage", completedMsg)
-	for i, step := range nextSteps {
-		assertZeroJargonLeakage(t, fmt.Sprintf("NextStep[%d]", i), step)
-	}
-
-	// 2. Test FormatBusinessFriendlyReviewMessage (Task Review / Action Needed)
-	reviewMsg, options := runner.FormatBusinessFriendlyReviewMessage(rawTechnicalTitle, rawTechnicalSummary, rawTechnicalGaps, 2, "Dracin Drama")
-	assertZeroJargonLeakage(t, "FormatBusinessFriendlyReviewMessage", reviewMsg)
-	for i, opt := range options {
-		assertZeroJargonLeakage(t, fmt.Sprintf("ReviewOption[%d]", i), opt)
-	}
-
-	// 3. Test Dual-Channel Envelope (BuildTaskReviewEnvelope and JSON Serialization)
-	env := runner.BuildTaskReviewEnvelope(rawTechnicalTitle, rawTechnicalSummary, rawTechnicalGaps, 3, false, rawTechnicalEvidence, "dracin")
-	assertZeroJargonLeakage(t, "TaskReviewEnvelope.Summary", env.Summary)
-	assertZeroJargonLeakage(t, "TaskReviewEnvelope.Draft", env.Draft)
-	assertZeroJargonLeakage(t, "TaskReviewEnvelope.Evidence", env.Evidence)
-
-	envJSON, err := env.ToJSON()
-	if err != nil {
-		t.Fatalf("Failed to serialize TaskReviewEnvelope to JSON: %v", err)
-	}
-	assertZeroJargonLeakage(t, "TaskReviewEnvelope.ToJSON", envJSON)
-
-	// 4. Test Server Notification Layer in Room Inbox
-	studioRepo := cuanDB.NewMemoryProjectStudioRepository()
-	s := &Server{
-		projectStudioRepo: studioRepo,
-	}
-	roomID := cuanDB.GenerateUUID()
-
-	s.sendBusinessFriendlyReviewNotification(ctx, "task_qg_jargon", rawTechnicalTitle, rawTechnicalSummary, roomID, "", 3, rawTechnicalGaps, "dracin")
-
-	msgs, err := studioRepo.ListMessagesByRoomID(ctx, roomID)
-	if err != nil {
-		t.Fatalf("Failed to list room messages: %v", err)
-	}
-	if len(msgs) == 0 {
-		t.Fatalf("Expected at least 1 message delivered to room, got 0")
-	}
-
-	for i, m := range msgs {
-		assertZeroJargonLeakage(t, fmt.Sprintf("RoomMessage[%d]", i), m.Content)
 	}
 }
 

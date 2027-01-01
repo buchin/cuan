@@ -1,11 +1,9 @@
 package server
 
 import (
-	"context"
 	"strings"
 	"testing"
 
-	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
 )
@@ -114,48 +112,6 @@ func TestS65T3_InfraFault_ScrumEngineClassification(t *testing.T) {
 	// Must NOT claim that 3 revision attempts were exhausted
 	if strings.Contains(res.Explanation, "telah mencapai batas 3 attempt perbaikan") || strings.Contains(res.Explanation, "batas 3x revisi") {
 		t.Fatalf("infra disconnect must NOT claim revision attempt quota exhausted, got:\n%s", res.Explanation)
-	}
-}
-
-// TestS65T3_SingleBubble_Idempotency verifies that background review notifications
-// do not generate duplicate bubbles in the active conversation room.
-func TestS65T3_SingleBubble_Idempotency(t *testing.T) {
-	ctx := context.Background()
-	studioRepo := cuanDB.NewMemoryProjectStudioRepository()
-	s := &Server{
-		projectStudioRepo: studioRepo,
-	}
-
-	roomA := cuanDB.GenerateUUID()
-	roomB := cuanDB.GenerateUUID()
-
-	// Initial notification
-	s.sendBusinessFriendlyReviewNotification(ctx, "task_t3_idemp", "Perbaikan Layout Katalog", "Katalog telah diperbarui", roomA, roomB, 2, []string{
-		"Perlu penyesuaian kontras warna",
-	}, "Toko Hijau")
-
-	msgsA, err := studioRepo.ListMessagesByRoomID(ctx, roomA)
-	if err != nil {
-		t.Fatalf("failed to list messages in roomA: %v", err)
-	}
-	if len(msgsA) != 1 {
-		t.Fatalf("expected 1 message in roomA, got %d", len(msgsA))
-	}
-
-	// Call again with the exact same review event (simulating overlapping background push & re-evaluation)
-	s.sendBusinessFriendlyReviewNotification(ctx, "task_t3_idemp", "Perbaikan Layout Katalog", "Katalog telah diperbarui", roomA, roomB, 2, []string{
-		"Perlu penyesuaian kontras warna",
-	}, "Toko Hijau")
-
-	msgsA2, _ := studioRepo.ListMessagesByRoomID(ctx, roomA)
-	// Single-bubble idempotency must prevent a duplicate 2nd bubble!
-	if len(msgsA2) != 1 {
-		t.Fatalf("expected single-bubble idempotency (1 message), got %d duplicate messages", len(msgsA2))
-	}
-
-	msgsB, _ := studioRepo.ListMessagesByRoomID(ctx, roomB)
-	if len(msgsB) != 1 {
-		t.Fatalf("expected 1 message in cross-room roomB, got %d", len(msgsB))
 	}
 }
 

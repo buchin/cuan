@@ -63,22 +63,6 @@ func retryableInboxReviewProvider(ctx context.Context, failure string, safe bool
 	return review && attachments == 0 && safe && ctx.Err() == nil && failure == inboxReviewProviderWaiting
 }
 
-// Older workers converted a provider failure into a completed deterministic
-// assessment. Re-evaluate that exact snapshot once; do not rerun task execution
-// or rewrite the discarded provider result as a successful model review.
-func legacyReviewProviderFailed(q db.InboxRequest) bool {
-	if q.State != "completed" {
-		return false
-	}
-	for i := len(q.Steps) - 1; i >= 0; i-- {
-		step := q.Steps[i]
-		if step.Kind == "result_validation" {
-			return step.Text == "The provider timed out." || step.Text == "The provider reported a failure." || step.Text == "The runtime stopped without a final result."
-		}
-	}
-	return false
-}
-
 // Keep the original policies verbatim. Only definitions of absent optional
 // native observations can be omitted; outcome, scope and acceptance rules remain.
 // Unknown input falls back to the full contract, never a permissive review.

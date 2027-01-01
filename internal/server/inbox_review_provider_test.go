@@ -185,8 +185,4 @@ func TestReviewProviderRetryRequiresNativeProofAndCurrentToolFreeMode(t *testing
 			t.Fatal("review retry proof changed")
 		}
 	}
-	q := db.InboxRequest{State: "completed", Steps: []db.InboxStep{{Kind: "result_validation", Text: "The provider timed out."}, {Kind: "result_validation", Text: "Provider reply validated."}}}
-	if legacyReviewProviderFailed(q) {
-		t.Fatal("successful later provider result treated as failed")
-	}
 }

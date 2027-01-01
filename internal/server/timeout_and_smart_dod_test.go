@@ -3,11 +3,9 @@ package server
 import (
 	"context"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
-	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/terminal"
@@ -135,38 +133,3 @@ func TestInboxDelegation_RetryLimit_MultiRoomProactiveChat(t *testing.T) {
 
 }
 
-func TestServer_SendBusinessFriendlyReviewNotification(t *testing.T) {
-	ctx := context.Background()
-	studioRepo := cuanDB.NewMemoryProjectStudioRepository()
-	s := &Server{
-		projectStudioRepo: studioRepo,
-	}
-
-	roomA := cuanDB.GenerateUUID()
-	roomB := cuanDB.GenerateUUID()
-
-	s.sendBusinessFriendlyReviewNotification(ctx, "task_rev_123", "Pembaruan Banner Diskon", "Banner diskon toko telah dirancang", roomA, roomB, 3, []string{
-		"Ukuran banner perlu disesuaikan dengan proporsi mobile",
-	})
-
-	msgsA, _ := studioRepo.ListMessagesByRoomID(ctx, roomA)
-	msgsB, _ := studioRepo.ListMessagesByRoomID(ctx, roomB)
-
-	if len(msgsA) != 1 {
-		t.Fatalf("expected 1 message in roomAlpha, got %d", len(msgsA))
-	}
-	if len(msgsB) != 1 {
-		t.Fatalf("expected 1 message in roomBeta, got %d", len(msgsB))
-	}
-
-	content := msgsA[0].Content
-	if !strings.Contains(content, "Pembaruan penting untuk toko Anda") {
-		t.Fatalf("expected warm business greeting, got: %s", content)
-	}
-	if !strings.Contains(content, "Opsi Tindak Lanjut") {
-		t.Fatalf("expected follow up options, got: %s", content)
-	}
-	if !strings.Contains(content, "/inbox/"+roomB+"?work=task_rev_123") {
-		t.Fatalf("expected task link, got: %s", content)
-	}
-}

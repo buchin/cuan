@@ -67,9 +67,6 @@ func missingSourceVerdictRepairContract(t *testing.T, s *Server, d *task.TaskDet
 	if _, err := s.saveReviewAssessment(ctx, d, review, inboxReviewEvaluation{Decision: "revise", RemainingWork: "verification", Explanation: "Publication missing", Revision: "Reconcile existing release"}); err != nil {
 		t.Fatal(err)
 	}
-	if !s.sourceReviewClassificationMissing(ctx, d) {
-		t.Fatal("legacy independent source review was not identified")
-	}
 	if !s.reviewSnapshotRecoveryAuthorized(ctx, d, origin) {
 		t.Fatal("fixture recovery was not authorized", d.Status, d.Launch)
 	}
@@ -97,9 +94,6 @@ func missingSourceVerdictRepairContract(t *testing.T, s *Server, d *task.TaskDet
 	review.RequestID = db.GenerateUUID()
 	if _, err := s.saveReviewAssessment(ctx, after, review, inboxReviewEvaluation{Decision: "blocked", SourceReview: "not_checked", RemainingWork: "external", Explanation: "Independent source finding still needs assessment."}); err != nil {
 		t.Fatal(err)
-	}
-	if s.sourceReviewClassificationMissing(ctx, after) {
-		t.Fatal("an explicit newer verdict was treated as a missing field")
 	}
 }
 

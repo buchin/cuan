@@ -9,7 +9,6 @@ import (
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
-	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -518,63 +517,6 @@ func (s *Server) needsPublicationAssessmentRefresh(ctx context.Context, detail *
 	}
 	observation := s.inboxReviewPublication(ctx, detail)
 	return observation != nil && observation.Required && !observation.Verified
-}
-
-func (s *Server) sendBusinessFriendlyReviewNotification(ctx context.Context, taskID, title, summary, currentRoomID, sourceRoomID string, attemptNum int, gaps []string, projectName ...string) {
-	if s.projectStudioRepo == nil {
-		return
-	}
-	content, _ := runner.FormatBusinessFriendlyReviewMessage(title, summary, gaps, attemptNum, projectName...)
-	linkTask := task.Task{ID: strings.TrimSpace(taskID)}
-	if s.taskSvc != nil {
-		if detail, err := s.taskSvc.GetTaskDetail(ctx, linkTask.ID); err == nil && detail != nil {
-			linkTask = detail.Task
-		}
-	}
-	linkRoom := strings.TrimSpace(sourceRoomID)
-	if linkRoom == "" {
-		linkRoom = strings.TrimSpace(currentRoomID)
-	}
-	taskLink := fmt.Sprintf("\n\n[Tinjau rincian pekerjaan](%s)", taskRoomWebPath(linkTask, linkRoom))
-	fullMsg := content + taskLink
-
-	rooms := make(map[string]bool)
-	if currentRoomID != "" {
-		rooms[currentRoomID] = true
-	}
-	if sourceRoomID != "" {
-		rooms[sourceRoomID] = true
-	}
-
-	for rID := range rooms {
-		// Single-bubble idempotency: do not create duplicate bubble if an identical message exists in room
-		if msgs, err := s.projectStudioRepo.ListRecentMessagesByRoomID(ctx, rID, 5); err == nil && len(msgs) > 0 {
-			alreadySent := false
-			for i := len(msgs) - 1; i >= 0 && i >= len(msgs)-5; i-- {
-				if msgs[i].Content == fullMsg || (strings.Contains(msgs[i].Content, taskID) && strings.Contains(msgs[i].Content, content)) {
-					alreadySent = true
-					break
-				}
-			}
-			if alreadySent {
-				continue
-			}
-		}
-
-		msg := &db.ProjectMessage{
-			ID:         db.GenerateUUID(),
-			RoomID:     rID,
-			AuthorType: "agent",
-			AuthorID:   "cuan_assistant",
-			AuthorName: "Cuan",
-			Content:    fullMsg,
-			CreatedAt:  time.Now().UTC(),
-			UpdatedAt:  time.Now().UTC(),
-		}
-		if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
-			s.publishInbox(rID)
-		}
-	}
 }
 
 // recoverPendingAutoApplyRelease retries auto-apply for tasks whose saved review

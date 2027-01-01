@@ -6,44 +6,9 @@ import (
 	"testing"
 	"time"
 
-	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
 )
-
-func TestServer_DynamicContext_NonOlshopGreeting(t *testing.T) {
-	ctx := context.Background()
-	studioRepo := cuanDB.NewMemoryProjectStudioRepository()
-	s := &Server{
-		projectStudioRepo: studioRepo,
-	}
-
-	roomA := cuanDB.GenerateUUID()
-
-	// Notify review for "dracin" project
-	s.sendBusinessFriendlyReviewNotification(ctx, "task_dracin_1", "Optimasi Buffer Subtitle", "Subtitle buffering telah diminimalisir", roomA, "", 2, []string{
-		"Perlu verifikasi codec di aplikasi mobile",
-	}, "dracin")
-
-	msgs, err := studioRepo.ListMessagesByRoomID(ctx, roomA)
-	if err != nil {
-		t.Fatalf("failed to list messages: %v", err)
-	}
-	if len(msgs) != 1 {
-		t.Fatalf("expected 1 message, got %d", len(msgs))
-	}
-
-	content := msgs[0].Content
-	// Must NOT contain "toko Anda"
-	if strings.Contains(strings.ToLower(content), "toko anda") {
-		t.Fatalf("greeting for non-olshop project 'dracin' must NOT contain 'toko Anda', got:\n%s", content)
-	}
-
-	// Must contain project name "dracin"
-	if !strings.Contains(content, "dracin") {
-		t.Fatalf("expected project name 'dracin' in content, got:\n%s", content)
-	}
-}
 
 func TestServer_InvestigationTask_ReaperTimeoutIs5m(t *testing.T) {
 	s, _, _, _ := inboxFixture(t)

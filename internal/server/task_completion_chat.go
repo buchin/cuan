@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
-	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -126,27 +125,11 @@ func (s *Server) attachReviewedTaskImages(ctx context.Context, q db.InboxRequest
 	return output
 }
 
-func isInvestigationTask(d *task.TaskDetailResponse) bool {
-	if d == nil {
-		return false
-	}
-	return d.ExecutionCategory == task.ExecutionCategoryReadOnly || task.ScopePublicationPolicy(&d.Task).ReadOnlyRepository
-}
-
-func isPostInvestigationTaskWithGaps(d *task.TaskDetailResponse) bool {
-	// Blanket post-investigation "Eksekusi Perbaikan: Audit ... (read-only)"
-	// approval cards were bureaucratic, hid priority choices, and suppressed
-	// structured next_options chips across all projects (previously patched only
-	// for Server Ops). Let completed audits fall through to next_options instead.
-	return false
-}
-
 func hasExistingFollowupProposalInMessages(msgs []db.ProjectMessage, d *task.TaskDetailResponse) bool {
-	if d == nil || len(msgs) == 0 {
+	if d == nil || len(msgs) == 0 || d.ID == "" {
 		return false
 	}
 	closingID := delegationMessageID("task-completed-closing:" + d.ID)
-	derivedTitle := derivePostInvestigationPlanTitle(d.Title)
 	for _, m := range msgs {
 		if m.AuthorType != "agent" || m.ID == closingID {
 			continue
@@ -154,11 +137,10 @@ func hasExistingFollowupProposalInMessages(msgs []db.ProjectMessage, d *task.Tas
 		if !d.CreatedAt.IsZero() && !m.CreatedAt.IsZero() && m.CreatedAt.Before(d.CreatedAt) {
 			continue
 		}
-		plan := parseInboxApprovalPlan(m.Content)
-		if plan == nil {
+		if parseInboxApprovalPlan(m.Content) == nil {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(plan.Title), derivedTitle) || (d.ID != "" && strings.Contains(m.Content, "/tasks/"+d.ID)) {
+		if strings.Contains(m.Content, "/tasks/"+d.ID) {
 			return true
 		}
 	}
@@ -174,77 +156,6 @@ func (s *Server) hasExistingFollowupProposal(ctx context.Context, roomID string,
 		return false
 	}
 	return hasExistingFollowupProposalInMessages(msgs, d)
-}
-
-func derivePostInvestigationPlanTitle(rawTitle string) string {
-	title := strings.TrimSpace(rawTitle)
-	if title == "" {
-		return "Eksekusi Perbaikan Pasca Analisis Mandiri"
-	}
-	lower := strings.ToLower(title)
-	prefixes := []string{
-		"sesi analisis mandiri:",
-		"sesi analisis mandiri -",
-		"sesi analisis mandiri",
-		"investigasi:",
-		"investigasi -",
-		"audit:",
-		"audit -",
-		"pemeriksaan:",
-		"pemeriksaan -",
-		"evaluasi:",
-		"evaluasi -",
-		"penelusuran:",
-		"penelusuran -",
-	}
-	for _, p := range prefixes {
-		if strings.HasPrefix(lower, p) {
-			remaining := strings.TrimSpace(title[len(p):])
-			if remaining != "" {
-				return "Eksekusi Perbaikan: " + remaining
-			}
-			return "Eksekusi Perbaikan Pasca Analisis Mandiri"
-		}
-	}
-	return "Eksekusi Perbaikan: " + title
-}
-
-func generatePostInvestigationApprovalPlan(d *task.TaskDetailResponse) inboxApprovalPlan {
-	planTitle := derivePostInvestigationPlanTitle(d.Title)
-	if len([]rune(planTitle)) > 200 {
-		planTitle = string([]rune(planTitle)[:197]) + "..."
-	}
-
-	summary := strings.TrimSpace(d.Summary)
-	desc := fmt.Sprintf("Implementasi langkah perbaikan konkret berdasarkan temuan hasil analisis (%s):\n\n%s\n\nDefinition of Done:\n- Mengatasi seluruh celah dan kendala yang teridentifikasi pada hasil audit/analisis.\n- Menjalankan targeted test dan verifikasi fungsional hingga lulus.\n- Memastikan hasil terverifikasi dan siap digunakan.", d.Title, summary)
-	if len([]rune(desc)) > 6000 {
-		desc = string([]rune(desc)[:5997]) + "..."
-	}
-
-	projectID := strings.TrimSpace(d.ProjectID)
-	projectName := ""
-	if projectID == "" {
-		projectName = strings.TrimSpace(d.ProjectName)
-		if projectName == "" {
-			projectID = "default"
-		}
-	}
-
-	execCat := task.ExecutionCategoryCode
-	requiredStages := []string{"implement", "verify"}
-	if d.ExecutionCategory == task.ExecutionCategoryOps || project.IsOpsProjectName(d.ProjectID) || project.IsOpsProjectName(d.ProjectName) {
-		execCat = task.ExecutionCategoryOps
-		requiredStages = nil
-	}
-
-	return inboxApprovalPlan{
-		Title:             planTitle,
-		Description:       desc,
-		ProjectID:         projectID,
-		ProjectName:       projectName,
-		ExecutionCategory: execCat,
-		RequiredStages:    requiredStages,
-	}
 }
 
 type completionCopyStrings struct {
