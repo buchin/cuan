@@ -524,15 +524,18 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 	}
 	verification, verificationErr := task.VerificationIntentForLaunch(&detail.Task, &job)
 	if verificationErr != nil {
-		return finish("stopped", "The verification scope could not be validated.")
+		log.Printf("[TaskLaunch] task=%s launch=%s verification scope error: %v", job.TaskID, job.ID, verificationErr)
+		return finish("stopped", "The verification scope could not be validated ("+verificationErr.Error()+").")
 	}
 	liveInspection, inspectionErr := task.LiveInspectionForLaunch(&detail.Task, &job)
 	if inspectionErr != nil {
+		log.Printf("[TaskLaunch] task=%s launch=%s inspection scope error: %v", job.TaskID, job.ID, inspectionErr)
 		return finish("stopped", task.InspectionScopePreparationError)
 	}
 	nativeRelease, nativeErr := task.NativeReleaseIntentForLaunch(&detail.Task, &job)
 	if nativeErr != nil {
-		return finish("stopped", "The native release scope could not be validated.")
+		log.Printf("[TaskLaunch] task=%s launch=%s native release scope error: %v", job.TaskID, job.ID, nativeErr)
+		return finish("stopped", "The native release scope could not be validated ("+nativeErr.Error()+").")
 	}
 	recoverySource := automaticRecoverySource(detail, job.RequestID)
 	// Inbox-created tasks use the source message as their stable task ID. A
@@ -805,7 +808,7 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 		return finish(state, reason)
 	}
 	if isRetryableTaskLaunchProblem(problem.Code) {
-		if job.Checks >= 10 && problem.Code != "execution_storage" && problem.Code != "provider_capacity" && problem.Code != "provider_unavailable" && problem.Code != "project_concurrency_busy" && problem.Code != "repository_preparing" {
+		if job.Checks >= 25 && problem.Code != "execution_storage" && problem.Code != "provider_capacity" && problem.Code != "provider_unavailable" && problem.Code != "project_concurrency_busy" && problem.Code != "repository_preparing" {
 			return finish("stopped", "The task reached maximum queue retry attempts waiting for project concurrency or provider availability. Check active work or run again.")
 		}
 		status := task.TaskStatusQueued
