@@ -393,6 +393,9 @@ func TestRunnerRecoveryContextRetainsRevisionCommentsAndRoomPointer(t *testing.T
 	if _, err := s.taskSvc.AddComment(ctx, d.ID, "owner", "Revision requested:\nDojo and Nerd share the same production server."); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.taskSvc.AddComment(ctx, d.ID, "owner", "Revision requested:\nScope: read-only repository. Do not push. Do not deploy. Verify only the existing result."); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.taskSvc.AddComment(ctx, d.ID, "owner", "Revision requested:\nStore NERD_API_SECRET in Secrets (/settings/secrets), never in chat."); err != nil {
 		t.Fatal(err)
 	}
@@ -411,6 +414,9 @@ func TestRunnerRecoveryContextRetainsRevisionCommentsAndRoomPointer(t *testing.T
 	}
 	if !strings.Contains(got, "Store NERD_API_SECRET in Secrets") {
 		t.Fatalf("expected latest Revision requested comment retained, got:\n%s", got)
+	}
+	if strings.Contains(got, "Scope: read-only repository") {
+		t.Fatalf("ephemeral verifier read-only comment must not leak into retained revisions:\n%s", got)
 	}
 	if strings.Contains(got, "Ordinary note without prefix") {
 		t.Fatalf("unexpected non-revision comment included:\n%s", got)

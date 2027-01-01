@@ -456,7 +456,8 @@ func (s *Server) runnerRecoveryContext(ctx context.Context, taskID, currentAttem
 			continue
 		}
 		text := strings.TrimSpace(a.Message)
-		if text == "" || seenRev[text] {
+		body := strings.TrimLeft(strings.TrimPrefix(text, "Revision requested:"), "\r\n ")
+		if text == "" || seenRev[text] || isTypedSystemLaunchRevision(body) || strings.HasPrefix(body, "Scope: read-only repository") {
 			continue
 		}
 		seenRev[text] = true

@@ -640,7 +640,10 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			}
 			// Save feedback before exposing work to the queue. Once published,
 			// an attempt belongs to its worker and must not be reset by this handler.
-			if revision != "" {
+			// Never persist typed system verifier/inspection envelopes as permanent
+			// owner "Revision requested:" comments — doing so leaks an ephemeral
+			// read-only scope into subsequent release/implementation attempts.
+			if revision != "" && !isTypedSystemLaunchRevision(revision) {
 				if _, e := s.taskSvc.AddComment(r.Context(), taskID, "owner", "Revision requested:\n"+revision); e != nil {
 					respondJSONError(w, 503, "Could not save revision feedback. Execution did not start.")
 					return
