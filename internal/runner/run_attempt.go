@@ -138,7 +138,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		} else {
 			err = verifySourceRepository(ctx, workingDir, claim.Verification.SourceCommit)
 		}
-	} else if claim.PrebuiltTaskWorkspace && claim.WorkingDir != "" && lane == task.ExecutionCategoryCode {
+	} else if claim.PrebuiltTaskWorkspace && claim.WorkingDir != "" && (lane == task.ExecutionCategoryCode || lane == task.ExecutionCategoryOps) {
 		workingDir = claim.WorkingDir
 		defaultBranch := claim.DefaultBranch
 		if defaultBranch == "" {

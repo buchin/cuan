@@ -501,6 +501,12 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 		if !nativeRoot && root != nil && g.ArtifactRoot != nil && s.isVerifiedTaskWorktree(ctx, latest, root.Name()) {
 			nativeRoot, prebuiltWorktree = true, true
 		}
+		if !nativeRoot && root != nil && latest.ExecutionCategory == task.ExecutionCategoryOps && git.HasGitDir(root.Name()) {
+			if checkedOut := taskOpsCheckedOutBranch(ctx, root.Name(), latest.ID); checkedOut != "" {
+				branch = checkedOut
+				nativeRoot = true
+			}
+		}
 		if nativeRoot {
 			if branch == "" && prebuiltWorktree {
 				branch = taskWorktreeCheckedOutBranch(ctx, root.Name())
@@ -538,6 +544,23 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 			}
 		} else if publish {
 			err = errors.New("The native execution workspace could not be verified. Local work is preserved")
+		} else if latest.ExecutionCategory == task.ExecutionCategoryOps && root != nil && git.HasGitDir(root.Name()) {
+			defaultBranch := "main"
+			if p, pErr := s.projectSvc.Get(ctx, latest.ProjectID); pErr == nil && p != nil && strings.TrimSpace(p.DefaultBranch) != "" {
+				defaultBranch = strings.TrimSpace(p.DefaultBranch)
+			}
+			if repoHeadDiffersFromRemoteDefault(ctx, root.Name(), defaultBranch) {
+				err = fmt.Errorf("Cannot push ops task from shared branch without an isolated task branch; commit on task/%s so your exact commit is pushed instead of origin/%s", latest.ID, defaultBranch)
+			} else {
+				var pushed project.TaskPushResult
+				pushed, err = s.projectSvc.PushTaskBranchWithDetails(ctx, g.TaskID, latest.ProjectID, latest.Instructions)
+				if err == nil {
+					commit = pushed.CommitSHA
+					branch = pushed.Branch
+					remoteRef = pushed.RemoteRef
+					repoURL = pushed.RepoURL
+				}
+			}
 		} else {
 			var pushed project.TaskPushResult
 			pushed, err = s.projectSvc.PushTaskBranchWithDetails(ctx, g.TaskID, latest.ProjectID, latest.Instructions)

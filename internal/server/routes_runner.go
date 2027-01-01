@@ -278,11 +278,15 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 			resp.ProjectRepo, resp.RepoURL, resp.RepoOwner, resp.RepoName = "", "", "", ""
 			resp.DefaultBranch, resp.DeployBranch = "", ""
 		} else if !external && s.projectSvc != nil && resp.Verification == nil && resp.LiveInspection == nil && detailErr == nil && detail != nil {
-			if lane := task.NormalizeExecutionCategory(detail.ExecutionCategory); lane == "" || lane == task.ExecutionCategoryCode {
+			lane := task.NormalizeExecutionCategory(detail.ExecutionCategory)
+			policy := executionpolicy.FromInstructions(detail.Instructions).Restrict(resp.PublicationLimits)
+			isCodeLane := lane == "" || lane == task.ExecutionCategoryCode
+			isWritableOps := lane == task.ExecutionCategoryOps && !policy.DenyPush && !policy.ReadOnlyRepository
+			if isCodeLane || isWritableOps {
 				if detail.ProjectID != "" {
 					if projectContext, contextErr := s.projectSvc.TaskContext(r.Context(), detail.ProjectID, detail.Instructions); contextErr == nil && projectContext != nil && projectContext.LocalPath != "" {
 						if _, stErr := os.Stat(filepath.Join(projectContext.LocalPath, ".git")); stErr == nil {
-							if len(detail.Attempts) <= 1 {
+							if isCodeLane && len(detail.Attempts) <= 1 {
 								_ = s.projectSvc.RefreshExecutionBase(r.Context(), projectContext)
 							}
 							workDir, wsErr := s.projectSvc.TaskExecutionWorkspace(r.Context(), detail.ID, detail.Instructions, projectContext)
@@ -296,7 +300,7 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 				}
-				if resp.WorkingDir == "" && !s.taskIsCustomerScoped(r.Context(), detail) && s.cfg != nil && strings.TrimSpace(s.cfg.WorkspacesDir) != "" {
+				if isCodeLane && resp.WorkingDir == "" && !s.taskIsCustomerScoped(r.Context(), detail) && s.cfg != nil && strings.TrimSpace(s.cfg.WorkspacesDir) != "" {
 					if containerDir, _, cErr := s.taskGitClient().PrepareMultiRepoContainer(r.Context(), s.cfg.WorkspacesDir, detail.ID, nil); cErr == nil && containerDir != "" {
 						resp.WorkingDir = containerDir
 						resp.MultiRepoWorkspace = true

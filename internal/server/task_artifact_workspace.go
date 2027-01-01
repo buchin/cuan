@@ -73,6 +73,9 @@ func (s *Server) taskExecutionRoot(ctx context.Context, grant taskAgentGrant, de
 	}
 	base, err := filepath.EvalSymlinks(s.cfg.WorkspacesDir)
 	if err != nil {
+		if detail.ExecutionCategory == task.ExecutionCategoryOps {
+			return grant.ArtifactRoot, keep, nil
+		}
 		return nil, keep, errors.New("The native task workspace is not available yet; saved files are preserved")
 	}
 	path := filepath.Join(base, grant.TaskID)
@@ -161,4 +164,38 @@ func taskWorktreeCheckedOutBranch(ctx context.Context, repoDir string) string {
 		return branch
 	}
 	return ""
+}
+
+func taskOpsCheckedOutBranch(ctx context.Context, repoDir, taskID string) string {
+	if repoDir == "" {
+		return ""
+	}
+	out, err := exec.CommandContext(ctx, "git", "-C", repoDir, "symbolic-ref", "--short", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	branch := strings.TrimSpace(string(out))
+	if branch == "task/"+taskID || strings.HasPrefix(branch, "cuan/task-") || strings.HasPrefix(branch, "cuan/recovered-") {
+		return branch
+	}
+	return ""
+}
+
+func repoHeadDiffersFromRemoteDefault(ctx context.Context, repoDir, defaultBranch string) bool {
+	if repoDir == "" {
+		return false
+	}
+	branch := strings.TrimSpace(defaultBranch)
+	if branch == "" {
+		branch = "main"
+	}
+	headOut, headErr := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--verify", "HEAD").Output()
+	if headErr != nil {
+		return false
+	}
+	remoteOut, remoteErr := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--verify", "refs/remotes/origin/"+branch+"^{commit}").Output()
+	if remoteErr != nil {
+		return false
+	}
+	return strings.TrimSpace(string(headOut)) != strings.TrimSpace(string(remoteOut))
 }

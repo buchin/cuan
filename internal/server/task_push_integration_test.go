@@ -440,3 +440,140 @@ func TestPrebuiltWorktreePublishSucceedsRealGit(t *testing.T) {
 		t.Fatalf("expected 409 for raw project.LocalPath publish, got %d: %s", badRec.Code, badRec.Body.String())
 	}
 }
+
+func TestOpsTaskPushUsesActualTaskBranchAndRejectsStaleOriginMain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real git ops push test in short mode")
+	}
+	s, ownerToken, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	source := filepath.Join(root, "source")
+	remote := filepath.Join(root, "remote.git")
+	actualGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		out, e := exec.Command(actualGit, args...).CombinedOutput()
+		if e != nil {
+			t.Fatal(string(out), e)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "--bare", remote)
+	run("init", "--initial-branch=main", source)
+	if err := os.WriteFile(filepath.Join(source, "README"), []byte("initial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("-C", source, "add", "README")
+	run("-C", source, "commit", "-m", "Base commit")
+	baseCommit := run("-C", source, "rev-parse", "HEAD")
+	run("-C", source, "remote", "add", "origin", "https://github.com/fixture/repo.git")
+	run("-C", source, "update-ref", "refs/remotes/origin/main", baseCommit)
+
+	projects := project.NewMemoryStore()
+	p := &project.Project{ID: "ops-repo-proj", Name: "Ops Repo", RepoURL: "https://github.com/fixture/repo", LocalPath: source, DefaultBranch: "main", UpdatedAt: time.Now()}
+	if err := projects.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	svc := project.NewService(projects, cuangit.NewClient(), s.cfg.AuthSecret, filepath.Join(root, "workspaces"))
+	s.SetProjectService(svc)
+	s.taskSvc = task.NewService(task.NewMemoryStore(), svc)
+	s.cfg.WorkspacesDir = filepath.Join(root, "native-workspaces")
+	s.runnerSvc = runner.NewService(runner.NewMemoryStore(s.taskSvc.Store()), s.taskSvc.Store())
+	if _, err := s.runnerSvc.Heartbeat(ctx, runner.HeartbeatRequest{RunnerID: "ops-runner", Hostname: "fixture"}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	owner, _ := s.authSvc.ValidateToken(ctx, ownerToken)
+	path, _ := githubConnectionPath(owner.ID)
+	if err := cuangit.SaveConnection(path, s.cfg.AuthSecret, "fixture-token", cuangit.Account{Login: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	quote := func(value string) string { raw, _ := json.Marshal(value); return string(raw) }
+	bin := t.TempDir()
+	wrapper := "#!/usr/bin/env python3\nimport os,sys\na=sys.argv[1:]\na=[" + quote(remote) + " if x=='https://github.com/fixture/repo.git' else x for x in a]\nos.execv(" + quote(actualGit) + ",['git']+a)\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	now := time.Now().UTC()
+	q := db.InboxRequest{OwnerID: owner.ID, AgentID: "agent_lifecycle", RoomID: room.RoomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), State: "queued", CreatedAt: now, Deadline: now.Add(time.Hour), PayloadHash: "approved"}
+	if _, _, err := s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, q, &db.ProjectMessage{ID: q.MessageID, RoomID: q.RoomID, AuthorType: "user", Content: "Route magic link through Dojo", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	instructions := "Publication policy contract: allow_push=true allow_deploy=true read_only_repository=false\nRoute magic link through Dojo."
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		SourceRoomID:      q.RoomID,
+		SourceMessageID:   q.MessageID,
+		AssignedAgent:     q.AgentID,
+		ProjectID:         p.ID,
+		ExecutionCategory: task.ExecutionCategoryOps,
+		Title:             "Activate magic link",
+		Instructions:      instructions,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := s.taskSvc.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{RunnerID: "ops-runner", AgentName: "agent_lifecycle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning})
+	_, _, capToken, cleanup, err := s.issueTaskAgent(context.WithValue(ctx, taskAgentWorkspaceKey{}, source), created.ID, attempt.ID, "agent_lifecycle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	// 1. Ops task committed on main ahead of origin/main must fail 409 instead of pushing stale origin/main from a new worktree.
+	if err := os.WriteFile(filepath.Join(source, "main_ahead.txt"), []byte("unpushed on main"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("-C", source, "add", "main_ahead.txt")
+	run("-C", source, "commit", "-m", "Ahead on main")
+	reqAhead := httptest.NewRequest("POST", "/api/v1/task-agent/"+created.ID+"/push", nil)
+	reqAhead.Header.Set("Authorization", "Bearer "+capToken)
+	recAhead := httptest.NewRecorder()
+	s.Router().ServeHTTP(recAhead, reqAhead)
+	if recAhead.Code != 409 {
+		t.Fatalf("expected 409 when ops HEAD is ahead on shared main, got %d: %s", recAhead.Code, recAhead.Body.String())
+	}
+
+	// 2. Ops task committed on task/<id> in the shared repo pushes that exact commit, never stale origin/main.
+	taskBranch := "task/" + created.ID
+	run("-C", source, "checkout", "-b", taskBranch)
+	if err := os.WriteFile(filepath.Join(source, "dojo.php"), []byte("<?php // dojo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("-C", source, "add", "dojo.php")
+	run("-C", source, "commit", "-m", "Route through Dojo")
+	wantCommit := run("-C", source, "rev-parse", "HEAD")
+	if wantCommit == baseCommit {
+		t.Fatal("expected new commit distinct from origin/main")
+	}
+	reqTask := httptest.NewRequest("POST", "/api/v1/task-agent/"+created.ID+"/push", nil)
+	reqTask.Header.Set("Authorization", "Bearer "+capToken)
+	recTask := httptest.NewRecorder()
+	s.Router().ServeHTTP(recTask, reqTask)
+	if recTask.Code != 200 {
+		t.Fatalf("expected 200 pushing ops task branch, got %d: %s", recTask.Code, recTask.Body.String())
+	}
+	var receipt struct {
+		Commit string `json:"commit_sha"`
+		Branch string `json:"branch"`
+		Pushed bool   `json:"pushed"`
+	}
+	if err := json.Unmarshal(recTask.Body.Bytes(), &receipt); err != nil {
+		t.Fatal(err)
+	}
+	if !receipt.Pushed || receipt.Commit != wantCommit || receipt.Branch != taskBranch {
+		t.Fatalf("unexpected ops push receipt: %+v (want branch=%s commit=%s, base=%s)", receipt, taskBranch, wantCommit, baseCommit)
+	}
+	if got := run("--git-dir", remote, "rev-parse", "refs/heads/"+taskBranch); got != wantCommit {
+		t.Fatalf("remote branch mismatch: got %s, want %s", got, wantCommit)
+	}
+}
