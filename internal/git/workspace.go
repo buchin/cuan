@@ -382,6 +382,17 @@ func (c *Client) checkoutRetainedTaskBranch(ctx context.Context, dir, branch, ba
 	return nil
 }
 
+// isGitRepoRoot reports whether dir itself is the top-level of a Git working
+// tree (or bare repo), preventing git -C from walking up into a parent repo and
+// falsely matching an unrelated branch when dir is empty or uninitialized.
+func (c *Client) isGitRepoRoot(ctx context.Context, dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		return true
+	}
+	out, err := exec.CommandContext(ctx, c.gitBinary, "-C", dir, "rev-parse", "--is-bare-repository").Output()
+	return err == nil && strings.TrimSpace(string(out)) == "true"
+}
+
 // Import the selected cache ref without changing its working tree or the
 // retained task branch. A local clone's HEAD need not be the selected branch.
 func (c *Client) bindWorkspaceBase(ctx context.Context, source, destination, branch string) (string, error) {
@@ -396,6 +407,12 @@ func (c *Client) bindWorkspaceBase(ctx context.Context, source, destination, bra
 	source, err = filepath.Abs(source)
 	if err != nil {
 		return "", err
+	}
+	if !c.isGitRepoRoot(ctx, source) {
+		if source != destination {
+			return c.bindWorkspaceBase(ctx, "", destination, branch)
+		}
+		return "", nil
 	}
 	for _, ref := range []string{"refs/remotes/origin/" + branch, "refs/heads/" + branch} {
 		if exec.CommandContext(ctx, c.gitBinary, "-C", source, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}").Run() != nil {
