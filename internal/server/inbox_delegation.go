@@ -692,7 +692,9 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	}
 	if d.ProjectID != "" && (room.ProjectID == "default" || room.ProjectID == "" || s.isCustomerRoom(ctx, q.RoomID) || (roomAgentID(room.Topic) != "" && room.ProjectID != d.ProjectID)) {
 		room.ProjectID = d.ProjectID
-		_ = s.projectStudioRepo.UpdateRoom(ctx, room)
+		if err := s.projectStudioRepo.UpdateRoom(ctx, room); err != nil {
+			log.Printf("[delegation] room=%s update project=%s failed: %v", room.ID, d.ProjectID, err)
+		}
 	}
 	targetAgent := q.AgentID
 	if strings.TrimSpace(d.AgentID) != "" {

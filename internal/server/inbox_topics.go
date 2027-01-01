@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -145,7 +146,9 @@ func (s *Server) nameAgentTopic(ctx context.Context, roomID, text string) {
 	}
 	room.Title = string(title)
 	room.UpdatedAt = time.Now().UTC()
-	_ = s.projectStudioRepo.UpdateRoom(ctx, room)
+	if err := s.projectStudioRepo.UpdateRoom(ctx, room); err != nil {
+		log.Printf("[inbox-topics] room=%s update title failed: %v", room.ID, err)
+	}
 }
 
 func (s *Server) handleUpdateConversation(w http.ResponseWriter, r *http.Request) {

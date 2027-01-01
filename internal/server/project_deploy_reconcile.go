@@ -389,7 +389,9 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 					Steps:           generateStandardDeploymentSteps(branch, r.sha, msg, cuanDB.DeploymentStatusSuccess),
 				}
 				if s.projectDeploymentRepo != nil {
-					_ = s.projectDeploymentRepo.Create(ctx, relDep)
+					if err := s.projectDeploymentRepo.Create(ctx, relDep); err != nil {
+						log.Printf("[DeployReconcile] dep=%s project=%s create release record failed: %v", relDep.ID, proj.ID, err)
+					}
 				}
 				known = append(known, relDep)
 				deployments = append(deployments, relDep)

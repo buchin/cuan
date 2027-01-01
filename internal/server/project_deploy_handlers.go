@@ -1219,7 +1219,9 @@ func (s *Server) handleCancelProjectDeployment(w http.ResponseWriter, r *http.Re
 			dep.DurationSeconds = int(now.Sub(dep.StartedAt).Seconds())
 		}
 		dep.ErrorMessage = "Deployment was canceled by user"
-		_ = s.projectDeploymentRepo.Update(r.Context(), dep)
+		if err := s.projectDeploymentRepo.Update(r.Context(), dep); err != nil {
+			log.Printf("[Deploy] dep=%s project=%s cancel update failed: %v", dep.ID, projectID, err)
+		}
 	}
 
 	// If canceled deployment was active building, terminate its running build and unblock lane

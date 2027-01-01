@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -441,7 +442,9 @@ func (s *Server) handleCreateInboxMessage(w http.ResponseWriter, r *http.Request
 
 	// Update room timestamp
 	room.UpdatedAt = now
-	_ = s.projectStudioRepo.UpdateRoom(r.Context(), room)
+	if err := s.projectStudioRepo.UpdateRoom(r.Context(), room); err != nil {
+		log.Printf("[inbox] room=%s update timestamp failed: %v", roomID, err)
+	}
 
 	if s.roomEventBroker != nil {
 		s.roomEventBroker.Broadcast(roomID, "message.created", msg.ToDTO())

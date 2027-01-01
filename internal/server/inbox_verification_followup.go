@@ -329,7 +329,7 @@ func (s *Server) verificationReviewContext(ctx context.Context, d *task.TaskDeta
 // verifier's native source/unchanged-state receipts. This is not acceptance or
 // permission to replay implementation; callers retain the current review grant.
 func (s *Server) verifiedSupplementalSource(ctx context.Context, d *task.TaskDetailResponse) (*task.TaskDetailResponse, *task.VerificationIntent) {
-	if d == nil || d.LatestAttempt == nil {
+	if s == nil || s.taskSvc == nil || s.taskSvc.Store() == nil || d == nil || d.LatestAttempt == nil {
 		return nil, nil
 	}
 	var candidates []*task.TaskAttempt

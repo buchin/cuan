@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log"
 	"strings"
 	"time"
 
@@ -141,14 +142,16 @@ func (s *Server) resolveConversationContext(ctx context.Context, convID string, 
 				result.RoomTitle = result.TargetAgentName
 				result.RoomTopic = "agent:" + result.TargetAgentID
 				now := time.Now().UTC()
-				_ = s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
+				if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
 					ID:        foundRoomID,
 					ProjectID: "default",
 					Title:     result.TargetAgentName,
 					Topic:     "agent:" + result.TargetAgentID,
 					CreatedAt: now,
 					UpdatedAt: now,
-				})
+				}); err != nil {
+					log.Printf("[chat-context] room=%s create agent room failed: %v", foundRoomID, err)
+				}
 			}
 			result.RoomID = foundRoomID
 		}
@@ -217,14 +220,16 @@ func (s *Server) resolveConversationContext(ctx context.Context, convID string, 
 				result.RoomTitle = trimmedID
 				result.RoomTopic = "general"
 				now := time.Now().UTC()
-				_ = s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
+				if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
 					ID:        matchedRoomID,
 					ProjectID: "default",
 					Title:     trimmedID,
 					Topic:     "general",
 					CreatedAt: now,
 					UpdatedAt: now,
-				})
+				}); err != nil {
+					log.Printf("[chat-context] room=%s create room failed: %v", matchedRoomID, err)
+				}
 			}
 			result.RoomID = matchedRoomID
 		} else {

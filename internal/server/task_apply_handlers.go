@@ -448,6 +448,35 @@ func attemptIsReadOnlyObservation(a *task.TaskAttempt, activities []*task.TaskAc
 	return false
 }
 
+// hasPassedChecksForCommit reports whether an implementation attempt for
+// d.CommitSHA already passed native runner project verification checks
+// (Project verification: ... (exit 0)), even if a later read-only observation
+// attempt recorded an empty runner_verification summary.
+func hasPassedChecksForCommit(d *task.TaskDetailResponse) bool {
+	if d == nil || !releaseObjectID.MatchString(d.CommitSHA) {
+		return false
+	}
+	for _, act := range d.Activities {
+		if act == nil || act.ActivityType != task.ActivityTypeRunnerVerification {
+			continue
+		}
+		var payload struct {
+			Summary string `json:"summary"`
+			Changes struct {
+				ResultCommit string `json:"result_commit"`
+			} `json:"changes"`
+		}
+		if json.Unmarshal([]byte(act.Message), &payload) != nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(payload.Changes.ResultCommit), d.CommitSHA) &&
+			task.PassingProjectCheckSummary(payload.Summary) {
+			return true
+		}
+	}
+	return false
+}
+
 // latestAttemptAllowsAutoApply reports whether a task's attempt history allows
 // auto-applying its commit/PR: either the latest attempt succeeded, OR the
 // latest attempt was a read-only observation (e.g. reporting an unmerged PR on

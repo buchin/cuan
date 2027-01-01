@@ -942,4 +942,45 @@ func TestLatestAttemptAllowsAutoApplyAfterReadOnlyObservation(t *testing.T) {
 	if latestAttemptAllowsAutoApply(dNoImpl) {
 		t.Fatal("expected read-only observation failure without succeeded implementation to block auto-apply")
 	}
+
+	// Production pattern (msg_fae19236 / PR #55): implementation commit passed
+	// native checks (exit 0), then a later read-only observation recorded an
+	// empty runner_verification summary. hasPassedChecksForCommit and
+	// independentCodeReviewMissing must recognize the passed commit checks.
+	sha := "ec4f3811c33b6ee219b9972501547329fd9c4086"
+	dPassedEarlier := &task.TaskDetailResponse{
+		Task: task.Task{
+			ProjectID:         "proj_dojo",
+			ExecutionCategory: task.ExecutionCategoryCode,
+			RequiredStages:    []string{task.StageImplement, task.StagePublish},
+			CommitSHA:         sha,
+		},
+		Attempts: []*task.TaskAttempt{
+			{ID: implAttID, Kind: "execution", Status: task.AttemptStatusSucceeded},
+			{ID: obsAttID, Kind: "execution", Status: task.AttemptStatusFailed},
+		},
+		LatestAttempt: &task.TaskAttempt{ID: obsAttID, Kind: "execution", Status: task.AttemptStatusFailed},
+		Activities: []*task.TaskActivity{
+			readOnlyActivity,
+			{
+				ID:           "runner-verif:" + implAttID,
+				AttemptID:    &implAttID,
+				ActivityType: task.ActivityTypeRunnerVerification,
+				Message:      `{"summary":"Project verification: registered PHPUnit targets (exit 0)","changes":{"result_commit":"` + sha + `"}}`,
+			},
+			{
+				ID:           "runner-verif:" + obsAttID,
+				AttemptID:    &obsAttID,
+				ActivityType: task.ActivityTypeRunnerVerification,
+				Message:      `{"summary":""}`,
+			},
+		},
+	}
+	if !hasPassedChecksForCommit(dPassedEarlier) {
+		t.Fatal("expected hasPassedChecksForCommit to recognize passed native checks on commit SHA")
+	}
+	var srv Server
+	if srv.independentCodeReviewMissing(context.Background(), dPassedEarlier) {
+		t.Fatal("expected independentCodeReviewMissing=false when verify stage is not required and commit already passed native checks")
+	}
 }

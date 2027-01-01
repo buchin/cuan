@@ -430,7 +430,9 @@ func (s *Server) cancelUnfinishedConversationTasks(ctx context.Context, id strin
 						attempt.CancelRequested = true
 						attempt.CanceledAt = &now
 						attempt.FinishedAt = &now
-						_ = s.taskSvc.Store().UpdateAttempt(ctx, attempt)
+						if err := s.taskSvc.Store().UpdateAttempt(ctx, attempt); err != nil {
+							log.Printf("[conversation-resolution] task=%s attempt=%s cancel update failed: %v", item.ID, attempt.ID, err)
+						}
 					}
 				}
 			}
