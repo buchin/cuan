@@ -27,9 +27,6 @@ func pushProjectTerminalBranch(ctx context.Context, args map[string]any) (any, e
 	}
 	rawBranch, _ := args["branch"].(string)
 	branch := strings.TrimSpace(rawBranch)
-	if branch == "" {
-		return nil, errors.New("Name the local branch the Owner authorized to push.")
-	}
 	allowDefault, _ := args["allow_default"].(bool)
 	client := GetCuanClient()
 	if !client.IsConfigured() {
@@ -44,14 +41,13 @@ func pushProjectTerminalBranch(ctx context.Context, args map[string]any) (any, e
 
 var projectTerminalPushDefinition = mcpToolDefinition{
 	Name:        projectTerminalPushTool,
-	Description: "Push committed changes from this Project Terminal using the project's GitHub connection. Use only after the Owner explicitly authorizes the named branch and after local verification. Set allow_default true only when the Owner authorized the project's configured default branch.",
+	Description: "Push this terminal's exact committed HEAD using the project's GitHub connection. After local verification, omit branch to target the project's configured default branch; name branch only when the Owner requested a different destination. Set allow_default=true only when the Owner authorized publishing to the configured default branch.",
 	InputSchema: map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"branch":        map[string]any{"type": "string"},
+			"branch":        map[string]any{"type": "string", "description": "Optional destination branch. Omit to target the project's configured default branch."},
 			"allow_default": map[string]any{"type": "boolean"},
 		},
-		"required":             []string{"branch"},
 		"additionalProperties": false,
 	},
 }

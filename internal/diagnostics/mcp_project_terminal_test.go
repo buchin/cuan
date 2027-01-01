@@ -51,7 +51,7 @@ func TestProjectTerminalPushBindsProjectAndPreservesBranchConsent(t *testing.T) 
 	defer server.Close()
 	SetCuanClientConfig(server.URL, "fixture")
 	t.Setenv("CUAN_PROJECT_TERMINAL_ID", "")
-	args := map[string]any{"branch": "dev", "allow_default": true, "project_id": "unrelated"}
+	args := map[string]any{"allow_default": true, "project_id": "unrelated"}
 	if _, err := pushProjectTerminalBranch(context.Background(), args); err == nil {
 		t.Fatal("push succeeded outside a project terminal")
 	}
@@ -60,8 +60,18 @@ func TestProjectTerminalPushBindsProjectAndPreservesBranchConsent(t *testing.T) 
 	if _, err := pushProjectTerminalBranch(context.Background(), args); err != nil {
 		t.Fatal(err)
 	}
-	if input := <-hits; input.Branch != "dev" || !input.AllowDefault || input.TerminalCommit != strings.TrimSpace(string(head)) || input.TerminalScope != "project-term-project-a--task-one" {
+	if input := <-hits; input.Branch != "" || !input.AllowDefault || input.TerminalCommit != strings.TrimSpace(string(head)) || input.TerminalScope != "project-term-project-a--task-one" {
 		t.Fatal(input)
+	}
+	args["branch"] = "release"
+	if _, err := pushProjectTerminalBranch(context.Background(), args); err != nil {
+		t.Fatal(err)
+	}
+	if input := <-hits; input.Branch != "release" || !input.AllowDefault {
+		t.Fatal(input)
+	}
+	if required, _ := projectTerminalPushDefinition.InputSchema["required"].([]string); len(required) != 0 {
+		t.Fatalf("branch should be optional for default-target pushes: %v", required)
 	}
 	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "/fixture/task")
 	if _, err := pushProjectTerminalBranch(context.Background(), args); err == nil {

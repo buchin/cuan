@@ -11,6 +11,24 @@ import (
 	"github.com/buchin/cuan/internal/git"
 )
 
+func TestTerminalDestinationBranchDefaultsToProjectBranch(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, configured, want string
+		wantErr                           bool
+	}{
+		{name: "omitted destination", configured: "dev", want: "dev"},
+		{name: "explicit destination", requested: "release", configured: "dev", want: "release"},
+		{name: "missing project default", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := terminalDestinationBranch(tc.requested, tc.configured)
+			if (err != nil) != tc.wantErr || got != tc.want {
+				t.Fatalf("terminalDestinationBranch(%q, %q) = %q, %v; want %q, err=%t", tc.requested, tc.configured, got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestTaskPushForbiddenBeforeRepositoryOrCredentials(t *testing.T) {
 	s := &Service{}
 	if _, err := s.PushTaskBranch(context.Background(), "task", "project", "Jangan push atau deploy."); err == nil {
