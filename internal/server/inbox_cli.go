@@ -105,10 +105,16 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 	}
 	if s.cfg != nil && s.cfg.Environment == "testing" {
+		if retrySafe != nil {
+			*retrySafe = true
+		}
 		return "", "Provider is unavailable. Your message is saved. Check the CLI installation and agent connection."
 	}
 	if home == "" {
 		if normHarness == agent.HarnessCodex {
+			if retrySafe != nil {
+				*retrySafe = true
+			}
 			return "", "Codex requires a connected account profile. Your message is saved."
 		}
 		home, _ = os.UserHomeDir()
@@ -451,6 +457,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	err := inv.Err
 	if err != nil || path == "" {
 		if binary == agent.HarnessCodex {
+			if retrySafe != nil {
+				*retrySafe = true
+			}
 			return "", "Provider is unavailable. Your message is saved. Check the CLI installation and agent connection."
 		}
 		byokType := normHarness
