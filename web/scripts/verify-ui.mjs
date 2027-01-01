@@ -108,6 +108,8 @@ const workflowCaptures = inboxErrorsOnlyRun
       'inbox-autoscroll-scrolled-up-390.png',
       'inbox-autoscroll-bottom-1440.png',
       'inbox-autoscroll-scrolled-up-1440.png',
+      'inbox-terminal-to-chat-bottom-390.png',
+      'inbox-terminal-to-chat-bottom-1440.png',
     ]
   : workflowCaptureNamesForAreas(areas).filter((name) =>
   !name.startsWith('project-deployments-secret-') &&
