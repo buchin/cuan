@@ -644,7 +644,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 		// Infrastructure interruptions and canceled runs do not spend the business
 		// correction budget, but still stop at their own 5-attempt infra cap so a
 		// deterministic snapshot/infra failure can never spin indefinitely.
-		if taskInfrastructureAttemptCount(d) >= 5 || (taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, d)) >= task.MaxAttemptsFor() && !s.managerContinuationAllowed(ctx, q, d, decision.Revision)) {
+		if taskInfrastructureAttemptCount(d) >= task.MaxInfrastructureAttempts || (taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, d)) >= task.MaxAttemptsFor() && !s.managerContinuationAllowed(ctx, q, d, decision.Revision)) {
 			if outcome, scheduled := s.startVerificationFinalization(ctx, q, d, decision); scheduled {
 				return outcome
 			}

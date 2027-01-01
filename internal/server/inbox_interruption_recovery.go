@@ -24,7 +24,7 @@ func interruptedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 	if a.CancelRequested || a.CanceledAt != nil {
 		return false
 	}
-	if taskInfrastructureAttemptCount(d) >= 5 {
+	if taskInfrastructureAttemptCount(d) >= task.MaxInfrastructureAttempts {
 		return false
 	}
 	if storageFailure {
@@ -45,7 +45,7 @@ func interruptedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 	// attempts are excluded from taskRevisionAttemptCount), bounded by the
 	// revision count and the infrastructure bound above.
 	if a.Status == task.AttemptStatusInterrupted {
-		return taskRevisionAttemptCount(d) < 5
+		return taskRevisionAttemptCount(d) < task.MaxInfrastructureAttempts
 	}
 	if d.CommitSHA != "" && len(d.CommitSHA) >= 7 {
 		return false

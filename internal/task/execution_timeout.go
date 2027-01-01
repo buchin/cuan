@@ -18,6 +18,7 @@ const (
 	DefaultVisualInvestigationTimeout = 45 * time.Minute // Visual/multimodal inspection & browser diagnostics
 	DefaultGracePeriod                = 30 * time.Second // Termination tolerance grace period before SIGKILL
 	MaxAttempts                       = 3                // Maximum attempts allowed per task before review/blocked
+	MaxInfrastructureAttempts         = 12               // Shared transient-infra retry ceiling across recovery, review, delegation, and watchdog
 	// DefaultMaxAdaptiveExecutionTimeout bounds how long an active attempt's
 	// execution deadline may be extended via activity-based lease renewals.
 	DefaultMaxAdaptiveExecutionTimeout = 180 * time.Minute

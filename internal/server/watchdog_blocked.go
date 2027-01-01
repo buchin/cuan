@@ -354,7 +354,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			}
 		}
 		retryAutoDeployScript := false
-		if attemptCount >= 3 && attemptCount < 5 && s.projectSvc != nil && detail.ProjectID != "" {
+		if attemptCount >= task.MaxAttemptsFor() && attemptCount < task.MaxInfrastructureAttempts && s.projectSvc != nil && detail.ProjectID != "" {
 			if proj, pErr := s.projectSvc.Get(ctx, detail.ProjectID); pErr == nil && proj != nil && project.EffectiveDeployScript(proj.Metadata, proj.LocalPath) != "" {
 				for _, a := range detail.Attempts {
 					if a != nil && strings.HasPrefix(a.ErrorMessage, "Kepatuhan auto_deploy:") {
@@ -390,7 +390,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				}
 			}
 		}
-		infraCapReached := taskInfrastructureAttemptCount(detail) >= 5
+		infraCapReached := taskInfrastructureAttemptCount(detail) >= task.MaxInfrastructureAttempts
 		// Exact-source verification has its own admission, readiness and
 		// retry identity. A stopped verifier or a saved code-review verdict
 		// must never open a writable execution through the generic fallback.
