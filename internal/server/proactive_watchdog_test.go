@@ -2371,11 +2371,9 @@ func TestSanitizePostPublicationCompleteNote(t *testing.T) {
 }
 
 // A task that becomes blocked again after a later failure must still get its
-// 1-click continuation card. The card is bound to the current attempt; the room
-// renderer already dismisses a plan whose AttemptID is not the latest one, so
-// treating a historical card as "owner already notified" strands the task with
-// no actionable next step.
-func TestProactiveWatchdogPostsContinuationCardForNewAttemptAfterEarlierCard(t *testing.T) {
+// internal revision status. The notice is bound to the current attempt, so a
+// historical message cannot count as notifying the Owner about the current gap.
+func TestProactiveWatchdogPostsInternalRevisionStatusForNewAttemptAfterEarlierCard(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
 	taskSvc := task.NewService(taskStore, nil)
@@ -2474,15 +2472,15 @@ func TestProactiveWatchdogPostsContinuationCardForNewAttemptAfterEarlierCard(t *
 	}
 	var current *db.ProjectMessage
 	for i := range messages {
-		if messages[i].AuthorType == "agent" && strings.Contains(messages[i].Content, "```cuan-approval") && strings.Contains(messages[i].Content, latest) {
+		if messages[i].AuthorType == "agent" && strings.Contains(messages[i].Content, "tidak perlu izin ulang") {
 			current = &messages[i]
 		}
 	}
 	if current == nil {
-		t.Fatalf("expected a continuation card for the current attempt %s, got %d messages", latest, len(messages))
+		t.Fatalf("expected an internal revision status for the current attempt %s, got %d messages", latest, len(messages))
 	}
-	if !strings.Contains(current.Content, "Perbaiki tes yang gagal.") {
-		t.Fatalf("expected the card to carry the latest revision, got: %s", current.Content)
+	if !strings.Contains(current.Content, "Verifikasi gagal.") || strings.Contains(current.Content, "```cuan-approval") {
+		t.Fatalf("expected the current attempt's finding without a repeat approval card, got: %s", current.Content)
 	}
 
 	// A repeated watchdog cycle must not repost the same card.
@@ -3147,7 +3145,17 @@ func TestOrchestrateBlockedInboxTasksStopsLoopingPastInfraCap(t *testing.T) {
 			foundApproval = true
 		}
 	}
-	if !foundApproval {
-		t.Fatal("expected owner 1-click approval card once infra retry cap is reached")
+	if foundApproval {
+		t.Fatal("manager-approved internal work must not request approval again once infra retry cap is reached")
+	}
+	foundStatus := false
+	for _, m := range msgs {
+		if strings.Contains(m.Content, "tidak perlu izin ulang") {
+			foundStatus = true
+			break
+		}
+	}
+	if !foundStatus {
+		t.Fatal("expected an internal revision status once infra retry cap is reached")
 	}
 }
