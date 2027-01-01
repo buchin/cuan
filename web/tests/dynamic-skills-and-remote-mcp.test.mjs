@@ -9,6 +9,7 @@ const webDir = path.resolve(__dirname, '..')
 
 const appsSkillsApiPath = path.join(webDir, 'src/api/appsSkills.ts')
 const appsSkillsViewPath = path.join(webDir, 'src/features/settings/AppsSkillsView.tsx')
+const appDetailDrawerPath = path.join(webDir, 'src/features/settings/AppDetailDrawer.tsx')
 const idLocalePath = path.join(webDir, 'src/locales/id.json')
 
 test('Dynamic Skills & Remote MCP: API Client Contracts', () => {
@@ -31,7 +32,9 @@ test('Dynamic Skills & Remote MCP: API Client Contracts', () => {
 
 test('Dynamic Skills & Remote MCP: Settings UI Modals & Actions', () => {
   assert.ok(fs.existsSync(appsSkillsViewPath), 'AppsSkillsView.tsx must exist')
+  assert.ok(fs.existsSync(appDetailDrawerPath), 'AppDetailDrawer.tsx must exist')
   const viewSrc = fs.readFileSync(appsSkillsViewPath, 'utf8')
+  const drawerSrc = fs.readFileSync(appDetailDrawerPath, 'utf8')
 
   // Button test IDs
   assert.ok(viewSrc.includes('data-testid="add-remote-mcp-btn"'), 'Must have Add Remote MCP button')
@@ -41,16 +44,18 @@ test('Dynamic Skills & Remote MCP: Settings UI Modals & Actions', () => {
   assert.ok(viewSrc.includes('data-testid={`edit-mcp-btn-${app.id}`}'), 'Must have Edit button for connected custom MCP')
   assert.ok(viewSrc.includes('data-testid={`reconnect-mcp-btn-${app.id}`}'), 'Must have Reconnect button for disconnected/error custom MCP')
   assert.ok(viewSrc.includes('data-testid={`app-error-${app.id}`}'), 'Must display app.error on error cards')
-  assert.ok(viewSrc.includes('data-testid="confirm-remove-mcp-btn"'), 'Must have Confirm Remove MCP button')
+  assert.ok(viewSrc.includes('confirmTestId="confirm-remove-mcp-btn"'), 'Must have Confirm Remove MCP button')
   assert.ok(viewSrc.includes('data-testid="submit-install-skill-btn"'), 'Must have Submit Install Skill button')
-  assert.ok(viewSrc.includes('data-testid="confirm-uninstall-skill-btn"'), 'Must have Confirm Uninstall Skill button')
+  assert.ok(viewSrc.includes('confirmTestId="confirm-uninstall-skill-btn"'), 'Must have Confirm Uninstall Skill button')
+  assert.ok(drawerSrc.includes('data-testid={confirmTestId}'), 'ConfirmDestructiveDialog must forward confirmTestId')
 
   // Custom indicators & Progressive Disclosure SlideDrawer
-  assert.ok(viewSrc.includes("t('Custom MCP')"), 'Must display Custom MCP label in detail drawer')
+  assert.ok(drawerSrc.includes("t('Custom MCP')"), 'Must display Custom MCP label in detail drawer')
   assert.ok(viewSrc.includes("t('Custom Skill')"), 'Must display Custom Skill badge')
   assert.ok(viewSrc.includes('data-testid={`app-capabilities-btn-${app.id}`}'), 'Must render compact capabilities summary trigger on app card')
-  assert.ok(viewSrc.includes('data-testid="app-detail-drawer"'), 'Must render SlideDrawer for app & capabilities details')
-  assert.ok(viewSrc.includes('data-testid="app-detail-capabilities-list"'), 'Must render full capabilities list inside SlideDrawer')
+  assert.ok(viewSrc.includes('<AppDetailDrawer '), 'Must render AppDetailDrawer component')
+  assert.ok(drawerSrc.includes('data-testid="app-detail-drawer"'), 'Must render SlideDrawer for app & capabilities details')
+  assert.ok(drawerSrc.includes('data-testid="app-detail-capabilities-list"'), 'Must render full capabilities list inside SlideDrawer')
   assert.ok(!viewSrc.includes('app.capabilities.map('), 'Must NOT dump all capability pills directly inside main app card')
 
   // Mode switcher for Skill installer
