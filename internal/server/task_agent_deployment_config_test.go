@@ -93,6 +93,13 @@ func TestTaskAgentUpdateDeploymentConfig(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for authorized ops task, got %d: %s", rec.Code, rec.Body.String())
 	}
+	var opsResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &opsResp); err != nil {
+		t.Fatal(err)
+	}
+	if opsResp["live_deploy_connected"] != true || opsResp["auto_deploy"] != true || opsResp["deploy_script_set"] != true {
+		t.Fatalf("expected canonical active deploy response fields, got: %+v", opsResp)
+	}
 	saved, err := s.projectSvc.Get(ctx, "proj_termapi")
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +107,24 @@ func TestTaskAgentUpdateDeploymentConfig(t *testing.T) {
 	settings := project.SettingsFromMetadata(saved.Metadata)
 	if !settings.IsAutoDeployEnabled() || settings.DeployBranch != "main" || settings.DeployScript != "./scripts/deploy.sh" {
 		t.Fatalf("deployment settings not saved properly: %+v", settings)
+	}
+
+	// 1b. Setting auto_deploy=true without any deploy_script reports canonical false + warning.
+	warnRec := post(opsID, opsTok, map[string]any{
+		"project_id":    "proj_termapi",
+		"auto_deploy":   true,
+		"deploy_branch": "main",
+		"deploy_script": "",
+	})
+	if warnRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 clearing deploy script, got %d: %s", warnRec.Code, warnRec.Body.String())
+	}
+	var warnResp map[string]any
+	if err := json.Unmarshal(warnRec.Body.Bytes(), &warnResp); err != nil {
+		t.Fatal(err)
+	}
+	if warnResp["auto_deploy"] != false || warnResp["live_deploy_connected"] != false || warnResp["direct_push_to_default"] != true || warnResp["warning"] == nil {
+		t.Fatalf("expected honest inactive auto_deploy + warning without deploy_script, got: %+v", warnResp)
 	}
 
 	// 2. Bound task may NOT update another project's deployment config.

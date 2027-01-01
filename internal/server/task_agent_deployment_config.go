@@ -111,21 +111,31 @@ func (s *Server) handleTaskAgentUpdateDeploymentConfig(w http.ResponseWriter, r 
 		return
 	}
 	savedSettings := project.SettingsFromMetadata(saved.Metadata)
+	liveConnected := project.HasLiveDeployChannel(saved.Metadata, saved.LocalPath)
+	directPush := savedSettings.IsAutoDeployEnabled()
+	scriptSet := strings.TrimSpace(savedSettings.DeployScript) != ""
 	_ = s.taskSvc.Store().CreateActivity(r.Context(), &task.TaskActivity{
 		ID:           fmt.Sprintf("act_deploycfg_%s_%d", g.AttemptID, time.Now().UnixNano()),
 		TaskID:       g.TaskID,
 		AttemptID:    &g.AttemptID,
 		ActivityType: "deployment_config_updated",
 		Author:       "task-agent",
-		Message:      fmt.Sprintf("Updated deployment config for %s (auto_deploy=%v, deploy_branch=%s, deploy_script_set=%v)", saved.ID, savedSettings.IsAutoDeployEnabled(), savedSettings.DeployBranch, strings.TrimSpace(savedSettings.DeployScript) != ""),
+		Message:      fmt.Sprintf("Updated deployment config for %s (auto_deploy=%v, live_deploy_connected=%v, deploy_branch=%s, deploy_script_set=%v)", saved.ID, directPush && liveConnected, liveConnected, savedSettings.DeployBranch, scriptSet),
 		CreatedAt:    time.Now().UTC(),
 	})
 
-	respondJSON(w, http.StatusOK, map[string]any{
-		"message":       "Deployment configuration updated successfully",
-		"project_id":    saved.ID,
-		"auto_deploy":   savedSettings.IsAutoDeployEnabled(),
-		"deploy_branch": savedSettings.DeployBranch,
-		"deploy_script": savedSettings.DeployScript,
-	})
+	resp := map[string]any{
+		"message":                "Deployment configuration updated successfully",
+		"project_id":             saved.ID,
+		"auto_deploy":            directPush && liveConnected,
+		"direct_push_to_default": directPush,
+		"live_deploy_connected":  liveConnected,
+		"deploy_branch":          savedSettings.DeployBranch,
+		"deploy_script_set":      scriptSet,
+		"deploy_script":          savedSettings.DeployScript,
+	}
+	if directPush && !liveConnected {
+		resp["warning"] = "auto_deploy flag saved, but live_deploy_connected is still false because no deploy_script or live deploy channel is configured yet. Set deploy_script (or scripts/deploy.sh) to activate automatic deployment."
+	}
+	respondJSON(w, http.StatusOK, resp)
 }

@@ -294,7 +294,7 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "update_project_deployment_config",
-		Description: "Configure deployment settings for a project: toggle auto_deploy (true/false), set target deploy_branch (e.g. 'main' or 'dev'), and set custom deployment build/release script.",
+		Description: "Configure deployment settings for a project: toggle auto_deploy (true/false), set target deploy_branch (e.g. 'main' or 'dev'), and set custom deployment build/release script. Note: auto_deploy only becomes active (live_deploy_connected=true) once a deploy_script or repo scripts/deploy.sh is configured.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
