@@ -243,6 +243,14 @@ export function brainAnsweredBy(q: Pick<InboxRequest, 'steps'>): string {
 // inside the reply bubble's footer next to the time when the parent pairs
 // this request to that bubble (see InboxView). Clicking opens the same
 // response-details timeline the standalone activity row opens.
+export function normalizeModelLabel(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  return trimmed
+    .replace(/^OpenAI\s+(?=GPT[\s-])/i, '')
+    .replace(/\bGPT-(\d)/gi, 'GPT $1')
+}
+
 export function InboxAnsweredBy({
   request,
   onExpand,
@@ -253,7 +261,7 @@ export function InboxAnsweredBy({
   className?: string
 }) {
   const { t } = useLanguage()
-  const brainAnswered = brainAnsweredBy(request)
+  const brainAnswered = normalizeModelLabel(brainAnsweredBy(request))
   if (!brainAnswered) return null
   const label = `${t('Answered by')} ${brainAnswered}`
   return (

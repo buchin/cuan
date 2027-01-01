@@ -5,11 +5,26 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const src = fs.readFileSync(path.join(__dirname, '../src/features/inbox/ComposerTasks.tsx'), 'utf8')
+const composerSrc = fs.readFileSync(path.join(__dirname, '../src/features/inbox/ComposerTasks.tsx'), 'utf8')
+const activitySrc = fs.readFileSync(path.join(__dirname, '../src/features/inbox/InboxActivity.tsx'), 'utf8')
+const inboxSrc = fs.readFileSync(path.join(__dirname, '../src/features/inbox/InboxView.tsx'), 'utf8')
 
-test('ComposerTasks renders calm single-line live progress only for active tasks', () => {
-  assert.match(src, /taskExecutionActive\(latestTask\)\s*\?\s*formatCalmLiveProgress\(latestTask\.latest_progress\)/)
-  assert.match(src, /data-testid="composer-tasks-live-progress"/)
-  assert.match(src, /text-\[11px\] font-normal text-muted-foreground/)
-  assert.match(src, /export function formatCalmLiveProgress/)
+test('ComposerTasks shows human-readable status subtitle across active/checking/deploying phases and filters runner boilerplate', () => {
+  assert.match(composerSrc, /resolveActiveBannerSubtitle\(latestTask, isID\)/)
+  assert.match(composerSrc, /Sedang merilis ke produksi/)
+  assert.match(composerSrc, /Sedang memeriksa hasil/)
+  assert.match(composerSrc, /INTERNAL_PROGRESS_PATTERN/)
+  assert.match(composerSrc, /result saved;/i)
+  assert.match(composerSrc, /data-testid="composer-tasks-live-progress"/)
+})
+
+test('InboxView suppresses duplicate active phase indicator inside user message bubble when top banner already displays it', () => {
+  assert.match(inboxSrc, /const inTopBanner =/)
+  assert.match(inboxSrc, /if \(inTopBanner\) return null/)
+})
+
+test('InboxAnsweredBy normalizes model label format consistently', () => {
+  assert.match(activitySrc, /export function normalizeModelLabel/)
+  assert.match(activitySrc, /normalizeModelLabel\(brainAnsweredBy\(request\)\)/)
+  assert.match(activitySrc, /\^OpenAI\\s\+/)
 })

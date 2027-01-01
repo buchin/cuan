@@ -79,8 +79,8 @@ export function ComposerTasks({ tasks, onDetails, onTerminal, modes, trailing, r
   if (!tasks.length && !modes) return null
   const latestTask = ordered[0]
   const badgeStatus = getComposerTaskBadgeStatus(latestTask)
-  const activeProgress = latestTask && taskExecutionActive(latestTask)
-    ? formatCalmLiveProgress(latestTask.latest_progress)
+  const activeProgress = latestTask
+    ? resolveActiveBannerSubtitle(latestTask, isID)
     : ''
 
   return <section className="composer-tasks border-b border-border/40 px-3 sm:px-6 py-0.5 transition-colors z-10 shrink-0" aria-label={t('Conversation tasks')} data-testid="task-banner" onKeyDown={event => {
@@ -247,6 +247,8 @@ export function ComposerTasks({ tasks, onDetails, onTerminal, modes, trailing, r
   </section>
 }
 
+const INTERNAL_PROGRESS_PATTERN = /^(result saved;|output file delivery|baseline checked\b|checkpoint\b|read-only repository scope\b|project verification\b)/i
+
 export function formatCalmLiveProgress(raw?: string): string {
   const clean = (raw || '')
     .replace(/`+/g, '')
@@ -255,8 +257,20 @@ export function formatCalmLiveProgress(raw?: string): string {
     .trim()
   if (!clean) return ''
   const firstSentence = clean.split(/(?<=[.!?])\s+/)[0] || clean
+  if (INTERNAL_PROGRESS_PATTERN.test(firstSentence)) return ''
   if (firstSentence.length <= 110) return firstSentence
   return `${firstSentence.slice(0, 107).trimEnd()}…`
+}
+
+export function resolveActiveBannerSubtitle(task: Task, isID: boolean): string {
+  const display = workDisplayStatus(task)
+  if (display === 'Deploying') return isID ? 'Sedang merilis ke produksi' : 'Deploying to production'
+  if (display === 'Waiting to deploy') return isID ? 'Menunggu rilis' : 'Waiting to deploy'
+  if (display === 'Checking result') return isID ? 'Sedang memeriksa hasil' : 'Checking result'
+  if (display === 'Waiting for checks') return isID ? 'Menunggu pemeriksaan' : 'Waiting for checks'
+  if (display === 'Queued') return isID ? 'Menunggu giliran' : 'Queued'
+  if (!taskExecutionActive(task)) return ''
+  return formatCalmLiveProgress(task.latest_progress) || (isID ? 'Sedang mengerjakan' : 'Working')
 }
 
 function getComposerTaskBadgeStatus(task?: Task): TaskStateKey {

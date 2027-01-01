@@ -2401,6 +2401,18 @@ export function InboxView({
                         if (!task) return null
                         const isActive = taskExecutionActive(task)
                         const displayStatus = workDisplayStatus(task)
+                        // Active status is already surfaced calmly in the top ComposerTasks banner;
+                        // avoid repeating pulsing dots/labels inside the Owner's own message bubble.
+                        const inTopBanner =
+                          linkedTasks.length > 0 &&
+                          (isActive ||
+                            displayStatus === 'Deploying' ||
+                            displayStatus === 'Waiting to deploy' ||
+                            displayStatus === 'Checking result' ||
+                            displayStatus === 'Waiting for checks' ||
+                            displayStatus === 'Queued') &&
+                          linkedTasks.some(linked => linked.id === task.id)
+                        if (inTopBanner) return null
                         const labelText =
                           displayStatus === 'Deploying' ||
                           displayStatus === 'Checking result' ||
