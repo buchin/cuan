@@ -195,7 +195,7 @@ func TestDoDEvaluator_MaxAttemptsReached_MoveToReview(t *testing.T) {
 	req := DoDValidationRequest{
 		TaskID:        "task_400",
 		AttemptID:     "att_400",
-		AttemptNumber: 3,
+		AttemptNumber: MaxAttempts,
 		WorkingDir:    t.TempDir(),
 		TaskTitle:     "Fix stubborn bug",
 		CompleteNote:  "Fixture: isolated command runner output is checked by evaluator.", Summary: "Failed 3rd attempt",

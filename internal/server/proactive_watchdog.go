@@ -461,7 +461,7 @@ func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
 				log.Printf("[Watchdog AI Orchestrator] Autonomously queued review evaluation for owner-launched review task %s (attempt=%s)", detail.ID, latest.Status)
 			}
 			watchdogAlertMu.Lock()
-			watchdogTaskCooldown[item.ID] = time.Now().Add(2 * time.Minute)
+			watchdogTaskCooldown[item.ID] = time.Now().Add(30 * time.Second)
 			watchdogAlertMu.Unlock()
 			continue
 		}
@@ -490,7 +490,7 @@ func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
 		}
 		s.recordWatchdogDiagnostic(ctx, item.ID, latest.ID, "owner_launched_recovery_refused")
 		watchdogAlertMu.Lock()
-		watchdogTaskCooldown[item.ID] = time.Now().Add(2 * time.Minute)
+		watchdogTaskCooldown[item.ID] = time.Now().Add(30 * time.Second)
 		watchdogAlertMu.Unlock()
 	}
 }

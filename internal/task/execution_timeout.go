@@ -185,7 +185,7 @@ func GetGracePeriod() time.Duration {
 	return DefaultGracePeriod
 }
 
-// CanRequeue returns true if the attempt count has not exceeded the max attempts threshold (3).
+// CanRequeue returns true if the attempt count has not exceeded the max attempts threshold.
 func CanRequeue(attemptNumber int) bool {
 	return attemptNumber < MaxAttemptsFor()
 }

@@ -247,7 +247,7 @@ func (s *Server) terminalBudgetCappedRevise(ctx context.Context, d *task.TaskDet
 	if !found || saved.Decision != "revise" {
 		return false
 	}
-	if taskRevisionAttemptCount(d) < 4 {
+	if taskRevisionAttemptCount(d) <= task.MaxAttemptsFor() {
 		return false
 	}
 	store := s.taskSvc.Store()
@@ -404,7 +404,7 @@ func (s *Server) recoverPlatformSetupRelease(ctx context.Context, d *task.TaskDe
 	if d.Status != task.TaskStatusBlocked || a.Status != task.AttemptStatusFailed || a.CancelRequested || a.CanceledAt != nil || !runner.IsRouteLaunchSetupMessage(a.ErrorMessage) {
 		return false
 	}
-	if taskRevisionAttemptCount(d) >= 3 {
+	if taskRevisionAttemptCount(d) >= task.MaxAttemptsFor() {
 		return false
 	}
 	var origin *db.InboxRequest

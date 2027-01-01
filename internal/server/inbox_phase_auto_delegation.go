@@ -91,6 +91,9 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 			cause = phaseDenied(reason)
 		} else {
 			log.Printf("[auto-phase] task=%s failed: %s: %v", d.ID, reason, cause)
+			if !strings.Contains(reason, cause.Error()) {
+				reason = strings.TrimSuffix(reason, ".") + " (" + cause.Error() + ")."
+			}
 		}
 		text := explanation + "\n\n" + reason
 		if launchRecorded {

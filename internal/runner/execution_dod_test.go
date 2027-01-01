@@ -252,7 +252,7 @@ func TestRunnerService_DoDMaxAttemptsReached_MoveToReview(t *testing.T) {
 	att3 := &task.TaskAttempt{
 		ID:     "att_max_3",
 		TaskID: taskItem.ID, RunnerID: "runner_test",
-		AttemptNumber: 3, // Already Attempt 3 (Max cap!)
+		AttemptNumber: MaxAttempts, // Already at the max cap
 		AgentName:     "agy",
 		Status:        task.AttemptStatusRunning,
 		CreatedAt:     time.Now().UTC(),

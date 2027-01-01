@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -398,6 +399,34 @@ func TaskReviewGuidance(instructions string) (goal, guidance string, err error) 
 	return snapshot.Goal, snapshot.Instructions, nil
 }
 
+// siblingProjectNotes returns the live Project Instructions of the Owner's
+// other active projects so one task can use facts recorded anywhere in the
+// team's shared memory. It never includes environment values.
+func (s *Service) siblingProjectNotes(ctx context.Context, currentID string) string {
+	if s == nil || s.store == nil {
+		return ""
+	}
+	projects, err := s.store.ListProjects(ctx)
+	if err != nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, other := range projects {
+		if other == nil || other.IsArchived || other.ID == currentID || other.ID == ProjectIDOps || len(other.Metadata) == 0 {
+			continue
+		}
+		notes := strings.TrimSpace(SettingsFromMetadata(other.Metadata).Instructions)
+		if notes == "" {
+			continue
+		}
+		if b.Len() == 0 {
+			b.WriteString("Other projects owned by this team (shared reference; use these facts before calling anything unknown):\n")
+		}
+		fmt.Fprintf(&b, "\n### %s (%s)\n%s\n", other.Name, other.ID, notes)
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // SnapshotProjectGuidance freezes guidance and repository identity at task
 // creation. Historical workspace paths never come from task text.
 func SnapshotProjectGuidance(instructions string, p *ProjectResponse) string {
@@ -722,6 +751,13 @@ func (s *Service) TaskContext(ctx context.Context, id, instructions string) (*Pr
 	liveSettings := SettingsFromMetadata(p.Metadata)
 	settings := liveSettings
 	settings.Goal, settings.Instructions = snapshot.Goal, snapshot.Instructions
+	// One team, one shared map: a task may touch several of the Owner's apps
+	// (e.g. a migration across projects), so every task also sees the live
+	// notes of the Owner's other active projects instead of declaring facts
+	// saved there "unknown" and escalating to the PO.
+	if notes := s.siblingProjectNotes(ctx, p.ID); notes != "" {
+		settings.Instructions = strings.TrimSpace(settings.Instructions + "\n\n" + notes)
+	}
 	// New snapshots encrypt environment values. Continue honoring plaintext
 	// legacy snapshots so existing tasks retain their historical behavior.
 	if strings.HasPrefix(snapshot.Environment, "encrypted:v1:") {

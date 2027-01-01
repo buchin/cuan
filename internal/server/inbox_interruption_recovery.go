@@ -28,7 +28,7 @@ func interruptedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 		return false
 	}
 	if storageFailure {
-		return taskRevisionAttemptCount(d) < 3
+		return taskRevisionAttemptCount(d) < task.MaxAttemptsFor()
 	}
 	// A progress-watchdog stall is the same contract: the platform stopped the
 	// run and kept the work for the next attempt. The infrastructure-attempt
@@ -50,7 +50,7 @@ func interruptedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 	if d.CommitSHA != "" && len(d.CommitSHA) >= 7 {
 		return false
 	}
-	if taskRevisionAttemptCount(d) >= 3 {
+	if taskRevisionAttemptCount(d) >= task.MaxAttemptsFor() {
 		return false
 	}
 	return a.Status == task.AttemptStatusFailed && a.ExitCode != nil && *a.ExitCode == 137
@@ -71,7 +71,7 @@ func providerLimitedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 	// native inspection forever once the implementation cycles had spent
 	// their budget (production Menu Media, 2026-12-12: exit 75 inspection,
 	// revision count already 3, no watchdog path ever re-entered).
-	if !task.ReadOnlyObservationAttempt(a) && taskRevisionAttemptCount(d) >= 3 {
+	if !task.ReadOnlyObservationAttempt(a) && taskRevisionAttemptCount(d) >= task.MaxAttemptsFor() {
 		return false
 	}
 	return strings.HasPrefix(a.ErrorMessage, "The AI provider reported a usage limit. The run was stopped;") ||

@@ -305,7 +305,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				handled = true
 			}
 			watchdogAlertMu.Lock()
-			watchdogTaskCooldown[detail.ID] = time.Now().Add(2 * time.Minute)
+			watchdogTaskCooldown[detail.ID] = time.Now().Add(30 * time.Second)
 			watchdogAlertMu.Unlock()
 			if handled {
 				continue
@@ -406,7 +406,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			detail.LatestAttempt.Status == task.AttemptStatusFailed &&
 			!task.RetryWorthy(detail.LatestAttempt.ErrorMessage) &&
 			task.ClassifyAttemptFailure(detail.LatestAttempt.ErrorMessage) == task.FailurePrerequisite
-		if !policyConflict && !prerequisiteBlocked && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && (!infraCapReached || retryReleaseVerification) && latestAssessment != nil && (cycleAttemptCount < 3 || retryAutoDeployScript || retryReleaseVerification || managerContinuation) &&
+		if !policyConflict && !prerequisiteBlocked && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && (!infraCapReached || retryReleaseVerification) && latestAssessment != nil && (cycleAttemptCount < task.MaxAttemptsFor() || retryAutoDeployScript || retryReleaseVerification || managerContinuation) &&
 			!exactVerification &&
 			latestAssessment.RemainingWork != "external" &&
 			(!strings.HasPrefix(latestAssessment.Revision, "Native publication reconciliation:") || retryAutoDeployScript) &&
@@ -452,7 +452,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				watchdogAlertMu.Unlock()
 			} else {
 				watchdogAlertMu.Lock()
-				watchdogTaskCooldown[detail.ID] = time.Now().Add(5 * time.Minute)
+				watchdogTaskCooldown[detail.ID] = time.Now().Add(1 * time.Minute)
 				watchdogAlertMu.Unlock()
 				// The launch did not start. Continuing here looped forever:
 				// every cycle re-attempted the same start behind the
@@ -495,7 +495,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 					log.Printf("[Watchdog AI Orchestrator] Autonomously queued review evaluation for review task %s (attempt=%s)", detail.ID, detail.LatestAttempt.Status)
 				}
 				watchdogAlertMu.Lock()
-				watchdogTaskCooldown[detail.ID] = time.Now().Add(2 * time.Minute)
+				watchdogTaskCooldown[detail.ID] = time.Now().Add(30 * time.Second)
 				watchdogAlertMu.Unlock()
 			}
 			continue
@@ -536,7 +536,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 					log.Printf("[Watchdog AI Orchestrator] Converged stalled review task %s to blocked: latest attempt %s failed and its review verdict is already saved", detail.ID, detail.LatestAttempt.ID)
 				}
 				watchdogAlertMu.Lock()
-				watchdogTaskCooldown[detail.ID] = time.Now().Add(5 * time.Minute)
+				watchdogTaskCooldown[detail.ID] = time.Now().Add(1 * time.Minute)
 				watchdogAlertMu.Unlock()
 			}
 		}
