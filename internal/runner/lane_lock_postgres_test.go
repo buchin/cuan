@@ -54,8 +54,8 @@ func laneLockFixture(t *testing.T, db *sql.DB, project string, queuedAt time.Tim
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,project_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,instructions_hash,revision,state,available_at,expires_at,created_at,updated_at,lease_until)
-		VALUES($1,$2,$3,$4,$5,'owner',$6,'source-request','agy','hash',$7,'started',$8,$9,$8,$8,$10)`,
+	if _, err := db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,project_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,instructions_hash,revision,read_only,state,available_at,expires_at,created_at,updated_at,lease_until)
+		VALUES($1,$2,$3,$4,$5,'owner',$6,'source-request','agy','hash',$7,TRUE,'started',$8,$9,$8,$8,$10)`,
 		project+"-launch", source.ID, project, verificationAttemptID, verificationAttemptID, room, task.VerificationIntentMarker+string(proof), queuedAt, queuedAt.Add(time.Hour), queuedAt.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -212,8 +212,8 @@ func TestObservationWaitsForNoProjectCodeLanePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,project_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,instructions_hash,revision,state,available_at,expires_at,created_at,updated_at)
-		VALUES($1,$2,$3,$4,$5,'owner',$6,'source-request','agy','hash',$7,'started',$8,$9,$8,$8)`,
+	if _, err := db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,project_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,instructions_hash,revision,read_only,state,available_at,expires_at,created_at,updated_at)
+		VALUES($1,$2,$3,$4,$5,'owner',$6,'source-request','agy','hash',$7,TRUE,'started',$8,$9,$8,$8)`,
 		project+"-verify-launch", source.ID, project, verificationAttempt, verificationAttempt, room, task.VerificationIntentMarker+string(proof), now.Add(time.Minute), now.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -287,8 +287,8 @@ func TestObservationDoesNotWaitBehindAnotherTaskPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,project_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,instructions_hash,revision,state,available_at,expires_at,created_at,updated_at)
-		VALUES($1,$2,$3,$4,$5,'owner',$6,'req2','agy','hash',$7,'started',$8,$9,$8,$8)`,
+	if _, err := db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,project_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,instructions_hash,revision,read_only,state,available_at,expires_at,created_at,updated_at)
+		VALUES($1,$2,$3,$4,$5,'owner',$6,'req2','agy','hash',$7,TRUE,'started',$8,$9,$8,$8)`,
 		source.ID+"-verify-launch", source.ID, project, verificationAttempt, verificationAttempt, room, task.VerificationIntentMarker+string(proof), now.Add(time.Minute), now.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}

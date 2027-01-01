@@ -14,16 +14,11 @@ func ReadOnlyLaunchRevision(revision string) bool {
 	return HasAnchoredIntent(revision, VerificationIntentMarker) || HasAnchoredIntent(revision, LiveInspectionMarker)
 }
 
-// ReadOnlyLaunchMatchSQL selects launches that belong to a typed read-only
-// observation stage. Both markers come from this package, so SQL and
-// ReadOnlyLaunchRevision cannot drift apart. SQL LIKE has no prefix anchor
-// combinator, so the match is expressed as exact prefix patterns. The markers
-// contain no LIKE wildcards.
+// ReadOnlyLaunchMatchSQL selects launches explicitly flagged as read-only
+// observation stages via the task_launches.read_only column (backfilled by
+// migration 000077 and populated by normalizeLaunch / callers).
 func ReadOnlyLaunchMatchSQL(launchAlias string) string {
-	return "(" + launchAlias + ".revision LIKE '" + VerificationIntentMarker + "%' OR " +
-		launchAlias + ".revision LIKE '" + readOnlyIntentScope + VerificationIntentMarker + "%' OR " +
-		launchAlias + ".revision LIKE '" + LiveInspectionMarker + "%' OR " +
-		launchAlias + ".revision LIKE '" + readOnlyIntentScope + LiveInspectionMarker + "%')"
+	return "(" + launchAlias + ".read_only = TRUE)"
 }
 
 // TransferableVerificationLaunchSQL only allows immutable verification source

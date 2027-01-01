@@ -201,7 +201,7 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 	if t != nil && t.AssignedAgent != "" {
 		launchAgent = t.AssignedAgent
 	}
-	candidate := task.TaskLaunch{TaskID: t.ID, ProjectID: t.ProjectID, RequestID: launchID, OwnerID: q.OwnerID, RoomID: q.RoomID, SourceRequestID: sourceRequestID, AgentID: launchAgent, Revision: revision, InstructionsHash: task.LaunchInstructionsHash(t.Instructions), CreatedAt: now, AvailableAt: availableAt, ExpiresAt: expires, PublicationAuthority: publicationAuthorityFor(typed, revision)}
+	candidate := task.TaskLaunch{TaskID: t.ID, ProjectID: t.ProjectID, RequestID: launchID, OwnerID: q.OwnerID, RoomID: q.RoomID, SourceRequestID: sourceRequestID, AgentID: launchAgent, Revision: revision, InstructionsHash: task.LaunchInstructionsHash(t.Instructions), CreatedAt: now, AvailableAt: availableAt, ExpiresAt: expires, PublicationAuthority: publicationAuthorityFor(typed, revision), ReadOnly: typed && (strings.HasPrefix(revision, readOnlyLaunchScope) || task.ReadOnlyLaunchRevision(revision))}
 	nativeRelease, nativeErr := task.NativeReleaseIntentForLaunch(&t.Task, &candidate)
 	if nativeErr != nil {
 		return "The native release scope could not be validated. No execution was started."

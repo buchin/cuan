@@ -503,6 +503,7 @@ func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, r
 		AvailableAt:          now,
 		ExpiresAt:            now.Add(24 * time.Hour),
 		PublicationAuthority: publicationAuthorityFor(isTypedSystemLaunchRevision(revision), revision),
+		ReadOnly:             strings.HasPrefix(revision, readOnlyLaunchScope) || task.ReadOnlyLaunchRevision(revision),
 	}
 	return candidate, nil
 }

@@ -41,7 +41,7 @@ func launchPublicationPolicy(t *Task, launch *TaskLaunch, verification bool) exe
 		authority = *launch.PublicationAuthority
 	}
 	revision := executionpolicy.FromInstructions(authority)
-	if verification {
+	if verification || launch.ReadOnly {
 		revision.ReadOnlyRepository = true
 		revision.DenyPush = true
 		revision.DenyDeploy = true

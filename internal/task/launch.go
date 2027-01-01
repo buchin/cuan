@@ -24,6 +24,10 @@ type TaskLaunch struct {
 	// Nil means the row predates provenance tracking; readers then fall back to
 	// Revision for compatibility.
 	PublicationAuthority *string
+	// ReadOnly marks an ephemeral read-only observation/verification launch.
+	// Stored explicitly so execution lanes, publication policy, and recovery
+	// paths read a boolean instead of parsing prose banners out of Revision.
+	ReadOnly bool
 }
 
 var ErrLaunchLease = errors.New("launch lease is no longer owned")
@@ -73,6 +77,7 @@ func normalizeLaunch(j TaskLaunch) (TaskLaunch, error) {
 		return j, ErrInvalidTaskInput
 	}
 	j.ID = LaunchID(j.TaskID, j.RequestID)
+	j.ReadOnly = j.ReadOnly || ReadOnlyLaunchRevision(j.Revision) || strings.HasPrefix(j.Revision, readOnlyIntentScope)
 	j.State = "queued"
 	j.LeaseToken = ""
 	j.LeaseUntil = nil

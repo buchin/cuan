@@ -27,18 +27,31 @@ func TestReadOnlyLaunchRevisionRecognizesObservationStages(t *testing.T) {
 	}
 }
 
-func TestReadOnlyLaunchMatchSQLDerivesFromMarkers(t *testing.T) {
+func TestReadOnlyLaunchMatchSQLUsesExplicitFlag(t *testing.T) {
 	sql := ReadOnlyLaunchMatchSQL("l")
-	for _, marker := range []string{VerificationIntentMarker, LiveInspectionMarker} {
-		if !strings.Contains(sql, marker) {
-			t.Fatalf("lane SQL lost marker %q: %s", marker, sql)
-		}
+	if sql != "(l.read_only = TRUE)" {
+		t.Fatalf("lane SQL must use explicit read_only flag, got: %s", sql)
 	}
 	if !strings.Contains(ReadOnlyAttemptSQL("a"), "task_launches") {
 		t.Fatal("attempt classifier must read saved launches")
 	}
 	if !strings.Contains(HoldsCodeLaneSQL("t"), "execution_category") {
 		t.Fatal("code lane rule must still depend on the task category")
+	}
+}
+
+func TestLaunchPublicationPolicyHonorsReadOnlyFlag(t *testing.T) {
+	empty := ""
+	item := &Task{ID: "t1", Instructions: "Publication policy contract: allow_push=true allow_deploy=true read_only_repository=false"}
+	roLaunch := &TaskLaunch{TaskID: "t1", Revision: "plain text", PublicationAuthority: &empty, ReadOnly: true}
+	p := launchPublicationPolicy(item, roLaunch, false)
+	if !p.ReadOnlyRepository || !p.DenyPush || !p.DenyDeploy {
+		t.Fatalf("expected ReadOnly launch flag to restrict repo/push/deploy even without prose banner, got: %+v", p)
+	}
+	rwLaunch := &TaskLaunch{TaskID: "t1", Revision: "plain text", PublicationAuthority: &empty, ReadOnly: false}
+	p2 := launchPublicationPolicy(item, rwLaunch, false)
+	if p2.ReadOnlyRepository || p2.DenyPush || p2.DenyDeploy {
+		t.Fatalf("expected writable launch to preserve approved scope, got: %+v", p2)
 	}
 }
 
