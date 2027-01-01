@@ -442,9 +442,10 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 	}
 	// A stale approval/continuation card from an earlier turn only governs
 	// approvals referencing that card (button click, proposal reference, or
-	// explicit plan decision). It must never block an owner's fresh explicit
-	// instruction to investigate or start a separate new task in the same room.
-	if approvedPlan != nil && !explicitPlanOrContinuation && currentUserTurn && authenticatedCurrentTurn {
+	// matching title). It must never block an owner's fresh unrelated bug
+	// report or request in the same room.
+	if approvedPlan != nil && !explicitPlanOrContinuation && currentUserTurn && authenticatedCurrentTurn &&
+		(approvedPlan.Plan.Continuation != nil || (d.Title != "" && !strings.EqualFold(strings.TrimSpace(d.Title), strings.TrimSpace(approvedPlan.Plan.Title)))) {
 		approvedPlan = nil
 	}
 	if d.ProposalID != "" {

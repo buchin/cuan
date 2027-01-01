@@ -174,7 +174,7 @@ func (s *Server) phaseApproval(ctx context.Context, d *task.TaskDetailResponse, 
 			approved.Instructions = plan.Plan.Description
 			approved.SourceMessageID = ""
 			target, exists := s.detectNextMultiPhase(ctx, &approved)
-			if !exists || len(d.DoDChecklist) != 1 || d.DoDChecklist[0].Text != target.NextTitle {
+			if !exists || len(d.DoDChecklist) != 1 || strings.TrimSpace(d.DoDChecklist[0].Text) != strings.TrimSpace(target.NextTitle) {
 				return nil, phaseDenied("approved phase acceptance outcome changed")
 			}
 		}

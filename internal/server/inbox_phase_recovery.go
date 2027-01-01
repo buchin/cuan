@@ -89,7 +89,7 @@ func (s *Server) recoverPhaseHandoff(ctx context.Context, event *task.TaskActivi
 		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: event.ID + ":done", TaskID: event.TaskID, AttemptID: event.AttemptID, ActivityType: "phase_handoff_finished", Author: "cuan-plan", Message: reason, CreatedAt: now})
 	}
 	retry := func() {
-		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: fmt.Sprintf("%s:retry:%d", event.ID, now.Unix()/300), TaskID: event.TaskID, AttemptID: event.AttemptID, ActivityType: "phase_handoff_retry", Author: "cuan-plan", Message: event.ID, CreatedAt: now})
+		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: fmt.Sprintf("%s:retry:%d", event.ID, now.Unix()/30), TaskID: event.TaskID, AttemptID: event.AttemptID, ActivityType: "phase_handoff_retry", Author: "cuan-plan", Message: event.ID, CreatedAt: now})
 	}
 	var intent phaseHandoffIntent
 	if event.Author != "cuan-plan" || event.ActivityType != task.PhaseHandoffIntent || json.Unmarshal([]byte(event.Message), &intent) != nil || intent.Version != 1 || intent.Owner == "" || intent.Decision.Decision != "pass" || event.AttemptID == nil {

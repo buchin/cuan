@@ -196,7 +196,7 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 	}
 	_, _ = s.syncRoomTitleOnTaskCreated(ctx, q.RoomID, nextTitle, q.OwnerID)
 	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
-	if err != nil || detail == nil || detail.ProjectID != d.ProjectID || detail.SourceRoomID != q.RoomID || detail.SourceMessageID != inputMsgID || phaseTaskInstructions(detail.Instructions) != nextInstructions || detail.ExecutionCategory != d.ExecutionCategory {
+	if err != nil || detail == nil || detail.ProjectID != d.ProjectID || detail.SourceRoomID != q.RoomID || detail.SourceMessageID != inputMsgID || strings.TrimSpace(phaseTaskInstructions(detail.Instructions)) != strings.TrimSpace(nextInstructions) || detail.ExecutionCategory != d.ExecutionCategory {
 		return fail("The saved phase scope differs from the approved handoff.", err)
 	}
 	if err := s.savePhaseLineage(ctx, detail, d, approval, q.OwnerID, q.RoomID); err != nil {
