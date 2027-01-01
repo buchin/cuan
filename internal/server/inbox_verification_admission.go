@@ -257,10 +257,15 @@ func (s *Server) verificationOriginRequest(ctx context.Context, d *task.TaskDeta
 		// launch is the original authorization. The candidate check below
 		// (saved assessment owned by the same owner) still binds the sweep
 		// to this exact lineage before anything is scheduled.
-		return s.ownerLaunchedOrigin(ctx, d)
+		if origin, ok := s.ownerLaunchedOrigin(ctx, d); ok {
+			return origin, true
+		}
+		if !inboxDelegationLineage(d) {
+			return db.InboxRequest{}, false
+		}
 	}
 	for _, candidate := range requests {
-		if candidate.MessageID != d.SourceMessageID || candidate.OwnerID == "" || candidate.RoomID != d.SourceRoomID {
+		if candidate.OwnerID == "" || !s.originMatchesTask(ctx, d, candidate) {
 			continue
 		}
 		if !s.reviewSnapshotRecoveryAuthorized(ctx, d, candidate) {

@@ -197,7 +197,7 @@ func (s *Server) recoverNativePreparationFailure(ctx context.Context, d *task.Ta
 		}
 	}
 	for _, origin := range candidates {
-		if origin.RequestID != proof.SourceRequestID || origin.MessageID != d.SourceMessageID || origin.OwnerID != proof.OwnerID || origin.RoomID != proof.RoomID || !s.reviewSnapshotRecoveryAuthorized(ctx, d, origin) {
+		if origin.RequestID != proof.SourceRequestID || (d.SourceMessageID != "" && !matchMessageID(origin.MessageID, d.SourceMessageID)) || origin.OwnerID != proof.OwnerID || origin.RoomID != proof.RoomID || !s.reviewSnapshotRecoveryAuthorized(ctx, d, origin) {
 			continue
 		}
 		requestID := task.NativeReleasePreparationRecoveryRequestID(d.ID, proof.SourceCommit)

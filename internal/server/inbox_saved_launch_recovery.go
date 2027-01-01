@@ -24,6 +24,24 @@ func matchMessageID(a, b string) bool {
 	return cleanA == cleanB
 }
 
+// originMatchesTask reports whether an InboxRequest is the originating request
+// for d: exact message match (ignoring the msg_ prefix) when SourceMessageID
+// is recorded, or exact SourceRequestID match against the task's latest
+// recorded launch for legacy delegation tasks saved without SourceMessageID.
+func (s *Server) originMatchesTask(ctx context.Context, d *task.TaskDetailResponse, origin db.InboxRequest) bool {
+	if d == nil || origin.RequestID == "" || origin.RoomID == "" || origin.RoomID != d.SourceRoomID {
+		return false
+	}
+	if d.SourceMessageID != "" {
+		return matchMessageID(origin.MessageID, d.SourceMessageID)
+	}
+	if !inboxDelegationLineage(d) || s == nil || s.taskSvc == nil {
+		return false
+	}
+	launch, err := s.taskSvc.LatestLaunch(ctx, d.ID)
+	return err == nil && launch != nil && launch.SourceRequestID != "" && origin.RequestID == launch.SourceRequestID
+}
+
 // Durable execution intent is not sufficient when its underlying owner approval
 // was canceled or disappeared. System review turns never create fresh consent.
 func (s *Server) authorizeSavedTaskLaunch(ctx context.Context, j task.TaskLaunch, d *task.TaskDetailResponse) (db.InboxRequest, bool, error) {

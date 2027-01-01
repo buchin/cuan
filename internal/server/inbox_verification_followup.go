@@ -125,11 +125,19 @@ func (s *Server) verificationAdmission(ctx context.Context, q db.InboxRequest, d
 		// and launch provenance all agreed.
 		if provenance := s.ownerLaunchedProvenance(ctx, d, q); provenance != nil && provenance.SourceRequestID != "" {
 			origin = &db.InboxRequest{RequestID: provenance.SourceRequestID, OwnerID: provenance.OwnerID, RoomID: provenance.RoomID, AgentID: provenance.AgentID}
+		} else if inboxDelegationLineage(d) {
+			for i := range requests {
+				candidate := &requests[i]
+				if candidate.OwnerID == q.OwnerID && s.originMatchesTask(ctx, d, *candidate) && s.reviewSnapshotRecoveryAuthorized(ctx, d, *candidate) {
+					origin = candidate
+					break
+				}
+			}
 		}
 	} else {
 		for i := range requests {
 			candidate := &requests[i]
-			if candidate.MessageID == d.SourceMessageID && candidate.OwnerID == q.OwnerID && s.reviewSnapshotRecoveryAuthorized(ctx, d, *candidate) {
+			if matchMessageID(candidate.MessageID, d.SourceMessageID) && candidate.OwnerID == q.OwnerID && s.reviewSnapshotRecoveryAuthorized(ctx, d, *candidate) {
 				origin = candidate
 				break
 			}

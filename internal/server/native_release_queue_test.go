@@ -1182,3 +1182,45 @@ func TestRecoverNativeReleaseHandoff_SkipsUnrelatedRoomRequests(t *testing.T) {
 		t.Fatalf("expected started native_release launch, got launch=%+v err=%v", saved, err)
 	}
 }
+
+func TestOriginMatchesTask(t *testing.T) {
+	ctx := context.Background()
+	s, _, _, _ := inboxFixture(t)
+	roomID := "room-1"
+	withMsg := &task.TaskDetailResponse{Task: task.Task{SourceRoomID: roomID, SourceMessageID: "msg_abc123"}}
+	if !s.originMatchesTask(ctx, withMsg, db.InboxRequest{RoomID: roomID, RequestID: "r1", MessageID: "abc123"}) {
+		t.Fatal("expected msg_ prefix match")
+	}
+	if s.originMatchesTask(ctx, withMsg, db.InboxRequest{RoomID: "other-room", RequestID: "r1", MessageID: "abc123"}) {
+		t.Fatal("foreign room must be rejected")
+	}
+	if s.originMatchesTask(ctx, withMsg, db.InboxRequest{RoomID: roomID, RequestID: "r1", MessageID: "other"}) {
+		t.Fatal("mismatched message ID must be rejected")
+	}
+	now := time.Now().UTC()
+	legacyTask := &task.Task{ID: "legacy-empty-src", ProjectID: "default", SourceRoomID: roomID, SourceMessageID: "", Title: "Legacy", Instructions: "Cuan managed delegation v1.\nShip fix.", Status: task.TaskStatusBlocked, CreatedAt: now, UpdatedAt: now}
+	if err := s.taskSvc.Store().CreateTask(ctx, legacyTask); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{TaskID: legacyTask.ID, ProjectID: "default", RequestID: "req-origin", SourceRequestID: "req-origin", OwnerID: "owner-1", RoomID: roomID, AgentID: "agent_cuan", InstructionsHash: task.LaunchInstructionsHash(legacyTask.Instructions), Revision: legacyTask.Instructions, CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	legacy := &task.TaskDetailResponse{Task: *legacyTask}
+	if !s.originMatchesTask(ctx, legacy, db.InboxRequest{RoomID: roomID, RequestID: "req-origin", MessageID: "any-user-msg"}) {
+		t.Fatal("expected empty-SourceMessageID delegation task to match launch SourceRequestID")
+	}
+	if s.originMatchesTask(ctx, legacy, db.InboxRequest{RoomID: roomID, RequestID: "req-other", MessageID: "any-user-msg"}) {
+		t.Fatal("mismatched SourceRequestID must be rejected")
+	}
+	nonDelegTask := &task.Task{ID: "plain-empty-src", ProjectID: "default", SourceRoomID: roomID, SourceMessageID: "", Title: "Plain", Instructions: "Plain task.", Status: task.TaskStatusBlocked, CreatedAt: now, UpdatedAt: now}
+	if err := s.taskSvc.Store().CreateTask(ctx, nonDelegTask); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{TaskID: nonDelegTask.ID, ProjectID: "default", RequestID: "req-origin", SourceRequestID: "req-origin", OwnerID: "owner-1", RoomID: roomID, AgentID: "agent_cuan", InstructionsHash: task.LaunchInstructionsHash(nonDelegTask.Instructions), Revision: nonDelegTask.Instructions, CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	nonDeleg := &task.TaskDetailResponse{Task: *nonDelegTask}
+	if s.originMatchesTask(ctx, nonDeleg, db.InboxRequest{RoomID: roomID, RequestID: "req-origin", MessageID: "any-user-msg"}) {
+		t.Fatal("non-delegation task without SourceMessageID must not match via delegation fallback")
+	}
+}

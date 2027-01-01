@@ -407,7 +407,7 @@ func (s *Server) recoverPlatformSetupRelease(ctx context.Context, d *task.TaskDe
 	var origin *db.InboxRequest
 	if inboxDelegationLineage(d) {
 		repo, ok := s.projectStudioRepo.(db.InboxRequestRepository)
-		if !ok || d.SourceRoomID == "" || d.SourceMessageID == "" {
+		if !ok || d.SourceRoomID == "" {
 			return false
 		}
 		requests, err := repo.ListInboxRequests(ctx, d.SourceRoomID)
@@ -415,7 +415,7 @@ func (s *Server) recoverPlatformSetupRelease(ctx context.Context, d *task.TaskDe
 			return false
 		}
 		for i := range requests {
-			if matchMessageID(requests[i].MessageID, d.SourceMessageID) {
+			if s.originMatchesTask(ctx, d, requests[i]) {
 				origin = &requests[i]
 				break
 			}

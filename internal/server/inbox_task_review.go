@@ -94,9 +94,13 @@ func (s *Server) reviewSnapshotRecoveryAuthorized(ctx context.Context, d *task.T
 		// Owner-launched work has no originating message to revalidate. The
 		// recorded launch is its authorization lineage, and it must belong
 		// to this origin owner; a foreign or missing launch fails closed.
-		return s.ownerLaunchedProvenance(ctx, d, origin) != nil
-	}
-	if origin.MessageID != d.SourceMessageID {
+		if s.ownerLaunchedProvenance(ctx, d, origin) != nil {
+			return true
+		}
+		if !s.originMatchesTask(ctx, d, origin) || origin.MessageID == "" {
+			return false
+		}
+	} else if !matchMessageID(origin.MessageID, d.SourceMessageID) {
 		return false
 	}
 	message, err := s.projectStudioRepo.GetMessageByID(ctx, origin.MessageID)
