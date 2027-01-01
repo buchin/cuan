@@ -664,6 +664,24 @@ func TestRecoverCoordinatorReply_FormattingResilience(t *testing.T) {
 			t.Errorf("expected extracted reply from unclosed/broken JSON, got: %s", out)
 		}
 	})
+
+	t.Run("malformed_json_with_action_must_not_silently_drop_task", func(t *testing.T) {
+		rawDropped := `{"reply":"Ane teruskan perbaikan.","action":{"kind":"delegation","payload":{"title":"Fix scroll"`
+		out, errText := recoverCoordinatorReply(rawDropped, false)
+		if out != "" || errText == "" {
+			t.Fatalf("expected validation error instead of silently dropping action, got out=%q err=%q", out, errText)
+		}
+		rawNullAction := `{"reply":"Sudah aman, tidak perlu task.","action":null,"unclosed":{`
+		out, errText = recoverCoordinatorReply(rawNullAction, false)
+		if errText != "" || !strings.Contains(out, "Sudah aman") {
+			t.Fatalf("expected reply extraction when action is explicitly null, got out=%q err=%q", out, errText)
+		}
+		rawUnknownKind := `{"reply":"Ane jalankan.","action":{"kind":"mystery_task","payload":{"title":"X"}}}`
+		out, errText = recoverCoordinatorReply(rawUnknownKind, false)
+		if out != "" || errText == "" {
+			t.Fatalf("expected validation error for unknown action kind, got out=%q err=%q", out, errText)
+		}
+	})
 }
 
 func TestChatDelegationAndApprovalFormattingResilience(t *testing.T) {

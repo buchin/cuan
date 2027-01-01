@@ -555,6 +555,9 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 			}
 			if lenient.Action != nil && len(lenient.Action.Payload) > 0 && !bytes.Equal(bytes.TrimSpace(lenient.Action.Payload), []byte("null")) {
 				marker := lookupInboxActionMarker(lenient.Action.Kind)
+				if marker == "" {
+					return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
+				}
 				if marker != "" {
 					out := textReply
 					if lenient.TopicTitle != "" && len([]rune(lenient.TopicTitle)) <= 72 {
@@ -626,8 +629,10 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 		return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 	}
 
-	// 2b. Attempt to extract "reply": "..." if JSON was slightly broken
-	if strings.Contains(clean, `"reply"`) {
+	// 2b. Attempt to extract "reply": "..." if JSON was slightly broken.
+	// Never silently strip a non-null "action" (which makes the PO think a task
+	// or approval was started when nothing was created).
+	if strings.Contains(clean, `"reply"`) && !rawHasNonNullAction(clean) {
 		idx := strings.Index(clean, `"reply"`)
 		rest := clean[idx+7:]
 		if colon := strings.Index(rest, ":"); colon != -1 {
@@ -645,6 +650,10 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 				}
 			}
 		}
+	}
+
+	if rawHasNonNullAction(clean) {
+		return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 	}
 
 	// If the entire text was a JSON object that failed to decode, do not treat as plain text
@@ -677,4 +686,22 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 	}
 
 	return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
+}
+
+func rawHasNonNullAction(raw string) bool {
+	rest := raw
+	for {
+		idx := strings.Index(rest, `"action"`)
+		if idx == -1 {
+			return false
+		}
+		after := strings.TrimSpace(rest[idx+len(`"action"`):])
+		if strings.HasPrefix(after, ":") {
+			val := strings.TrimSpace(after[1:])
+			if !strings.HasPrefix(val, "null") {
+				return true
+			}
+		}
+		rest = rest[idx+len(`"action"`):]
+	}
 }
