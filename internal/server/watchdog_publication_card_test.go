@@ -153,3 +153,53 @@ func TestPostContinuationActionCardSuppressesReapprovalForAuthorizedPublication(
 		t.Fatalf("expected redundant publication re-approval card suppressed when allow_push/allow_deploy already granted, got: %s", msgs[0].Content)
 	}
 }
+
+func TestStoppedLaunchDoesNotGhostPORoom(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "default", Title: "Termapi"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{projectStudioRepo: repo}
+	detail := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:            "msg_f8e5e79f",
+			ProjectID:     "default",
+			SourceRoomID:  room.ID,
+			AssignedAgent: "agent_cuan",
+			Status:        task.TaskStatusBlocked,
+			Instructions:  "Cuan managed delegation v1.\nTermapi magic link.",
+		},
+		LatestAttempt: &task.TaskAttempt{ID: "att_12"},
+		Launch: &task.LaunchInfo{
+			State:     "stopped",
+			SafeError: "The original user authorization is unavailable or cancelled.",
+		},
+	}
+	assessment := inboxReviewEvaluation{
+		Decision:      "revise",
+		RemainingWork: "implementation",
+		ManagerAction: "continue",
+		Finding:       "Alur magic link sudah dibuat dan tes lokal lulus, tetapi belum dipasang di target.",
+		Explanation:   "Alur magic link sudah dibuat dan tes lokal lulus, tetapi belum dipasang di target.",
+		Revision:      "Apply and verify on target.",
+	}
+	if shouldSuppressInternalReviseNotice(detail, assessment, false) {
+		t.Fatal("stopped launch with safe_error must never be suppressed from PO room")
+	}
+	srv.postContinuationActionCard(ctx, detail, "req_12", assessment)
+	msgs, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || !strings.Contains(msgs[0].Content, "izin awal tugas ini") {
+		t.Fatalf("expected clear Indonesian explanation in PO room, got %d msgs: %+v", len(msgs), msgs)
+	}
+	// Active/no-launch internal revise must still stay suppressed.
+	running := *detail
+	running.Launch = &task.LaunchInfo{State: "queued"}
+	if !shouldSuppressInternalReviseNotice(&running, assessment, false) {
+		t.Fatal("queued internal revise must stay suppressed from PO room")
+	}
+}

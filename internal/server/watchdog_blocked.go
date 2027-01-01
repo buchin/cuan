@@ -801,13 +801,13 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	finding = enrichGenericPublicationGap(finding, detail)
 	pol := executionpolicy.FromInstructions(detail.Instructions)
 	alreadyAuthorizedPublication := assessment.RemainingWork == "publication" && !pol.DenyPush && !pol.DenyDeploy && !s.hasActiveManagedReleaseClaim(ctx, detail)
-	if assessment.Decision == "revise" &&
-		(assessment.RemainingWork == "verification" || assessment.RemainingWork == "implementation" || alreadyAuthorizedPublication) &&
-		assessment.ManagerAction != "needs_owner" &&
-		assessment.ManagerAction != "wait" {
+	if shouldSuppressInternalReviseNotice(detail, assessment, alreadyAuthorizedPublication) {
 		log.Printf("[Watchdog] Suppressing internal revise notice from PO room task=%s attempt=%s remaining=%s: %s", detail.ID, attemptID, assessment.RemainingWork, finding)
 		s.recordWatchdogDiagnostic(ctx, detail.ID, attemptID, "internal_revise_suppressed")
 		return
+	}
+	if reason := stoppedLaunchPOExplanation(detail); reason != "" {
+		finding = strings.TrimSpace(finding + "\n\n" + reason)
 	}
 	planBlock := continuationPlan(detail, requestID, assessment)
 	var content string
@@ -817,5 +817,29 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		content = fmt.Sprintf("%s\n\n[View work](%s)", finding, taskWebPath(detail.ProjectID, detail.ID))
 	}
 	post(content, attemptID, "1-click continuation action card")
+}
+
+func shouldSuppressInternalReviseNotice(detail *task.TaskDetailResponse, assessment inboxReviewEvaluation, alreadyAuthorizedPublication bool) bool {
+	if detail != nil && detail.Launch != nil && detail.Launch.State == "stopped" && strings.TrimSpace(detail.Launch.SafeError) != "" {
+		return false
+	}
+	return assessment.Decision == "revise" &&
+		(assessment.RemainingWork == "verification" || assessment.RemainingWork == "implementation" || alreadyAuthorizedPublication) &&
+		assessment.ManagerAction != "needs_owner" &&
+		assessment.ManagerAction != "wait"
+}
+
+func stoppedLaunchPOExplanation(detail *task.TaskDetailResponse) string {
+	if detail == nil || detail.Launch == nil || detail.Launch.State != "stopped" {
+		return ""
+	}
+	reason := strings.TrimSpace(detail.Launch.SafeError)
+	if reason == "" {
+		return ""
+	}
+	if reason == "The original user authorization is unavailable or cancelled." {
+		return "Pekerjaan belum bisa dilanjutkan otomatis karena izin awal tugas ini tidak ditemukan atau sudah dibatalkan."
+	}
+	return reason
 }
 
