@@ -11,8 +11,34 @@ import (
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
 )
+
+// recordDurableTaskActivity persists a recovery receipt activity and confirms
+// durability even when an uncertain write or duplicate ID error is returned.
+func (s *Server) recordDurableTaskActivity(ctx context.Context, d *task.TaskDetailResponse, event *task.TaskActivity) bool {
+	if err := s.taskSvc.Store().CreateActivity(ctx, event); err != nil {
+		current, readErr := s.taskSvc.GetTaskDetail(ctx, d.ID)
+		if readErr != nil {
+			return false
+		}
+		found := false
+		for _, a := range current.Activities {
+			if a.ID == event.ID && a.Author == event.Author && a.Message == event.Message {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+		d.Activities = current.Activities
+		return true
+	}
+	d.Activities = append(d.Activities, event)
+	return true
+}
 
 // Quota and legacy cold-setup failures share the original verifier recovery
 // allowance with browser runtime repair. Reconcile effects and inspect the original source;
@@ -37,17 +63,8 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 		} else if task.TransportStoppedVerification(d.LatestAttempt) {
 			cause, eventType, eventPrefix = "provider_transport", task.ActivityVerificationTransportRecovery, "transport-recovery:"
 		} else if task.ReadOnlyScopeStoppedVerification(d.LatestAttempt) {
-			// The read-only workspace audit is platform code in the runner: either
-			// it could not prepare its private snapshot or it could not prove the
-			// snapshot stayed unchanged. The agent's answer may already be complete,
-			// so this is never a business revision. Both failures belong to the one
-			// read-only-scope contract named by task.ScopeAuditPolicy.
 			cause, eventType, eventPrefix = "scope_audit", task.ActivityVerificationScopeRecovery, "scope-recovery:"
 		} else if task.SnapshotStoppedVerification(d.LatestAttempt) {
-			// The verifier died while preparing its isolated snapshot
-			// because the exact source commit was absent from the task
-			// workspace. No model work happened, so this is the same
-			// one-shot typed recovery as the other preparation faults.
 			cause, eventType, eventPrefix = "snapshot_unavailable", task.ActivityVerificationSnapshotRecovery, "snapshot-recovery:"
 		} else if task.InspectionReportingFailure(d.LatestAttempt, d.Activities) {
 			cause, eventType, eventPrefix = "reporting_timeout", task.ActivityVerificationReportingRecovery, "reporting-recovery:"
@@ -67,8 +84,6 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 			return false
 		}
 	} else {
-		// For capacity/interrupted recovery, any healthy online runner can execute the verification intent
-		// even if the original runner_id changed across restarts (e.g. cuan-runner -> runner-01).
 		runners, rErr := s.runnerSvc.ListRunners(ctx)
 		hasOnline := false
 		if rErr == nil {
@@ -113,15 +128,10 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 	if err != nil || previous == nil {
 		return false
 	}
-	// Readiness is observed by native code holding a real task-class slot.
-	// The runner still leases capacity again when executing this saved intent.
 	proof := *prior
 	proof.RecoveryAttemptID = d.LatestAttempt.ID
 	proof.RecoveryCause = cause
 	if cause == "scope_audit" {
-		// The scope authorization already recorded and validated its own durable
-		// receipt; it needs no account slot because the audit fault is local to
-		// the runner build, not provider capacity.
 		authorized := s.verificationScopeRecoveryProof(ctx, origin, d, prior)
 		if authorized == nil {
 			return false
@@ -137,7 +147,6 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 		receipt, _ := json.Marshal(task.VerificationCapacity{OwnerID: origin.OwnerID, AccountID: brain.ID, CheckedAt: checked, PreparationPolicy: policy})
 		event := &task.TaskActivity{ID: eventPrefix + d.LatestAttempt.ID, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: eventType, Author: "coordinator", NewStatus: "ready", Message: string(receipt), CreatedAt: checked}
 		_ = s.taskSvc.Store().CreateActivity(ctx, event)
-		// Confirm durable evidence even after an uncertain write or duplicate ID.
 		events, readErr := s.taskSvc.Store().ListActivities(ctx, d.ID)
 		if readErr != nil {
 			return false
@@ -162,9 +171,6 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 		}
 	}
 	raw, _ := json.Marshal(proof)
-	// The intent JSON must head the previous revision (optionally after the
-	// read-only scope banner); a marker quoted in prose is not a verifier
-	// launch to rebuild.
 	at := task.AnchoredIntentOffset(previous.Revision, task.VerificationIntentMarker)
 	if at < 0 {
 		return false
@@ -209,4 +215,156 @@ func (s *Server) managedPHPRecoveryRequested(ctx context.Context, d *task.TaskDe
 	p, err := s.projectSvc.Get(ctx, d.ProjectID)
 	return err == nil && p != nil &&
 		project.ParseEnvironment(project.SettingsFromMetadata(p.Metadata).Environment)[project.VerificationPHPVersionSetting] == task.ManagedVerificationPHPVersion
+}
+
+// A rejected legacy verifier can recover once after a newly verified browser
+// capability becomes available. It cannot change source, publication or scope,
+// replay an interrupted process, or chain another verification recovery.
+func (s *Server) verificationRuntimeRecoveryProof(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, prior *task.VerificationIntent, assessment inboxReviewEvaluation) *task.VerificationIntent {
+	if prior == nil || prior.RecoveryAttemptID != "" || prior.FinalizeAttemptID != "" || s.runnerSvc == nil || prior.OwnerID != q.OwnerID || prior.RoomID != q.RoomID || assessment.VisualInspection == "" || len(s.inboxReviewImages(ctx, d)) == 0 || d.LatestAttempt.FinishedAt == nil || s.verificationReviewContext(ctx, d) == nil {
+		return nil
+	}
+	runtime := s.runnerSvc.BrowserRuntime(ctx, d.LatestAttempt.RunnerID)
+	if runtime == nil || runtime.CheckedAt.Before(*d.LatestAttempt.FinishedAt) {
+		return nil
+	}
+	recorded := false
+	for _, a := range d.Activities {
+		if a == nil || a.TaskID != d.ID || a.AttemptID == nil || *a.AttemptID != d.LatestAttempt.ID || a.Author != d.LatestAttempt.RunnerID {
+			continue
+		}
+		var previous task.VerificationRuntime
+		switch a.ActivityType {
+		case task.ActivityVerificationRuntime:
+			if json.Unmarshal([]byte(a.Message), &previous) != nil || previous.Fingerprint == runtime.Fingerprint {
+				return nil
+			}
+		case task.ActivityVerificationRuntimeRecovery:
+			if json.Unmarshal([]byte(a.Message), &previous) != nil || previous.Fingerprint != runtime.Fingerprint {
+				return nil
+			}
+			recorded = true
+		}
+	}
+	if !recorded {
+		raw, _ := json.Marshal(runtime)
+		event := &task.TaskActivity{ID: "runtime-recovery:" + d.LatestAttempt.ID, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: task.ActivityVerificationRuntimeRecovery, Author: d.LatestAttempt.RunnerID, Message: string(raw), CreatedAt: time.Now().UTC()}
+		if !s.recordDurableTaskActivity(ctx, d, event) {
+			return nil
+		}
+	}
+	proof := *prior
+	proof.RecoveryAttemptID = d.LatestAttempt.ID
+	proof.RuntimeFingerprint = runtime.Fingerprint
+	proof.AssessmentRequestID = q.RequestID
+	return &proof
+}
+
+// freshScopeAuditRuntime reads the audit capability a healthy runner currently offers.
+func (s *Server) freshScopeAuditRuntime(ctx context.Context, after time.Time) *task.ScopeAuditRuntime {
+	runners, err := s.runnerSvc.ListRunners(ctx)
+	if err != nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	for _, r := range runners {
+		if r == nil || r.Status == runner.StatusOffline || r.LastHeartbeatAt.After(now.Add(5*time.Second)) || now.Sub(r.LastHeartbeatAt) > 2*time.Minute {
+			continue
+		}
+		if audit := s.runnerSvc.ScopeAuditRuntime(ctx, r.ID); audit != nil && audit.CheckedAt.After(after) {
+			return audit
+		}
+	}
+	return nil
+}
+
+// verificationScopeRecoveryProof authorizes one re-run when the runner's
+// read-only workspace audit capability has changed since the failed attempt.
+func (s *Server) verificationScopeRecoveryProof(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, prior *task.VerificationIntent) *task.VerificationIntent {
+	if prior == nil || prior.RecoveryAttemptID != "" || prior.FinalizeAttemptID != "" || s.runnerSvc == nil || s.taskSvc == nil || d == nil || d.LatestAttempt == nil || prior.OwnerID != q.OwnerID || prior.RoomID != q.RoomID || !task.ReadOnlyScopeStoppedVerification(d.LatestAttempt) || d.LatestAttempt.FinishedAt == nil {
+		return nil
+	}
+	runtime := s.freshScopeAuditRuntime(ctx, *d.LatestAttempt.FinishedAt)
+	if runtime == nil {
+		return nil
+	}
+	fingerprint := task.ScopeAuditFingerprint(runtime.Policy)
+	if failed := task.ObservedScopeAuditFingerprint(d.Activities, d.LatestAttempt); failed != "" && failed == fingerprint {
+		return nil
+	}
+	recorded := false
+	for _, a := range d.Activities {
+		if a == nil || a.TaskID != d.ID || a.AttemptID == nil || *a.AttemptID != d.LatestAttempt.ID || a.ActivityType != task.ActivityVerificationScopeRecovery {
+			continue
+		}
+		var existing task.VerificationScopeRecovery
+		if json.Unmarshal([]byte(a.Message), &existing) != nil || existing.Fingerprint != fingerprint {
+			return nil
+		}
+		recorded = true
+	}
+	receipt := task.VerificationScopeRecovery{OwnerID: q.OwnerID, Fingerprint: fingerprint, CheckedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	if !recorded {
+		raw, _ := json.Marshal(receipt)
+		event := &task.TaskActivity{ID: "scope-recovery:" + d.LatestAttempt.ID, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: task.ActivityVerificationScopeRecovery, Author: "coordinator", NewStatus: "ready", Message: string(raw), CreatedAt: receipt.CheckedAt}
+		if !s.recordDurableTaskActivity(ctx, d, event) {
+			return nil
+		}
+	}
+	proof := *prior
+	proof.RecoveryAttemptID = d.LatestAttempt.ID
+	proof.RecoveryCause = "scope_audit"
+	proof.ScopeAuditFingerprint = fingerprint
+	if err := task.ValidateVerificationScopeRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, d.Activities); err != nil {
+		return nil
+	}
+	return &proof
+}
+
+// verificationSnapshotRecoveryProof authorizes one re-run when a verifier
+// stopped before model execution because the exact source commit was absent.
+func (s *Server) verificationSnapshotRecoveryProof(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, prior *task.VerificationIntent) *task.VerificationIntent {
+	if prior == nil || prior.RecoveryAttemptID != "" || prior.FinalizeAttemptID != "" || s.runnerSvc == nil || s.taskSvc == nil || d == nil || d.LatestAttempt == nil || prior.OwnerID != q.OwnerID || prior.RoomID != q.RoomID || !task.SnapshotStoppedVerification(d.LatestAttempt) || d.LatestAttempt.FinishedAt == nil {
+		return nil
+	}
+	if prior.SourceAttemptID != "" && d.LatestAttempt.RunnerID != "" {
+		if source, err := s.taskSvc.Store().GetAttempt(ctx, prior.SourceAttemptID); err == nil && source != nil &&
+			source.RunnerID != "" && source.RunnerID != d.LatestAttempt.RunnerID &&
+			(s.isExternalCodeRunner(source.RunnerID) || s.isExternalCodeRunner(d.LatestAttempt.RunnerID)) {
+			return nil
+		}
+	}
+	recorded := false
+	for _, a := range d.Activities {
+		if a != nil && a.ID == "snapshot-recovery:"+d.LatestAttempt.ID && a.ActivityType == task.ActivityVerificationSnapshotRecovery {
+			recorded = true
+			break
+		}
+	}
+	if !recorded {
+		revision := ""
+		if reader, ok := s.taskSvc.Store().(task.AttemptLaunchStore); ok {
+			if previous, err := reader.LaunchForAttempt(ctx, d.LatestAttempt.ID); err == nil && previous != nil {
+				revision = previous.Revision
+			}
+		}
+		_, brain, release, err := agent.LeaseHealthyBrainForTask(q.OwnerID, nil, s.taskRequiresVision(ctx, q.OwnerID, d, "", revision))
+		if err != nil || brain == nil {
+			return nil
+		}
+		release()
+		checked := time.Now().UTC().Truncate(time.Microsecond)
+		receipt, _ := json.Marshal(task.VerificationCapacity{OwnerID: q.OwnerID, AccountID: brain.ID, CheckedAt: checked})
+		event := &task.TaskActivity{ID: "snapshot-recovery:" + d.LatestAttempt.ID, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: task.ActivityVerificationSnapshotRecovery, Author: "coordinator", NewStatus: "ready", Message: string(receipt), CreatedAt: checked}
+		if !s.recordDurableTaskActivity(ctx, d, event) {
+			return nil
+		}
+	}
+	proof := *prior
+	proof.RecoveryAttemptID = d.LatestAttempt.ID
+	proof.RecoveryCause = "snapshot_unavailable"
+	if err := task.ValidateVerificationSnapshotRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, d.Activities); err != nil {
+		return nil
+	}
+	return &proof
 }
