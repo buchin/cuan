@@ -34,21 +34,7 @@ func TestZombieReaper_ReconcilesDeadProcessAndUnblocksProjectLane(t *testing.T) 
 		t.Fatalf("failed to create task: %v", err)
 	}
 
-	// 2. Create an attempt with status 'running'
-	attempt, err := s.taskSvc.CreateAttempt(ctx, taskID, "tester", task.CreateAttemptRequest{
-		RunnerID: "local_terminal",
-	})
-	if err != nil {
-		t.Fatalf("failed to create attempt: %v", err)
-	}
-	attempt, err = s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "tester", task.UpdateAttemptRequest{
-		Status: task.AttemptStatusRunning,
-	})
-	if err != nil {
-		t.Fatalf("failed to update attempt status to running: %v", err)
-	}
-
-	// 3. Create a launch and set its state to 'started'
+	// 2. Create a launch, claim it, and set its state to 'started' before the attempt runs
 	now := time.Now().UTC()
 	l1, err := s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{
 		TaskID:           taskID,
@@ -66,12 +52,26 @@ func TestZombieReaper_ReconcilesDeadProcessAndUnblocksProjectLane(t *testing.T) 
 	if err != nil {
 		t.Fatalf("failed to create launch: %v", err)
 	}
-	claimed, err := s.taskSvc.ClaimLaunch(ctx, now, "worker-1")
+	claimed, err := s.taskSvc.ClaimLaunch(ctx, now, "worker-1", l1.ID)
 	if err != nil || claimed == nil {
 		t.Fatalf("failed to claim launch: %v", err)
 	}
 	if err := s.taskSvc.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "started", now, ""); err != nil {
 		t.Fatalf("failed to start launch: %v", err)
+	}
+
+	// 3. Create an attempt with status 'running'
+	attempt, err := s.taskSvc.CreateAttempt(ctx, taskID, "tester", task.CreateAttemptRequest{
+		RunnerID: "local_terminal",
+	})
+	if err != nil {
+		t.Fatalf("failed to create attempt: %v", err)
+	}
+	attempt, err = s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "tester", task.UpdateAttemptRequest{
+		Status: task.AttemptStatusRunning,
+	})
+	if err != nil {
+		t.Fatalf("failed to update attempt status to running: %v", err)
 	}
 
 	// 4. In terminal manager, simulate that the project has an active session pointing to this task

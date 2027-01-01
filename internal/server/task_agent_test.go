@@ -527,8 +527,8 @@ while :; do sleep 1; done
 					t.Fatal(w.Code)
 				}
 				d, _ := s.taskSvc.GetTaskDetail(context.Background(), c.ID)
-				if d.LatestAttempt.Status != task.AttemptStatusCanceled || d.Status != task.TaskStatusBlocked {
-					t.Fatal("cancel was overwritten")
+				if d.LatestAttempt.Status != task.AttemptStatusCanceled || d.Status != task.TaskStatusCancelled {
+					t.Fatalf("cancel was overwritten: task=%s attempt=%s", d.Status, d.LatestAttempt.Status)
 				}
 			} else {
 				if _, err := sess.PTY().Write([]byte("finish\n")); err != nil {
