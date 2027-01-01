@@ -10,6 +10,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -237,7 +238,9 @@ func (s *Server) reconcileVisualAcceptances(ctx context.Context) {
 		case "not_required":
 			msg = "No supplemental visual review required."
 		}
-		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: "visual-audit:" + d.LatestAttempt.ID, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: task.ActivityVisualAcceptanceAudit, Author: "coordinator", NewStatus: state, Message: msg, CreatedAt: time.Now().UTC()})
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: "visual-audit:" + d.LatestAttempt.ID, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: task.ActivityVisualAcceptanceAudit, Author: "coordinator", NewStatus: state, Message: msg, CreatedAt: time.Now().UTC()}); err != nil {
+			log.Printf("[visual-audit] task=%s attempt=%s create activity failed: %v", d.ID, d.LatestAttempt.ID, err)
+		}
 	}
 }
 

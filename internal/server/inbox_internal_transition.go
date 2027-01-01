@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"strings"
 	"time"
 
@@ -148,7 +149,7 @@ func (s *Server) recordInternalReviewTransition(ctx context.Context, q db.InboxR
 			return
 		}
 	}
-	_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+	if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
 		ID:           id,
 		TaskID:       d.ID,
 		AttemptID:    &d.LatestAttempt.ID,
@@ -156,5 +157,7 @@ func (s *Server) recordInternalReviewTransition(ctx context.Context, q db.InboxR
 		Author:       "coordinator",
 		Message:      message,
 		CreatedAt:    time.Now().UTC(),
-	})
+	}); err != nil {
+		log.Printf("[internal-transition] task=%s attempt=%s create activity failed: %v", d.ID, d.LatestAttempt.ID, err)
+	}
 }

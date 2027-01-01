@@ -438,11 +438,12 @@ echo "Berikut beberapa tool yang dibutuhkan: 1. **Inspeksi task terstruktur**. A
 	if failure != "" {
 		t.Fatalf("unexpected failure: %s", failure)
 	}
-	plan := parseInboxApprovalPlan(out)
-	if plan == nil {
-		t.Fatalf("expected approval plan synthesized from plain text, got %s", out)
+	// Word-list approval synthesis was intentionally removed (multilingual OSS);
+	// plain text replies must stay plain conversational text without fabricated approval cards.
+	if parseInboxApprovalPlan(out) != nil {
+		t.Fatalf("must not synthesize approval plan from plain text, got %s", out)
 	}
-	if !strings.Contains(plan.Title, "Inspeksi task terstruktur") {
-		t.Errorf("unexpected title: %q", plan.Title)
+	if !strings.Contains(out, "Inspeksi task terstruktur") {
+		t.Errorf("expected plain reply text preserved, got: %q", out)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 )
@@ -353,7 +354,9 @@ func (s *Service) CancelTask(ctx context.Context, taskID string, author string) 
 			}
 		}
 		latest.CancelRequested = true
-		_ = s.store.UpdateAttempt(ctx, latest)
+		if err := s.store.UpdateAttempt(ctx, latest); err != nil {
+			log.Printf("[task] task=%s attempt=%s persist cancel_requested failed: %v", taskID, latest.ID, err)
+		}
 
 		act := &TaskActivity{
 			ID:           generateID("act"),
@@ -478,7 +481,9 @@ func (s *Service) RetryTask(ctx context.Context, taskID string, author string, r
 	// Update task status back to doing
 	t.Status = TaskStatusDoing
 	t.UpdatedAt = now
-	_ = s.store.UpdateTask(ctx, t)
+	if err := s.store.UpdateTask(ctx, t); err != nil {
+		log.Printf("[task] task=%s attempt=%s set status=doing on retry failed: %v", taskID, newAttempt.ID, err)
+	}
 
 	// Record activity
 	act := &TaskActivity{

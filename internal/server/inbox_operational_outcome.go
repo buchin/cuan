@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log"
 	"strings"
 	"time"
 
@@ -15,7 +16,7 @@ func requireOperationalOutcome(d *task.TaskDetailResponse, decision inboxReviewE
 	if d == nil || (d.ExecutionCategory != task.ExecutionCategoryOps && !task.SupportsAccountOutcomeInspection(&d.Task)) {
 		return decision
 	}
-	if len(d.DoDChecklist) > 0 && len(detailAcceptanceGaps(d)) == 0 && inboxReviewExecutionSucceeded(d) && decision.Decision == "pass" {
+	if decision.RequestedOutcome != "needs_input" && decision.RequestedOutcome != "unfinished" && len(d.DoDChecklist) > 0 && len(detailAcceptanceGaps(d)) == 0 && inboxReviewExecutionSucceeded(d) && decision.Decision == "pass" {
 		decision.RequestedOutcome = "completed"
 		decision.RemainingWork = "none"
 		decision.ManagerAction = ""
@@ -73,6 +74,8 @@ func (s *Server) reconcileOperationalAcceptances(ctx context.Context) {
 			}
 			state = "review_required"
 		}
-		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: "operational-audit:" + a.ID, TaskID: id, AttemptID: &a.ID, ActivityType: task.OperationalAcceptanceAudit, Author: "coordinator", NewStatus: state, Message: "Re-evaluate the original requested operation from saved evidence; no execution was started.", CreatedAt: time.Now().UTC()})
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: "operational-audit:" + a.ID, TaskID: id, AttemptID: &a.ID, ActivityType: task.OperationalAcceptanceAudit, Author: "coordinator", NewStatus: state, Message: "Re-evaluate the original requested operation from saved evidence; no execution was started.", CreatedAt: time.Now().UTC()}); err != nil {
+			log.Printf("[operational-audit] task=%s attempt=%s create activity failed: %v", id, a.ID, err)
+		}
 	}
 }

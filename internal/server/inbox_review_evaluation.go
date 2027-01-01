@@ -197,7 +197,7 @@ func parseInboxReviewEvaluationFor(d *task.TaskDetailResponse, raw string) (inbo
 		if result.RemainingWork == "external" || result.RemainingWork == "" {
 			result.RemainingWork = "none"
 		}
-		if result.RequestedOutcome == "needs_input" || result.RequestedOutcome == "" {
+		if result.RequestedOutcome == "" {
 			result.RequestedOutcome = "completed"
 		}
 	}
