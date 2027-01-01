@@ -792,17 +792,18 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		return
 	}
 
-	// 4. Internal work with a concrete revision: never ask the Owner to
-	// re-approve already-approved verification or implementation work with a
-	// misleading "Perlu persetujuan" card. Only genuine owner decisions,
-	// missing access, or external prerequisites should request approval.
+	// 4. Internal work with a concrete revision: never spam the PO chat room
+	// with a "perlu izin" card OR a "no action needed / internal issue" notice.
+	// In a real team, internal retries/checks stay between SM and Dev; only
+	// genuine PO decisions, missing access, or external prerequisites belong
+	// in the PO's conversation.
 	finding = enrichGenericPublicationGap(finding, detail)
 	if assessment.Decision == "revise" &&
 		(assessment.RemainingWork == "verification" || assessment.RemainingWork == "implementation") &&
 		assessment.ManagerAction != "needs_owner" &&
 		assessment.ManagerAction != "wait" {
-		content := fmt.Sprintf("%s\n\nIni masih pekerjaan internal yang sudah ente setujui, nggak perlu izin ulang. Rincian dan langkah berikutnya ada di [Lihat rincian pekerjaan](%s).", finding, taskWebPath(detail.ProjectID, detail.ID))
-		post(content, attemptID, "internal revise blocker notification")
+		log.Printf("[Watchdog] Suppressing internal revise notice from PO room task=%s attempt=%s remaining=%s: %s", detail.ID, attemptID, assessment.RemainingWork, finding)
+		s.recordWatchdogDiagnostic(ctx, detail.ID, attemptID, "internal_revise_suppressed")
 		return
 	}
 	planBlock := continuationPlan(detail, requestID, assessment)
