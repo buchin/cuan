@@ -494,6 +494,7 @@ export function ProjectsWorkspace({
                 />
               ) : (
                 <ProjectActivityView
+                  key={project.id}
                   project={project}
                   onRetry={onRetry}
                 />
