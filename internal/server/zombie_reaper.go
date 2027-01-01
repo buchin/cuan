@@ -127,7 +127,9 @@ func (s *Server) ReconcileZombies(ctx context.Context) error {
 			// 1. Regular task history
 			for _, h := range s.terminalManager.GetTaskHistory(sess.TaskID()) {
 				if h != nil && h.SessionID == sess.ID() && h.AttemptID != "" && h.Status == "running" {
-					_ = s.taskSvc.RenewLocalAttemptLease(ctx, h.AttemptID)
+					if err := s.taskSvc.RenewLocalAttemptLease(ctx, h.AttemptID); err != nil {
+						log.Printf("[zombie-reaper] renew lease failed attempt=%s: %v", h.AttemptID, err)
+					}
 				}
 			}
 			// 2. Project terminal session or aliased tasks. A task's attempt is a
@@ -141,10 +143,14 @@ func (s *Server) ReconcileZombies(ctx context.Context) error {
 					continue
 				}
 				if a := latestMap[taskID]; a != nil && a.RunnerID == "local_terminal" && a.Status == task.AttemptStatusRunning {
-					_ = s.taskSvc.RenewLocalAttemptLease(ctx, a.ID)
+					if err := s.taskSvc.RenewLocalAttemptLease(ctx, a.ID); err != nil {
+						log.Printf("[zombie-reaper] renew alias lease failed task=%s attempt=%s: %v", taskID, a.ID, err)
+					}
 				} else if a == nil {
 					if a, err := s.taskSvc.Store().GetLatestAttempt(ctx, taskID); err == nil && a != nil && a.RunnerID == "local_terminal" && a.Status == task.AttemptStatusRunning {
-						_ = s.taskSvc.RenewLocalAttemptLease(ctx, a.ID)
+						if err := s.taskSvc.RenewLocalAttemptLease(ctx, a.ID); err != nil {
+							log.Printf("[zombie-reaper] renew alias lease failed task=%s attempt=%s: %v", taskID, a.ID, err)
+						}
 					}
 				}
 			}
@@ -165,7 +171,9 @@ func (s *Server) ReconcileZombies(ctx context.Context) error {
 			if !s.isTaskActiveOnHost(t.ID) {
 				continue
 			}
-			_ = s.taskSvc.RenewLocalAttemptLease(ctx, a.ID)
+			if err := s.taskSvc.RenewLocalAttemptLease(ctx, a.ID); err != nil {
+				log.Printf("[zombie-reaper] renew dedicated lease failed task=%s attempt=%s: %v", t.ID, a.ID, err)
+			}
 		}
 	}
 

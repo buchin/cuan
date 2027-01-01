@@ -1023,21 +1023,27 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			attempt, err = s.taskSvc.CreateAttempt(r.Context(), taskID, "owner", task.CreateAttemptRequest{RunnerID: runnerID, AgentName: agentID, RequestID: payload.RequestID, RequestHash: requestHash, ExpectedPredecessorID: payload.RecoverySourceAttemptID, InitializeQueuedTask: runnerID == "cuan-runner", PreserveQueuedReport: revision != "", QueuedRevision: revision, OwnerAuthorized: payload.OwnerAuthorized})
 			if errors.Is(err, task.ErrTaskActive) {
 				if directLaunch != nil {
-					_ = s.taskSvc.FinishLaunch(context.Background(), directLaunch.ID, directLaunch.LeaseToken, "stopped", time.Now().UTC(), "Another attempt became active before this launch started.")
+					if fErr := s.taskSvc.FinishLaunch(context.Background(), directLaunch.ID, directLaunch.LeaseToken, "stopped", time.Now().UTC(), "Another attempt became active before this launch started."); fErr != nil {
+						log.Printf("[terminal-launch] finish direct launch failed task=%s launch=%s: %v", taskID, directLaunch.ID, fErr)
+					}
 				}
 				respondJSONError(w, 409, task.ActiveAttemptLaunchError)
 				return
 			}
 			if errors.Is(err, task.ErrRequestConflict) && payload.RecoverySourceAttemptID != "" {
 				if directLaunch != nil {
-					_ = s.taskSvc.FinishLaunch(context.Background(), directLaunch.ID, directLaunch.LeaseToken, "stopped", time.Now().UTC(), "Recovery source changed before the direct launch started.")
+					if fErr := s.taskSvc.FinishLaunch(context.Background(), directLaunch.ID, directLaunch.LeaseToken, "stopped", time.Now().UTC(), "Recovery source changed before the direct launch started."); fErr != nil {
+						log.Printf("[terminal-launch] finish direct launch failed task=%s launch=%s: %v", taskID, directLaunch.ID, fErr)
+					}
 				}
 				respondJSON(w, 409, map[string]string{"code": "recovery_superseded", "error": supersededRecoveryLaunchReason})
 				return
 			}
 			if err != nil {
 				if directLaunch != nil {
-					_ = s.taskSvc.FinishLaunch(context.Background(), directLaunch.ID, directLaunch.LeaseToken, "stopped", time.Now().UTC(), "The direct launch could not create its task attempt.")
+					if fErr := s.taskSvc.FinishLaunch(context.Background(), directLaunch.ID, directLaunch.LeaseToken, "stopped", time.Now().UTC(), "The direct launch could not create its task attempt."); fErr != nil {
+						log.Printf("[terminal-launch] finish direct launch failed task=%s launch=%s: %v", taskID, directLaunch.ID, fErr)
+					}
 				}
 				if errors.Is(err, task.ErrInvalidTaskInput) {
 					respondJSONError(w, 400, err.Error())

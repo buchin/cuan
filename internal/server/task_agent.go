@@ -546,7 +546,9 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 			respondJSONError(w, 409, err.Error())
 			return
 		}
-		_ = s.taskSvc.RecordGitHubPrerequisite(ctx, g.TaskID, g.AttemptID, true)
+		if err := s.taskSvc.RecordGitHubPrerequisite(ctx, g.TaskID, g.AttemptID, true); err != nil {
+			log.Printf("[task-agent] record github prereq(true) failed task=%s attempt=%s: %v", g.TaskID, g.AttemptID, err)
+		}
 		respondJSON(w, 200, map[string]any{
 			"commit_sha":              commit,
 			"branch":                  branch,
@@ -1095,14 +1097,18 @@ func (s *Server) handleTaskAgentGitHubRepositoryInspect(w http.ResponseWriter, r
 	inspected, account, status, err := s.inspectGitHubRepoFromSavedConnection(r.Context(), ownerID, repoOwner, repoName, p.DefaultBranch)
 	if err != nil {
 		if status == http.StatusConflict && errors.Is(err, errGitHubNotConnected) {
-			_ = s.taskSvc.RecordGitHubPrerequisite(r.Context(), g.TaskID, g.AttemptID, false)
+			if rErr := s.taskSvc.RecordGitHubPrerequisite(r.Context(), g.TaskID, g.AttemptID, false); rErr != nil {
+				log.Printf("[task-agent] record github prereq(false) failed task=%s attempt=%s: %v", g.TaskID, g.AttemptID, rErr)
+			}
 			respondJSON(w, 409, map[string]any{"error": err.Error(), "code": "github_connection_required", "connect_url": "/settings/integrations/github?return_to=" + taskWebPath(latest.ProjectID, g.TaskID)})
 			return
 		}
 		respondJSONError(w, status, err.Error())
 		return
 	}
-	_ = s.taskSvc.RecordGitHubPrerequisite(r.Context(), g.TaskID, g.AttemptID, true)
+	if err := s.taskSvc.RecordGitHubPrerequisite(r.Context(), g.TaskID, g.AttemptID, true); err != nil {
+		log.Printf("[task-agent] record github prereq(true) failed task=%s attempt=%s: %v", g.TaskID, g.AttemptID, err)
+	}
 	respondJSON(w, http.StatusOK, map[string]any{
 		"project_id":      p.ID,
 		"connected":       connected,
@@ -1290,7 +1296,9 @@ func (s *Server) handleTaskAgentGitHubRepositoryCreate(w http.ResponseWriter, r 
 	repo, status, err := s.createGitHubRepoFromSavedConnection(r.Context(), owner, repoName, request.Description, isPrivate, false, true)
 	if err != nil {
 		if status == http.StatusConflict && errors.Is(err, errGitHubNotConnected) {
-			_ = s.taskSvc.RecordGitHubPrerequisite(r.Context(), g.TaskID, g.AttemptID, false)
+			if rErr := s.taskSvc.RecordGitHubPrerequisite(r.Context(), g.TaskID, g.AttemptID, false); rErr != nil {
+				log.Printf("[task-agent] record github prereq(false) failed task=%s attempt=%s: %v", g.TaskID, g.AttemptID, rErr)
+			}
 			respondJSON(w, 409, map[string]any{"error": err.Error(), "code": "github_connection_required", "connect_url": "/settings/integrations/github?return_to=" + taskWebPath(latest.ProjectID, g.TaskID)})
 			return
 		}
@@ -1302,7 +1310,9 @@ func (s *Server) handleTaskAgentGitHubRepositoryCreate(w http.ResponseWriter, r 
 		respondJSONError(w, 409, err.Error())
 		return
 	}
-	_ = s.taskSvc.RecordGitHubPrerequisite(r.Context(), g.TaskID, g.AttemptID, true)
+	if err := s.taskSvc.RecordGitHubPrerequisite(r.Context(), g.TaskID, g.AttemptID, true); err != nil {
+		log.Printf("[task-agent] record github prereq(true) failed task=%s attempt=%s: %v", g.TaskID, g.AttemptID, err)
+	}
 	respondJSON(w, 201, map[string]any{"repository": repo, "project_id": updated.ID, "repo_url": updated.RepoURL, "default_branch": updated.DefaultBranch})
 }
 

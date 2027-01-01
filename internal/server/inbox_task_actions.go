@@ -158,7 +158,9 @@ func parseInboxTaskClose(content string) (string, *inboxTaskCloseAction, error) 
 
 func (s *Server) stopActiveTaskExecution(ctx context.Context, taskID string) {
 	if s.taskSvc != nil {
-		_, _ = s.taskSvc.CancelLaunches(ctx, taskID, time.Now().UTC())
+		if _, err := s.taskSvc.CancelLaunches(ctx, taskID, time.Now().UTC()); err != nil {
+			log.Printf("[inbox-task-actions] cancel launches failed task=%s: %v", taskID, err)
+		}
 	}
 	if s.terminalManager != nil {
 		_ = s.terminalManager.CloseSession(taskID)
@@ -192,7 +194,9 @@ func (s *Server) applyInboxTaskClose(ctx context.Context, q db.InboxRequest, con
 	author := q.OwnerID
 	if detail.Status == task.TaskStatusDoing || detail.Status == task.TaskStatusQueued {
 		s.stopActiveTaskExecution(ctx, action.TaskID)
-		_, _ = s.taskSvc.CancelTask(ctx, action.TaskID, author)
+		if _, err := s.taskSvc.CancelTask(ctx, action.TaskID, author); err != nil {
+			log.Printf("[inbox-task-actions] cancel task failed task=%s: %v", action.TaskID, err)
+		}
 	}
 	note := strings.TrimSpace(action.Reason)
 	if note == "" {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -348,7 +349,9 @@ func (s *Server) handleReconcileProject(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if s.taskSvc != nil {
-		_ = s.taskSvc.ReconcileOrphanLaunches(r.Context(), now, s.isTaskActiveOnHost)
+		if err := s.taskSvc.ReconcileOrphanLaunches(r.Context(), now, s.isTaskActiveOnHost); err != nil {
+			log.Printf("[projects] reconcile orphan launches failed project=%s: %v", projectID, err)
+		}
 	}
 	s.kickTaskLaunches()
 	respondJSON(w, http.StatusOK, map[string]interface{}{

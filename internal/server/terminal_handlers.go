@@ -206,7 +206,9 @@ func (s *Server) handleTaskTerminalWebSocket(w http.ResponseWriter, r *http.Requ
 					log.Printf("[terminal] task=%s set doing on attach failed: %v", taskID, err)
 				}
 				if tDetail != nil && tDetail.LatestAttempt != nil && tDetail.LatestAttempt.Status == task.AttemptStatusRunning && s.isTaskActiveOnHost(taskID) {
-					_ = s.taskSvc.RenewLocalAttemptLease(r.Context(), tDetail.LatestAttempt.ID)
+					if err := s.taskSvc.RenewLocalAttemptLease(r.Context(), tDetail.LatestAttempt.ID); err != nil {
+						log.Printf("[terminal] renew lease failed task=%s attempt=%s: %v", taskID, tDetail.LatestAttempt.ID, err)
+					}
 				}
 				q := r.URL.Query()
 				q.Set("project_id", targetProjID)

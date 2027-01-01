@@ -411,7 +411,9 @@ func (s *Server) cancelUnfinishedConversationTasks(ctx context.Context, id strin
 				attempts, _ := s.taskSvc.Store().ListAttempts(ctx, item.ID)
 				for _, attempt := range attempts {
 					if attempt.Status == "queued" || attempt.Status == "running" {
-						_, _ = s.taskSvc.CancelTask(ctx, item.ID, "user")
+						if _, err := s.taskSvc.CancelTask(ctx, item.ID, "user"); err != nil {
+							log.Printf("[conversation-resolution] cancel task failed task=%s: %v", item.ID, err)
+						}
 						break
 					}
 				}
@@ -421,7 +423,9 @@ func (s *Server) cancelUnfinishedConversationTasks(ctx context.Context, id strin
 					log.Printf("[conversation-resolution] task=%s cancel update failed: %v", item.ID, err)
 				}
 				if s.taskSvc != nil {
-					_, _ = s.taskSvc.CancelLaunches(ctx, item.ID, now)
+					if _, err := s.taskSvc.CancelLaunches(ctx, item.ID, now); err != nil {
+						log.Printf("[conversation-resolution] cancel launches failed task=%s: %v", item.ID, err)
+					}
 					if err := s.taskSvc.FinishTaskLaunches(ctx, item.ID, "cancelled"); err != nil {
 						log.Printf("[conversation-resolution] finish launches failed task=%s: %v", item.ID, err)
 					}
