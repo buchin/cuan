@@ -79,6 +79,9 @@ export function ComposerTasks({ tasks, onDetails, onTerminal, modes, trailing, r
   if (!tasks.length && !modes) return null
   const latestTask = ordered[0]
   const badgeStatus = getComposerTaskBadgeStatus(latestTask)
+  const activeProgress = latestTask && taskExecutionActive(latestTask)
+    ? formatCalmLiveProgress(latestTask.latest_progress)
+    : ''
 
   return <section className="composer-tasks border-b border-border/40 px-3 sm:px-6 py-0.5 transition-colors z-10 shrink-0" aria-label={t('Conversation tasks')} data-testid="task-banner" onKeyDown={event => {
     if (event.key === 'Escape' && open) {
@@ -94,16 +97,27 @@ export function ComposerTasks({ tasks, onDetails, onTerminal, modes, trailing, r
         data-testid="composer-tasks-badge"
         data-status={badgeStatus}
         className={cn(
-          "composer-mode-tab flex-1 flex items-center justify-between gap-2.5 min-w-0 min-h-11 sm:min-h-8 px-2 -mx-2 rounded-md text-left transition-colors cursor-pointer select-none",
+          "composer-mode-tab flex-1 flex items-center justify-between gap-2.5 min-w-0 min-h-11 sm:min-h-8 px-2 -mx-2 py-1 sm:py-0.5 rounded-md text-left transition-colors cursor-pointer select-none",
           "hover:bg-muted/30 active:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         )}
         onClick={() => setOpen(value => !value)}>
         {latestTask && (
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <TaskStatusIcon task={latestTask} size="sm" />
-            <span className="text-xs font-medium text-foreground line-clamp-2 min-w-0 flex-1 sm:line-clamp-1 leading-snug" title={latestTask.title}>
-              {latestTask.title}
-            </span>
+            <div className="min-w-0 flex-1">
+              <span className="block text-xs font-medium text-foreground line-clamp-2 min-w-0 flex-1 sm:line-clamp-1 leading-snug" title={latestTask.title}>
+                {latestTask.title}
+              </span>
+              {activeProgress && (
+                <span
+                  data-testid="composer-tasks-live-progress"
+                  className="block truncate text-[11px] font-normal text-muted-foreground leading-snug"
+                  title={activeProgress}
+                >
+                  {activeProgress}
+                </span>
+              )}
+            </div>
           </div>
         )}
         <div className="ml-auto inline-flex shrink-0 items-center gap-1.5">
@@ -231,6 +245,18 @@ export function ComposerTasks({ tasks, onDetails, onTerminal, modes, trailing, r
       </SlideDrawer>
     )}
   </section>
+}
+
+export function formatCalmLiveProgress(raw?: string): string {
+  const clean = (raw || '')
+    .replace(/`+/g, '')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!clean) return ''
+  const firstSentence = clean.split(/(?<=[.!?])\s+/)[0] || clean
+  if (firstSentence.length <= 110) return firstSentence
+  return `${firstSentence.slice(0, 107).trimEnd()}…`
 }
 
 function getComposerTaskBadgeStatus(task?: Task): TaskStateKey {
