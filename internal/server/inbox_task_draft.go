@@ -38,7 +38,7 @@ func splitInboxTaskDraft(author, content string) (string, *InboxTaskDraft) {
 	draft.Title = strings.TrimSpace(draft.Title)
 	draft.Description = strings.TrimSpace(draft.Description)
 	draft.ProjectID = strings.TrimSpace(draft.ProjectID)
-	if draft.Title == "" || len([]rune(draft.Title)) > 200 || draft.Description == "" || len([]rune(draft.Description)) > 6000 || len(draft.ProjectID) > 200 {
+	if draft.Title == "" || draft.Description == "" || len(draft.ProjectID) > 200 {
 		return content, nil
 	}
 	return strings.TrimSpace(trimmed[:start]), &draft

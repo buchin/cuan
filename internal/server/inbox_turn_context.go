@@ -23,9 +23,6 @@ func terminalInspectionHandoff(output string) string {
 		return ""
 	}
 	delegation.Description = strings.TrimSpace(delegation.Description) + "\n\n" + terminalInspectionReportInstruction
-	if len([]rune(delegation.Description)) > 6000 {
-		return ""
-	}
 	// Only the application can report whether this task actually started.
 	payload, err := json.Marshal(delegation)
 	if err != nil {

@@ -180,10 +180,7 @@ func parseInboxDelegation(content string) (string, *inboxDelegation, error) {
 			return "", nil, bad
 		}
 	}
-	if d.Reconcile && len([]rune(d.Revision))+len([]rune(inboxReconciliationExecutionContract))+2 > 6000 {
-		return "", nil, bad
-	}
-	if (d.TaskID == "" && d.ProjectID == "" && strings.TrimSpace(d.ProjectName) == "") || len([]rune(d.ProjectName)) > 100 || (d.TaskID == "" && d.AuthorizationID == "") || len([]rune(d.Title)) > 200 || len([]rune(d.Description)) > 6000 || len([]rune(d.Revision)) > 6000 {
+	if (d.TaskID == "" && d.ProjectID == "" && strings.TrimSpace(d.ProjectName) == "") || (d.TaskID == "" && d.AuthorizationID == "") {
 		return "", nil, bad
 	}
 	if d.TaskID == "" && (strings.TrimSpace(d.Title) == "" || strings.TrimSpace(d.Description) == "") || d.TaskID != "" && strings.TrimSpace(d.Revision) == "" {

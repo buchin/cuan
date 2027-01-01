@@ -127,7 +127,7 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 	p := *decoded
 	p.ProjectID = strings.TrimSpace(p.ProjectID)
 	p.ProjectName = strings.TrimSpace(p.ProjectName)
-	if strings.TrimSpace(p.Description) == "" || len([]rune(p.Description)) > 6000 || len([]rune(p.ProjectName)) > 100 {
+	if strings.TrimSpace(p.Description) == "" {
 		return nil
 	}
 	if p.coordinatorResolution() {
@@ -188,9 +188,6 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 		}
 		p.Description += "\n\nKriteria yang disetujui untuk diverifikasi dengan bukti arsip server:\n- " +
 			strings.Join(p.ResolutionReviewCriteria, "\n- ")
-		if len([]rune(p.Description)) > 6000 {
-			return nil
-		}
 	}
 	if len(p.ResolveRoomIDs) > 0 {
 		if p.Continuation != nil {

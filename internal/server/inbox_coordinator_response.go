@@ -249,7 +249,7 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 		return "", bad
 	}
 	value.Reply = strings.TrimSpace(value.Reply)
-	if len(value.Reply) > 18000 || len([]rune(value.TopicTitle)) > 72 || strings.Contains(value.Reply, "```cuan-") || strings.Contains(strings.ToLower(value.Reply), "file://") {
+	if strings.Contains(value.Reply, "```cuan-") || strings.Contains(strings.ToLower(value.Reply), "file://") {
 		return "", bad
 	}
 	output := value.Reply

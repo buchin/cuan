@@ -47,8 +47,8 @@ func (s *Server) handleInboxMessageTask(w http.ResponseWriter, r *http.Request) 
 	}
 	req.ProjectID = strings.TrimSpace(req.ProjectID)
 	req.Title = strings.TrimSpace(req.Title)
-	if req.ProjectID == "" || req.Title == "" || len([]rune(req.Title)) > 200 {
-		respondJSONError(w, 400, "Select a project and enter a title of up to 200 characters")
+	if req.ProjectID == "" || req.Title == "" {
+		respondJSONError(w, 400, "Select a project and enter a task title")
 		return
 	}
 	if s.projectSvc == nil {
@@ -83,8 +83,8 @@ func (s *Server) handleInboxMessageTask(w http.ResponseWriter, r *http.Request) 
 	}
 	if req.Description != nil {
 		description = strings.TrimSpace(*req.Description)
-		if description == "" || len([]rune(description)) > 6000 {
-			respondJSONError(w, 400, "Enter a task description of up to 6000 characters")
+		if description == "" {
+			respondJSONError(w, 400, "Enter a task description")
 			return
 		}
 	}

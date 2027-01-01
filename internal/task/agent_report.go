@@ -193,17 +193,11 @@ func (s *Service) reportAgent(ctx context.Context, taskID, attemptID, author str
 		if reportTemplatePlaceholder(*r.Summary) {
 			return bad("replace the reporting example's placeholder with actual findings")
 		}
-		if len([]rune(*r.Summary)) > 12000 {
-			return bad("summary too long")
-		}
 		t.Summary = strings.TrimSpace(*r.Summary)
 	}
 	if r.CompleteNote != nil {
 		if reportTemplatePlaceholder(*r.CompleteNote) {
 			return bad("replace the reporting example's placeholder with actual verification evidence")
-		}
-		if len([]rune(*r.CompleteNote)) > 16000 {
-			return bad("completion evidence too long")
 		}
 		t.CompleteNote = strings.TrimSpace(*r.CompleteNote)
 	}
@@ -259,13 +253,7 @@ func (s *Service) reportAgent(ctx context.Context, taskID, attemptID, author str
 		t.CommitSHA = *r.CommitSHA
 	}
 	if r.TestSummary != nil {
-		if len([]rune(*r.TestSummary)) > 12000 {
-			return bad("test summary too long")
-		}
 		t.TestSummary = *r.TestSummary
-	}
-	if len([]rune(r.Progress)) > 2000 {
-		return bad("progress message too long")
 	}
 	cleanDeliverables, delivErr := NormalizeDeliverables(r.Deliverables)
 	if delivErr != nil {

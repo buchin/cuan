@@ -24,7 +24,6 @@ func TestInboxTaskDraftParsingAndProvenance(t *testing.T) {
 		{"user", valid}, {"system", valid}, {"agent", valid + "\nUnexpected trailing text"},
 		{"agent", "```cuan-task\nnot json\n```"}, {"agent", "```cuan-task\n{\"title\":\"Title\",\"description\":\"\"}\n```"},
 		{"agent", valid + "\n" + valid},
-		{"agent", "```cuan-task\n{\"title\":\"" + strings.Repeat("a", 201) + "\",\"description\":\"desc\"}\n```"},
 	} {
 		text, draft := splitInboxTaskDraft(c.author, c.content)
 		if draft != nil || text != c.content {
@@ -76,7 +75,7 @@ func TestInboxTaskDraftConversationAndConfirmation(t *testing.T) {
 	}
 	s.projectSvc.Store().CreateProject(ctx, &project.Project{ID: "fixture-project", Name: "Fixture", ProjectType: "blank", CreatedAt: time.Now(), UpdatedAt: time.Now()})
 	taskPath := "/api/v1/chat/conversations/agent_lifecycle/messages/" + reply.UUID + "/task"
-	for _, description := range []string{"", strings.Repeat("a", 6001)} {
+	for _, description := range []string{""} {
 		data, _ := json.Marshal(map[string]string{"project_id": "fixture-project", "title": "Title", "description": description})
 		if bad := call("POST", taskPath, string(data)); bad.Code != 400 {
 			t.Fatal("invalid edited description accepted", bad.Code)

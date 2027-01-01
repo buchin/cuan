@@ -35,9 +35,6 @@ func inboxResponseDiagnostic(raw string) string {
 	if string(fields["action"]) == "null" && strings.TrimSpace(reply) == "" {
 		return "Response format: empty reply without action."
 	}
-	if len(reply) > 18000 || len([]rune(title)) > 72 {
-		return "Response format: reply or title exceeds transport limit."
-	}
 	if strings.Contains(reply, "```cuan-") || strings.Contains(strings.ToLower(reply), "file://") {
 		return "Response format: embedded action marker or local file URL in reply."
 	}
