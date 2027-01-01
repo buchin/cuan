@@ -72,7 +72,7 @@ func TestNativeTaskPushPreservesRemoteHistoryAfterReconciliation(t *testing.T) {
 			client.SetGitBaseURL(base)
 			client.SetAPIBaseURL(api.URL)
 			store := NewMemoryStore()
-			if err := store.CreateProject(context.Background(), &Project{ID: "project", RepoURL: "https://github.com/owner/repo.git", DefaultBranch: "dev", LocalPath: local}); err != nil {
+			if err := store.CreateProject(context.Background(), &Project{ID: "project", RepoURL: "https://github.com/owner/repo.git", DefaultBranch: "dev", LocalPath: local, Metadata: []byte(`{"cuan_settings":{"auto_deploy":false}}`)}); err != nil {
 				t.Fatal(err)
 			}
 			svc := NewService(store, client, "fixture", root)
@@ -109,5 +109,72 @@ func TestNativeTaskPushPreservesRemoteHistoryAfterReconciliation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPushNativeTaskBranchDirectDefaultWhenAutoDeployUnset(t *testing.T) {
+	root := t.TempDir()
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		out, e := exec.Command(gitBin, args...).CombinedOutput()
+		if e != nil {
+			t.Fatalf("fixture git: %v %s", e, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	base := filepath.Join(root, "remotes")
+	remote := filepath.Join(base, "imdojo", "termapi.git")
+	if err := os.MkdirAll(filepath.Dir(remote), 0700); err != nil {
+		t.Fatal(err)
+	}
+	run("init", "--bare", remote)
+	local := filepath.Join(root, "task")
+	run("init", "--initial-branch=main", local)
+	run("-C", local, "config", "user.name", "Fixture Human")
+	run("-C", local, "config", "user.email", "human@example.invalid")
+	if err := os.WriteFile(filepath.Join(local, "app.txt"), []byte("v1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("-C", local, "add", ".")
+	run("-C", local, "commit", "-m", "Base")
+	run("-C", local, "push", remote, "HEAD:refs/heads/main")
+	run("-C", local, "checkout", "-b", "cuan/task-magic")
+	if err := os.WriteFile(filepath.Join(local, "app.txt"), []byte("v2"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("-C", local, "add", ".")
+	run("-C", local, "commit", "-m", "Magic link")
+	head := run("-C", local, "rev-parse", "HEAD")
+	run("-C", local, "remote", "add", "origin", "https://github.com/imdojo/termapi.git")
+
+	apiCalls := 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { apiCalls++; w.WriteHeader(500) }))
+	defer api.Close()
+
+	client := git.NewClient()
+	client.SetGitBaseURL(base)
+	client.SetAPIBaseURL(api.URL)
+	store := NewMemoryStore()
+	if err := store.CreateProject(context.Background(), &Project{
+		ID: "proj_termapi", RepoURL: "https://github.com/imdojo/termapi.git", DefaultBranch: "main", LocalPath: local,
+		Metadata: []byte(`{"cuan_settings":{}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(store, client, "fixture", root)
+	svc.SetSharedRepositoryAccess(func(context.Context) (string, error) { return "saved-project-access", nil })
+	got, pr, pushErr := svc.PushNativeTaskBranch(context.Background(), "task", "proj_termapi", "Implement magic link", local, "cuan/task-magic", true, "Magic link")
+	if pushErr != nil {
+		t.Fatalf("expected direct default-branch push, got error: %v", pushErr)
+	}
+	if got != head || pr != nil || apiCalls != 0 {
+		t.Fatalf("expected direct fast-forward with zero PR calls, got commit=%s pr=%+v apiCalls=%d", got, pr, apiCalls)
+	}
+	if remoteMain := run("--git-dir", remote, "rev-parse", "refs/heads/main"); remoteMain != head {
+		t.Fatalf("remote main = %s, want %s", remoteMain, head)
 	}
 }

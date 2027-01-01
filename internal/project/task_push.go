@@ -49,7 +49,7 @@ func (s *Service) PushNativeTaskBranch(ctx context.Context, taskID, projectID, i
 	}
 	settings := SettingsFromMetadata(current.Metadata)
 	policy := executionpolicy.FromInstructions(instructions)
-	if publish && settings.AutoDeploy != nil && *settings.AutoDeploy && !policy.DenyDeploy && p.DefaultBranch != "" {
+	if publish && settings.IsAutoDeployEnabled() && !policy.DenyDeploy && !policy.DenyPush && p.DefaultBranch != "" {
 		head, headErr := s.gitClient.GetLatestCommitSHA(ctx, workspace)
 		if headErr != nil || !git.IsCommitHash(head) {
 			return "", nil, errors.New("Task commit is unavailable for direct default-branch push")
