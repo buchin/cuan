@@ -168,11 +168,22 @@ func (h *Handler) GetProjectGitLog(w http.ResponseWriter, r *http.Request) {
 	if defaultBranch == "" {
 		defaultBranch = "main"
 	}
+	branch := strings.TrimSpace(r.URL.Query().Get("branch"))
+	if branch == "" {
+		branch = defaultBranch
+	}
+	remoteRef := proj.RepoURL != "" && !git.IsLocalRepositoryURL(proj.RepoURL)
+	if remoteRef {
+		if err := h.ProjectSvc.RefreshProjectBranch(r.Context(), id, branch); err != nil {
+			respondJSONError(w, http.StatusServiceUnavailable, "Failed to refresh project branch: "+err.Error())
+			return
+		}
+	}
 
 	if workDir == "" {
 		respondJSON(w, http.StatusOK, ProjectGitLogResponse{
 			ProjectID: id,
-			Branch:    defaultBranch,
+			Branch:    branch,
 			Commits:   []ProjectCommitItem{},
 			Total:     0,
 		})
@@ -181,7 +192,7 @@ func (h *Handler) GetProjectGitLog(w http.ResponseWriter, r *http.Request) {
 	if fi, err := os.Stat(workDir); err != nil || !fi.IsDir() {
 		respondJSON(w, http.StatusOK, ProjectGitLogResponse{
 			ProjectID: id,
-			Branch:    defaultBranch,
+			Branch:    branch,
 			Commits:   []ProjectCommitItem{},
 			Total:     0,
 		})
@@ -197,12 +208,12 @@ func (h *Handler) GetProjectGitLog(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	branch := strings.TrimSpace(r.URL.Query().Get("branch"))
-
 	args := []string{"-C", workDir, "log", fmt.Sprintf("-n%d", limit), "--format=%H|%h|%an|%ae|%cI|%ar|%s"}
-	if branch != "" {
-		args = append(args, branch)
+	ref := branch
+	if remoteRef {
+		ref = "refs/remotes/origin/" + branch
 	}
+	args = append(args, "--end-of-options", ref)
 
 	cmdCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -210,22 +221,17 @@ func (h *Handler) GetProjectGitLog(w http.ResponseWriter, r *http.Request) {
 	cmd := exec.CommandContext(cmdCtx, "git", args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		respondJSON(w, http.StatusOK, ProjectGitLogResponse{
-			ProjectID: id,
-			Branch:    defaultBranch,
-			Commits:   []ProjectCommitItem{},
-			Total:     0,
-		})
-		return
-	}
-
-	curBranch := branch
-	if curBranch == "" {
-		curOut, _ := exec.CommandContext(cmdCtx, "git", "-C", workDir, "branch", "--show-current").Output()
-		curBranch = strings.TrimSpace(string(curOut))
-		if curBranch == "" {
-			curBranch = defaultBranch
+		if !remoteRef {
+			respondJSON(w, http.StatusOK, ProjectGitLogResponse{
+				ProjectID: id,
+				Branch:    branch,
+				Commits:   []ProjectCommitItem{},
+				Total:     0,
+			})
+			return
 		}
+		respondJSONError(w, http.StatusInternalServerError, "Failed to read project branch history: "+strings.TrimSpace(string(out)))
+		return
 	}
 
 	commits := make([]ProjectCommitItem, 0)
@@ -255,7 +261,7 @@ func (h *Handler) GetProjectGitLog(w http.ResponseWriter, r *http.Request) {
 
 	respondJSON(w, http.StatusOK, ProjectGitLogResponse{
 		ProjectID: id,
-		Branch:    curBranch,
+		Branch:    branch,
 		Commits:   commits,
 		Total:     len(commits),
 	})
