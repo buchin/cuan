@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const codexInstallVersion = "0.177.3"
+const codexInstallVersion = "0.180.0"
 
 type codexDistribution struct {
 	platform  string
@@ -30,10 +30,10 @@ type codexDistribution struct {
 // Pin OpenAI's official platform packages and their npm dist.integrity
 // digests together. The native layout includes the helpers Codex launches.
 var codexDistributions = map[string]codexDistribution{
-	"linux/amd64":  {"linux-x64", "x86_64-unknown-linux-musl", "l6avzBA53njl5CfebGNa2PN/sYb7QrNMgb598P9SRgpGmemNGVrt3IeW8Ov4ZCsZdMzkoZvl897mBzR+RjzRmg=="},
-	"linux/arm64":  {"linux-arm64", "aarch64-unknown-linux-musl", "UKpOueFYuSQzb9g004tLHgrGbTTBSQ9NVU5AOLxI+urQkaXayKKrEUj5SJtnmdmm8ADSboSICNIT3EUplwoXPA=="},
-	"darwin/amd64": {"darwin-x64", "x86_64-apple-darwin", "ofzyeHvPpOqMtcl0W1pz3SqaC4mPsHNUe+w5agMqPE+ru1exL+w3JWpvoyxUCo5X/koE7LwvvWW0zbJPtVSR+A=="},
-	"darwin/arm64": {"darwin-arm64", "aarch64-apple-darwin", "/4rFPacshtHKmpRinmg62hWbwsz0B6Wyg9obRGdqMxrRzMMIGIgaqudqZ7mJQY2GbOa7dG251WDX8Lwq1zGEow=="},
+	"linux/amd64":  {"linux-x64", "x86_64-unknown-linux-musl", "J4NDVus5omTCK+onN+a8KFUcXmP2ddc3FB/FPikrGQfIU5eJyMZ/5gu5bvp49+9pbbvx2YwO6VDMqmT+arcyQg=="},
+	"linux/arm64":  {"linux-arm64", "aarch64-unknown-linux-musl", "8biBqj5XLrjfB1PKB5/WlZjKUGhQ8koRBVi5CIRwg97ZXlcd039vizJ3gOfr/3z/0sUaI+9Rx8GVEtS+fsQ5sA=="},
+	"darwin/amd64": {"darwin-x64", "x86_64-apple-darwin", "ActayWiZ1sOVQCZkZEMFzRB5eEYi8Baiesav+QLZSkwjH8ZTPMRVVM/9mRkHRXv0LYdsjYrEr8okKSPNiqmHCA=="},
+	"darwin/arm64": {"darwin-arm64", "aarch64-apple-darwin", "19IG8fNGmwNPqdkP9EusfDJKCP1iexr+WqpgUMSBD5fSstK25p4G+g4w43G1Mlu286PI+nFEDWyA1bjVSTxAJA=="},
 }
 
 var codexInstallMu sync.Mutex
