@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/task"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -42,6 +43,58 @@ func (s *Server) requireIsolatedTaskRoom(w http.ResponseWriter, r *http.Request,
 	}
 	if !isIsolatedTaskRoom(room, g.TaskID) {
 		respondJSONError(w, http.StatusForbidden, "bound task sessions can only access isolated test rooms they created; access to Owner rooms is denied")
+		return nil, false
+	}
+	return room, true
+}
+
+func (s *Server) isReadableInternalRoom(r *http.Request, g taskAgentGrant, room *db.ProjectRoom) bool {
+	if room == nil {
+		return false
+	}
+	if isIsolatedTaskRoom(room, g.TaskID) {
+		return true
+	}
+	// Never expose another task's isolated test room.
+	if room.ActorType == db.ActorTypeTaskSession && strings.TrimSpace(room.CreatedByTaskID) != "" {
+		return false
+	}
+	// Never expose customer/visitor conversations via task-agent cross-chat read.
+	if s.isCustomerRoom(r.Context(), room.ID) {
+		return false
+	}
+	return true
+}
+
+func (s *Server) requireReadableTaskRoom(w http.ResponseWriter, r *http.Request, g taskAgentGrant, latest interface{}) (*db.ProjectRoom, bool) {
+	if s.projectStudioRepo == nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "Conversations are unavailable")
+		return nil, false
+	}
+	roomID := strings.TrimSpace(chi.URLParam(r, "roomID"))
+	if !db.IsValidUUID(roomID) {
+		respondJSONError(w, http.StatusForbidden, "conversation room ID must be a valid room UUID")
+		return nil, false
+	}
+	room, err := s.projectStudioRepo.GetRoomByID(r.Context(), roomID)
+	if err != nil {
+		if errors.Is(err, db.ErrRoomNotFound) {
+			respondJSONError(w, http.StatusNotFound, "Conversation room not found")
+			return nil, false
+		}
+		respondJSONError(w, http.StatusServiceUnavailable, "Could not load conversation room")
+		return nil, false
+	}
+	_ = latest
+	if isIsolatedTaskRoom(room, g.TaskID) {
+		return room, true
+	}
+	if detail, ok := latest.(*task.TaskDetailResponse); ok && s.taskIsCustomerScoped(r.Context(), detail) {
+		respondJSONError(w, http.StatusForbidden, "customer-scoped tasks cannot read other conversations")
+		return nil, false
+	}
+	if !s.isReadableInternalRoom(r, g, room) {
+		respondJSONError(w, http.StatusForbidden, "access to this conversation room is denied")
 		return nil, false
 	}
 	return room, true
@@ -150,7 +203,7 @@ func (s *Server) handleTaskAgentChatCreate(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleTaskAgentChatList(w http.ResponseWriter, r *http.Request) {
-	g, _, ok := s.authenticateTaskAgentGrant(w, r)
+	g, latest, ok := s.authenticateTaskAgentGrant(w, r)
 	if !ok {
 		return
 	}
@@ -165,10 +218,15 @@ func (s *Server) handleTaskAgentChatList(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	allMessages, _ := s.projectStudioRepo.ListRecentMessages(r.Context(), 5)
+	customerScoped := s.taskIsCustomerScoped(r.Context(), latest)
 
 	contacts := make([]ChatContact, 0)
 	for _, room := range allRooms {
-		if !isIsolatedTaskRoom(&room, g.TaskID) {
+		if customerScoped {
+			if !isIsolatedTaskRoom(&room, g.TaskID) {
+				continue
+			}
+		} else if !s.isReadableInternalRoom(r, g, &room) {
 			continue
 		}
 		agentID := roomAgentID(room.Topic)
@@ -217,11 +275,11 @@ func (s *Server) handleTaskAgentChatList(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleTaskAgentChatMessages(w http.ResponseWriter, r *http.Request) {
-	g, _, ok := s.authenticateTaskAgentGrant(w, r)
+	g, latest, ok := s.authenticateTaskAgentGrant(w, r)
 	if !ok {
 		return
 	}
-	room, ok := s.requireIsolatedTaskRoom(w, r, g)
+	room, ok := s.requireReadableTaskRoom(w, r, g, latest)
 	if !ok {
 		return
 	}

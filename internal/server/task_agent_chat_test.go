@@ -159,22 +159,32 @@ func TestTaskAgentIsolatedChatLifecycleAndOwnerIsolation(t *testing.T) {
 		t.Fatalf("expected message actor metadata in DTO, got %+v", msgResp.Messages)
 	}
 
-	// 4. Task A lists isolated conversations and does NOT see Owner's room
+	// 4. Internal Task A can list its isolated room and internal Owner rooms (read-only),
+	// while never seeing another task's isolated test room.
 	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+taskA.ID+"/chat/conversations", nil)
 	listReq.Header.Set("Authorization", "Bearer "+tokenA)
 	listRec := httptest.NewRecorder()
 	s.router.ServeHTTP(listRec, listReq)
 	if listRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 listing isolated rooms, got %d: %s", listRec.Code, listRec.Body.String())
-	}
-	if strings.Contains(listRec.Body.String(), ownerRoomID) {
-		t.Fatalf("task session list leaked Owner room %s", ownerRoomID)
+		t.Fatalf("expected 200 listing rooms, got %d: %s", listRec.Code, listRec.Body.String())
 	}
 	if !strings.Contains(listRec.Body.String(), isoRoomID) {
 		t.Fatalf("task session list missing its own isolated room %s", isoRoomID)
 	}
+	if !strings.Contains(listRec.Body.String(), uuidOwnerRoomID) {
+		t.Fatalf("internal task session should be able to list internal Owner room %s read-only", uuidOwnerRoomID)
+	}
 
-	// 5. Strict Isolation: Task A is DENIED access to Owner room (GET, POST, and create-with-existing-id)
+	// 4b. Internal Task A can read internal Owner room messages (read-only), for cross-chat context.
+	readReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+taskA.ID+"/chat/conversations/"+uuidOwnerRoomID+"/messages", nil)
+	readReq.Header.Set("Authorization", "Bearer "+tokenA)
+	readRec := httptest.NewRecorder()
+	s.router.ServeHTTP(readRec, readReq)
+	if readRec.Code != http.StatusOK {
+		t.Fatalf("internal task read of %s: expected 200, got %d (%s)", uuidOwnerRoomID, readRec.Code, readRec.Body.String())
+	}
+
+	// 5. Strict Isolation: writes to Owner rooms, create collisions, and cross-task isolated reads/writes remain DENIED.
 	for _, tc := range []struct {
 		name   string
 		method string
@@ -182,9 +192,7 @@ func TestTaskAgentIsolatedChatLifecycleAndOwnerIsolation(t *testing.T) {
 		body   string
 		token  string
 	}{
-		{"read owner room", http.MethodGet, "/api/v1/task-agent/" + taskA.ID + "/chat/conversations/" + ownerRoomID + "/messages", "", tokenA},
 		{"send to owner room", http.MethodPost, "/api/v1/task-agent/" + taskA.ID + "/chat/conversations/" + ownerRoomID + "/messages", `{"message":"intrusion"}`, tokenA},
-		{"read uuid owner room", http.MethodGet, "/api/v1/task-agent/" + taskA.ID + "/chat/conversations/" + uuidOwnerRoomID + "/messages", "", tokenA},
 		{"send to uuid owner room", http.MethodPost, "/api/v1/task-agent/" + taskA.ID + "/chat/conversations/" + uuidOwnerRoomID + "/messages", `{"message":"intrusion"}`, tokenA},
 		{"send to non-uuid default owner room", http.MethodPost, "/api/v1/task-agent/" + taskA.ID + "/chat/conversations/agent_cuan/messages", `{"message":"intrusion"}`, tokenA},
 		{"create collision on owner room", http.MethodPost, "/api/v1/task-agent/" + taskA.ID + "/chat/conversations", `{"agent_id":"agent_cuan","request_id":"` + uuidOwnerRoomID + `"}`, tokenA},
