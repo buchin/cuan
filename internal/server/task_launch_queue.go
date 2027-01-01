@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -349,6 +350,7 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 		}
 	}
 	nextAvailable := time.Now().UTC().Add(30 * time.Second)
+	var quotaRetryAt time.Time
 	if state == "queued" && job.OwnerID != "" && (strings.Contains(strings.ToLower(reason), "capacity") || strings.Contains(strings.ToLower(reason), "usage limit") || strings.Contains(strings.ToLower(reason), "all allowed")) {
 		now := time.Now().UTC()
 		// Pool timing must answer the question admission actually asked: a
@@ -364,6 +366,7 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 			if nextAvailable.Before(now.Add(time.Minute)) {
 				nextAvailable = now.Add(time.Minute)
 			}
+			quotaRetryAt = nextAvailable
 		}
 		// A task pinned to one brain (failover off) can never use another
 		// healthy brain, so the any-brain result above must not shorten its
@@ -375,6 +378,7 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 			if retryAt, ok := s.assignedBrainRetryAt(save, job.OwnerID, detail); ok {
 				if at := earlierTime(retryAt, now.Add(maxCapacityRetryCap)); at.After(nextAvailable) {
 					nextAvailable = at
+					quotaRetryAt = nextAvailable
 				}
 			}
 		}
@@ -416,7 +420,14 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 		text = "Pekerjaan tersimpan, namun belum dapat dimulai. " + displayReason + link
 	}
 	if state == "queued" {
-		if isID {
+		if !quotaRetryAt.IsZero() {
+			eta := formatQuotaRetryETA(quotaRetryAt, time.Now().UTC(), isID)
+			if isID {
+				text = "Kuota AI sedang menunggu pulih (perkiraan coba lagi " + eta + "). Pekerjaan tersimpan dan akan dilanjutkan otomatis." + link
+			} else {
+				text = "AI provider capacity is cooling down (next automatic retry " + eta + "). The work is saved and will resume automatically." + link
+			}
+		} else if isID {
 			text = "Pekerjaan sedang menunggu ketersediaan sesi AI. Saya akan memulainya secara otomatis dan mengabarkan progresnya di sini." + link
 		} else {
 			text = "The work is waiting for an available AI session. I’ll start it automatically and report progress here." + link
@@ -463,6 +474,28 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 		s.publishTaskLaunchOutcome(save, job, state, text)
 	}
 	return text
+}
+
+func formatQuotaRetryETA(retryAt, now time.Time, isID bool) string {
+	d := retryAt.Sub(now)
+	if d < time.Minute {
+		if isID {
+			return "sebentar lagi"
+		}
+		return "shortly"
+	}
+	mins := int((d + 30*time.Second) / time.Minute)
+	if mins >= 60 {
+		hours := (mins + 30) / 60
+		if isID {
+			return fmt.Sprintf("sekitar %d jam lagi", hours)
+		}
+		return fmt.Sprintf("in about %dh", hours)
+	}
+	if isID {
+		return fmt.Sprintf("sekitar %d menit lagi", mins)
+	}
+	return fmt.Sprintf("in about %d min", mins)
 }
 
 // completedEquivalentTaskID finds a done task created from the same exact

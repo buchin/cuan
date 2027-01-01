@@ -684,7 +684,7 @@ func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) s
 
 	var b strings.Builder
 	b.WriteString("\n## Connected External MCP Services\n")
-	remainingToolBudget := 8000
+	remainingToolBudget := 3000
 	for _, c := range custom {
 		skillID := "skill_" + c.id
 		permittedTools := toolsByApp[c.id]
@@ -702,7 +702,7 @@ func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) s
 			b.WriteString(fmt.Sprintf("  on-demand tools via broker: %d\n", deferredCount))
 		}
 		if access == "enabled_for_current_agent" && len(permittedTools) > 0 && remainingToolBudget > 0 {
-			perAppBudget := 3500
+			perAppBudget := 1500
 			if remainingToolBudget < perAppBudget {
 				perAppBudget = remainingToolBudget
 			}
@@ -778,14 +778,14 @@ func (s *Server) inboxActiveSkillsContext(ctx context.Context, q db.InboxRequest
 	}
 	var b strings.Builder
 	b.WriteString("\n## Active Agent Skills\n")
-	totalBudget := 16000
+	totalBudget := 6000
 	for _, sk := range activeWithContent {
 		if totalBudget <= 0 {
 			break
 		}
 		content := strings.TrimSpace(sk.Content)
-		if len(content) > 6000 {
-			content = truncateProjectText(content, 6000)
+		if len(content) > 1500 {
+			content = truncateProjectText(content, 1500)
 		}
 		if len(content) > totalBudget {
 			content = truncateProjectText(content, totalBudget)
