@@ -754,6 +754,38 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		},
 	})
 
+	_ = sched.Register(&scheduler.Job{
+		ID:           "gc_merged_remote_task_branches",
+		Name:         "GC: Merged Remote Task Branches",
+		Description:  "Menghapus branch remote task/* yang commit-nya sudah ter-merge ke default branch project",
+		ScheduleType: scheduler.ScheduleInterval,
+		Interval:     24 * time.Hour,
+		Enabled:      true,
+		Handler: func(ctx context.Context) error {
+			if cfg.Environment == "testing" || s.projectSvc == nil {
+				return nil
+			}
+			projects, err := s.projectSvc.List(ctx)
+			if err != nil {
+				return err
+			}
+			for _, p := range projects {
+				if p == nil || p.IsArchived || project.IsSystemProjectID(p.ID) {
+					continue
+				}
+				deleted, delErr := s.projectSvc.CleanupMergedRemoteTaskBranches(ctx, p.ID)
+				if delErr != nil {
+					log.Printf("[gc_merged_remote_task_branches] project=%s skipped: %v", p.ID, delErr)
+					continue
+				}
+				if len(deleted) > 0 {
+					log.Printf("[gc_merged_remote_task_branches] project=%s deleted=%d branches=%v", p.ID, len(deleted), deleted)
+				}
+			}
+			return nil
+		},
+	})
+
 	if cfg.Environment != "testing" {
 		go func() {
 			if err := agent.DefaultBinaryManager().EnsurePinnedCodexIfInstalled(context.Background()); err != nil {

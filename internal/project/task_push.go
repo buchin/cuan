@@ -104,6 +104,31 @@ func (s *Service) PushNativeTaskBranch(ctx context.Context, taskID, projectID, i
 	return commit, pr, nil
 }
 
+// CleanupMergedRemoteTaskBranches deletes remote refs/heads/task/* branches on
+// the project's configured repository ONLY when their tip commit is already an
+// ancestor of the project's default branch.
+func (s *Service) CleanupMergedRemoteTaskBranches(ctx context.Context, projectID string) ([]string, error) {
+	if s.store == nil || s.gitClient == nil || strings.TrimSpace(projectID) == "" || IsSystemProjectID(projectID) {
+		return nil, nil
+	}
+	current, err := s.store.GetProject(ctx, projectID)
+	if err != nil || current == nil || current.IsArchived || strings.TrimSpace(current.RepoURL) == "" || isLocalRepositoryURL(current.RepoURL) {
+		return nil, nil
+	}
+	if strings.TrimSpace(current.LocalPath) == "" || !git.HasGitDir(current.LocalPath) {
+		return nil, nil
+	}
+	token, err := s.repositoryToken(ctx, current.EncryptedToken)
+	if err != nil || strings.TrimSpace(token) == "" {
+		return nil, err
+	}
+	defaultBranch := strings.TrimSpace(current.DefaultBranch)
+	if defaultBranch == "" {
+		defaultBranch = "main"
+	}
+	return s.gitClient.DeleteMergedRemoteTaskBranches(ctx, current.LocalPath, current.RepoURL, defaultBranch, token)
+}
+
 // TaskPushResult describes the commit and destination ref pushed by PushTaskBranchWithDetails.
 type TaskPushResult struct {
 	CommitSHA string
