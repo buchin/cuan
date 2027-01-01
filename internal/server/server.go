@@ -117,6 +117,8 @@ type Server struct {
 	taskAgentMCPCheckpointMu      sync.Mutex
 	taskAgentURL                  string
 	inboxCancels                  sync.Map
+	inboxInterruptible            sync.Map
+	inboxSuperseded               sync.Map
 	messageGrounding              sync.Map
 	secretVault                   sync.Map
 	githubDeviceMu                sync.Mutex

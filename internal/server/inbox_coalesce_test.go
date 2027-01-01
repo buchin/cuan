@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -233,5 +234,56 @@ func TestInboxCoalescingQueuedUserMessages(t *testing.T) {
 
 	if state2 != "completed" {
 		t.Errorf("expected req2 to be completed normally, got %s", state2)
+	}
+}
+
+func TestSupersedeInterruptibleInboxTurn(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	store := s.projectStudioRepo.(db.InboxRequestRepository)
+	roomID := db.GenerateUUID()
+	now := time.Now().UTC()
+
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
+		ID: roomID, ProjectID: "default", Title: "Interrupt test", Topic: "agent:agent_cuan", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req1 := db.InboxRequest{
+		RoomID: roomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(),
+		OwnerID: "owner", AgentID: "agent_cuan", State: "queued", CreatedAt: now, Deadline: now.Add(time.Hour),
+	}
+	if _, _, err := store.AcceptInboxRequest(ctx, req1, &db.ProjectMessage{
+		ID: req1.MessageID, RoomID: roomID, AuthorType: "user", AuthorID: "operator_user", Content: "cek A", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.projectStudioRepo.(db.InboxLifecycleRepository).ClaimInboxRequest(ctx, roomID, req1.RequestID); err != nil {
+		t.Fatal(err)
+	}
+	key1 := roomID + ":" + req1.RequestID
+	cancelled := false
+	s.inboxCancels.Store(key1, context.CancelFunc(func() { cancelled = true }))
+	flag := &atomic.Bool{}
+	s.inboxInterruptible.Store(key1, flag)
+
+	// 1. Non-interruptible running turn (e.g. already executing task action) must NOT be cancelled.
+	if s.supersedeInterruptibleInboxTurn(ctx, store, roomID, "req_new_1", "msg_new_1", "oh ya sekalian B") {
+		t.Fatal("must not interrupt non-interruptible running turn")
+	}
+	if cancelled {
+		t.Fatal("cancel must not be called when interruptible flag is false")
+	}
+
+	// 2. Interruptible running turn MUST be cancelled and marked superseded on ordinary follow-up.
+	flag.Store(true)
+	if !s.supersedeInterruptibleInboxTurn(ctx, store, roomID, "req_new_2", "msg_new_2", "oh ya sekalian B") {
+		t.Fatal("expected interruptible running turn to be superseded")
+	}
+	if !cancelled {
+		t.Fatal("expected cancel func to be invoked")
+	}
+	if _, ok := s.inboxSuperseded.Load(key1); !ok {
+		t.Fatal("expected superseded flag to be recorded")
 	}
 }

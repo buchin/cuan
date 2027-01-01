@@ -538,6 +538,9 @@ func (s *Server) handleInternalSendConversationMessage(w http.ResponseWriter, r 
 			s.OnOperatorChatMessageSent(q.RoomID)
 		}
 		s.nameAgentTopic(r.Context(), q.RoomID, text)
+		if resolved.IsAgent && user.AuthorType == "user" {
+			s.supersedeInterruptibleInboxTurn(r.Context(), store, q.RoomID, q.RequestID, q.MessageID, text)
+		}
 		s.publishInbox(q.RoomID)
 		if legacy {
 			s.drainInboxRoom(q.RoomID)

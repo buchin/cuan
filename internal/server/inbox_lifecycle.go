@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/buchin/cuan/internal/agent"
@@ -392,6 +393,14 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	}
 	untrack := s.trackInboxRequestCancellation(ctx, cancel, store, q)
 	defer untrack()
+	reqKey := q.RoomID + ":" + q.RequestID
+	interruptible := &atomic.Bool{}
+	s.inboxInterruptible.Store(reqKey, interruptible)
+	defer func() {
+		interruptible.Store(false)
+		s.inboxInterruptible.Delete(reqKey)
+		s.inboxSuperseded.Delete(reqKey)
+	}()
 	step := func(kind, text string) {
 		eventCtx, eventCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer eventCancel()
@@ -576,7 +585,18 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 											attachments = nil
 										}
 									}
+									// Only ordinary side-effect-free chat inference may be interrupted
+									// when the Owner sends a follow-up message; task actions, reviews,
+									// approvals, and prompt choices always finish undisturbed.
+									_, isPromptChoice := s.inboxSelectedPromptChoiceOption(ctx, q)
+									canAutoInterrupt := !postDoneHook && !turn.PostDone && !snapshotReview && !turn.DirectWork &&
+										!db.InboxRetryNeedsReconciliation(q) && !isCodexReplyCheck(q) && !isPromptChoice &&
+										(sourceMessage == nil || (decodeInboxPlanDecision(sourceMessage.Content) == nil && decodeRegenerateReplyID(sourceMessage.Content) == ""))
+									if canAutoInterrupt {
+										interruptible.Store(true)
+									}
 									output, failure = s.executeInboxWithFailoverReq(inferenceCtx, inboxFailoverRequest{Owner: q.OwnerID, Registered: registered, Prompt: prompt, Home: home, Workspace: workspace, Limited: status == "quota_limited", Step: step, Attachments: attachments})
+									interruptible.Store(false)
 								}
 							}
 						}
@@ -720,10 +740,17 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	}
 	step("persistence", "Saving the final conversation state.")
 	if ctx.Err() != nil {
-		q.State = "interrupted"
-		q.ExecutionTimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded) && !s.inboxStopping.Load()
-		q.SafeError = "The process was interrupted or timed out. The provider's result is unknown. The request was not rerun."
-		reply = nil
+		if _, superseded := s.inboxSuperseded.LoadAndDelete(reqKey); superseded && !s.inboxStopping.Load() {
+			q.State = "completed"
+			q.SafeError = ""
+			reply = nil
+			step("coalesced", "Diinterupsi karena ada pesan baru. Pesan ini ikut dibaca di giliran berikutnya.")
+		} else {
+			q.State = "interrupted"
+			q.ExecutionTimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded) && !s.inboxStopping.Load()
+			q.SafeError = "The process was interrupted or timed out. The provider's result is unknown. The request was not rerun."
+			reply = nil
+		}
 	}
 	save, c := context.WithTimeout(context.Background(), 5*time.Second)
 	defer c()
@@ -746,6 +773,48 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 		s.fallbackPostDoneCompletionMessage(context.WithoutCancel(ctx), q)
 	}
 	s.publishInbox(q.RoomID)
+}
+
+func (s *Server) supersedeInterruptibleInboxTurn(ctx context.Context, store db.InboxRequestRepository, roomID, newReqID, newMessageID, newText string) bool {
+	if s == nil || store == nil || roomID == "" || newReqID == "" {
+		return false
+	}
+	if decodeInboxPlanDecision(newText) != nil || decodeRegenerateReplyID(newText) != "" {
+		return false
+	}
+	if _, isChoice := s.inboxSelectedPromptChoiceOption(ctx, db.InboxRequest{RoomID: roomID, MessageID: newMessageID}); isChoice {
+		return false
+	}
+	requests, err := store.ListInboxRequests(ctx, roomID)
+	if err != nil {
+		return false
+	}
+	interrupted := false
+	for _, req := range requests {
+		if req.State != "running" || req.RequestID == newReqID {
+			continue
+		}
+		key := roomID + ":" + req.RequestID
+		rawFlag, ok := s.inboxInterruptible.Load(key)
+		if !ok {
+			continue
+		}
+		flag, ok := rawFlag.(*atomic.Bool)
+		if !ok || !flag.CompareAndSwap(true, false) {
+			continue
+		}
+		s.inboxSuperseded.Store(key, true)
+		if rawCancel, ok := s.inboxCancels.Load(key); ok {
+			if cancel, ok := rawCancel.(context.CancelFunc); ok && cancel != nil {
+				cancel()
+				interrupted = true
+				log.Printf("[inbox] room=%s superseded in-flight chat req=%s for new req=%s", roomID, req.RequestID, newReqID)
+			}
+		} else {
+			s.inboxSuperseded.Delete(key)
+		}
+	}
+	return interrupted
 }
 
 // Note: handleCancelInboxRequest, handleInboxStream, inboxLinkedTasks,
