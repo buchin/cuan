@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -340,10 +341,44 @@ func GetProjectDeploymentConfig(ctx context.Context, projectID string) (any, err
 
 // UpdateProjectDeploymentConfig updates deployment configuration for a project.
 func UpdateProjectDeploymentConfig(ctx context.Context, projectID string, autoDeploy *bool, branch string, script *string) (any, error) {
+	projectID = strings.TrimSpace(projectID)
+	if boundTaskSession() {
+		capData, err := loadTaskSessionCapability()
+		if err != nil {
+			return nil, taskSessionOwnerWriteError()
+		}
+		payload := map[string]any{}
+		if projectID != "" {
+			payload["project_id"] = projectID
+		}
+		if autoDeploy != nil {
+			payload["auto_deploy"] = *autoDeploy
+		}
+		if strings.TrimSpace(branch) != "" {
+			payload["deploy_branch"] = strings.TrimSpace(branch)
+		}
+		if script != nil {
+			payload["deploy_script"] = *script
+		}
+		status, raw, reqErr := doTaskSessionCapabilityRequest(ctx, capData, http.MethodPost, "/deployment-config", payload)
+		if reqErr != nil {
+			return nil, fmt.Errorf("update project deployment config: %w", reqErr)
+		}
+		if status == http.StatusForbidden {
+			return nil, fmt.Errorf("%w: %s", ErrOwnerBoundaryDenied, strings.TrimSpace(string(raw)))
+		}
+		if status < 200 || status >= 300 {
+			return nil, fmt.Errorf("update project deployment config failed (status %d): %s", status, strings.TrimSpace(string(raw)))
+		}
+		var result map[string]any
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return nil, fmt.Errorf("decode deployment config response: %w", err)
+		}
+		return result, nil
+	}
 	if err := taskSessionOwnerWriteError(); err != nil {
 		return nil, err
 	}
-	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return nil, fmt.Errorf("project_id is required")
 	}

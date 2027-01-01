@@ -1002,6 +1002,7 @@ func (s *Server) routes() {
 	s.router.Get("/api/v1/task-agent/{id}/resources/grants", s.handleTaskAgentResourceGrants)
 	s.router.Post("/api/v1/task-agent/{id}/apps/provision-remote", s.handleTaskAgentProvisionRemoteApp)
 	s.router.Post("/api/v1/task-agent/{id}/project-environment/import", s.handleTaskAgentEnvironmentImport)
+	s.router.Post("/api/v1/task-agent/{id}/deployment-config", s.handleTaskAgentUpdateDeploymentConfig)
 	s.router.Post("/api/v1/task-agent/{id}/events/boundary", s.handleTaskAgentBoundaryEvent)
 	s.router.Get("/api/v1/task-agent/{id}/mcp/remote-context", s.handleTaskAgentRemoteMCPContext)
 	s.router.Post("/api/v1/task-agent/{id}/mcp/remote-context/resources/read", s.handleTaskAgentRemoteMCPResourceRead)

@@ -498,7 +498,7 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 		branch := latest.BranchName
 		nativeRoot := root != nil && g.ArtifactRoot != nil && root != g.ArtifactRoot
 		prebuiltWorktree := false
-		if !nativeRoot && publish && root != nil && g.ArtifactRoot != nil && s.isVerifiedTaskWorktree(ctx, latest, root.Name()) {
+		if !nativeRoot && root != nil && g.ArtifactRoot != nil && s.isVerifiedTaskWorktree(ctx, latest, root.Name()) {
 			nativeRoot, prebuiltWorktree = true, true
 		}
 		if nativeRoot {
@@ -530,7 +530,7 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 			if err == nil && publish && pr == nil {
 				if p, pErr := s.projectSvc.Get(ctx, latest.ProjectID); pErr == nil && p != nil {
 					settings := project.SettingsFromMetadata(p.Metadata)
-					if settings.AutoDeploy != nil && *settings.AutoDeploy && !limits.DenyDeploy && strings.TrimSpace(p.DefaultBranch) != "" {
+					if settings.IsAutoDeployEnabled() && !limits.DenyDeploy && !limits.DenyPush && strings.TrimSpace(p.DefaultBranch) != "" {
 						branch = strings.TrimSpace(p.DefaultBranch)
 						remoteRef = "refs/heads/" + branch
 					}
