@@ -792,6 +792,18 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		return
 	}
 
+	// A saved manager verdict that explicitly continues or replans internal
+	// work is already covered by the task's original approval. If its launch
+	// admission failed, asking the Owner to approve that same revision again
+	// only hides the launch failure and creates a second permission stop.
+	// Report the scheduling gap and let the watchdog's bounded recovery path
+	// retry it; keep the genuine blocked/needs-owner cases above interactive.
+	if assessment.Decision == "revise" && (assessment.ManagerAction == "continue" || assessment.ManagerAction == "replan") {
+		content := fmt.Sprintf("%s\n\nKelanjutan dalam lingkup yang sudah disetujui belum berhasil dijadwalkan. Tidak perlu menyetujui ulang; Cuan akan memeriksa kembali peluncurannya.\n\n[View work](%s)", finding, taskPath)
+		post(content, "", "approved continuation scheduling status")
+		return
+	}
+
 	// 4. Internal work with a concrete revision: build the authentic continuation
 	// plan matching continuationPresentation.
 	planBlock := continuationPlan(detail, requestID, assessment)
@@ -804,4 +816,3 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	}
 	post(content, attemptID, "1-click continuation action card")
 }
-

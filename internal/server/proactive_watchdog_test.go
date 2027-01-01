@@ -2927,12 +2927,10 @@ func TestProactiveWatchdogProviderLimitedRefusalRecordsRecoveryAndContinues(t *t
 	}
 }
 
-// When autonomous continuation is approved but starting the launch fails,
-// the watchdog must fall through to the owner card. Continuing instead
-// re-attempted the same failing start behind a cooldown forever and the
-// card was never reached (production: a blocked task with a saved revise
-// assessment and an actionable revision never produced a card).
-func TestProactiveWatchdogContinuationStartFailureFallsThroughToCard(t *testing.T) {
+// A launch admission failure cannot turn a saved in-scope manager continuation
+// into a second Owner approval request. Report the gap and retain watchdog
+// recovery instead.
+func TestProactiveWatchdogContinuationStartFailureDoesNotAskForRepeatApproval(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
 	taskSvc := task.NewService(taskStore, nil)
@@ -3013,20 +3011,24 @@ func TestProactiveWatchdogContinuationStartFailureFallsThroughToCard(t *testing.
 		t.Fatal(err)
 	}
 	foundCard := false
+	foundStatus := false
 	for _, m := range messages {
 		if strings.Contains(m.Content, "```cuan-approval") {
 			foundCard = true
 		}
+		if strings.Contains(m.Content, "belum berhasil dijadwalkan") && strings.Contains(m.Content, "Tidak perlu menyetujui ulang") {
+			foundStatus = true
+		}
 	}
-	if !foundCard {
-		t.Fatal("watchdog posted no continuation card after the launch start failed")
+	if foundCard || !foundStatus {
+		t.Fatalf("watchdog must report failed admission without asking for approval again; card=%v status=%v messages=%+v", foundCard, foundStatus, messages)
 	}
 	updatedTask, err := taskStore.GetTask(ctx, taskItem.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if updatedTask.Status != task.TaskStatusBlocked {
-		t.Fatalf("task must stay blocked awaiting the owner tap, got %q", updatedTask.Status)
+		t.Fatalf("task must stay blocked because no continuation launch was confirmed, got %q", updatedTask.Status)
 	}
 }
 
