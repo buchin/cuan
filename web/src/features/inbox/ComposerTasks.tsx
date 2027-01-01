@@ -265,6 +265,7 @@ export function resolveActiveBannerSubtitle(task: Task, isID: boolean): string {
   if (display === 'Waiting to deploy') return isID ? 'Menunggu rilis' : 'Waiting to deploy'
   if (display === 'Checking result') return isID ? 'Sedang memeriksa hasil' : 'Checking result'
   if (display === 'Waiting for checks') return isID ? 'Menunggu pemeriksaan' : 'Waiting for checks'
+  if (display === 'Release pending') return isID ? 'Rilis tertahan' : 'Release pending'
   if (display === 'Queued') return isID ? 'Menunggu giliran' : 'Queued'
   if (workStatus(task) === 'Needs attention') {
     const reason = formatCalmLiveProgress(task.review_finding || task.latest_attempt?.error_message)

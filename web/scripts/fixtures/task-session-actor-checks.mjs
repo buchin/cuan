@@ -24,10 +24,7 @@ export async function runTaskSessionActorChecks({
   const pubBadge = page.locator('[data-testid="composer-tasks-badge"]')
   await pubBadge.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   assert.equal(await pubBadge.getAttribute('data-status'), 'attention', 'Held publication header badge must not show done/green')
-  const pubBtn = page.locator('[data-testid="assigned-task-btn"]')
-  await pubBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
-  assert.equal(await pubBtn.getAttribute('data-task-status'), 'Release pending', 'Held publication approval button must show Release pending')
-  const pubBtnText = (await pubBtn.textContent() || '').trim()
-  assert.equal(pubBtnText, 'Rilis tertahan', `Expected "Rilis tertahan", got ${JSON.stringify(pubBtnText)}`)
+  assert.ok((await pubBadge.innerText()).includes('Rilis tertahan'), 'Held publication top banner must display Rilis tertahan')
+  assert.equal(await page.locator('[data-testid="assigned-task-btn"]').count(), 0, 'Held publication status must not duplicate inside the user bubble when already shown in the top banner')
   await page.screenshot({ path: path.join(output, `publication-held-${width}.png`) })
 }
