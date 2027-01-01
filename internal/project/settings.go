@@ -20,6 +20,7 @@ import (
 	"github.com/buchin/cuan/internal/crypto"
 	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/publication"
 )
 
 const VerificationPHPVersionSetting = "CUAN_VERIFICATION_PHP_VERSION"
@@ -178,6 +179,22 @@ func (s Settings) IsAutoDeployEnabled() bool {
 	return *s.AutoDeploy
 }
 
+// HasLiveDeployChannel reports whether the project has a configured live
+// deployment channel that can actually publish and verify a release: an
+// effective deploy script (configured or repository scripts/deploy.sh /
+// deploy.sh), managed release mode, or a configured publication verifier.
+// A bare Git repoURL is only a source remote, NOT a live deployment channel.
+func HasLiveDeployChannel(metadata json.RawMessage, localPath string) bool {
+	if strings.TrimSpace(EffectiveDeployScript(metadata, localPath)) != "" {
+		return true
+	}
+	env := ParseEnvironment(SettingsFromMetadata(metadata).Environment)
+	if env["CUAN_MANAGED_RELEASE"] == "1" {
+		return true
+	}
+	return publication.ConfigurationState(env) == "configured"
+}
+
 // HasPublicationChannel reports whether the project can actually publish a
 // revision: it needs somewhere to push (a repository) or something that deploys
 // (a deploy script).
@@ -185,32 +202,30 @@ func HasPublicationChannel(metadata json.RawMessage, repoURL, localPath string) 
 	if strings.TrimSpace(repoURL) != "" {
 		return true
 	}
-	return strings.TrimSpace(EffectiveDeployScript(metadata, localPath)) != ""
+	return HasLiveDeployChannel(metadata, localPath)
 }
 
-// AutoDeployApplies reports whether auto-deploy is a real, satisfiable obligation
-// for this project.
+// AutoDeployApplies reports whether live auto-deploy verification is a real,
+// satisfiable obligation for this project.
 //
-// An explicit decision is always honoured: if the owner set auto_deploy or
-// declared a publish stage, they asked for deployment and a project with no
-// channel will correctly block for want of a receipt.
+// An explicitly declared task publish stage (explicit == true) is always
+// honoured so approved publish promises cannot be silently dropped.
 //
-// The *default* is different. auto_deploy defaults to on when unset, and that
-// default silently imposed deployment evidence on projects that cannot publish at
-// all — the seeded Default project has no repository and no deploy script, so its
-// work could never complete regardless of quality. An obligation nobody asked for
-// is dropped when there is no channel to satisfy it.
-//
-// The claim and the completion gate must both use this, or a task is claimed
-// expecting a deployment and then blocked for lacking one.
+// For ordinary tasks governed only by the project's auto_deploy setting
+// (even when auto_deploy is stored as true), a bare Git repository URL is NOT
+// a live production server: when no live deploy channel exists, code tasks
+// finish once tests pass and changes are pushed instead of blocking on a
+// configuration gap that belongs to engineering, not the PO.
+// Both claim and completion gates share this helper.
 func AutoDeployApplies(metadata json.RawMessage, explicit, deployDenied, autoDeploy bool, repoURL, localPath string) bool {
+	_ = repoURL
 	if deployDenied || !autoDeploy {
 		return false
 	}
 	if explicit {
 		return true
 	}
-	return HasPublicationChannel(metadata, repoURL, localPath)
+	return HasLiveDeployChannel(metadata, localPath)
 }
 
 type UpdateSettingsRequest struct {

@@ -12,7 +12,6 @@ import (
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/executionpolicy"
-	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -91,11 +90,13 @@ func (s *Server) inboxReviewPublication(ctx context.Context, d *task.TaskDetailR
 	if err != nil || p == nil {
 		return &reviewPublication{Required: true, Commit: effectiveDetail.CommitSHA}
 	}
-	if !project.SettingsFromMetadata(p.Metadata).IsAutoDeployEnabled() {
+	connState := s.publicationConnectionState(p)
+	hasVerifiedReceipt := task.VerifiedDeployment(effectiveDetail.Activities, effectiveDetail.LatestAttempt, effectiveDetail.CommitSHA, time.Now().UTC())
+	if !s.projectRequiresLiveDeployment(p) && connState != "incomplete" && !hasVerifiedReceipt {
 		return nil
 	}
-	result := &reviewPublication{Required: true, Commit: effectiveDetail.CommitSHA, ConnectionState: s.publicationConnectionState(p)}
-	if task.VerifiedDeployment(effectiveDetail.Activities, effectiveDetail.LatestAttempt, effectiveDetail.CommitSHA, time.Now().UTC()) {
+	result := &reviewPublication{Required: true, Commit: effectiveDetail.CommitSHA, ConnectionState: connState}
+	if hasVerifiedReceipt {
 		result.Verified, result.Provenance = true, "verified_attempt_deployment"
 	} else if running := s.runningProjectRelease(ctx, effectiveDetail); running != nil && running.Commit == effectiveDetail.CommitSHA {
 		result.Verified, result.Provenance = true, "current_project_process_exact_commit"
@@ -422,7 +423,7 @@ func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetai
 			autoDeployReady := false
 			hasActionableGap := decision.HasActionableGaps != nil && *decision.HasActionableGaps
 			if !hasActionableGap && d != nil && d.ProjectID != "" && s.projectSvc != nil && nativeProjectCheckFailure(d) == "" && !s.independentCodeReviewMissing(ctx, d) && len(s.executionAcceptanceGaps(ctx, d)) == 0 && (d.ExecutionCategory == "" || d.ExecutionCategory == task.ExecutionCategoryCode) {
-				if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil && project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+				if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil && s.projectRequiresLiveDeployment(proj) {
 					autoDeployReady = true
 				}
 			}
@@ -476,7 +477,7 @@ func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetai
 		(d.ExecutionCategory == "" || d.ExecutionCategory == task.ExecutionCategoryCode) {
 		approved, _ := s.inboxApprovedTaskScope(ctx, d)
 		if approved == nil || (!approved.ReadOnlyRepository && !approved.DenyDeploy) {
-			if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil && project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+			if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil && s.projectRequiresLiveDeployment(proj) {
 				if decision.ManagerAction == "" {
 					decision.ManagerAction = "continue"
 				}

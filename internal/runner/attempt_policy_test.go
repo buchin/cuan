@@ -201,7 +201,7 @@ func TestLegacyManagedFooterPreservesDeploymentReceiptGate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			finder := &mockProjectFinder{projects: map[string]*project.ProjectResponse{"project": {ID: "project", RepoURL: "https://github.com/acme/app", Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`)}}}
+			finder := &mockProjectFinder{projects: map[string]*project.ProjectResponse{"project": {ID: "project", RepoURL: "https://github.com/acme/app", Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true,"environment":"CUAN_MANAGED_RELEASE=1"}}`)}}}
 			svc := NewService(NewMemoryStore(store), store, finder)
 			claim, err := svc.Claim(ctx, ClaimTaskRequest{RunnerID: "fixture"}, time.Minute)
 			if err != nil || !claim.Claimed {

@@ -91,6 +91,12 @@ func TestPublicationReviewRecognizesContainedCommitWithoutWaivingFeatureReview(t
 				t.Fatal(err)
 			}
 			observation := s.inboxReviewPublication(ctx, d)
+			if scenario == "foreign build" {
+				if observation != nil {
+					t.Fatal("foreign repo without live deploy channel must not force live deployment observation", observation)
+				}
+				return
+			}
 			want := strings.HasPrefix(scenario, "contained")
 			if observation == nil || observation.Verified != want {
 				t.Fatal("incorrect publication observation", observation)

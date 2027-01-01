@@ -23,11 +23,13 @@ func TestClaimDisablesAutoDeployWithoutPublicationChannel(t *testing.T) {
 		want     bool
 	}{
 		{name: "no repo, auto_deploy unset (defaults on)", repoURL: "", settings: `{}`, want: false},
-		// An explicit decision is honoured: the owner asked for deployment, so a
-		// channel-less project correctly blocks for want of a receipt.
-		{name: "no repo, auto_deploy explicitly on", repoURL: "", settings: `{"cuan_settings":{"auto_deploy":true}}`, want: true},
-		{name: "with repo, auto_deploy on", repoURL: "https://github.com/acme/app", settings: `{"cuan_settings":{"auto_deploy":true}}`, want: true},
-		{name: "with repo, auto_deploy explicitly off", repoURL: "https://github.com/acme/app", settings: `{"cuan_settings":{"auto_deploy":false}}`, want: false},
+		// A bare project-level auto_deploy toggle without any live deploy channel
+		// must not impose an impossible deployment receipt gate.
+		{name: "no repo, auto_deploy on without live deploy channel", repoURL: "", settings: `{"cuan_settings":{"auto_deploy":true}}`, want: false},
+		{name: "with repo only, auto_deploy on without live deploy channel", repoURL: "https://github.com/acme/app", settings: `{"cuan_settings":{"auto_deploy":true}}`, want: false},
+		{name: "with deploy_script, auto_deploy on", repoURL: "https://github.com/acme/app", settings: `{"cuan_settings":{"auto_deploy":true,"deploy_script":"./deploy.sh"}}`, want: true},
+		{name: "with managed release, auto_deploy on", repoURL: "https://github.com/acme/app", settings: `{"cuan_settings":{"auto_deploy":true,"environment":"CUAN_MANAGED_RELEASE=1"}}`, want: true},
+		{name: "with repo and deploy_script, auto_deploy explicitly off", repoURL: "https://github.com/acme/app", settings: `{"cuan_settings":{"auto_deploy":false,"deploy_script":"./deploy.sh"}}`, want: false},
 	}
 
 	for _, tc := range cases {

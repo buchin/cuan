@@ -120,7 +120,7 @@ func TestUndeclaredTaskKeepsLegacyPublicationGate(t *testing.T) {
 	finder := &mockProjectFinder{projects: map[string]*project.ProjectResponse{
 		"proj_legacy": {
 			ID:       "proj_legacy",
-			Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`),
+			Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true,"environment":"CUAN_MANAGED_RELEASE=1"}}`),
 		},
 	}}
 	svc := NewService(runnerStore, taskStore, finder)

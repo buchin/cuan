@@ -177,6 +177,16 @@ func TestPublicationContextDistinguishesMissingConnectionFromFailedObservation(t
 				d.Activities = append(d.Activities, &task.TaskActivity{ID: task.DeploymentReceiptID(d.ID, d.LatestAttempt.ID, d.CommitSHA), TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: "deployment_verified", Author: "cuan-deploy", Message: string(raw), CreatedAt: time.Now()})
 			}
 			observed := s.inboxReviewPublication(ctx, d)
+			if scenario == "missing" || scenario == "foreign process" {
+				if observed != nil {
+					t.Fatal("unconfigured repo without live deploy channel must not force publication blocking", observed)
+				}
+				decision := s.requirePublicationReview(ctx, d, inboxReviewEvaluation{Decision: "pass", Explanation: "Reported done", RemainingWork: "none"})
+				if decision.Decision != "pass" {
+					t.Fatal("green task on unconfigured repo must not be blocked", decision)
+				}
+				return
+			}
 			want := "not_configured"
 			if scenario == "incomplete" {
 				want = "incomplete"

@@ -663,7 +663,7 @@ func TestRunner_AutoDeployEnforcement(t *testing.T) {
 		projects: map[string]*project.ProjectResponse{
 			"proj_autodeploy": {
 				ID:       "proj_autodeploy",
-				Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`),
+				Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true,"environment":"CUAN_MANAGED_RELEASE=1"}}`),
 			},
 		},
 	}

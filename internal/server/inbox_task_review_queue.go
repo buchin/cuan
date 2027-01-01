@@ -562,7 +562,7 @@ func (s *Server) recoverPendingAutoApplyRelease(ctx context.Context, d *task.Tas
 		return false
 	}
 	proj, err := s.projectSvc.Get(ctx, d.ProjectID)
-	if err != nil || proj == nil || !project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+	if err != nil || proj == nil || !s.projectRequiresLiveDeployment(proj) {
 		return false
 	}
 	return s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID)

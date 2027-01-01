@@ -39,6 +39,21 @@ func (s *Server) publicationConnectionState(p *project.ProjectResponse) string {
 	return publication.ConfigurationState(project.ParseEnvironment(settings.Environment))
 }
 
+// projectRequiresLiveDeployment reports whether auto-deploy verification and
+// auto-apply actually apply to this project. A project must both have
+// auto_deploy enabled and have a live deployment channel (deploy script,
+// managed release, configured verifier, or running as the current Cuan
+// production process). A bare Git repository URL does not count as live deploy.
+func (s *Server) projectRequiresLiveDeployment(p *project.ProjectResponse) bool {
+	if p == nil || !project.SettingsFromMetadata(p.Metadata).IsAutoDeployEnabled() {
+		return false
+	}
+	if s.publicationConnectionState(p) == "current_process" {
+		return true
+	}
+	return project.HasLiveDeployChannel(p.Metadata, p.LocalPath)
+}
+
 func (s *Server) publicationConfigurationForTask(ctx context.Context, d *task.TaskDetailResponse) string {
 	if d == nil || s.projectSvc == nil || d.ProjectID == "" {
 		return "unavailable"

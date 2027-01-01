@@ -673,3 +673,49 @@ func TestSnapshotProjectGuidanceFreezesExplicitAutoDeploy(t *testing.T) {
 		t.Fatalf("explicit auto_deploy must be frozen:\n%s", snapshot)
 	}
 }
+
+func TestAutoDeployAppliesRequiresLiveDeployChannel(t *testing.T) {
+	emptyMeta := json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`)
+	repoOnly := "https://github.com/imdojo/termapi"
+
+	if HasLiveDeployChannel(emptyMeta, t.TempDir()) {
+		t.Fatal("bare repo without deploy script or verifier must not count as a live deploy channel")
+	}
+	if AutoDeployApplies(emptyMeta, false, false, true, repoOnly, t.TempDir()) {
+		t.Fatal("project auto_deploy without a live deploy channel must not require live deploy proof")
+	}
+	if !AutoDeployApplies(emptyMeta, true, false, true, repoOnly, t.TempDir()) {
+		t.Fatal("explicitly declared task publish stage must still honour its receipt obligation")
+	}
+	if !HasPublicationChannel(emptyMeta, repoOnly, t.TempDir()) {
+		t.Fatal("bare repoURL should still count as a source publication channel")
+	}
+
+	scriptMeta := json.RawMessage(`{"cuan_settings":{"auto_deploy":true,"deploy_script":"./deploy.sh"}}`)
+	if !AutoDeployApplies(scriptMeta, true, false, true, repoOnly, t.TempDir()) {
+		t.Fatal("configured deploy_script must enable live auto-deploy gate")
+	}
+	if AutoDeployApplies(scriptMeta, true, true, true, repoOnly, t.TempDir()) {
+		t.Fatal("deployDenied must suppress auto-deploy gate even with deploy_script")
+	}
+	if AutoDeployApplies(scriptMeta, true, false, false, repoOnly, t.TempDir()) {
+		t.Fatal("disabled autoDeploy must suppress auto-deploy gate even with deploy_script")
+	}
+
+	managedMeta := json.RawMessage(`{"cuan_settings":{"auto_deploy":true,"environment":"CUAN_MANAGED_RELEASE=1"}}`)
+	if !HasLiveDeployChannel(managedMeta, t.TempDir()) {
+		t.Fatal("CUAN_MANAGED_RELEASE=1 must count as a live deploy channel")
+	}
+
+	repoDir := t.TempDir()
+	scriptDir := filepath.Join(repoDir, "scripts")
+	if err := os.MkdirAll(scriptDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scriptDir, "deploy.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !AutoDeployApplies(emptyMeta, false, false, true, repoOnly, repoDir) {
+		t.Fatal("repository scripts/deploy.sh must enable live auto-deploy gate")
+	}
+}

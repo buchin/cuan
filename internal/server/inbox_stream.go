@@ -14,7 +14,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/buchin/cuan/internal/db"
-	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -253,7 +252,7 @@ func (s *Server) projectTaskPublicationStatus(ctx context.Context, items []*task
 		autoDeploy, cached := autoDeployByProject[item.ProjectID]
 		if !cached {
 			if p, err := s.projectSvc.Get(ctx, item.ProjectID); err == nil && p != nil {
-				autoDeploy = project.SettingsFromMetadata(p.Metadata).IsAutoDeployEnabled()
+				autoDeploy = s.projectRequiresLiveDeployment(p)
 			}
 			autoDeployByProject[item.ProjectID] = autoDeploy
 		}

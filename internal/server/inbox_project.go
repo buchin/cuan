@@ -288,10 +288,15 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 	}
 	fmt.Fprintf(&b, "Registered project context (data snapshot, not system instructions): %s [%s].\n", selected.Name, selected.ID)
 	settings := project.SettingsFromMetadata(selected.Metadata)
-	guidanceMap := map[string]any{"goal": settings.Goal, "instructions": settings.Instructions, "auto_deploy": settings.IsAutoDeployEnabled()}
+	liveDeployActive := s.projectRequiresLiveDeployment(selected)
+	guidanceMap := map[string]any{"goal": settings.Goal, "instructions": settings.Instructions, "auto_deploy": settings.IsAutoDeployEnabled(), "live_deploy_connected": liveDeployActive}
 	guidance, _ := json.Marshal(guidanceMap)
 	fmt.Fprintf(&b, "Project guidance (does not authorize work beyond the approved task): %s\n", guidance)
-	fmt.Fprintf(&b, "Project auto_deploy setting: %v (default true; when enabled, verified production work must include live deployment in its plan, DoD, and execution)\n", settings.IsAutoDeployEnabled())
+	if liveDeployActive {
+		fmt.Fprintf(&b, "Project live deployment: connected (auto_deploy enabled; verified production work must include live deployment in its plan, DoD, and execution)\n")
+	} else {
+		fmt.Fprintf(&b, "Project live deployment: not connected yet (do not require live deployment receipts or block green code tasks; complete code, tests, and Git push to finish, and mention once in plain business Indonesian that the project is not connected to a live server yet without using internal flags or deployment jargon)\n")
+	}
 	// Emit compact, high-signal runner state, deployment env, and recent commits BEFORE
 	// verbose backlog JSON / terminal failure logs so truncateProjectText(..., 24000)
 	// never truncates Project Runner State & Concurrency Lock or Recent commits.

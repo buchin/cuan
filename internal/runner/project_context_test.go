@@ -20,7 +20,7 @@ func TestRunnerClaimAndCompletionUseFrozenProjectContext(t *testing.T) {
 			t.Run(fmt.Sprintf("saved auto deploy %v changes %v", originalDeploy, codeChanges), func(t *testing.T) {
 				ctx := context.Background()
 				projects := project.NewMemoryStore()
-				metadata, _ := json.Marshal(map[string]any{"cuan_settings": project.Settings{AutoDeploy: &originalDeploy, Environment: "DEPLOY_TARGET=saved\nCUAN_VERIFICATION_PHPUNIT_TARGETS=[\"tests/Feature/SavedTest.php\"]", DeployBranch: "saved-release"}})
+				metadata, _ := json.Marshal(map[string]any{"cuan_settings": project.Settings{AutoDeploy: &originalDeploy, Environment: "DEPLOY_TARGET=saved\nCUAN_MANAGED_RELEASE=1\nCUAN_VERIFICATION_PHPUNIT_TARGETS=[\"tests/Feature/SavedTest.php\"]", DeployBranch: "saved-release"}})
 				// auto-deploy now requires a real publication channel: a local file://
 				// repository is one, and it lets the claim verify the base without a
 				// network remote. Without any channel the claim correctly disables it,
@@ -55,7 +55,7 @@ func TestRunnerClaimAndCompletionUseFrozenProjectContext(t *testing.T) {
 				if err != nil || claim == nil || !claim.Claimed {
 					t.Fatal("claim failed", err)
 				}
-				if claim.Environment != "DEPLOY_TARGET=saved\nCUAN_VERIFICATION_PHPUNIT_TARGETS=[\"tests/Feature/SavedTest.php\"]" || claim.DeployBranch != "saved-release" || claim.AutoDeploy != originalDeploy || claim.WorkingDir != original.LocalPath {
+				if claim.Environment != "DEPLOY_TARGET=saved\nCUAN_MANAGED_RELEASE=1\nCUAN_VERIFICATION_PHPUNIT_TARGETS=[\"tests/Feature/SavedTest.php\"]" || claim.DeployBranch != "saved-release" || claim.AutoDeploy != originalDeploy || claim.WorkingDir != original.LocalPath {
 					t.Fatal("current defaults replaced saved context")
 				}
 				if claim.PHPUnitTargets != `["tests/Feature/SavedTest.php"]` {

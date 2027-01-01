@@ -531,9 +531,10 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 		if declared {
 			autoDeploy = task.RequiresPublish(t.RequiredStages) && !limits.DenyDeploy
 		}
-		// An explicit decision is honoured; the silent default is not imposed on a
-		// project with no publication channel. See project.AutoDeployApplies.
-		autoDeploy = project.AutoDeployApplies(p.Metadata, declared || settings.AutoDeploy != nil, limits.DenyDeploy, autoDeploy, p.RepoURL, p.LocalPath)
+		// An explicitly declared task publish stage is honoured; project-level
+		// auto_deploy only applies when a real live deploy channel exists.
+		// See project.AutoDeployApplies.
+		autoDeploy = project.AutoDeployApplies(p.Metadata, declared, limits.DenyDeploy, autoDeploy, p.RepoURL, p.LocalPath)
 		resp.AutoDeploy = autoDeploy
 		resp.Environment = settings.Environment
 		resp.DeployScript = project.EffectiveDeployScript(p.Metadata, p.LocalPath)

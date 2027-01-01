@@ -232,7 +232,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			s.projectSvc != nil && detail.ProjectID != "" {
 			if obs := s.inboxReviewPublication(ctx, detail); obs == nil || !obs.Verified {
 				if proj, err := s.projectSvc.Get(ctx, detail.ProjectID); err == nil && proj != nil {
-					if project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+					if s.projectRequiresLiveDeployment(proj) {
 						if s.autoApplyAndDeployTask(ctx, detail.ID, detail.ProjectID) {
 							log.Printf("[Watchdog AI Orchestrator] Autonomously triggered auto-deploy for verified publication task %s", detail.ID)
 							continue

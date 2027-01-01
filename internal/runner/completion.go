@@ -217,16 +217,12 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 				if policyErr != nil {
 					return nil, policyErr
 				}
-				// An explicit auto_deploy setting or a declared publish stage is the
-				// owner asking for deployment, and is honoured even with no channel.
-				// The silent default is dropped where it cannot be satisfied, which is
-				// what stranded every code task on the repo-less Default project. The
-				// claim uses the same helper, so the two cannot disagree.
-				// "explicit" only relaxes the channel requirement; it must not
-				// override auto_deploy being switched off.
+				// An explicitly declared task publish stage is honoured; project-level
+				// auto_deploy only applies when a real live deploy channel exists.
+				// The claim uses the same helper, so the two cannot disagree.
 				owsDeployment := project.AutoDeployApplies(
 					p.Metadata,
-					declared || settings.AutoDeploy != nil,
+					declared,
 					limits.DenyDeploy,
 					settings.IsAutoDeployEnabled() && requiresDeploy,
 					p.RepoURL,

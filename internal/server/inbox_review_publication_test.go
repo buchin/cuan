@@ -277,7 +277,7 @@ func TestInboxReviewPublication_ProjectDeploymentSuccessAppliedTaskCommit(t *tes
 		Name:      "Squash Project",
 		LocalPath: repoDir,
 		RepoURL:   "https://github.com/buchin/cuan-landing",
-		Metadata:  []byte(`{"auto_deploy":true,"deploy_script":"echo deploy"}`),
+		Metadata:  []byte(`{"cuan_settings":{"auto_deploy":true,"deploy_script":"echo deploy"}}`),
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -11,7 +11,6 @@ import (
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/executionpolicy"
-	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -236,10 +235,7 @@ func (s *Server) codeTaskRequiresVerifiedPublication(ctx context.Context, detail
 	if err != nil || proj == nil {
 		return false
 	}
-	if project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
-		return true
-	}
-	return strings.TrimSpace(proj.RepoURL) != ""
+	return s.projectRequiresLiveDeployment(proj)
 }
 
 // hasActiveInboxWorkReview reports whether an Inbox work review for this task

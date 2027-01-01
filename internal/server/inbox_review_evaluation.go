@@ -322,7 +322,7 @@ func (s *Server) tryAutoApplyPendingRelease(ctx context.Context, d *task.TaskDet
 		return false
 	}
 	proj, err := s.projectSvc.Get(ctx, d.ProjectID)
-	if err != nil || proj == nil || !project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+	if err != nil || proj == nil || !s.projectRequiresLiveDeployment(proj) {
 		return false
 	}
 	// If independent verification is still owed for d.CommitSHA, auto-apply
@@ -490,7 +490,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			}
 			if d.Status != task.TaskStatusDone {
 				if s.projectSvc != nil && d.ProjectID != "" && (d.ExecutionCategory == "" || d.ExecutionCategory == task.ExecutionCategoryCode) && (d.BranchName != "" || d.PRNumber > 0) && releaseObjectID.MatchString(d.CommitSHA) {
-					if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil && project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+					if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil && s.projectRequiresLiveDeployment(proj) {
 						observation := s.inboxReviewPublication(ctx, d)
 						hasDeployScript := project.EffectiveDeployScript(proj.Metadata, proj.LocalPath) != ""
 						// A completed current_outcome live-result inspection replaces
