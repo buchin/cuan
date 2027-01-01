@@ -159,7 +159,8 @@ func TestCoordinatorPromptEnforcesOptOutPublicationPolicy(t *testing.T) {
 	lower := strings.ToLower(workflow.Coordinator)
 	for _, required := range []string{
 		"opt-out only publication rule",
-		"required_stages: [\"implement\", \"verify\", \"publish\"]",
+		`required_stages: ["implement", "publish"]`,
+		`required_stages: ["implement", "verify", "publish"]`,
 		"never** set `allow_push: false` or `allow_deploy: false`",
 	} {
 		if !strings.Contains(lower, required) {
