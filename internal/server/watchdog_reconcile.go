@@ -432,7 +432,9 @@ func (s *Server) latestUnfinishedReviewSatisfiedByLiveRelease(ctx context.Contex
 	if !ok || latest.SourceReview == "revise" || latest.RequestedOutcome == "needs_input" {
 		return false
 	}
-	if !pendingPublicationFromAssessment(latest) {
+	unneededVerifierGate := strings.TrimSpace(latest.Finding) == "Hasil kode belum diperiksa dalam sesi verifikasi terpisah." &&
+		!task.RequiresVerify(detail.RequiredStages) && hasPassedChecksForCommit(detail)
+	if !pendingPublicationFromAssessment(latest) && !unneededVerifierGate {
 		return false
 	}
 	if s.visualAcceptancePending(ctx, detail) {
@@ -501,7 +503,7 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			if detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed && !nativeReleaseLaneFailure(detail.LatestAttempt) && !latestAttemptAllowsAutoApply(detail) {
 				continue
 			}
-			if latest, ok := reviewAssessment(detail, ""); ok && (latest.Decision == "revise" || latest.Decision == "blocked") && latest.RemainingWork != "" && latest.RemainingWork != "publication" && !pendingPublicationFromAssessment(latest) {
+			if latest, ok := reviewAssessment(detail, ""); ok && (latest.Decision == "revise" || latest.Decision == "blocked") && latest.RemainingWork != "" && latest.RemainingWork != "publication" && !s.latestUnfinishedReviewSatisfiedByLiveRelease(ctx, detail) {
 				continue
 			}
 			obs := s.inboxReviewPublication(ctx, detail)

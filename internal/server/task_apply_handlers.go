@@ -482,7 +482,8 @@ func hasPassedChecksForCommit(d *task.TaskDetailResponse) bool {
 		if json.Unmarshal([]byte(act.Message), &payload) != nil {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(payload.Changes.ResultCommit), d.CommitSHA) &&
+		resultCommit := strings.TrimSpace(payload.Changes.ResultCommit)
+		if (resultCommit == "" || strings.EqualFold(resultCommit, d.CommitSHA)) &&
 			task.PassingProjectCheckSummary(payload.Summary) {
 			return true
 		}

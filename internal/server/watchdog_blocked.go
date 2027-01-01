@@ -375,28 +375,23 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		// never spends it. Judge this path by the same cycle-filtered count as
 		// the review and delegation gates: a fresh review of a verification
 		// attempt must not mint a new autonomous execution once the cycle has
-		// already spent its budget, because every execution+verification cycle
-		// produces a fresh review and would otherwise loop without bound. A
-		// genuine owner continuation resets the cycle and launches normally.
-		cycleAttemptCount := taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, detail))
-		// The cycle count alone is not the budget definition the review path
-		// applies: past it, the manager arbiter authorizes a fresh in-scope
-		// strategy (its anti-loop invariant is executed-revision repetition,
-		// not an attempt total). Without this branch every past-budget task
-		// fell through to the owner approval card even when the coordinator
-		// had just prescribed a concrete correction that was never dispatched
-		// (production: two managed tasks parked blocked for hours behind
-		// repeated "continue" verdicts this loop would not launch).
-		managerContinuation := false
+		// Check the single unified retry budget policy, while preserving explicit
+		// auto-deploy script and release-verification retry exceptions below.
+		var assessmentReq db.InboxRequest
 		if latestAssessment != nil && assessmentRequestID != "" {
 			for i := range requests {
 				if requests[i].RequestID == assessmentRequestID {
-					managerContinuation = s.managerContinuationAllowed(ctx, requests[i], detail, latestAssessment.Revision)
+					assessmentReq = requests[i]
 					break
 				}
 			}
 		}
+		revisionText := ""
+		if latestAssessment != nil {
+			revisionText = latestAssessment.Revision
+		}
 		infraCapReached := taskInfrastructureAttemptCount(detail) >= task.MaxInfrastructureAttempts
+		revisionCapReached := s.revisionBudgetExhausted(ctx, assessmentReq, detail, revisionText)
 		// Exact-source verification has its own admission, readiness and
 		// retry identity. A stopped verifier or a saved code-review verdict
 		// must never open a writable execution through the generic fallback.
@@ -412,7 +407,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			detail.LatestAttempt.Status == task.AttemptStatusFailed &&
 			!task.RetryWorthy(detail.LatestAttempt.ErrorMessage) &&
 			task.ClassifyAttemptFailure(detail.LatestAttempt.ErrorMessage) == task.FailurePrerequisite
-		if !policyConflict && !prerequisiteBlocked && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && (!infraCapReached || retryReleaseVerification) && latestAssessment != nil && (cycleAttemptCount < task.MaxAttemptsFor() || retryAutoDeployScript || retryReleaseVerification || managerContinuation) &&
+		if !policyConflict && !prerequisiteBlocked && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && (!infraCapReached || retryReleaseVerification) && latestAssessment != nil && (!revisionCapReached || retryAutoDeployScript || retryReleaseVerification) &&
 			!exactVerification &&
 			latestAssessment.RemainingWork != "external" &&
 			(!strings.HasPrefix(latestAssessment.Revision, "Native publication reconciliation:") || retryAutoDeployScript) &&

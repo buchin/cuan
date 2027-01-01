@@ -248,6 +248,21 @@ func TestReconcileVerifiedPublicationClosesStalePublicationGapWithoutRereview(t 
 	if !srv.latestUnfinishedReviewSatisfiedByLiveRelease(ctx, detail) {
 		t.Fatal("expected stale publication-gap verdict to be satisfied once applied commit is live")
 	}
+
+	// 3. A redundant "Hasil kode belum diperiksa..." gate on a task whose
+	// required_stages omit verify and that already passed native checks + live
+	// deploy (production: msg_f8c0ff01 / PR #56) MUST also close to done!
+	_ = taskStore.CreateActivity(ctx, &task.TaskActivity{
+		ID: "rv_pass_" + implAttID, TaskID: taskID, AttemptID: &implAttID,
+		ActivityType: task.ActivityTypeRunnerVerification, Author: "runner",
+		Message:   `{"summary":"Project verification: registered PHPUnit targets (exit 0)"}`,
+		CreatedAt: time.Now().UTC(),
+	})
+	saveVerdict("not_checked", "verification", "Hasil kode belum diperiksa dalam sesi verifikasi terpisah.")
+	detail, _ = taskSvc.GetTaskDetail(ctx, taskID)
+	if !srv.latestUnfinishedReviewSatisfiedByLiveRelease(ctx, detail) {
+		t.Fatal("expected redundant verifier gate to be satisfied once checks passed and commit is live")
+	}
 	srv.reconcileVerifiedPublicationTasks(ctx)
 	after, err := taskSvc.GetTaskDetail(ctx, taskID)
 	if err != nil {
