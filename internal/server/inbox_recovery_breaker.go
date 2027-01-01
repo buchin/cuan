@@ -65,7 +65,7 @@ func (s *Server) recordReleaseReEvaluationOutcome(ctx context.Context, d *task.T
 	if marshalErr != nil {
 		return
 	}
-	_ = store.CreateActivity(ctx, &task.TaskActivity{
+	if err := store.CreateActivity(ctx, &task.TaskActivity{
 		ID:           recoveryOutcomeEventID(d.ID, cause, release, outcome),
 		TaskID:       d.ID,
 		AttemptID:    attemptID,
@@ -74,7 +74,9 @@ func (s *Server) recordReleaseReEvaluationOutcome(ctx context.Context, d *task.T
 		NewStatus:    outcome,
 		Message:      string(payload) + "\n" + message,
 		CreatedAt:    time.Now().UTC(),
-	})
+	}); err != nil {
+		log.Printf("[release-reeval] record outcome failed task=%s cause=%s release=%s outcome=%s: %v", d.ID, cause, release, outcome, err)
+	}
 }
 
 // releaseReEvaluationStreak counts consecutive failed re-evaluations for this

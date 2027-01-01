@@ -51,7 +51,7 @@ func (s *Server) authorizeSavedTaskLaunch(ctx context.Context, j task.TaskLaunch
 		if q.RequestID == j.RequestID {
 			trigger = q
 		}
-		if q.RequestID != j.SourceRequestID || !matchMessageID(q.MessageID, d.SourceMessageID) {
+		if q.RequestID != j.SourceRequestID || (d.SourceMessageID != "" && !matchMessageID(q.MessageID, d.SourceMessageID)) {
 			continue
 		}
 		if q.State == "cancelled" || q.State == "canceled" || q.State == "cancelling" {

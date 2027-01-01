@@ -980,3 +980,205 @@ func TestRecoverNativeReleaseHandoff_OwnerLaunchedTask(t *testing.T) {
 		t.Fatalf("expected canceled attempt rejection, got authorized=%v err=%v", authorized, err)
 	}
 }
+
+func TestRecoverNativeReleaseHandoff_SkipsUnrelatedRoomRequests(t *testing.T) {
+	ctx := context.Background()
+	s, _, _, _ := inboxFixture(t)
+	store := s.taskSvc.Store()
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	now := time.Now().UTC()
+	projects := project.NewMemoryStore()
+	metadata, _ := json.Marshal(map[string]any{"cuan_settings": project.Settings{
+		WorkspaceRevision: "initial",
+		AutoDeploy:        boolPtr(true),
+		Environment:       "CUAN_MANAGED_RELEASE=1",
+	}})
+	if err := projects.CreateProject(ctx, &project.Project{
+		ID:            "default",
+		RepoURL:       "https://github.com/owner/repo.git",
+		DefaultBranch: "dev",
+		Metadata:      metadata,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.projectSvc = project.NewService(projects, nil, "fixture", t.TempDir())
+
+	item := &task.Task{
+		ID:                "task_multi_req_room",
+		ProjectID:         "default",
+		SourceRoomID:      room.RoomID,
+		SourceMessageID:   "",
+		AssignedAgent:     "agent_lifecycle",
+		Title:             "Fix Project Activity branch",
+		Instructions:      "Cuan managed delegation v1.\nFix Project Activity branch.",
+		Status:            task.TaskStatusBlocked,
+		ExecutionCategory: task.ExecutionCategoryCode,
+		RequiredStages:    []string{task.StageVerify, task.StagePublish},
+		CommitSHA:         strings.Repeat("d", 40),
+		Summary:           "Verified locally",
+		CompleteNote:      "Native checks passed; publication pending",
+		CreatedAt:         now.Add(-5 * time.Minute),
+		UpdatedAt:         now,
+	}
+	if err := store.CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	origReqID := db.GenerateUUID()
+	unrelatedReqID := db.GenerateUUID()
+	exit := 0
+	srcStart := now.Add(-2 * time.Minute)
+	srcFinish := now.Add(-1 * time.Minute)
+	source := &task.TaskAttempt{
+		ID:            task.AttemptRequestID(item.ID, origReqID),
+		TaskID:        item.ID,
+		RunnerID:      "runner-01",
+		AgentName:     item.AssignedAgent,
+		Status:        task.AttemptStatusSucceeded,
+		ExitCode:      &exit,
+		CreatedAt:     srcStart,
+		StartedAt:     &srcStart,
+		FinishedAt:    &srcFinish,
+		AttemptNumber: 1,
+	}
+	if err := store.CreateAttempt(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	summary := "Project verification: test.sh --fast (exit 0)"
+	manifest := strings.Repeat("e", 64)
+	instrHash := task.LaunchInstructionsHash(item.Instructions)
+	verHash := task.VerificationSummaryHash(summary)
+	checks, _ := json.Marshal(task.RunnerVerificationRecord{Summary: summary, Changes: task.NewRunnerChangeRecord(item.CommitSHA, "web/src/a.tsx | 2 +-")})
+	handoff, _ := json.Marshal(task.NativeReleaseHandoff{
+		Version:          1,
+		TaskID:           item.ID,
+		AttemptID:        source.ID,
+		SourceCommit:     item.CommitSHA,
+		InstructionsHash: instrHash,
+		VerificationHash: verHash,
+		Repository:       "owner/repo",
+		TargetBranch:     "dev",
+		ManifestHash:     manifest,
+	})
+	for _, a := range []*task.TaskActivity{
+		{ID: "report-src", TaskID: item.ID, AttemptID: &source.ID, ActivityType: "agent_report", NewStatus: task.TaskStatusReview, Message: "Code ready", CreatedAt: srcStart},
+		{ID: "kind-src", TaskID: item.ID, AttemptID: &source.ID, ActivityType: "agent_result_kind", NewStatus: "implementation", CreatedAt: srcStart},
+		{ID: "verification:" + source.ID, TaskID: item.ID, AttemptID: &source.ID, Author: source.RunnerID, ActivityType: task.ActivityTypeRunnerVerification, Message: string(checks), CreatedAt: srcFinish},
+		{ID: "native-release-handoff:" + source.ID, TaskID: item.ID, AttemptID: &source.ID, Author: source.RunnerID, ActivityType: task.ActivityNativeReleaseHandoff, Message: string(handoff), CreatedAt: srcFinish},
+	} {
+		if err := store.CreateActivity(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reviewReqID := task.VerificationRequestID(item.ID, item.CommitSHA)
+	verIntent := task.VerificationIntent{
+		IsolatedWorkspace:      true,
+		SourceAttemptID:        source.ID,
+		SourceCommit:           item.CommitSHA,
+		InstructionsHash:       instrHash,
+		OwnerID:                "owner-1",
+		RoomID:                 room.RoomID,
+		SourceRequestID:        origReqID,
+		AssessmentRequestID:    "req-assess-1",
+		SourceVerificationHash: verHash,
+	}
+	verIntentRaw, _ := json.Marshal(verIntent)
+	verLaunch, err := s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{
+		TaskID:           item.ID,
+		ProjectID:        item.ProjectID,
+		RequestID:        reviewReqID,
+		SourceRequestID:  origReqID,
+		OwnerID:          "owner-1",
+		RoomID:           room.RoomID,
+		AgentID:          item.AssignedAgent,
+		InstructionsHash: instrHash,
+		Revision:         task.VerificationIntentMarker + string(verIntentRaw),
+		CreatedAt:        srcFinish.Add(time.Second),
+		AvailableAt:      srcFinish.Add(time.Second),
+		ExpiresAt:        now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.ClaimLaunch(ctx, srcFinish.Add(time.Second), "runner-01", verLaunch.ID); err != nil {
+		t.Fatal(err)
+	}
+	revStart := now.Add(-20 * time.Second)
+	revFinish := now.Add(-10 * time.Second)
+	review := &task.TaskAttempt{
+		ID:            task.AttemptRequestID(item.ID, reviewReqID),
+		TaskID:        item.ID,
+		RunnerID:      "runner-01",
+		AgentName:     item.AssignedAgent,
+		Kind:          "verification",
+		Status:        task.AttemptStatusSucceeded,
+		ExitCode:      &exit,
+		CreatedAt:     revStart,
+		StartedAt:     &revStart,
+		FinishedAt:    &revFinish,
+		AttemptNumber: 2,
+	}
+	if err := store.CreateAttempt(ctx, review); err != nil {
+		t.Fatal(err)
+	}
+	report := "Independent review passed"
+	assessment, _ := json.Marshal(map[string]any{"instructions_hash": instrHash, "assessment": map[string]string{"source_review": "pass"}})
+	approved, _ := json.Marshal(task.NativeSourceReview{
+		Version:          1,
+		TaskID:           item.ID,
+		SourceAttemptID:  source.ID,
+		ReviewAttemptID:  review.ID,
+		SourceCommit:     item.CommitSHA,
+		InstructionsHash: instrHash,
+		AssessmentHash:   task.VerificationSummaryHash(string(assessment)),
+		ReportHash:       task.VerificationSummaryHash(report),
+	})
+	for _, a := range []*task.TaskActivity{
+		{ID: "report-rev", TaskID: item.ID, AttemptID: &review.ID, ActivityType: "agent_report", NewStatus: task.TaskStatusReview, Message: report, CreatedAt: revFinish},
+		{ID: "verification-source:" + review.ID, TaskID: item.ID, AttemptID: &review.ID, ActivityType: "verification_source_verified", Author: review.RunnerID, Message: item.CommitSHA, CreatedAt: revFinish},
+		{ID: "repository-scope:" + review.ID, TaskID: item.ID, AttemptID: &review.ID, ActivityType: "repository_scope_verified", Author: review.RunnerID, NewStatus: "read_only", CreatedAt: revFinish},
+		{ID: "review-assessment:" + review.ID, TaskID: item.ID, AttemptID: &review.ID, ActivityType: "coordinator_review_assessment", Author: "coordinator", Message: string(assessment), CreatedAt: revFinish.Add(time.Millisecond)},
+		{ID: "native-source-review:" + review.ID, TaskID: item.ID, AttemptID: &review.ID, Author: "coordinator", ActivityType: task.ActivityNativeSourceReview, Message: string(approved), CreatedAt: revFinish.Add(2 * time.Millisecond)},
+	} {
+		if err := store.CreateActivity(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.taskSvc.FinishLaunch(ctx, verLaunch.ID, "runner-01", "stopped", revFinish, ""); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchingMsgID := db.GenerateUUID()
+	lifecycle := s.projectStudioRepo.(db.InboxLifecycleRepository)
+	if _, _, err := lifecycle.AcceptInboxRequest(ctx, db.InboxRequest{
+		RequestID: origReqID,
+		RoomID:    room.RoomID,
+		MessageID: matchingMsgID,
+		OwnerID:   "owner-1",
+		AgentID:   item.AssignedAgent,
+		State:     "completed",
+		CreatedAt: srcStart.Add(-time.Minute),
+	}, &db.ProjectMessage{
+		ID:         matchingMsgID,
+		RoomID:     room.RoomID,
+		AuthorType: "user",
+		AuthorID:   "owner-1",
+		Content:    "Perbaiki dan rilis tab Project Activity sampai live.",
+		CreatedAt:  srcStart.Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requests := []db.InboxRequest{
+		{RoomID: room.RoomID, OwnerID: "owner-1", RequestID: unrelatedReqID, MessageID: db.GenerateUUID()},
+		{RoomID: room.RoomID, OwnerID: "owner-1", RequestID: origReqID, MessageID: matchingMsgID},
+	}
+	if !s.recoverNativeReleaseHandoff(ctx, detail, requests) {
+		t.Fatal("expected recoverNativeReleaseHandoff to skip unrelated room request and schedule native_release for the matching verification origin")
+	}
+	reqID := task.NativeReleaseRequestID(item.ID, item.CommitSHA)
+	if saved, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(item.ID, reqID)); err != nil || saved == nil || saved.State != "started" {
+		t.Fatalf("expected started native_release launch, got launch=%+v err=%v", saved, err)
+	}
+}

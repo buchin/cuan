@@ -28,7 +28,9 @@ func interruptedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 		return false
 	}
 	if storageFailure {
-		return taskRevisionAttemptCount(d) < task.MaxAttemptsFor()
+		// Storage/disk failures are infrastructure faults, never business
+		// mistakes; line 27 already bounds them with MaxInfrastructureAttempts.
+		return true
 	}
 	// A progress-watchdog stall is the same contract: the platform stopped the
 	// run and kept the work for the next attempt. The infrastructure-attempt

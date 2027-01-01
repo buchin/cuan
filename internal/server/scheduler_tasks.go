@@ -71,7 +71,9 @@ func (s *Server) executeScheduledTask(ctx context.Context, schedTask *scheduler.
 	}
 
 	if s.taskProjectRepo != nil && len(req.ProjectIDs) > 0 {
-		_ = s.taskProjectRepo.SetTaskProjects(ctx, created.ID, req.ProjectIDs)
+		if err := s.taskProjectRepo.SetTaskProjects(ctx, created.ID, req.ProjectIDs); err != nil {
+			log.Printf("[Scheduler] Failed to set projects for task %s: %v", created.ID, err)
+		}
 	}
 
 	log.Printf("[Scheduler] Routine %q (%s) created task %s in project %s", schedTask.Title, schedTask.ID, created.ID, projectID)

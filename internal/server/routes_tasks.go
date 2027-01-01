@@ -335,7 +335,9 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.taskProjectRepo != nil && len(req.ProjectIDs) > 0 {
-		_ = s.taskProjectRepo.SetTaskProjects(r.Context(), created.ID, req.ProjectIDs)
+		if err := s.taskProjectRepo.SetTaskProjects(r.Context(), created.ID, req.ProjectIDs); err != nil {
+			log.Printf("[tasks] set projects failed task=%s: %v", created.ID, err)
+		}
 	}
 
 	respondJSON(w, http.StatusCreated, created)
@@ -473,7 +475,9 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.taskProjectRepo != nil && req.ProjectIDs != nil {
-		_ = s.taskProjectRepo.SetTaskProjects(r.Context(), id, *req.ProjectIDs)
+		if err := s.taskProjectRepo.SetTaskProjects(r.Context(), id, *req.ProjectIDs); err != nil {
+			log.Printf("[tasks] update projects failed task=%s: %v", id, err)
+		}
 	}
 
 	if req.Status != nil {

@@ -118,6 +118,12 @@ func (s *Server) recoverNativeReleaseHandoff(ctx context.Context, d *task.TaskDe
 		}
 		candidates = []db.InboxRequest{origin}
 	}
+	var reviewOrigin *task.VerificationIntent
+	if reviewID != "" && s.taskSvc != nil && s.taskSvc.Store() != nil {
+		if intent, err := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &d.Task, reviewID); err == nil {
+			reviewOrigin = intent
+		}
+	}
 	for _, origin := range candidates {
 		if origin.RoomID != d.SourceRoomID || origin.OwnerID == "" || origin.RequestID == "" {
 			continue
@@ -125,9 +131,15 @@ func (s *Server) recoverNativeReleaseHandoff(ctx context.Context, d *task.TaskDe
 		if d.SourceMessageID != "" && origin.MessageID != d.SourceMessageID {
 			continue
 		}
+		if reviewOrigin != nil && (origin.OwnerID != reviewOrigin.OwnerID || origin.RequestID != reviewOrigin.SourceRequestID) {
+			continue
+		}
 		proof := task.NativeReleaseIntent{SourceReviewAttemptID: reviewID, SourceAttemptID: source.ID, SourceCommit: handoff.SourceCommit, SourceVerificationHash: handoff.VerificationHash, InstructionsHash: handoff.InstructionsHash, OwnerID: origin.OwnerID, RoomID: d.SourceRoomID, SourceRequestID: origin.RequestID, Repository: handoff.Repository, TargetBranch: handoff.TargetBranch, ManifestHash: handoff.ManifestHash}
 		if reviewID == "" && task.RequiresVerify(d.RequiredStages) {
 			if task.ValidateNativeDeveloperHandoff(ctx, s.taskSvc.Store(), &d.Task, &proof) != nil {
+				if d.SourceMessageID == "" {
+					continue
+				}
 				return false
 			}
 			assessmentRequest := origin
@@ -145,7 +157,10 @@ func (s *Server) recoverNativeReleaseHandoff(ctx context.Context, d *task.TaskDe
 			return started
 		}
 		if err := task.ValidateNativeReleaseSource(ctx, s.taskSvc.Store(), &d.Task, &proof); err != nil {
-			log.Printf("[native-release] recoverNativeReleaseHandoff source invalid task=%s review_id=%q err=%v", d.ID, reviewID, err)
+			log.Printf("[native-release] recoverNativeReleaseHandoff source invalid task=%s review_id=%q request_id=%q err=%v", d.ID, reviewID, origin.RequestID, err)
+			if d.SourceMessageID == "" {
+				continue
+			}
 			return false
 		}
 		// A namespace upgrade is not permission to repeat an existing effect.

@@ -818,20 +818,26 @@ func TestReleaseReEvaluationSkipsBudgetCappedRevise(t *testing.T) {
 	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
 	zero := 0
 	exit137 := 137
-	seed := func(id string, succeededBefore int) *task.TaskDetailResponse {
+	seed := func(id string, attempts int, status string) *task.TaskDetailResponse {
 		t.Helper()
 		now := time.Now().UTC()
 		item := &task.Task{ID: id, ProjectID: "default", Title: "Capped revise", Instructions: "Finish the classifier work.", Status: task.TaskStatusQueued, SourceRoomID: room.RoomID, AssignedAgent: "agent_cuan", ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now, UpdatedAt: now}
 		if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
 			t.Fatal(err)
 		}
-		for i := 0; i < succeededBefore; i++ {
+		for i := 0; i < attempts; i++ {
 			att, err := s.taskSvc.CreateAttempt(ctx, id, "owner", task.CreateAttemptRequest{RunnerID: "runner-01", AgentName: "agent_cuan"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			att.Status = task.AttemptStatusSucceeded
-			att.ExitCode = &zero
+			att.Status = status
+			if status == task.AttemptStatusSucceeded {
+				att.ExitCode = &zero
+			} else {
+				one := 1
+				att.ExitCode = &one
+				att.ErrorMessage = "deterministic test failure"
+			}
 			finished := att.CreatedAt.Add(time.Minute)
 			att.FinishedAt = &finished
 			if err := s.taskSvc.Store().UpdateAttempt(ctx, att); err != nil {
@@ -883,13 +889,17 @@ func TestReleaseReEvaluationSkipsBudgetCappedRevise(t *testing.T) {
 		return detail
 	}
 
-	capped := seed("capped-revise", 4)
+	capped := seed("capped-revise", managerFailureStreakLimit, task.AttemptStatusFailed)
 	if !s.terminalBudgetCappedRevise(ctx, capped) {
-		t.Fatal("budget-capped revise must be terminal for the release sweep")
+		t.Fatal("failure-streak revise must be terminal for the release sweep")
 	}
-	control := seed("under-cap-revise", 2)
+	progressed := seed("succeeded-progress-revise", 4, task.AttemptStatusSucceeded)
+	if s.terminalBudgetCappedRevise(ctx, progressed) {
+		t.Fatal("succeeded progress cycles must never trip the revise cap")
+	}
+	control := seed("under-cap-revise", 2, task.AttemptStatusSucceeded)
 	if s.terminalBudgetCappedRevise(ctx, control) {
-		t.Fatal("revise below the attempt budget must stay sweep-eligible")
+		t.Fatal("revise below the failure streak must stay sweep-eligible")
 	}
 	candidates := s.releaseReEvaluationCandidates(ctx, "release-test-1", 5)
 	found := map[string]bool{}

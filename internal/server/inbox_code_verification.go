@@ -67,7 +67,7 @@ func (s *Server) independentCodeReviewMissing(ctx context.Context, d *task.TaskD
 	// migrations, and /healthz) proceed without spawning a redundant verifier.
 	if !task.RequiresVerify(d.RequiredStages) &&
 		(task.ProjectChecksSettled(d) ||
-			(attemptIsReadOnlyObservation(d.LatestAttempt, d.Activities) && hasPassedChecksForCommit(d)) ||
+			(nativeProjectCheckFailure(d) == "" && hasPassedChecksForCommit(d)) ||
 			(d.LatestAttempt != nil && d.LatestAttempt.Kind == "native_release" && d.LatestAttempt.Status == task.AttemptStatusSucceeded)) {
 		return false
 	}
