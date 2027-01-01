@@ -190,7 +190,7 @@ func (c *CuanClient) GetConversationMessages(ctx context.Context, roomID string,
 	return snapshot["messages"].([]map[string]any), nil
 }
 
-func (c *CuanClient) GetConversationSnapshot(ctx context.Context, roomID string, limit int) (map[string]any, error) {
+func (c *CuanClient) GetConversationSnapshot(ctx context.Context, roomID string, limit int, beforeID ...string) (map[string]any, error) {
 	roomID = strings.TrimSpace(roomID)
 	if roomID == "" {
 		return nil, fmt.Errorf("room_id is required")
@@ -206,6 +206,9 @@ func (c *CuanClient) GetConversationSnapshot(ctx context.Context, roomID string,
 			limit = 50
 		}
 		endpoint = fmt.Sprintf("/api/v1/chat/conversations/%s/messages?limit=%d", url.PathEscape(roomID), limit)
+	}
+	if len(beforeID) > 0 && strings.TrimSpace(beforeID[0]) != "" {
+		endpoint += "&before_id=" + url.QueryEscape(strings.TrimSpace(beforeID[0]))
 	}
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint+"&redact_customer_credentials=1", nil)
 	if err != nil {

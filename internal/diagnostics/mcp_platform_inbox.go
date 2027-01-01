@@ -212,16 +212,16 @@ type InboxMessage struct {
 }
 
 // GetInboxMessages returns conversation messages for a room or visitor session UUID.
-func GetInboxMessages(ctx context.Context, roomID string, limit int) (any, error) {
+func GetInboxMessages(ctx context.Context, roomID string, limit int, beforeID ...string) (any, error) {
 	roomID = strings.TrimSpace(roomID)
 	if roomID == "" {
 		return nil, fmt.Errorf("room_id is required")
 	}
 	if boundTaskSession() {
-		return getTaskSessionMessages(ctx, roomID, limit)
+		return getTaskSessionMessages(ctx, roomID, limit, beforeID...)
 	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
-		return client.GetConversationSnapshot(ctx, roomID, limit)
+		return client.GetConversationSnapshot(ctx, roomID, limit, beforeID...)
 	}
 	db := getPlatformDB()
 	if db == nil {

@@ -57,7 +57,7 @@ Usage:
   cuan chat new [--title "New conversation"] [--project default] [--agent <id>] [--json]
   cuan chat send <room-id> "<message>" [--wait] [--timeout 30] [--json]
   cuan chat list [--project default] [--query "teks"] [--status all|done|working|discussion] [--limit 20] [--offset 0] [--json]
-  cuan chat messages <room-id> [--limit 50] [--all] [--author <name>] [--has-attachments] [--only-approval] [--json]
+  cuan chat messages <room-id> [--limit 50] [--before <msg-id>] [--all] [--author <name>] [--has-attachments] [--only-approval] [--json]
   cuan chat trace <room-id> <request-id> [--after-seq 0] [--limit 100]
   cuan chat retry <room-id> <request-id>
   cuan chat download <attachment-id> --output PATH
@@ -266,7 +266,7 @@ func runChatList(ctx context.Context, args []string, out, errOut io.Writer) int 
 
 func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "Usage: cuan chat messages <room-id> [--limit 50] [--all] [--author <name>] [--has-attachments] [--only-approval] [--json]")
+		fmt.Fprintln(errOut, "Usage: cuan chat messages <room-id> [--limit 50] [--before <msg-id>] [--all] [--author <name>] [--has-attachments] [--only-approval] [--json]")
 		return 2
 	}
 
@@ -274,6 +274,7 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 	fs := flag.NewFlagSet("chat messages", flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	limitFlag := fs.Int("limit", 50, "Maximum messages to retrieve")
+	beforeFlag := fs.String("before", "", "Fetch messages older than this message UUID (cursor pagination)")
 	allFlag := fs.Bool("all", false, "Retrieve complete message history without limit")
 	authorFlag := fs.String("author", "", "Filter messages by author_name or author_type (case-insensitive)")
 	hasAttachmentsFlag := fs.Bool("has-attachments", false, "Filter messages to only those with at least one attachment")
@@ -292,7 +293,7 @@ func runChatMessages(ctx context.Context, args []string, out, errOut io.Writer) 
 		reqLimit = -1
 	}
 
-	res, err := GetInboxMessages(ctx, roomID, reqLimit)
+	res, err := GetInboxMessages(ctx, roomID, reqLimit, *beforeFlag)
 	if err != nil {
 		fmt.Fprintf(errOut, "Error retrieving messages: %v\n", err)
 		return 1

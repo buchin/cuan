@@ -396,7 +396,7 @@ func listTaskSessionConversationsWithSearch(ctx context.Context, projectID, quer
 	return res, nil
 }
 
-func getTaskSessionMessages(ctx context.Context, roomID string, limit int) (any, error) {
+func getTaskSessionMessages(ctx context.Context, roomID string, limit int, beforeID ...string) (any, error) {
 	capData, err := loadTaskSessionCapability()
 	if err != nil {
 		return nil, err
@@ -411,6 +411,9 @@ func getTaskSessionMessages(ctx context.Context, roomID string, limit int) (any,
 			limit = 500
 		}
 		subPath = fmt.Sprintf("/conversations/%s/messages?limit=%d", url.PathEscape(roomID), limit)
+	}
+	if len(beforeID) > 0 && strings.TrimSpace(beforeID[0]) != "" {
+		subPath += "&before_id=" + url.QueryEscape(strings.TrimSpace(beforeID[0]))
 	}
 	status, raw, err := doTaskSessionChatRequest(ctx, capData, http.MethodGet, subPath, nil)
 	if err != nil {

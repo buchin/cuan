@@ -417,7 +417,7 @@ func (s *Server) runnerRecoveryContext(ctx context.Context, taskID, currentAttem
 	}
 	if roomID := strings.TrimSpace(detail.SourceRoomID); roomID != "" && s.projectStudioRepo != nil {
 		b.WriteString("\n\n## Source conversation (read-only cross-chat context enabled for internal tasks)\n")
-		fmt.Fprintf(&b, "Room ID: %s — use `cuan chat messages %s --all` (or `cuan chat list` if context spans another internal chat) to inspect full history.\n", roomID, roomID)
+		fmt.Fprintf(&b, "Room ID: %s — use `cuan chat messages %s --limit 50 [--before <msg-id>]` (or `--all` for full history, `cuan chat list` for other rooms including customer support chats).\n", roomID, roomID)
 		if msgs, msgErr := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID); msgErr == nil && len(msgs) > 0 {
 			var recentUser []string
 			budget := 2400

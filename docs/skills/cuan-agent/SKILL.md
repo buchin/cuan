@@ -57,8 +57,9 @@ cuan chat list --limit 10
 
 ### 4. Read Message History & Attachments
 ```bash
-# Read recent messages or complete conversation history
+# Read recent messages, page backwards with --before cursor, or read complete history
 cuan chat messages <room-id> --limit 50
+cuan chat messages <room-id> --limit 50 --before <oldest-msg-id>
 cuan chat messages <room-id> --all
 
 # Download image or file attachment referenced in messages

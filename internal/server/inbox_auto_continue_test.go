@@ -403,8 +403,8 @@ func TestRunnerRecoveryContextRetainsRevisionCommentsAndRoomPointer(t *testing.T
 	if !strings.Contains(got, "Nerd berada di server yang sama dengan Dojo.") {
 		t.Fatalf("expected latest PO chat message injected directly, got:\n%s", got)
 	}
-	if !strings.Contains(got, "cuan chat messages "+q.RoomID+" --all") {
-		t.Fatalf("expected working CLI chat pointer alongside direct PO messages, got:\n%s", got)
+	if !strings.Contains(got, "cuan chat messages "+q.RoomID+" --limit 50 [--before <msg-id>]") {
+		t.Fatalf("expected working CLI chat pointer with --before cursor alongside direct PO messages, got:\n%s", got)
 	}
 	if !strings.Contains(got, "Dojo and Nerd share the same production server.") {
 		t.Fatalf("expected earlier Revision requested comment retained, got:\n%s", got)
