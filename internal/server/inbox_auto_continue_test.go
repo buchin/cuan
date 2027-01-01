@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -369,5 +372,88 @@ func TestResolveAutoContinueState_InheritsRoomRootGoalAcrossProjects(t *testing.
 	rem := remainingProjectIDs(state.AllowedProjectIDs, state.CompletedProjectIDs)
 	if len(rem) != 1 || rem[0] != "proj_termapi" {
 		t.Fatalf("expected only proj_termapi remaining, got %+v (allowed=%v completed=%v)", rem, state.AllowedProjectIDs, state.CompletedProjectIDs)
+	}
+}
+
+func TestRunnerRecoveryContextRetainsRevisionCommentsAndRoomPointer(t *testing.T) {
+	ctx := context.Background()
+	s, d, q := stalledReviewFixture(t, "doing")
+	if _, err := s.taskSvc.AddComment(ctx, d.ID, "owner", "Revision requested:\nDojo and Nerd share the same production server."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.AddComment(ctx, d.ID, "owner", "Revision requested:\nStore NERD_API_SECRET in Secrets (/settings/secrets), never in chat."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.AddComment(ctx, d.ID, "owner", "Ordinary note without prefix should not bloat revisions."); err != nil {
+		t.Fatal(err)
+	}
+	got := s.runnerRecoveryContext(ctx, d.ID, "att_next")
+	if !strings.Contains(got, q.RoomID) || !strings.Contains(got, "cuan chat messages "+q.RoomID+" --all") {
+		t.Fatalf("expected source room pointer in recovery context, got:\n%s", got)
+	}
+	if !strings.Contains(got, "Dojo and Nerd share the same production server.") {
+		t.Fatalf("expected earlier Revision requested comment retained, got:\n%s", got)
+	}
+	if !strings.Contains(got, "Store NERD_API_SECRET in Secrets") {
+		t.Fatalf("expected latest Revision requested comment retained, got:\n%s", got)
+	}
+	if strings.Contains(got, "Ordinary note without prefix") {
+		t.Fatalf("unexpected non-revision comment included:\n%s", got)
+	}
+	first := strings.Index(got, "Dojo and Nerd share")
+	second := strings.Index(got, "Store NERD_API_SECRET")
+	if first > second {
+		t.Fatalf("expected chronological revision order, got:\n%s", got)
+	}
+}
+
+func TestHandleStopInboxAutoContinueCancelsActiveRoomTask(t *testing.T) {
+	ctx := context.Background()
+	s, ownerToken, _, _ := inboxFixture(t)
+	owner, _ := s.authSvc.ValidateToken(ctx, ownerToken)
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	created, err := s.taskSvc.CreateTask(ctx, owner.ID, task.CreateTaskRequest{
+		SourceRoomID:  room.RoomID,
+		AssignedAgent: "agent_lifecycle",
+		Title:         "Long looping task",
+		Instructions:  "Keep checking.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing := task.TaskStatusDoing
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, owner.ID, task.UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatal(err)
+	}
+	att, err := s.taskSvc.CreateAttempt(ctx, created.ID, owner.ID, task.CreateAttemptRequest{RunnerID: "runner-01", AgentName: "agent_lifecycle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, att.ID, "runner-01", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/inbox/"+room.RoomID+"/auto-continue/stop", nil)
+	req.Header.Set("Authorization", "Bearer "+ownerToken)
+	rec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Stopped          bool     `json:"stopped"`
+		CancelledTaskIDs []string `json:"cancelled_task_ids"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.Stopped || len(body.CancelledTaskIDs) != 1 || body.CancelledTaskIDs[0] != created.ID {
+		t.Fatalf("expected active task cancelled, got %+v", body)
+	}
+	after, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != task.TaskStatusCancelled || after.LatestAttempt == nil || after.LatestAttempt.Status != task.AttemptStatusCanceled {
+		t.Fatalf("expected cancelled task & attempt, got status=%s attempt=%+v", after.Status, after.LatestAttempt)
 	}
 }

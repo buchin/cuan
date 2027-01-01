@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -302,7 +303,9 @@ func (s *Server) handleStopInboxAutoContinue(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	stoppedRoots := make([]string, 0)
+	cancelledTasks := make([]string, 0)
 	seen := make(map[string]bool)
+	now := time.Now().UTC()
 	for _, item := range tasks {
 		if item == nil {
 			continue
@@ -312,20 +315,59 @@ func (s *Server) handleStopInboxAutoContinue(w http.ResponseWriter, r *http.Requ
 			continue
 		}
 		state := s.resolveAutoContinueState(r.Context(), detail)
-		if !state.Enabled || state.RootTaskID == "" || seen[state.RootTaskID] {
+		if state.Enabled && state.RootTaskID != "" && !seen[state.RootTaskID] {
+			seen[state.RootTaskID] = true
+			if err := s.stopAutoContinueForTask(r.Context(), state.RootTaskID, ownerID); err != nil {
+				respondJSONError(w, http.StatusInternalServerError, "Could not stop auto-continue")
+				return
+			}
+			stoppedRoots = append(stoppedRoots, state.RootTaskID)
+		}
+		// Clicking "Hentikan" in Inbox must stop active execution too, not only
+		// future chained tasks. Otherwise the UI shows stopped while the running
+		// attempt keeps looping.
+		hasActiveAttempt := detail.LatestAttempt != nil && (detail.LatestAttempt.Status == task.AttemptStatusRunning || detail.LatestAttempt.Status == task.AttemptStatusQueued)
+		cancelledLaunches, _ := s.taskSvc.CancelLaunches(r.Context(), item.ID, now)
+		if !hasActiveAttempt && cancelledLaunches == 0 {
 			continue
 		}
-		seen[state.RootTaskID] = true
-		if err := s.stopAutoContinueForTask(r.Context(), state.RootTaskID, ownerID); err != nil {
-			respondJSONError(w, http.StatusInternalServerError, "Could not stop auto-continue")
-			return
+		att, cancelErr := s.taskSvc.CancelTask(r.Context(), item.ID, ownerID)
+		if cancelErr != nil && !errors.Is(cancelErr, task.ErrAttemptNotFound) && !errors.Is(cancelErr, task.ErrInvalidTaskInput) {
+			log.Printf("[auto-continue-stop] task=%s cancel failed: %v", item.ID, cancelErr)
+			continue
 		}
-		stoppedRoots = append(stoppedRoots, state.RootTaskID)
+		cancelled := task.TaskStatusCancelled
+		if _, uErr := s.taskSvc.UpdateTask(r.Context(), item.ID, ownerID, task.UpdateTaskRequest{Status: &cancelled}); uErr != nil {
+			log.Printf("[auto-continue-stop] task=%s status=cancelled failed: %v", item.ID, uErr)
+		}
+		if s.projectStudioRepo != nil {
+			_ = s.projectStudioRepo.UpdateTaskStatus(r.Context(), item.ID, "cancelled")
+		}
+		if s.runnerSupervisor != nil && att != nil {
+			s.runnerSupervisor.CancelAttempt(att.ID)
+		}
+		if s.runnerSvc != nil && att != nil {
+			_ = s.runnerSvc.CancelAttempt(r.Context(), att.ID)
+		}
+		if s.terminalManager != nil {
+			_ = s.terminalManager.CloseSession(item.ID)
+			if att != nil && att.ID != "" && att.ID != item.ID {
+				_ = s.terminalManager.CloseSession(att.ID)
+			}
+		}
+		_ = s.taskSvc.FinishTaskLaunches(r.Context(), item.ID, "cancelled")
+		s.resetDedicatedProjectTerminalOnCancel(detail, att)
+		cancelledTasks = append(cancelledTasks, item.ID)
 	}
+	if len(cancelledTasks) > 0 {
+		s.kickTaskLaunches()
+	}
+	s.publishInbox(roomID)
 	respondJSON(w, http.StatusOK, map[string]any{
-		"room_id":       roomID,
-		"stopped":       len(stoppedRoots) > 0,
-		"root_task_ids": stoppedRoots,
+		"room_id":            roomID,
+		"stopped":            len(stoppedRoots) > 0 || len(cancelledTasks) > 0,
+		"root_task_ids":      stoppedRoots,
+		"cancelled_task_ids": cancelledTasks,
 	})
 }
 

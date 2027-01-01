@@ -415,6 +415,37 @@ func (s *Server) runnerRecoveryContext(ctx context.Context, taskID, currentAttem
 		b.WriteString("\nContinue from this evidence; re-check it before relying on it.\n")
 		break
 	}
+	if roomID := strings.TrimSpace(detail.SourceRoomID); roomID != "" {
+		b.WriteString("\n\n## Source conversation\n")
+		fmt.Fprintf(&b, "Room ID: %s — run `cuan chat messages %s --all` to read the latest PO directions before acting or reporting blocked.\n", roomID, roomID)
+	}
+	var revisions []string
+	seenRev := make(map[string]bool)
+	revBudget := 5000
+	for i := len(detail.Activities) - 1; i >= 0 && len(revisions) < 6 && revBudget > 0; i-- {
+		a := detail.Activities[i]
+		if a == nil || a.ActivityType != "comment" || !strings.HasPrefix(strings.TrimSpace(a.Message), "Revision requested:") {
+			continue
+		}
+		text := strings.TrimSpace(a.Message)
+		if text == "" || seenRev[text] {
+			continue
+		}
+		seenRev[text] = true
+		clipped := truncateProjectText(text, 1200)
+		if len(clipped) > revBudget && len(revisions) > 0 {
+			break
+		}
+		revBudget -= len(clipped)
+		revisions = append(revisions, clipped)
+	}
+	if len(revisions) > 0 {
+		b.WriteString("\n\n## Retained revision directions (latest PO & coordinator updates)\n")
+		for i := len(revisions) - 1; i >= 0; i-- {
+			b.WriteString(revisions[i])
+			b.WriteString("\n\n")
+		}
+	}
 	for i := len(detail.Activities) - 1; i >= 0; i-- {
 		a := detail.Activities[i]
 		if a != nil && strings.HasPrefix(a.Message, "Auto-Requeue:") {
