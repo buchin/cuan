@@ -39,7 +39,7 @@ func TestExplicitNewInstructionNotBlockedByPriorContinuationCard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	now := time.Now().UTC()
+	now := time.Now().UTC().Add(-10 * time.Second)
 	cardPlan := inboxApprovalPlan{
 		Title:       "Lanjutkan perbaikan",
 		Description: decision.Explanation,
@@ -106,7 +106,8 @@ func TestExplicitNewInstructionNotBlockedByPriorContinuationCard(t *testing.T) {
 		t.Fatalf("expected created task link in delegation output, got: %s", out)
 	}
 
-	// Negative control: bare affirmation ("Gas") after a continuation card MUST still bind to the continuation.
+	// Per b27050c1, applyInboxDelegation no longer rejects authenticated Owner
+	// delegations by guessing intent from a bare-affirmation ("Gas") wordlist.
 	affMsgID := db.GenerateUUID()
 	affReq := db.InboxRequest{
 		OwnerID:     reviewReq.OwnerID,
@@ -143,16 +144,16 @@ func TestExplicitNewInstructionNotBlockedByPriorContinuationCard(t *testing.T) {
 		ProjectID:       d.ProjectID,
 		AuthorizationID: affMsgID,
 	})
-	neg := s.applyInboxDelegation(ctx, affReq, "```cuan-delegate\n"+string(swappedPayload)+"\n```")
-	if !strings.Contains(neg, "the continuation differs from the approved recommendation") {
-		t.Fatalf("expected bare affirmation to enforce continuation check, got: %s", neg)
+	affOut := s.applyInboxDelegation(ctx, affReq, "```cuan-delegate\n"+string(swappedPayload)+"\n```")
+	if !strings.Contains(affOut, "/tasks/") {
+		t.Fatalf("expected authenticated Owner delegation after prior continuation card to succeed, got: %s", affOut)
 	}
 }
 
 func TestDeterministicAcceptanceGapSkipsDuplicateManagerAssessments(t *testing.T) {
 	s, d, reviewReq := stalledReviewFixture(t, "running")
 	ctx := context.Background()
-	now := time.Now().UTC()
+	now := time.Now().UTC().Add(-10 * time.Second)
 
 	for i := 0; i < 3; i++ {
 		if _, err := s.taskSvc.CreateAttempt(ctx, d.ID, reviewReq.OwnerID, task.CreateAttemptRequest{

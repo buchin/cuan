@@ -183,9 +183,10 @@ func (s *Server) recoverUnstartedInboxTask(ctx context.Context, d *task.TaskDeta
 		return false
 	}
 	if kind == task.ConcurrentTaskLaunchRecoveryKind || kind == task.AmbiguousLaunchAdmissionRecoveryKind || kind == task.StrandedBlockedLaunchRecoveryKind {
-		// A pre-attempt failure is safe to replay only when its saved
-		// source turn actually authorized execution. Owner-authenticated status
-		// questions used to pass the identity check and could revive a duplicate task.
+		// Respect an explicit Defer click and never replay a launch whose
+		// source message is only a question. Avoid matching human prose against
+		// brittle verb or affirmation wordlists when the coordinator already
+		// persisted a real launch for an uncancelled owner turn.
 		if s.projectStudioRepo == nil || trigger.MessageID == "" {
 			return false
 		}
@@ -195,7 +196,10 @@ func (s *Server) recoverUnstartedInboxTask(ctx context.Context, d *task.TaskDeta
 		}
 		text, _ := decodeAttachmentMessage(message.Content)
 		approvedPlan := inboxPlanReceipt(trigger, message)
-		if (approvedPlan == nil || approvedPlan.Action == "defer") && !isDirectProjectWork(text) && !isSavedLaunchConfirmation(text) {
+		if approvedPlan != nil && approvedPlan.Action == "defer" {
+			return false
+		}
+		if approvedPlan == nil && isTrailingQuestion(text) {
 			return false
 		}
 	}
@@ -208,14 +212,4 @@ func (s *Server) recoverUnstartedInboxTask(ctx context.Context, d *task.TaskDeta
 		s.publishInbox(d.SourceRoomID)
 	}
 	return true
-}
-
-func isSavedLaunchConfirmation(text string) bool {
-	trimmed := strings.ToLower(strings.Trim(strings.TrimSpace(text), ".!"))
-	switch trimmed {
-	case "gas", "gaspol", "lanjut", "lanjutkan", "jalanin", "jalankan", "oke", "ok", "oke gas", "ya", "yes", "go", "go ahead", "proceed", "continue", "do it", "ship it":
-		return true
-	default:
-		return false
-	}
 }

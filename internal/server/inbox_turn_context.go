@@ -112,11 +112,11 @@ func normalizeDirectWorkRequest(text string) string {
 	text = strings.ToLower(strings.Join(strings.Fields(text), " "))
 	for {
 		trimmed := text
-		for _, prefix := range []string{"please ", "tolong "} {
+		for _, prefix := range []string{"please ", "tolong ", "gaspol, ", "gaspol ", "gas, ", "gas ", "oke, ", "oke ", "ok, ", "ok ", "ya, ", "ya ", "sip, ", "sip "} {
 			trimmed = strings.TrimPrefix(trimmed, prefix)
 		}
-		if trimmed != text {
-			text = trimmed
+		if trimmed != text && strings.TrimSpace(trimmed) != "" {
+			text = strings.TrimSpace(trimmed)
 			continue
 		}
 		// Peel a single leading scope clause like "di proyek cuan (branch dev), "
@@ -147,14 +147,14 @@ func hasLeadingScopeClause(text string) bool {
 
 func isDirectProjectWork(text string) bool {
 	raw := strings.TrimSpace(text)
-	if strings.HasSuffix(raw, "?") {
+	if isTrailingQuestion(raw) {
 		return false
 	}
 	text = normalizeDirectWorkRequest(text)
 	if question := strings.LastIndex(text, "? "); question >= 0 {
 		text = strings.TrimSpace(text[question+2:])
 	}
-	if text == "" || strings.HasSuffix(strings.TrimSpace(text), "?") {
+	if text == "" || isTrailingQuestion(text) {
 		return false
 	}
 	for _, command := range []string{
