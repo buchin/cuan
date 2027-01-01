@@ -838,7 +838,8 @@ func ensureLiveWorkingDir(fallbacks ...string) {
 // Age and count nominate candidates, but deletion additionally requires a clean
 // repository (including ignored files) and no commits beyond remote-tracking
 // refs. Unknown or protected work can therefore exceed the count/age targets.
-// The sweep is bounded to ten seconds and deletion holds the execution lock.
+// The sweep is bounded to sixty seconds, inspects oldest directories first,
+// and deletion holds the execution lock.
 //
 // Returns the number of workspaces pruned and any error encountered while reading the directory.
 func (c *Client) PruneStaleWorkspaces(workspacesBase string, maxAge time.Duration, activeTaskID string, maxWorkspaces int) (int, error) {
@@ -859,39 +860,31 @@ func (c *Client) PruneStaleWorkspaces(workspacesBase string, maxAge time.Duratio
 	if err := os.MkdirAll(locksDir, 0700); err != nil {
 		return 0, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	type candidate struct {
-		taskID  string
-		path    string
-		modTime time.Time
+		taskID   string
+		path     string
+		lockPath string
+		modTime  time.Time
 	}
 
-	var remaining []candidate
-	prunedCount := 0
-
+	var candidates []candidate
 	for _, entry := range entries {
-		if ctx.Err() != nil {
-			return prunedCount, nil
-		}
 		name := entry.Name()
 		// Skip files and hidden directories (e.g. .task-execution-locks)
 		if !entry.IsDir() || strings.HasPrefix(name, ".") {
 			continue
 		}
-
 		// Never prune the currently active task
 		if activeTaskID != "" && name == activeTaskID {
 			continue
 		}
-
-		// Check if the task has an active OS execution lock
 		lockFile := filepath.Join(locksDir, name+".lock")
 		if active, aErr := taskprocess.Active(lockFile); aErr == nil && active {
 			continue
 		}
-
 		wsPath := filepath.Join(workspacesBase, name)
 		info, iErr := entry.Info()
 		if iErr != nil {
@@ -901,35 +894,43 @@ func (c *Client) PruneStaleWorkspaces(workspacesBase string, maxAge time.Duratio
 			}
 			info = statInfo
 		}
+		candidates = append(candidates, candidate{
+			taskID:   name,
+			path:     wsPath,
+			lockPath: lockFile,
+			modTime:  info.ModTime(),
+		})
+	}
+	// Always inspect oldest workspaces first so a large backlog drains steadily
+	// instead of repeatedly timing out on the same newest directories.
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].modTime.Before(candidates[j].modTime)
+	})
 
-		cand := candidate{
-			taskID:  name,
-			path:    wsPath,
-			modTime: info.ModTime(),
+	var remaining []candidate
+	prunedCount := 0
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			return prunedCount, nil
 		}
-
 		// Phase 1: Prune if older than maxAge
 		if maxAge > 0 && time.Since(cand.modTime) > maxAge {
-			if c.pruneRecreatableWorkspace(ctx, cand.path, lockFile) {
+			if c.pruneRecreatableWorkspace(ctx, cand.path, cand.lockPath) {
 				prunedCount++
 			}
 			continue
 		}
-
 		remaining = append(remaining, cand)
 	}
 
 	// Phase 2: FIFO rotation if count exceeds maxWorkspaces
 	if maxWorkspaces > 0 && len(remaining) > maxWorkspaces {
-		// Sort remaining ascending by modTime (oldest first)
-		sort.Slice(remaining, func(i, j int) bool {
-			return remaining[i].modTime.Before(remaining[j].modTime)
-		})
-
 		excess := len(remaining) - maxWorkspaces
 		for i := 0; i < excess; i++ {
-			lockFile := filepath.Join(locksDir, remaining[i].taskID+".lock")
-			if c.pruneRecreatableWorkspace(ctx, remaining[i].path, lockFile) {
+			if ctx.Err() != nil {
+				return prunedCount, nil
+			}
+			if c.pruneRecreatableWorkspace(ctx, remaining[i].path, remaining[i].lockPath) {
 				prunedCount++
 			}
 		}
@@ -953,6 +954,28 @@ func (c *Client) pruneRecreatableWorkspace(ctx context.Context, dir, lockPath st
 		return false
 	}
 	defer lock.Close()
+	if IsMultiRepoContainer(dir) {
+		repos, err := c.DiscoverWorkspaceRepos(ctx, dir)
+		if err != nil {
+			return false
+		}
+		for _, repo := range repos {
+			status, sErr := exec.CommandContext(ctx, c.gitBinary, "-C", repo.Path, "status", "--porcelain", "--untracked-files=normal", "--ignored=matching").Output()
+			if sErr != nil || !reconstructibleWorkspaceStatus(repo.Path, status) {
+				return false
+			}
+			local, lErr := exec.CommandContext(ctx, c.gitBinary, "-C", repo.Path, "rev-list", "--max-count=1", "--all", "HEAD", "--not", "--remotes").Output()
+			if lErr != nil || len(bytes.TrimSpace(local)) != 0 || ctx.Err() != nil {
+				return false
+			}
+		}
+		for _, repo := range repos {
+			if isGitWorktreeCheckout(repo.Path) && repo.BaseRepoDir != "" {
+				_ = c.RemoveRepoWorktree(ctx, repo.BaseRepoDir, repo.Path)
+			}
+		}
+		return os.RemoveAll(dir) == nil
+	}
 	status, err := exec.CommandContext(ctx, c.gitBinary, "-C", dir, "status", "--porcelain", "--untracked-files=normal", "--ignored=matching").Output()
 	if err != nil || !reconstructibleWorkspaceStatus(dir, status) {
 		return false

@@ -60,14 +60,14 @@ func (r *Runner) RunTaskWorkspaceGC() {
 	batchLimit := 10
 	releaseKeep := 5
 	verificationKeep := 10
-	if usedPct, ok := DiskUsedPercent(base); ok && usedPct > 80.0 {
+	if usedPct, ok := DiskUsedPercent(base); ok && usedPct > 70.0 {
 		taskMaxAge = 6 * time.Hour
 		reconstructedMaxAge = 24 * time.Hour
 		verificationMaxAge = 30 * time.Minute
 		batchLimit = 25
 		releaseKeep = 3
 		verificationKeep = 5
-		log.Printf("[gc] disk usage %.1f%% > 80%%: activating aggressive workspace GC", usedPct)
+		log.Printf("[gc] disk usage %.1f%% > 70%%: activating aggressive workspace GC", usedPct)
 	}
 
 	gc := git.NewClient()
