@@ -66,7 +66,7 @@ func TestCreateConversationDefaultUsesPublicIdentity(t *testing.T) {
 // them made every OpenCode chat turn fail after the agent finally got a room.
 // This pins the source-level contract until the argv builder is extracted.
 func TestInboxOpenCodeArgsUseRunSubcommandOnly(t *testing.T) {
-	raw, err := os.ReadFile("inbox_cli.go")
+	raw, err := os.ReadFile("inbox_cli_args.go")
 	if err != nil {
 		t.Fatal(err)
 	}
