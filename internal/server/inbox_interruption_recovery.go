@@ -71,7 +71,7 @@ func providerLimitedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 	// native inspection forever once the implementation cycles had spent
 	// their budget (production Menu Media, 2026-12-12: exit 75 inspection,
 	// revision count already 3, no watchdog path ever re-entered).
-	if !task.ReadOnlyObservationAttempt(a) && taskRevisionAttemptCount(d) >= task.MaxAttemptsFor() {
+	if !attemptIsReadOnlyObservation(a, d.Activities) && taskRevisionAttemptCount(d) >= task.MaxAttemptsFor() {
 		return false
 	}
 	return strings.HasPrefix(a.ErrorMessage, "The AI provider reported a usage limit. The run was stopped;") ||

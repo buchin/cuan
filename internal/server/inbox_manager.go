@@ -146,7 +146,7 @@ func (s *Server) managerBusinessFailureStreak(ctx context.Context, d *task.TaskD
 		if a == nil {
 			continue
 		}
-		if task.ReadOnlyObservationAttempt(a) {
+		if attemptIsReadOnlyObservation(a, d.Activities) {
 			continue
 		}
 		if a.Status == task.AttemptStatusCanceled || a.CancelRequested || a.CanceledAt != nil {
@@ -240,7 +240,7 @@ func (s *Server) managerContinuationAllowed(ctx context.Context, q db.InboxReque
 			continue
 		}
 		attemptByID[a.ID] = a
-		if task.ReadOnlyObservationAttempt(a) {
+		if attemptIsReadOnlyObservation(a, d.Activities) {
 			continue
 		}
 		businessAttemptIDs[a.ID] = true
@@ -279,7 +279,7 @@ func (s *Server) managerContinuationAllowed(ctx context.Context, q db.InboxReque
 			continue
 		}
 		seen[*e.AttemptID] = true
-		if past := attemptByID[*e.AttemptID]; past != nil && task.ReadOnlyObservationAttempt(past) {
+		if past := attemptByID[*e.AttemptID]; past != nil && attemptIsReadOnlyObservation(past, d.Activities) {
 			continue
 		}
 		if !revisionExecuted(old) {

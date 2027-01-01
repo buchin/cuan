@@ -731,7 +731,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		if approvedPlan != nil && approvedPlan.Plan.Continuation != nil {
 			continuation := approvedPlan.Plan.Continuation
 			if saved, ok := reviewAssessment(t, continuation.AssessmentRequestID); ok && saved.RemainingWork == "verification" {
-				if task.ReadOnlyObservationAttempt(t.LatestAttempt) || s.independentCodeReviewMissing(ctx, t) {
+				if attemptIsReadOnlyObservation(t.LatestAttempt, t.Activities) || s.independentCodeReviewMissing(ctx, t) {
 					return wrapResult(s.resumeApprovedVerification(ctx, q, t, continuation.AssessmentRequestID, saved))
 				}
 				d.Revision = verificationReviewRevision(d.Revision)
