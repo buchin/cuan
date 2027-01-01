@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/git"
@@ -218,6 +219,19 @@ func (s *Server) handleTaskAgentWorkspaceProjectOpen(w http.ResponseWriter, r *h
 		authorName = s.cfg.GitAuthorName
 		authorEmail = s.cfg.GitAuthorEmail
 	}
+	// Match real-world `git fetch origin` before opening a cached repository so
+	// cross-project reads/edits do not silently start from a stale local cache.
+	refreshed := false
+	refreshWarning := ""
+	if p.RepoURL != "" {
+		refreshCtx, cancelRefresh := context.WithTimeout(r.Context(), 15*time.Second)
+		if refreshErr := s.projectSvc.RefreshExecutionBase(refreshCtx, p); refreshErr != nil {
+			refreshWarning = refreshErr.Error()
+		} else {
+			refreshed = true
+		}
+		cancelRefresh()
+	}
 	repo, err := s.taskGitClient().OpenRepoInContainer(r.Context(), containerDir, git.RepoSpec{
 		ProjectID:     p.ID,
 		Name:          p.Name,
@@ -233,7 +247,7 @@ func (s *Server) handleTaskAgentWorkspaceProjectOpen(w http.ResponseWriter, r *h
 		respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Could not open project repository: %v", err))
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"container_dir":  containerDir,
 		"project_id":     repo.ProjectID,
 		"name":           repo.Name,
@@ -246,7 +260,12 @@ func (s *Server) handleTaskAgentWorkspaceProjectOpen(w http.ResponseWriter, r *h
 		"base_commit":    repo.BaseCommit,
 		"head_commit":    repo.HeadCommit,
 		"reused":         repo.Reused,
-	})
+		"refreshed":      refreshed,
+	}
+	if refreshWarning != "" {
+		resp["refresh_warning"] = refreshWarning
+	}
+	respondJSON(w, http.StatusOK, resp)
 }
 
 // syncedProjectsCatalogPrompt builds a concise catalog of all active synced
