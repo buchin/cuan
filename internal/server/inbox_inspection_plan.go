@@ -16,7 +16,7 @@ func (s *Server) liveInspectionEligibility(ctx context.Context, d *task.TaskDeta
 	if d.Status != task.TaskStatusBlocked && d.Status != task.TaskStatusReview {
 		return "task_not_waiting_for_recovery"
 	}
-	if origin.MessageID != d.SourceMessageID || origin.RoomID != d.SourceRoomID || !strings.HasPrefix(d.Instructions, "Cuan managed delegation v1.\n") || !s.sameRuntimeAgent(ctx, origin.AgentID, d.AssignedAgent) {
+	if !s.originMatchesTask(ctx, d, origin) || !strings.HasPrefix(d.Instructions, "Cuan managed delegation v1.\n") || !s.sameRuntimeAgent(ctx, origin.AgentID, d.AssignedAgent) {
 		return "managed_request_binding_invalid"
 	}
 	if !s.reviewSnapshotRecoveryAuthorized(ctx, d, origin) {
@@ -61,7 +61,7 @@ func liveInspectionReviewGate(d *task.TaskDetailResponse, source *task.TaskAttem
 // verifier or unstarted-preparation repairs. It performs no recovery mutations.
 func (s *Server) liveInspectionPlanDiagnostic(ctx context.Context, d *task.TaskDetailResponse) *task.InspectionPlanDiagnostic {
 	diagnostic := &task.InspectionPlanDiagnostic{Code: "original_request_not_found"}
-	if d == nil || d.SourceRoomID == "" || d.SourceMessageID == "" {
+	if d == nil || d.SourceRoomID == "" {
 		diagnostic.Code = "not_managed_inbox_work"
 		return diagnostic
 	}
@@ -89,7 +89,7 @@ func (s *Server) liveInspectionPlanDiagnostic(ctx context.Context, d *task.TaskD
 		}
 	}
 	for _, origin := range requests {
-		if origin.MessageID != d.SourceMessageID {
+		if !s.originMatchesTask(ctx, d, origin) {
 			continue
 		}
 		if code := s.liveInspectionEligibility(ctx, d, origin); code != "" {

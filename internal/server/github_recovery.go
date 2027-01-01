@@ -50,7 +50,7 @@ func (s *Server) queueGitHubRecovery(ctx context.Context, detail *task.TaskDetai
 		return err
 	}
 	for _, request := range requests {
-		if request.OwnerID != owner || request.MessageID != detail.SourceMessageID || request.AgentID != detail.AssignedAgent || request.State == "cancelled" || request.State == "canceled" || request.State == "cancelling" {
+		if request.OwnerID != owner || !s.originMatchesTask(ctx, detail, request) || request.AgentID != detail.AssignedAgent || request.State == "cancelled" || request.State == "canceled" || request.State == "cancelling" {
 			continue
 		}
 		now := time.Now().UTC()

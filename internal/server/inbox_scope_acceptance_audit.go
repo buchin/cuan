@@ -83,7 +83,7 @@ func (s *Server) reconcileLegacyScopeAcceptances(ctx context.Context) {
 		snapshot.Status = task.TaskStatusReview
 		authorized := false
 		for _, origin := range origins {
-			if origin.MessageID != d.SourceMessageID || origin.OwnerID == "" || origin.State == "cancelled" || origin.State == "canceled" || origin.State == "cancelling" || !s.sameRuntimeAgent(ctx, origin.AgentID, d.AssignedAgent) {
+			if !s.originMatchesTask(ctx, d, origin) || origin.OwnerID == "" || origin.State == "cancelled" || origin.State == "canceled" || origin.State == "cancelling" || !s.sameRuntimeAgent(ctx, origin.AgentID, d.AssignedAgent) {
 				continue
 			}
 			if s.reviewSnapshotRecoveryAuthorized(ctx, &snapshot, origin) {

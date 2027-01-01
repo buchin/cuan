@@ -928,7 +928,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			for _, rid := range roomsToCheck {
 				if requests, e := store.ListInboxRequests(ctx, rid); e == nil {
 					for _, request := range requests {
-						if request.MessageID == t.SourceMessageID && request.OwnerID == q.OwnerID && request.State != "canceled" && request.State != "cancelled" && request.State != "cancelling" {
+						if s.originMatchesTask(ctx, t, request) && request.OwnerID == q.OwnerID && request.State != "canceled" && request.State != "cancelled" && request.State != "cancelling" {
 							sourceRequestID = request.RequestID
 						}
 					}

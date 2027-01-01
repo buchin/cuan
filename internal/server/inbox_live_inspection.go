@@ -290,7 +290,7 @@ func (s *Server) startReviewedLiveInspection(ctx context.Context, q db.InboxRequ
 }
 
 func (s *Server) recoverLiveResultInspectionFromRoom(ctx context.Context, d *task.TaskDetailResponse, ownerID string) bool {
-	if d == nil || d.SourceRoomID == "" || d.SourceMessageID == "" {
+	if d == nil || d.SourceRoomID == "" {
 		return false
 	}
 	repository, ok := s.projectStudioRepo.(db.InboxRequestRepository)
@@ -302,7 +302,7 @@ func (s *Server) recoverLiveResultInspectionFromRoom(ctx context.Context, d *tas
 		return false
 	}
 	for _, origin := range requests {
-		if (ownerID == "" || origin.OwnerID == ownerID) && origin.MessageID == d.SourceMessageID {
+		if (ownerID == "" || origin.OwnerID == ownerID) && s.originMatchesTask(ctx, d, origin) {
 			return s.recoverLiveResultInspection(ctx, d, origin)
 		}
 	}

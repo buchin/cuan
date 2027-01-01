@@ -305,7 +305,7 @@ func (s *Server) startApprovedVerifiedContinuation(ctx context.Context, owner, r
 		if candidate.RequestID == owner.RequestID && candidate.MessageID == owner.MessageID && candidate.OwnerID == owner.OwnerID && candidate.RoomID == owner.RoomID && (candidate.State == "running" || candidate.State == "completed") {
 			approvalRecorded = true
 		}
-		if candidate.OwnerID == owner.OwnerID && candidate.RoomID == d.SourceRoomID && candidate.MessageID == d.SourceMessageID && s.reviewSnapshotRecoveryAuthorized(ctx, d, *candidate) {
+		if candidate.OwnerID == owner.OwnerID && s.originMatchesTask(ctx, d, *candidate) && s.reviewSnapshotRecoveryAuthorized(ctx, d, *candidate) {
 			origin = candidate
 		}
 	}

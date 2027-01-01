@@ -196,7 +196,7 @@ func (s *Server) recoverInterruptedInboxTask(ctx context.Context, d *task.TaskDe
 			return false // Live inspections use their own exact-result recovery contract.
 		}
 	}
-	if (!interruptedInboxTaskCanResume(d) && !providerLimitedInboxTaskCanResume(d)) || origin.MessageID != d.SourceMessageID || origin.RoomID != d.SourceRoomID || !s.sameRuntimeAgent(ctx, origin.AgentID, d.AssignedAgent) || !s.inboxContinuationRecoveryAuthorized(ctx, d, origin) {
+	if (!interruptedInboxTaskCanResume(d) && !providerLimitedInboxTaskCanResume(d)) || !s.originMatchesTask(ctx, d, origin) || !s.sameRuntimeAgent(ctx, origin.AgentID, d.AssignedAgent) || !s.inboxContinuationRecoveryAuthorized(ctx, d, origin) {
 		return false
 	}
 	key := "task-interruption-recovery:" + d.LatestAttempt.ID

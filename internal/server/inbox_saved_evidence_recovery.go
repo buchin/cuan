@@ -111,7 +111,7 @@ func (s *Server) recoverSavedEvidence(ctx context.Context, d *task.TaskDetailRes
 		return false
 	}
 	gate = "origin_binding"
-	if origin.MessageID != d.SourceMessageID || origin.RoomID != d.SourceRoomID || !strings.HasPrefix(d.Instructions, "Cuan managed delegation v1.\n") || !s.sameRuntimeAgent(ctx, origin.AgentID, d.AssignedAgent) {
+	if !s.originMatchesTask(ctx, d, origin) || !strings.HasPrefix(d.Instructions, "Cuan managed delegation v1.\n") || !s.sameRuntimeAgent(ctx, origin.AgentID, d.AssignedAgent) {
 		return false
 	}
 	gate = "review_authority"

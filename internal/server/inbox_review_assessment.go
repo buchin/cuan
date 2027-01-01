@@ -115,14 +115,14 @@ func inboxReportEvidenceCurrent(d *task.TaskDetailResponse) bool {
 }
 
 func (s *Server) inboxSourceOrigin(ctx context.Context, d *task.TaskDetailResponse, q db.InboxRequest) db.InboxRequest {
-	if d != nil && q.MessageID == d.SourceMessageID && q.RoomID == d.SourceRoomID {
+	if s.originMatchesTask(ctx, d, q) {
 		return q
 	}
-	if s.projectStudioRepo != nil && d != nil && d.SourceRoomID != "" && d.SourceMessageID != "" {
+	if s.projectStudioRepo != nil && d != nil && d.SourceRoomID != "" {
 		if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
 			if requests, err := store.ListInboxRequests(ctx, d.SourceRoomID); err == nil {
 				for _, r := range requests {
-					if r.MessageID == d.SourceMessageID {
+					if s.originMatchesTask(ctx, d, r) {
 						return r
 					}
 				}

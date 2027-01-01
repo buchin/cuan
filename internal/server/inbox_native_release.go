@@ -128,7 +128,7 @@ func (s *Server) recoverNativeReleaseHandoff(ctx context.Context, d *task.TaskDe
 		if origin.RoomID != d.SourceRoomID || origin.OwnerID == "" || origin.RequestID == "" {
 			continue
 		}
-		if d.SourceMessageID != "" && origin.MessageID != d.SourceMessageID {
+		if d.SourceMessageID != "" && !matchMessageID(origin.MessageID, d.SourceMessageID) {
 			continue
 		}
 		if reviewOrigin != nil && (origin.OwnerID != reviewOrigin.OwnerID || origin.RequestID != reviewOrigin.SourceRequestID) {
