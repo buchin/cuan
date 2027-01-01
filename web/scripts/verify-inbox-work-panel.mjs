@@ -3012,7 +3012,7 @@ try{
   })
   await page.waitForTimeout(600)
   await page.screenshot({path:path.join(output,`terminal-dropped-${width}.png`)})
-  // Verify completed task terminal: blurred backdrop + centered summary modal + no reconnect banner or composer
+  // Verify completed task terminal: stays open and unblurred by default; summary modal is opt-in via Ringkasan
   sessionStatus='succeeded'
   workTaskOverride={
     ...baseTask,
@@ -3022,21 +3022,21 @@ try{
     latest_attempt:{...attempt,status:'succeeded',finished_at:now},
   }
   const completionModal=panel.getByTestId('terminal-completion-modal')
+  await panel.getByTestId('terminal-reopen-summary').waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(await panel.locator('[data-terminal-blurred="true"]').count(),0,`Completed terminal output must stay unblurred by default (${width}px)`)
+  assert.equal(await panel.getByText('Menyambungkan ulang',{exact:false}).count(),0,`Reconnect banner must stay hidden in log view (${width}px)`)
+  assert.equal(await panel.getByPlaceholder('Ketik perintah atau input...').count(),0,`Terminal composer must stay hidden in log view (${width}px)`)
+  await page.waitForTimeout(250)
+  assert.equal(await panel.locator('header [data-terminal-status-badge]').count(),1,`Terminal header must show stopped/completed status badge (${width}px)`)
+  await page.screenshot({path:path.join(output,`terminal-completed-logs-${width}.png`)})
+  await panel.getByTestId('terminal-reopen-summary').click()
   await completionModal.waitFor({state:'visible',timeout:setupTimeoutMs})
-  assert.equal(await panel.locator('[data-terminal-blurred="true"]').count(),1,`Completed terminal output must be blurred behind modal (${width}px)`)
+  assert.equal(await panel.locator('[data-terminal-blurred="true"]').count(),1,`Terminal output must blur when summary modal is opened (${width}px)`)
   assert.ok((await panel.getByTestId('terminal-completion-summary').textContent())?.includes('Perubahan berhasil diterapkan'),`Completion modal must show clean summary (${width}px)`)
-  assert.equal(await panel.getByText('Menyambungkan ulang',{exact:false}).count(),0,`Reconnect banner must not appear when session ended (${width}px)`)
-  assert.equal(await panel.getByPlaceholder('Ketik perintah atau input...').count(),0,`Terminal composer must be hidden when session ended (${width}px)`)
   await page.screenshot({path:path.join(output,`terminal-completed-${width}.png`)})
   await panel.getByTestId('terminal-completion-view-logs').click()
   await completionModal.waitFor({state:'detached',timeout:setupTimeoutMs})
   assert.equal(await panel.locator('[data-terminal-blurred="true"]').count(),0,`Terminal output must unblur when viewing logs (${width}px)`)
-  await panel.getByTestId('terminal-reopen-summary').waitFor({state:'visible',timeout:setupTimeoutMs})
-  assert.equal(await panel.getByText('Menyambungkan ulang',{exact:false}).count(),0,`Reconnect banner must stay hidden in log view (${width}px)`)
-  assert.equal(await panel.getByPlaceholder('Ketik perintah atau input...').count(),0,`Terminal composer must stay hidden in log view (${width}px)`)
-  await page.waitForTimeout(250)
-  assert.equal(await panel.locator('header [data-terminal-status-badge]').count(),1,`Terminal header must show stopped/completed status badge when modal is dismissed (${width}px)`)
-  await page.screenshot({path:path.join(output,`terminal-completed-logs-${width}.png`)})
   await panel.getByTestId('terminal-reopen-summary').click()
   await completionModal.waitFor({state:'visible',timeout:setupTimeoutMs})
   await panel.getByTestId('terminal-completion-back').click()

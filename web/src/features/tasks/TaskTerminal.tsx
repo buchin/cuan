@@ -180,12 +180,12 @@ export function TaskTerminal({
   const isTaskActiveRef = useRef(isTaskActive)
   isTaskActiveRef.current = isTaskActive
 
-  const [dismissedCompletionForKey, setDismissedCompletionForKey] = useState<string | null>(null)
+  const [summaryOpenForKey, setSummaryOpenForKey] = useState<string | null>(null)
   const completionKey = `${taskId}:${attempt?.id || ''}`
   const showCompletionModal =
     !isDedicated &&
     isCancelledOrFinished &&
-    dismissedCompletionForKey !== completionKey
+    summaryOpenForKey === completionKey
 
   useEffect(() => {
     if (isTaskActive) return
@@ -2322,7 +2322,7 @@ export function TaskTerminal({
           <button
             type="button"
             data-testid="terminal-reopen-summary"
-            onClick={() => setDismissedCompletionForKey(null)}
+            onClick={() => setSummaryOpenForKey(completionKey)}
             className="absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-neutral-700/80 bg-neutral-900/90 px-3 py-1.5 text-xs font-medium text-neutral-200 backdrop-blur-md shadow-md hover:bg-neutral-800 transition-colors cursor-pointer"
           >
             <Info className="h-3.5 w-3.5 text-emerald-400" aria-hidden />
@@ -2335,7 +2335,7 @@ export function TaskTerminal({
             attempt={attempt}
             language={language}
             onBack={onBack}
-            onViewLogs={() => setDismissedCompletionForKey(completionKey)}
+            onViewLogs={() => setSummaryOpenForKey(null)}
             onOpenDetail={onOpenDetail}
           />
         )}

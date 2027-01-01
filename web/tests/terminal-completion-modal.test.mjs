@@ -47,10 +47,10 @@ test('TaskTerminal clears reconnect timers/notice and hides composer when task s
   )
 })
 
-test('TaskTerminal renders blurred terminal viewport and TerminalCompletionModal when finished', () => {
+test('TaskTerminal keeps terminal viewport permanently open and makes TerminalCompletionModal opt-in', () => {
   assert.match(
     terminalSource,
-    /showCompletionModal\s*=\s*!isDedicated &&\s*isCancelledOrFinished &&\s*dismissedCompletionForKey !== completionKey/,
+    /showCompletionModal\s*=\s*!isDedicated &&\s*isCancelledOrFinished &&\s*summaryOpenForKey === completionKey/,
   )
   assert.match(terminalSource, /<TerminalCompletionModal/)
   assert.match(terminalSource, /data-terminal-blurred=\{showCompletionModal \? 'true' : undefined\}/)
