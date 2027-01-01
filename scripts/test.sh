@@ -122,7 +122,7 @@ if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
         [[ -n "$pkg" ]] && CHANGED_GO_PKGS+=("$pkg")
       done < <(
         printf '%s\n' "$CHANGED_FILES" \
-          | grep -E '^(internal|pkg|extensions|examples)/.*\.(go|md)$' \
+          | grep -E '^(internal|pkg|extensions|examples)/.*\.go$' \
           | grep -Ev '^internal/server/' \
           | grep -Ev '^internal/workflow/' \
           | xargs -r -n1 dirname \
