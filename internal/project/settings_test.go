@@ -684,8 +684,8 @@ func TestAutoDeployAppliesRequiresLiveDeployChannel(t *testing.T) {
 	if AutoDeployApplies(emptyMeta, false, false, true, repoOnly, t.TempDir()) {
 		t.Fatal("project auto_deploy without a live deploy channel must not require live deploy proof")
 	}
-	if !AutoDeployApplies(emptyMeta, true, false, true, repoOnly, t.TempDir()) {
-		t.Fatal("explicitly declared task publish stage must still honour its receipt obligation")
+	if AutoDeployApplies(emptyMeta, true, false, true, repoOnly, t.TempDir()) {
+		t.Fatal("declared publish stage on a repo without any live deploy channel must not create an impossible receipt loop")
 	}
 	if !HasPublicationChannel(emptyMeta, repoOnly, t.TempDir()) {
 		t.Fatal("bare repoURL should still count as a source publication channel")

@@ -208,22 +208,17 @@ func HasPublicationChannel(metadata json.RawMessage, repoURL, localPath string) 
 // AutoDeployApplies reports whether live auto-deploy verification is a real,
 // satisfiable obligation for this project.
 //
-// An explicitly declared task publish stage (explicit == true) is always
-// honoured so approved publish promises cannot be silently dropped.
-//
-// For ordinary tasks governed only by the project's auto_deploy setting
-// (even when auto_deploy is stored as true), a bare Git repository URL is NOT
-// a live production server: when no live deploy channel exists, code tasks
-// finish once tests pass and changes are pushed instead of blocking on a
-// configuration gap that belongs to engineering, not the PO.
-// Both claim and completion gates share this helper.
+// A bare Git repository URL is NOT a live production server, and no
+// auto-populated required_stages=["publish"] label can conjure a deployment
+// channel out of thin air. When no live deploy channel exists, code tasks
+// finish once tests pass and changes are pushed instead of trapping green work
+// in an infinite blocked/retry loop. Both claim and completion gates share
+// this single rule.
 func AutoDeployApplies(metadata json.RawMessage, explicit, deployDenied, autoDeploy bool, repoURL, localPath string) bool {
+	_ = explicit
 	_ = repoURL
 	if deployDenied || !autoDeploy {
 		return false
-	}
-	if explicit {
-		return true
 	}
 	return HasLiveDeployChannel(metadata, localPath)
 }

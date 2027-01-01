@@ -71,7 +71,7 @@ func TestDeclaredPublishStillRequiresReceipt(t *testing.T) {
 	finder := &mockProjectFinder{projects: map[string]*project.ProjectResponse{
 		"proj_publish": {
 			ID:       "proj_publish",
-			Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`),
+			Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true,"environment":"CUAN_MANAGED_RELEASE=1"}}`),
 		},
 	}}
 	svc := NewService(runnerStore, taskStore, finder)
@@ -107,6 +107,57 @@ func TestDeclaredPublishStillRequiresReceipt(t *testing.T) {
 	}
 	if completed.Status != task.AttemptStatusFailed {
 		t.Fatal("declared publish was accepted without a verified receipt")
+	}
+}
+
+// A repo-only project with no live deploy channel cannot physically satisfy a
+// publish receipt; even if required_stages includes publish, code tasks finish
+// cleanly once verified instead of looping blocked -> retry -> blocked.
+func TestDeclaredPublishWithoutLiveChannelDoesNotLoop(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	runnerStore := NewMemoryStore(taskStore)
+
+	finder := &mockProjectFinder{projects: map[string]*project.ProjectResponse{
+		"proj_no_channel": {
+			ID:       "proj_no_channel",
+			RepoURL:  "https://github.com/imdojo/termapi",
+			Metadata: json.RawMessage(`{"cuan_settings":{}}`),
+		},
+	}}
+	svc := NewService(runnerStore, taskStore, finder)
+
+	tk := &task.Task{
+		ID:             "task_no_channel",
+		ProjectID:      "proj_no_channel",
+		Title:          "Magic link lokal Termapi",
+		Status:         task.TaskStatusDoing,
+		RequiredStages: []string{task.StageImplement, task.StageVerify, task.StagePublish},
+	}
+	if err := taskStore.CreateTask(ctx, tk); err != nil {
+		t.Fatal(err)
+	}
+	att := &task.TaskAttempt{ID: "att_no_channel", RunnerID: "runner_1", TaskID: tk.ID, Status: task.AttemptStatusRunning, CreatedAt: time.Now()}
+	if err := taskStore.CreateAttempt(ctx, att); err != nil {
+		t.Fatal(err)
+	}
+
+	changed := true
+	completed, err := svc.Complete(ctx, att.ID, CompleteAttemptRequest{
+		RunnerID:             "runner_1",
+		Status:               task.AttemptStatusSucceeded,
+		ExitCode:             0,
+		AgentReportConfirmed: true,
+		AgentReportRequired:  true,
+		CommitSHA:            strings.Repeat("f", 40),
+		BranchName:           "cuan/task-no-channel",
+		HasCodeChanges:       &changed,
+	})
+	if err != nil {
+		t.Fatalf("Complete failed: %v", err)
+	}
+	if completed.Status != task.AttemptStatusSucceeded {
+		t.Fatalf("expected succeeded on repo without live deploy channel, got %s: %s", completed.Status, completed.ErrorMessage)
 	}
 }
 
