@@ -364,65 +364,6 @@ func ExtractTasteCandidates(text string, activeItems []TasteItem, existingCandid
 		}
 	}
 
-	// 2. Fallback: if no candidates extracted via regex and the text itself looks like a direct preference rule
-	if len(candidates) == 0 {
-		lines := strings.Split(text, "\n")
-		for _, line := range lines {
-			trimmedLine := strings.TrimSpace(line)
-			// Remove list bullets if present
-			trimmedLine = strings.TrimLeft(trimmedLine, "-*1234567890. ")
-			if utf8.RuneCountInString(trimmedLine) < 15 || utf8.RuneCountInString(trimmedLine) > 300 {
-				continue
-			}
-
-			// Check if line contains preference or instruction keywords
-			lower := strings.ToLower(trimmedLine)
-			hasDirective := strings.Contains(lower, "gunakan") || strings.Contains(lower, "pakai") ||
-				strings.Contains(lower, "jangan") || strings.Contains(lower, "hindari") ||
-				strings.Contains(lower, "selalu") || strings.Contains(lower, "wajib") ||
-				strings.Contains(lower, "prefer") || strings.Contains(lower, "lebih suka") ||
-				strings.Contains(lower, "format") || strings.Contains(lower, "gaya bahasa") ||
-				strings.Contains(lower, "aturan") || strings.Contains(lower, "koreksi") ||
-				strings.Contains(lower, "always") || strings.Contains(lower, "never")
-
-			if !hasDirective {
-				continue
-			}
-
-			extractedText := cleanExtractedText(trimmedLine)
-			norm := normalizeForDeduplication(extractedText)
-			if isDuplicateCandidate(norm, seen, activeItems, existingCandidates) {
-				continue
-			}
-			seen[norm] = true
-
-			category := classifyCategory(extractedText, fallbackCategory...)
-			topic := inferTopic(category, extractedText)
-			reason := fmt.Sprintf("Terdeteksi dari instruksi pengguna: \"%s\"", truncateString(trimmedLine, 120))
-
-			conf := CalculateConfidence(extractedText, trimmedLine, false)
-			if conf > 0.82 {
-				conf = 0.82
-			}
-
-			cand := TasteCandidate{
-				ID:            db.GenerateUUID(),
-				Category:      category,
-				Topic:         topic,
-				Text:          extractedText,
-				Content:       extractedText,
-				SourceSnippet: truncateString(trimmedLine, 250),
-				Reason:        reason,
-				Rationale:     reason,
-				Status:        string(TasteCandidateStatusSuggested),
-				Confidence:    conf,
-				CreatedAt:     now,
-				UpdatedAt:     now,
-			}
-			candidates = append(candidates, cand)
-		}
-	}
-
 	if candidates == nil {
 		return []TasteCandidate{}
 	}

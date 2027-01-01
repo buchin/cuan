@@ -10,9 +10,10 @@ import (
 	"github.com/buchin/cuan/internal/db"
 )
 
-// Learn only durable, explicit instructions from the authenticated request's
-// own message. Visitor speech and generated replies are never personal tastes.
-var durablePreferenceCue = regexp.MustCompile(`(?i)\b(?:mulai sekarang|(?:saya|aku|ane|gue|kami)\s+(?:lebih suka|prefer)|preferensi|catatan gaya|aturan baru|gaya bahasa|nada bicara|from now on|always|never|preference|correction)\b`)
+// Learn only explicit preference directives from the authenticated request's
+// own message; casual sentences containing "always" or "never" must never
+// silently mutate the owner's permanent taste profile via regex.
+var durablePreferenceCue = regexp.MustCompile(`(?i)(?:\bmulai sekarang\b|\bfrom now on\b|(?:^|[\n.!?])\s*(?:preferensi|catatan gaya|aturan baru|koreksi|preference|correction|new rule)\s*:)`)
 
 func (s *Server) learnInboxPreferences(ctx context.Context, q db.InboxRequest) {
 	if q.OwnerID == "" || s.projectStudioRepo == nil || !s.getTasteConfig(q.OwnerID).AutoApproveEnabled {

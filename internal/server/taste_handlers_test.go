@@ -502,7 +502,7 @@ func TestTaste_ConfidenceScoring_Calculation(t *testing.T) {
 		},
 		{
 			name:         "Suggestive softer phrase",
-			text:         "Sebaiknya pertimbangkan format ringkas untuk ringkasan mingguan jika memungkinkan.",
+			text:         "Format penulisan sebaiknya ringkas untuk ringkasan mingguan jika memungkinkan.",
 			expectedMin:  0.50,
 			expectedMax:  0.79,
 			expectAutoOk: false,
@@ -642,7 +642,7 @@ func TestTaste_AutoApproval_Gate_LowConfidence(t *testing.T) {
 
 	// Low confidence extraction (< 0.80): should stay pending
 	reflectPayload := `{
-		"text": "Sebaiknya pertimbangkan format ringkas untuk ringkasan mingguan jika memungkinkan."
+		"text": "Format penulisan sebaiknya ringkas untuk ringkasan mingguan jika memungkinkan."
 	}`
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/taste/reflect", strings.NewReader(reflectPayload))
