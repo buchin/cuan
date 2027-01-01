@@ -801,7 +801,7 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		(assessment.RemainingWork == "verification" || assessment.RemainingWork == "implementation") &&
 		assessment.ManagerAction != "needs_owner" &&
 		assessment.ManagerAction != "wait" {
-		content := fmt.Sprintf("%s\n\nPekerjaan ini sudah disetujui dan tidak perlu izin ulang. Sistem menahan pengulangan otomatis karena batas percobaan/kendala internal; rincian lengkap ada di tautan berikut.\n\n[View work](%s)", finding, taskWebPath(detail.ProjectID, detail.ID))
+		content := fmt.Sprintf("%s\n\nIni masih pekerjaan internal yang sudah ente setujui, nggak perlu izin ulang. Rincian dan langkah berikutnya ada di [Lihat rincian pekerjaan](%s).", finding, taskWebPath(detail.ProjectID, detail.ID))
 		post(content, attemptID, "internal revise blocker notification")
 		return
 	}
