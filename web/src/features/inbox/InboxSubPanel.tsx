@@ -456,9 +456,15 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                 />
               ) : convStatus === 'failed' ? (
                 <StatusDot status="exception" size="md" className="m-0.5" label={t('Action required / paused')} />
+              ) : hasTasks && fraction >= 1 ? (
+                <CheckCircle2
+                  className="h-4 w-4 rounded-full bg-background text-[color:var(--status-success)]"
+                  strokeWidth={2}
+                  aria-label={statusTitle}
+                />
               ) : hasTasks && fraction > 0 ? (
                 <StatusDot
-                  status={fraction >= 1 ? 'success' : 'neutral'}
+                  status="neutral"
                   size="md"
                   className="m-0.5"
                   label={statusTitle}
