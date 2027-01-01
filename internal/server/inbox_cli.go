@@ -437,21 +437,26 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	// guesses field names and every review/repair reply is rejected as an
 	// invalid envelope even though the model answered.
 	if normHarness == "commandcode" {
+		appendSchema := func(schema string) {
+			if !strings.Contains(system, schema) {
+				system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + schema
+			}
+		}
 		switch {
 		case snapshotReview:
-			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxReviewEvaluationSchema
+			appendSchema(inboxReviewEvaluationSchema)
 		case analysisRecovery:
 			schema := inboxDeniedToolRecoverySchema
 			if formatRepair {
 				schema = inboxAnalysisRecoverySchema
 			}
-			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + schema
+			appendSchema(schema)
 		case reconcileRetry:
-			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxRetryReconcileTransportSchema
+			appendSchema(inboxRetryReconcileTransportSchema)
 		case postDone:
-			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxPostDoneSchema
+			appendSchema(inboxPostDoneSchema)
 		case coordinator && formatRepair:
-			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxCoordinatorSchema
+			appendSchema(inboxCoordinatorSchema)
 		case coordinator && !formatRepair && !snapshotReview:
 			system += "\n\nFinal output contract: return ONLY a single raw JSON object with exact keys \"reply\", \"topic_title\", and \"action\" (no markdown code fence, no prose before or after)."
 		}

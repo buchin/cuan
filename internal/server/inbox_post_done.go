@@ -579,7 +579,9 @@ func (s *Server) fallbackPostDoneCompletionMessage(ctx context.Context, q db.Inb
 		return
 	}
 	fallbackCtx := context.WithValue(ctx, postDoneFallbackKey{}, true)
-	_ = s.PostTaskCompletionMessage(fallbackCtx, &d.Task)
+	if err := s.PostTaskCompletionMessage(fallbackCtx, &d.Task); err != nil {
+		log.Printf("[post_done] fallback completion message failed task=%s room=%s: %v", d.ID, d.SourceRoomID, err)
+	}
 }
 
 func (s *Server) buildPostDoneSystemPrompt(name, prompt string) string {

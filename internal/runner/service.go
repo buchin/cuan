@@ -263,14 +263,16 @@ func (s *RunnerService) Steer(ctx context.Context, attemptID string, req SteerAt
 
 	// If attempt is not running, gracefully fallback by recording a queued follow-up activity on the task
 	if att.Status != task.AttemptStatusRunning {
-		_ = s.taskStore.CreateActivity(ctx, &task.TaskActivity{
+		if err := s.taskStore.CreateActivity(ctx, &task.TaskActivity{
 			TaskID:       att.TaskID,
 			AttemptID:    &attemptID,
 			ActivityType: task.ActivityTypeComment,
 			Author:       author,
 			Message:      fmt.Sprintf("[Follow-up Prompt] %s", req.Prompt),
 			CreatedAt:    time.Now().UTC(),
-		})
+		}); err != nil {
+			log.Printf("[runner-steer] task=%s attempt=%s record queued follow-up failed: %v", att.TaskID, attemptID, err)
+		}
 		return &SteerAttemptResponse{
 			Status:   "queued",
 			Fallback: true,
@@ -285,14 +287,16 @@ func (s *RunnerService) Steer(ctx context.Context, attemptID string, req SteerAt
 
 	if hasHandler && handler != nil {
 		if hErr := handler(attemptID, req.Prompt); hErr == nil {
-			_ = s.taskStore.CreateActivity(ctx, &task.TaskActivity{
+			if err := s.taskStore.CreateActivity(ctx, &task.TaskActivity{
 				TaskID:       att.TaskID,
 				AttemptID:    &attemptID,
 				ActivityType: task.ActivityTypeComment,
 				Author:       author,
 				Message:      fmt.Sprintf("[Interactive Steering] %s", req.Prompt),
 				CreatedAt:    time.Now().UTC(),
-			})
+			}); err != nil {
+				log.Printf("[runner-steer] task=%s attempt=%s record delivered steering failed: %v", att.TaskID, attemptID, err)
+			}
 			return &SteerAttemptResponse{
 				Status:   "delivered",
 				Fallback: false,
@@ -310,14 +314,16 @@ func (s *RunnerService) Steer(ctx context.Context, attemptID string, req SteerAt
 	})
 	s.steerMu.Unlock()
 
-	_ = s.taskStore.CreateActivity(ctx, &task.TaskActivity{
+	if err := s.taskStore.CreateActivity(ctx, &task.TaskActivity{
 		TaskID:       att.TaskID,
 		AttemptID:    &attemptID,
 		ActivityType: task.ActivityTypeComment,
 		Author:       author,
 		Message:      fmt.Sprintf("[Interactive Steering Queued] %s", req.Prompt),
 		CreatedAt:    time.Now().UTC(),
-	})
+	}); err != nil {
+		log.Printf("[runner-steer] task=%s attempt=%s record queued steering failed: %v", att.TaskID, attemptID, err)
+	}
 
 	return &SteerAttemptResponse{
 		Status:   "delivered",
