@@ -236,7 +236,6 @@ export function InboxWorkPanel({
     >
       {view === 'terminal' ? (
         <>
-          {!embedded && (
           <TerminalSessionHeader
             taskId={task.id}
             title={title}
@@ -250,7 +249,7 @@ export function InboxWorkPanel({
             onSelectTerminal={handleSwitchTerminal}
             onRefreshTerminals={() => void refreshTerminals()}
             leading={
-              !wide ? (
+              !embedded && !wide ? (
                 <button
                   type="button"
                   data-work-back
@@ -264,7 +263,7 @@ export function InboxWorkPanel({
               ) : null
             }
             trailing={
-              wide ? (
+              !embedded && wide ? (
                 <button
                   type="button"
                   data-work-back
@@ -302,7 +301,6 @@ export function InboxWorkPanel({
             t={t}
             language={language}
           />
-          )}
           {error && (
             <p role="alert" className="px-4 py-3 text-sm text-muted-foreground">
               {error}
