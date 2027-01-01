@@ -136,12 +136,36 @@ func RunCLI(args []string) int {
 	return 0
 }
 
+func workerPIDPath(jobPath string) string {
+	if strings.TrimSpace(jobPath) == "" {
+		return ""
+	}
+	return jobPath + ".worker.pid"
+}
+
+func readWorkerPID(jobPath string) int {
+	p := workerPIDPath(jobPath)
+	if p == "" {
+		return 0
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return 0
+	}
+	var pid int
+	_, _ = fmt.Sscanf(strings.TrimSpace(string(raw)), "%d", &pid)
+	return pid
+}
+
 // RunDetachedWorker executes a persisted deploy job in its own process session
 // and atomically records the result file.
 func RunDetachedWorker(jobPath string) error {
 	var rec DetachedJobRecord
 	if err := readJSONFile(jobPath, &rec); err != nil {
 		return fmt.Errorf("read detached deploy job: %w", err)
+	}
+	if pidFile := workerPIDPath(jobPath); pidFile != "" {
+		_ = os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
 	}
 	if rec.EnvPath != "" {
 		var savedEnv []string
@@ -289,9 +313,15 @@ func WaitDetached(ctx context.Context, rec *DetachedJobRecord) (*DetachedJobResu
 		if err := readJSONFile(rec.ResultPath, &res); err == nil {
 			return &res, nil
 		}
-		if !pidAlive(rec.PID) {
-			// Give the filesystem one brief re-check in case the worker exited
-			// right after renaming result.json.
+		if !pidAlive(rec.PID) && !pidAlive(readWorkerPID(rec.JobPath)) {
+			// Give the filesystem a brief grace window in case the worker exited
+			// right while atomically renaming result.json (or handing off via systemd-run).
+			for i := 0; i < 3; i++ {
+				if err := readJSONFile(rec.ResultPath, &res); err == nil {
+					return &res, nil
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
 			if err := readJSONFile(rec.ResultPath, &res); err == nil {
 				return &res, nil
 			}
@@ -322,6 +352,9 @@ func CleanupDetachedJob(rec *DetachedJobRecord) {
 		return
 	}
 	_ = os.Remove(rec.JobPath)
+	if pidFile := workerPIDPath(rec.JobPath); pidFile != "" {
+		_ = os.Remove(pidFile)
+	}
 	if rec.EnvPath != "" {
 		_ = os.Remove(rec.EnvPath)
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	sdk "github.com/buchin/cuan/pkg/extensions"
 	"strings"
 	"sync"
@@ -141,7 +142,9 @@ func (s *Service) SeedSprint1Tasks(ctx context.Context) error {
 			CreatedAt:     time.Now().UTC(),
 			UpdatedAt:     time.Now().UTC(),
 		}
-		_ = s.store.CreateTask(ctx, t)
+		if err := s.store.CreateTask(ctx, t); err != nil {
+			log.Printf("[task-service] seed task=%s create failed: %v", t.ID, err)
+		}
 		act := &TaskActivity{
 			ID:           generateID("act"),
 			TaskID:       t.ID,
@@ -151,7 +154,9 @@ func (s *Service) SeedSprint1Tasks(ctx context.Context) error {
 			Message:      fmt.Sprintf("Sprint 1 task '%s' initialized with status '%s'.", t.ID, t.Status),
 			CreatedAt:    t.CreatedAt,
 		}
-		_ = s.store.CreateActivity(ctx, act)
+		if err := s.store.CreateActivity(ctx, act); err != nil {
+			log.Printf("[task-service] seed task=%s create activity failed: %v", t.ID, err)
+		}
 	}
 
 	return nil
@@ -356,7 +361,9 @@ func (s *Service) createTaskWithID(ctx context.Context, author string, req Creat
 		Message:      fmt.Sprintf("Task created with priority '%s', agent '%s', category '%s'.", t.Priority, t.AssignedAgent, t.ExecutionCategory),
 		CreatedAt:    t.CreatedAt,
 	}
-	_ = s.store.CreateActivity(ctx, act)
+	if err := s.store.CreateActivity(ctx, act); err != nil {
+		log.Printf("[task-service] task=%s create activity failed: %v", t.ID, err)
+	}
 
 	return t, nil
 }
@@ -941,7 +948,9 @@ func (s *Service) updateTask(ctx context.Context, id string, author string, req 
 			Message:      actMsg,
 			CreatedAt:    t.UpdatedAt,
 		}
-		_ = s.store.CreateActivity(ctx, act)
+		if err := s.store.CreateActivity(ctx, act); err != nil {
+			log.Printf("[task-service] task=%s status_change activity failed: %v", t.ID, err)
+		}
 	} else {
 		act := &TaskActivity{
 			ID:           generateID("act"),
@@ -951,7 +960,9 @@ func (s *Service) updateTask(ctx context.Context, id string, author string, req 
 			Message:      "Task details updated by the owner.",
 			CreatedAt:    t.UpdatedAt,
 		}
-		_ = s.store.CreateActivity(ctx, act)
+		if err := s.store.CreateActivity(ctx, act); err != nil {
+			log.Printf("[task-service] task=%s updated activity failed: %v", t.ID, err)
+		}
 	}
 
 	snapshot := *t

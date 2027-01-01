@@ -184,7 +184,9 @@ func (s *Service) CreateAttempt(ctx context.Context, taskID string, author strin
 		Message:      fmt.Sprintf("Attempt %s queued (agent: %s, runner: %s).", att.ID, att.AgentName, att.RunnerID),
 		CreatedAt:    att.CreatedAt,
 	}
-	_ = s.store.CreateActivity(ctx, act)
+	if err := s.store.CreateActivity(ctx, act); err != nil {
+		log.Printf("[task-service] task=%s attempt=%s create activity failed: %v", att.TaskID, att.ID, err)
+	}
 
 	return att, nil
 }
@@ -310,7 +312,9 @@ func (s *Service) updateAttemptStatus(ctx context.Context, attemptID string, aut
 		Message:      msg,
 		CreatedAt:    now,
 	}
-	_ = s.store.CreateActivity(ctx, act)
+	if err := s.store.CreateActivity(ctx, act); err != nil {
+		log.Printf("[task-service] task=%s attempt=%s status activity failed: %v", att.TaskID, att.ID, err)
+	}
 
 	return att, nil
 }
@@ -369,7 +373,9 @@ func (s *Service) CancelTask(ctx context.Context, taskID string, author string) 
 			Message:      fmt.Sprintf("Cancellation requested by %s (attempt was %s). The task has been cancelled.", author, latest.Status),
 			CreatedAt:    now,
 		}
-		_ = s.store.CreateActivity(ctx, act)
+		if err := s.store.CreateActivity(ctx, act); err != nil {
+			log.Printf("[task-service] task=%s attempt=%s cancel activity failed: %v", latest.TaskID, latest.ID, err)
+		}
 
 		return latest, nil
 	}
@@ -419,7 +425,9 @@ func (s *Service) CancelTask(ctx context.Context, taskID string, author string) 
 		Message:      fmt.Sprintf("Cancellation of attempt %s requested by %s. The session has been cancelled.", latest.ID, author),
 		CreatedAt:    now,
 	}
-	_ = s.store.CreateActivity(ctx, act)
+	if err := s.store.CreateActivity(ctx, act); err != nil {
+		log.Printf("[task-service] task=%s attempt=%s finalize cancel activity failed: %v", latest.TaskID, latest.ID, err)
+	}
 
 	return latest, nil
 }
@@ -499,7 +507,9 @@ func (s *Service) RetryTask(ctx context.Context, taskID string, author string, r
 	if strings.TrimSpace(reason) != "" {
 		act.Message = fmt.Sprintf("Attempt %s explicitly retried (attempt #%d) by %s. Reason: %s", newAttempt.ID, nextAttemptNum, author, strings.TrimSpace(reason))
 	}
-	_ = s.store.CreateActivity(ctx, act)
+	if err := s.store.CreateActivity(ctx, act); err != nil {
+		log.Printf("[task-service] task=%s attempt=%s retry activity failed: %v", newAttempt.TaskID, newAttempt.ID, err)
+	}
 
 	return newAttempt, nil
 }
@@ -723,7 +733,9 @@ func (s *Service) ReconcileZombieAttemptTasks(ctx context.Context, tasks []*Task
 			if err := completion.CompleteExecution(ctx, a, t, nil, expected, a.RunnerID, false); err != nil {
 				continue
 			}
-			_ = s.store.CreateActivity(ctx, &TaskActivity{ID: generateID("act"), TaskID: t.ID, AttemptID: &a.ID, ActivityType: ActivityTypeAttempt, Author: "zombie_reaper", NewStatus: TaskStatusBlocked, Message: msg, CreatedAt: now})
+			if err := s.store.CreateActivity(ctx, &TaskActivity{ID: generateID("act"), TaskID: t.ID, AttemptID: &a.ID, ActivityType: ActivityTypeAttempt, Author: "zombie_reaper", NewStatus: TaskStatusBlocked, Message: msg, CreatedAt: now}); err != nil {
+				log.Printf("[task-service] task=%s attempt=%s zombie_reaper activity failed: %v", t.ID, a.ID, err)
+			}
 			_ = s.FinishTaskLaunches(ctx, t.ID, "stopped")
 		}
 	}

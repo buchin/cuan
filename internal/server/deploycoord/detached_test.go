@@ -130,3 +130,28 @@ func TestBuildDetachedWorkerCommandWithConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitDetachedGraceWindowCatchesLateResult(t *testing.T) {
+	dir := t.TempDir()
+	rec := &DetachedJobRecord{
+		ID:         "job-late",
+		PID:        0, // wrapper already exited
+		JobPath:    filepath.Join(dir, "job.json"),
+		ResultPath: filepath.Join(dir, "result.json"),
+		LogPath:    filepath.Join(dir, "job.log"),
+	}
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		_ = writeJSONAtomic(rec.ResultPath, DetachedJobResult{ExitCode: 0, FinishedAt: time.Now().UTC()})
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	res, err := WaitDetached(ctx, rec)
+	if err != nil {
+		t.Fatalf("WaitDetached failed: %v", err)
+	}
+	if res.ExitCode != 0 || res.Error != "" {
+		t.Fatalf("expected late result.json to be picked up cleanly, got: %+v", res)
+	}
+}
