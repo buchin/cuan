@@ -42,7 +42,7 @@ func (s *Server) taskAgentSourceAttachments(ctx context.Context, detail *task.Ta
 	var sourceRequest *db.InboxRequest
 	for i := range requests {
 		request := &requests[i]
-		if request.OwnerID == owner && request.MessageID == detail.SourceMessageID && request.State != "canceled" && request.State != "cancelled" && request.State != "cancelling" {
+		if request.OwnerID == owner && s.originMatchesTask(ctx, detail, *request) && request.State != "canceled" && request.State != "cancelled" && request.State != "cancelling" {
 			sourceRequest = request
 			break
 		}

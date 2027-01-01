@@ -471,11 +471,11 @@ func (s *Server) settledBundleVerdictBlocksReleaseReview(ctx context.Context, de
 	return !isRetryableRecoveryCause(s.classifyInboxRecoveryCause(ctx, current))
 }
 
-const reviewProviderRecoveryCooldown = 15 * time.Minute
+const reviewProviderRecoveryCooldown = 2 * time.Minute
 
 // isReviewProviderOutageRecoverable bounds delayed recovery past :retry to
 // failed review requests whose SafeError reflects a transient provider or quota
-// outage after a 15-minute cooldown, preserving strict tight-loop caps.
+// outage after a short 2-minute cooldown, preserving strict tight-loop caps.
 func isReviewProviderOutageRecoverable(q db.InboxRequest, now time.Time) bool {
 	if q.State != "failed" || !isTransientReviewProviderError(q.SafeError) {
 		return false

@@ -429,11 +429,11 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			}
 		}
 	}
-	if !needsVision && tDetail != nil && tDetail.SourceRoomID != "" && tDetail.SourceMessageID != "" && s.projectStudioRepo != nil {
+	if !needsVision && tDetail != nil && tDetail.SourceRoomID != "" && s.projectStudioRepo != nil {
 		if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
 			if requests, e := store.ListInboxRequests(r.Context(), tDetail.SourceRoomID); e == nil {
 				for _, q := range requests {
-					if q.MessageID == tDetail.SourceMessageID && q.OwnerID == ownerID {
+					if s.originMatchesTask(r.Context(), tDetail, q) && q.OwnerID == ownerID {
 						for _, p := range s.inboxAttachmentPaths(r.Context(), q) {
 							if isImageAttachmentNameOrType(p, "") {
 								needsVision = true
@@ -784,7 +784,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
 					if requests, e := store.ListInboxRequests(r.Context(), detail.SourceRoomID); e == nil {
 						for _, q := range requests {
-							if q.MessageID == detail.SourceMessageID && q.OwnerID == ownerID {
+							if s.originMatchesTask(r.Context(), detail, q) && q.OwnerID == ownerID {
 								attachmentPaths = s.inboxAttachmentPaths(r.Context(), q)
 								break
 							}

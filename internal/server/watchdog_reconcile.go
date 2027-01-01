@@ -292,7 +292,7 @@ func (s *Server) hasActiveInboxWorkReview(ctx context.Context, detail *task.Task
 // task flipped blocked <-> review every five minutes (production
 // msg_c848687d), guaranteeing neither state could ever resolve. Restore the
 // honest previous state and record the refusal instead.
-const reconcileBlockedRetryBackoff = 15 * time.Minute
+const reconcileBlockedRetryBackoff = 5 * time.Minute
 
 func recentlyRestoredToBlocked(detail *task.TaskDetailResponse, now time.Time) bool {
 	if detail == nil || detail.Status != task.TaskStatusBlocked {

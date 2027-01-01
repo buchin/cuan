@@ -159,7 +159,7 @@ func (s *Server) taskArtifactOwner(ctx context.Context, d *task.TaskDetailRespon
 		if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
 			if requests, err := store.ListInboxRequests(ctx, d.SourceRoomID); err == nil {
 				for _, q := range requests {
-					if d.SourceMessageID != "" && q.MessageID == d.SourceMessageID && q.OwnerID != "" {
+					if d.SourceMessageID != "" && matchMessageID(q.MessageID, d.SourceMessageID) && q.OwnerID != "" {
 						return q.OwnerID, nil
 					}
 				}
