@@ -24,6 +24,8 @@ type Job struct {
 	LocalPath      string
 	DeployScript   string
 	Environment    string
+	ExtraEnv       map[string]string
+	SecretValues   []string
 	Branch         string
 	CommitSHA      string
 	CoalescedCount int
@@ -390,8 +392,17 @@ func (c *Coordinator) executeInProcess(ctx context.Context, job Job) error {
 		if actualSHA != "" {
 			baseEnv = append(baseEnv, "CUAN_COMMIT_SHA="+actualSHA)
 		}
-		if job.Environment != "" {
-			envMap := project.ParseEnvironment(job.Environment)
+		envMap := make(map[string]string)
+		if len(job.ExtraEnv) > 0 {
+			for k, v := range job.ExtraEnv {
+				envMap[k] = v
+			}
+		} else if job.Environment != "" {
+			for k, v := range project.ParseEnvironment(job.Environment) {
+				envMap[k] = v
+			}
+		}
+		if len(envMap) > 0 {
 			var envSlice []string
 			for k, v := range envMap {
 				envSlice = append(envSlice, fmt.Sprintf("%s=%s", k, v))
@@ -403,6 +414,11 @@ func (c *Coordinator) executeInProcess(ctx context.Context, job Job) error {
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			outStr := string(out)
+			for _, secret := range job.SecretValues {
+				if secret != "" && strings.Contains(outStr, secret) {
+					outStr = strings.ReplaceAll(outStr, secret, "[REDACTED]")
+				}
+			}
 			if hint := CleanCheckoutDependencyHint(outStr); hint != "" {
 				outStr = strings.TrimRight(outStr, "\n") + "\n" + hint
 			}

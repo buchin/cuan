@@ -373,12 +373,19 @@ func (s *Server) triggerAutoDeployWithCommit(ctx context.Context, projectID, tas
 			if deploySHA == "" {
 				deploySHA = detail.CommitSHA
 			}
+			var extraEnv map[string]string
+			var secretVals []string
+			if s.projectSvc != nil {
+				extraEnv, secretVals = s.projectSvc.DeployEnvironmentForProject(projectID, proj.Metadata)
+			}
 			job := DeployJob{
 				ProjectID:    projectID,
 				TaskID:       taskID,
 				LocalPath:    proj.LocalPath,
 				DeployScript: project.EffectiveDeployScript(proj.Metadata, proj.LocalPath),
 				Environment:  settings.Environment,
+				ExtraEnv:     extraEnv,
+				SecretValues: secretVals,
 				Branch:       branch,
 				CommitSHA:    deploySHA,
 			}
