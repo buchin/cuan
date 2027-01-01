@@ -420,7 +420,7 @@ const origin=server.resolvedUrls.local[0]
 // entry transform can exceed Playwright's 30s navigation default, which used to
 // fail the whole visual gate and burn the attempt (an esbuild deadlock followed
 // the aborted first navigation). Warm the entry before any browser starts.
-await server.transformRequest('/__work_entry.jsx').catch(()=>{})
+await server.transformRequest('/__work_entry.jsx')
 let browser
 const checks=[]
 try{
@@ -3371,4 +3371,16 @@ try{
   checks,
  },null,2))
  console.log(JSON.stringify(checks))
-}finally{await browser?.close();await server.close()}
+}finally{
+ await browser?.close()
+ // Vite waits for every pending request during close. A failed browser launch
+ // can leave the warm-up request alive, so abort HTTP connections and bound
+ // cleanup to keep the launch error visible instead of exiting with code 13.
+ server.httpServer.closeAllConnections?.()
+ let closeTimer
+ try {
+  await Promise.race([server.close(),new Promise(resolve=>{closeTimer=setTimeout(resolve,5000)})])
+ } finally {
+  clearTimeout(closeTimer)
+ }
+}
