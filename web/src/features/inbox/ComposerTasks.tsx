@@ -83,7 +83,7 @@ export function ComposerTasks({ tasks, onDetails, onTerminal, modes, trailing, r
     ? resolveActiveBannerSubtitle(latestTask, isID)
     : ''
 
-  return <section className="composer-tasks border-b border-border/40 px-3 sm:px-6 py-0.5 transition-colors z-10 shrink-0" aria-label={t('Conversation tasks')} data-testid="task-banner" onKeyDown={event => {
+  return <section className="composer-tasks border-b border-border/40 px-3 sm:px-6 py-1 transition-colors z-10 shrink-0" aria-label={t('Conversation tasks')} data-testid="task-banner" onKeyDown={event => {
     if (event.key === 'Escape' && open) {
       event.stopPropagation()
       setOpen(false)
@@ -97,7 +97,7 @@ export function ComposerTasks({ tasks, onDetails, onTerminal, modes, trailing, r
         data-testid="composer-tasks-badge"
         data-status={badgeStatus}
         className={cn(
-          "composer-mode-tab flex-1 flex items-center justify-between gap-2.5 min-w-0 min-h-11 sm:min-h-8 px-2 -mx-2 py-1 sm:py-0.5 rounded-md text-left transition-colors cursor-pointer select-none",
+          "composer-mode-tab flex-1 flex items-center justify-between gap-2.5 min-w-0 min-h-11 sm:min-h-8 px-2 -mx-2 py-1.5 sm:py-1 rounded-md text-left transition-colors cursor-pointer select-none",
           "hover:bg-muted/30 active:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         )}
         onClick={() => setOpen(value => !value)}>

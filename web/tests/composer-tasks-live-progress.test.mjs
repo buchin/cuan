@@ -28,3 +28,8 @@ test('InboxAnsweredBy normalizes model label format consistently', () => {
   assert.match(activitySrc, /normalizeModelLabel\(brainAnsweredBy\(request\)\)/)
   assert.match(activitySrc, /\^OpenAI\\s\+/)
 })
+
+test('resolveConversationStatus prefers live cachedSubstage over empty stale contact.active_substage', () => {
+  const statusSrc = fs.readFileSync(path.join(__dirname, '../src/features/inbox/conversation-status.ts'), 'utf8')
+  assert.match(statusSrc, /const substage = cachedSubstage \|\| \(contact\?\.active_substage \|\| undefined\)/)
+})
