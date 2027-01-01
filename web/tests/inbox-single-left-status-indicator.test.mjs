@@ -58,9 +58,11 @@ test('DoD 3: Percakapan dengan task menampilkan dot status tenang tanpa ring dan
     'Conversation with tasks must render a calm StatusDot instead of an outer pie ring'
   )
   assert.ok(
-    subPanelSource.includes("hasTasks && fraction > 0") &&
-      subPanelSource.includes("status={fraction >= 1 ? 'success' : 'neutral'}"),
-    'Progress indicator must render a solid StatusDot (success at 100%, neutral otherwise)'
+    subPanelSource.includes('hasTasks && fraction >= 1 ?') &&
+      subPanelSource.includes('<CheckCircle2') &&
+      subPanelSource.includes('hasTasks && fraction > 0') &&
+      subPanelSource.includes('status="neutral"'),
+    'Progress indicator must render CheckCircle2 at 100% and a calm neutral StatusDot otherwise'
   )
   assert.ok(
     subPanelSource.includes('resolveConversationStatus(contact)') &&
