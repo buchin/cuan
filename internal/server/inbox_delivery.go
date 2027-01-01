@@ -126,7 +126,11 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 					shouldReport = false
 				}
 				if shouldReport {
-					text := "Pekerjaan telah dihentikan: " + launch.SafeError + "\n\n[View work](" + taskWebPath(item.ProjectID, item.ID) + ")"
+					reason := launch.SafeError
+					if reason == "The original user authorization is unavailable or cancelled." {
+						reason = "Izin awal tugas ini tidak ditemukan atau sudah dibatalkan. Kirim pesan baru jika ingin melanjutkan."
+					}
+					text := "Pekerjaan telah dihentikan: " + reason + "\n\n[View work](" + taskWebPath(item.ProjectID, item.ID) + ")"
 					if launch.State == "cancelled" {
 						text = "Pekerjaan dalam antrean dibatalkan. Tidak ada proses yang dijalankan.\n\n[View work](" + taskWebPath(item.ProjectID, item.ID) + ")"
 					}

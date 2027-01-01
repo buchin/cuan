@@ -194,23 +194,14 @@ func queuedLaunchPreparationStop(code string) (state, reason string, ok bool) {
 }
 
 func isSuppressedStoppedLaunchReason(safeError string) bool {
-	errLower := strings.ToLower(safeError)
-	if errLower == "" {
+	switch strings.TrimSpace(safeError) {
+	case "",
+		task.StrandedBlockedLaunchError,
+		"Execution attempt is no longer active (orphan launch reconciled).",
+		"Recorded execution is terminal; launch reconciled.",
+		"This request already has a recorded execution.":
 		return true
+	default:
+		return false
 	}
-	for _, needle := range []string{
-		"orphan launch",
-		"launch stranded on a blocked task",
-		"reconciled",
-		"terminal status",
-		"release activation",
-		"completed release",
-		"recorded execution",
-		"authorization",
-	} {
-		if strings.Contains(errLower, needle) {
-			return true
-		}
-	}
-	return false
 }

@@ -186,12 +186,18 @@ func TestTaskLaunchPolicy(t *testing.T) {
 			}
 		}},
 		{"suppressed stopped reason", func(t *testing.T) {
-			for _, reason := range []string{"", "Orphan launch reconciled", "terminal status", "release activation", "completed release", "recorded execution", "authorization failure"} {
+			for _, reason := range []string{
+				"",
+				task.StrandedBlockedLaunchError,
+				"Execution attempt is no longer active (orphan launch reconciled).",
+				"Recorded execution is terminal; launch reconciled.",
+				"This request already has a recorded execution.",
+			} {
 				if !isSuppressedStoppedLaunchReason(reason) {
 					t.Errorf("%q should be suppressed", reason)
 				}
 			}
-			for _, reason := range []string{"provider is temporarily unavailable", "The task failed to compile"} {
+			for _, reason := range []string{"provider is temporarily unavailable", "The task failed to compile", "authorization failure", "unexpected error mentioning reconciled"} {
 				if isSuppressedStoppedLaunchReason(reason) {
 					t.Errorf("%q should be visible", reason)
 				}
