@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"time"
 
@@ -159,7 +160,7 @@ func (s *Server) recoverManagerVerificationHandoff(ctx context.Context, d *task.
 		}
 		// Record terminal no-launch recovery so the 5s dispatcher does not
 		// replay applyInboxReviewEvaluation indefinitely on a blocked task.
-		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
 			ID:           recoveryID,
 			TaskID:       d.ID,
 			AttemptID:    &d.LatestAttempt.ID,
@@ -167,7 +168,9 @@ func (s *Server) recoverManagerVerificationHandoff(ctx context.Context, d *task.
 			Author:       "coordinator",
 			Message:      q.RequestID,
 			CreatedAt:    time.Now().UTC(),
-		})
+		}); err != nil {
+			log.Printf("[manager-handoff] task=%s recovery=%s create activity failed: %v", d.ID, recoveryID, err)
+		}
 		return false
 	}
 	return false

@@ -87,10 +87,14 @@ func (s *Server) recoverPhaseHandoff(ctx context.Context, event *task.TaskActivi
 	}
 	defer s.inboxWorkers.Delete(key)
 	finish := func(reason string) {
-		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: event.ID + ":done", TaskID: event.TaskID, AttemptID: event.AttemptID, ActivityType: "phase_handoff_finished", Author: "cuan-plan", Message: reason, CreatedAt: now})
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: event.ID + ":done", TaskID: event.TaskID, AttemptID: event.AttemptID, ActivityType: "phase_handoff_finished", Author: "cuan-plan", Message: reason, CreatedAt: now}); err != nil {
+			log.Printf("[phase-recovery] task=%s event=%s record done failed: %v", event.TaskID, event.ID, err)
+		}
 	}
 	retry := func() {
-		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: fmt.Sprintf("%s:retry:%d", event.ID, now.Unix()/30), TaskID: event.TaskID, AttemptID: event.AttemptID, ActivityType: "phase_handoff_retry", Author: "cuan-plan", Message: event.ID, CreatedAt: now})
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: fmt.Sprintf("%s:retry:%d", event.ID, now.Unix()/30), TaskID: event.TaskID, AttemptID: event.AttemptID, ActivityType: "phase_handoff_retry", Author: "cuan-plan", Message: event.ID, CreatedAt: now}); err != nil {
+			log.Printf("[phase-recovery] task=%s event=%s record retry failed: %v", event.TaskID, event.ID, err)
+		}
 	}
 	var intent phaseHandoffIntent
 	if event.Author != "cuan-plan" || event.ActivityType != task.PhaseHandoffIntent || json.Unmarshal([]byte(event.Message), &intent) != nil || intent.Version != 1 || intent.Owner == "" || intent.Decision.Decision != "pass" || event.AttemptID == nil {
