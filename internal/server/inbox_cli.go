@@ -1101,7 +1101,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			repairCtx = context.WithValue(repairCtx, inboxSchemaRetryKey{}, true)
 			return s.executeInboxCLIWithSafety(repairCtx, name, harness, prompt, home, workspace, step, nil, attachmentPaths...)
 		}
-		if (coordinator || snapshotReview) && reason == "coordinator_invalid" && !alreadyRepaired && ctx.Err() == nil && !runtime.UnsafeTool && !runtime.Invalid && !runtime.Overflow && len(rejectedReply) <= 40000 {
+		if (coordinator || snapshotReview) && reason == "coordinator_invalid" && !alreadyRepaired && ctx.Err() == nil && !runtime.UnsafeTool && !runtime.Invalid && !runtime.Overflow && len(rejectedReply) <= 200000 {
 			rejectionReason = reason
 			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 			finishTrace(true)
@@ -1269,7 +1269,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	}
 
 	validated, failMsg := validateReply(output)
-	if failMsg != "" && (coordinator || snapshotReview) && !alreadyRepaired && !directCoordinator && !regenerate && ctx.Err() == nil && len(output) <= 40000 {
+	if failMsg != "" && (coordinator || snapshotReview) && !alreadyRepaired && !directCoordinator && !regenerate && ctx.Err() == nil && len(output) <= 200000 {
 		rejectionReason = "coordinator_invalid"
 		traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 		if skipSlowFreeRepair {

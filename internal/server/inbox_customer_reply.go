@@ -16,7 +16,7 @@ const customerReplyDeliveryInstruction = `This is delivery of an already accepte
 type inboxCustomerReplyKey struct{}
 
 func validCustomerReplyDraft(draft string) bool {
-	return draft != "" && len(draft) <= 6000 && !strings.Contains(draft, "```") && !strings.Contains(draft, "/tasks/") && !strings.Contains(draft, "/inbox/")
+	return draft != "" && len(draft) <= 20000 && !strings.Contains(draft, "```") && !strings.Contains(draft, "/tasks/") && !strings.Contains(draft, "/inbox/")
 }
 
 func validCustomerClarificationDraft(draft string) bool {
