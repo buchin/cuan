@@ -76,6 +76,9 @@ func isRetryableProviderFailure(failure string) bool {
 		// retrySafe flag is set before generation), so its generic error
 		// string is a proven-safe failure the pool may re-ask elsewhere.
 		strings.HasPrefix(failure, "AI provider ("),
+		strings.HasPrefix(failure, "Provider is unavailable"),
+		strings.HasPrefix(failure, "Could not prepare the selected Codex account"),
+		strings.HasPrefix(failure, "Could not load the selected Codex account"),
 		strings.HasPrefix(failure, "Check the provider's sign-in status"):
 		return true
 	}

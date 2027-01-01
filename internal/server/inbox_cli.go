@@ -525,12 +525,18 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			return validateReply(content)
 		}
 
+		if retrySafe != nil {
+			*retrySafe = true
+		}
 		return "", "Provider is unavailable. Your message is saved. Check the CLI installation and agent connection."
 	}
 	executionWorkspace := workspace
 	if codexSnapshotTurn {
 		executionWorkspace, err = os.MkdirTemp("", "cuan-codex-review-")
 		if err != nil {
+			if retrySafe != nil {
+				*retrySafe = true
+			}
 			return "", "The isolated reply workspace could not be prepared. Your message is saved; no provider process was started."
 		}
 		defer os.RemoveAll(executionWorkspace)
@@ -538,6 +544,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if binary == "agy" && (directCoordinator || formatRepair || snapshotReview) {
 		executionWorkspace, err = prepareInboxReplyWorkspace(home)
 		if err != nil {
+			if retrySafe != nil {
+				*retrySafe = true
+			}
 			return "", "The isolated reply workspace could not be prepared. Your message is saved; no provider process was started."
 		}
 	}
@@ -548,6 +557,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			_ = agent.EnsureAntigravityMCPConfig(home)
 		}
 		if err := agent.PrepareAntigravityReadOnlyPermissions(home); err != nil {
+			if retrySafe != nil {
+				*retrySafe = true
+			}
 			rejectionReason = "permissions_prepare_failed"
 			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 			return "", "The agent's chat permissions could not be prepared. Your message is saved; no provider process was started."
@@ -565,6 +577,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if binary == agent.HarnessCodex {
 		codexHome, closeCodex, err := agent.OpenCodexRunHome(home)
 		if err != nil {
+			if retrySafe != nil {
+				*retrySafe = true
+			}
 			return "", "Could not prepare the selected Codex account. Your message is saved."
 		}
 		defer closeCodex()
@@ -576,10 +591,16 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		if accountID != "" && owner != "" {
 			brain, err := agent.GetProviderAccount(owner, accountID)
 			if err != nil || brain == nil {
+				if retrySafe != nil {
+					*retrySafe = true
+				}
 				return "", "Could not load the selected Codex account. Your message is saved."
 			}
 			key, endpoint, err := brain.CodexAPIConnection()
 			if err != nil {
+				if retrySafe != nil {
+					*retrySafe = true
+				}
 				return "", "Could not load the selected Codex account. Your message is saved."
 			}
 			if key != "" {

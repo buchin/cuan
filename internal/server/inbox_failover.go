@@ -505,7 +505,7 @@ func (s *Server) executeInboxWithFailoverReq(ctx context.Context, req inboxFailo
 			// then openrouter/free answered invalid JSON and the room stopped).
 			if !safe && !replyFailureCanFailover(ctx, failure) {
 				if step != nil {
-					step("failover_skipped", fmt.Sprintf("Provider %s failed after quota failover but attempt not replay-safe (hadQuota=%v routes=%d).", route.provider, hadQuotaFailure, len(routes)))
+					step("failover_skipped", fmt.Sprintf("Provider %s failed after quota failover but attempt not replay-safe (hadQuota=%v routes=%d failure=%q).", route.provider, hadQuotaFailure, len(routes), failure[:min(120, len(failure))]))
 				}
 				return "", failure
 			}
