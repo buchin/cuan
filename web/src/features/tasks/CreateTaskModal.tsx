@@ -182,28 +182,6 @@ export function CreateTaskModal({
           <X className="h-5 w-5" />
         </button>
       </header>
-      <label className="mb-4 flex items-center gap-2">
-        <span className="text-xs text-muted-foreground">Project</span>
-        <Select
-          aria-label="Project"
-          className="min-h-11 min-w-0 max-w-[70%]"
-          value={draft.project}
-          onChange={(e) => change({ project: e.target.value })}
-          disabled={loading}
-        >
-          <option value="">Auto / Any project (optional)</option>
-          {draft.project && !projects.some((p) => p.id === draft.project) && (
-            <option value={draft.project}>Project unavailable</option>
-          )}
-          {projects
-            .filter((p) => !p.is_archived)
-            .map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-        </Select>
-      </label>
       {error && (
         <p
           role="alert"
