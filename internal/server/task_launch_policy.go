@@ -200,6 +200,7 @@ func isSuppressedStoppedLaunchReason(safeError string) bool {
 	}
 	for _, needle := range []string{
 		"orphan launch",
+		"launch stranded on a blocked task",
 		"reconciled",
 		"terminal status",
 		"release activation",

@@ -135,7 +135,7 @@ func splitInboxPromptChoices(author, content string) (string, *InboxPromptChoice
 	}
 	for i := range p.Options {
 		p.Options[i].Label = strings.TrimSpace(p.Options[i].Label)
-		if p.Options[i].Label == "" || len([]rune(p.Options[i].Label)) > 80 {
+		if p.Options[i].Label == "" {
 			return content, nil
 		}
 		if p.Options[i].ID == "" {
@@ -267,7 +267,7 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 			continue
 		}
 		label := strings.TrimSpace(opt.Label)
-		if label == "" || len([]rune(label)) > 80 {
+		if label == "" {
 			continue
 		}
 		if len(cleaned) >= 3 {
@@ -373,12 +373,7 @@ func truncatePromptLabel(prefix, title string) string {
 	if clean == "" {
 		return ""
 	}
-	full := prefix + clean
-	runes := []rune(full)
-	if len(runes) <= 45 {
-		return full
-	}
-	return string(runes[:42]) + "..."
+	return prefix + clean
 }
 
 // formatTaskNextOptionsFence renders structured next_options into a cuan-prompt

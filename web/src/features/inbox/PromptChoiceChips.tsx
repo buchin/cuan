@@ -21,9 +21,7 @@ function formatDateTimeValue(value: string): string {
 }
 
 function truncateOptionLabel(text: string): string {
-  const runes = Array.from(text)
-  if (runes.length <= 45) return text
-  return `${runes.slice(0, 42).join('')}...`
+  return text.trim()
 }
 
 function resolveSystemOptionLabel(

@@ -397,8 +397,8 @@ func TestResolveFallbackNextOptions_BlockedBeforeBacklog(t *testing.T) {
 	if opts[0].Title != "Phase 2: Setup, migrasi, & verifikasi non-destruktif" {
 		t.Fatalf("expected raw task title preserved for frontend i18n, got %q", opts[0].Title)
 	}
-	if len([]rune(opts[0].Label)) > 45 || !strings.HasSuffix(opts[0].Label, "...") {
-		t.Fatalf("expected blocked fallback label capped at 45 runes, got %d (%q)", len([]rune(opts[0].Label)), opts[0].Label)
+	if opts[0].Label != "Bereskan: Phase 2: Setup, migrasi, & verifikasi non-destruktif" {
+		t.Fatalf("expected full untruncated blocked fallback label, got %q", opts[0].Label)
 	}
 	optsEN = srv.resolveFallbackNextOptions(ctx, "proj_fb", "", "en")
 	if len(optsEN) != 1 || !strings.HasPrefix(optsEN[0].Label, "Unblock: ") {
