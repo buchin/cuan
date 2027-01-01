@@ -98,6 +98,8 @@ const sampleCommitDetail = {
 +	// Preserved sensitive directories only`,
 }
 
+let gitLogRequestURL = ''
+
 const entry = `import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {BrowserRouter} from 'react-router-dom';
@@ -152,6 +154,7 @@ const server = await createServer({
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         if (req.url.includes('/api/v1/projects/') && req.url.includes('/git-log')) {
+          gitLogRequestURL = req.url
           res.setHeader('Content-Type', 'application/json')
           res.end(JSON.stringify({
             project_id: sampleProject.id,
@@ -197,6 +200,7 @@ try {
 
     await page.goto(new URL('/projects/' + sampleProject.id + '/tasks', origin).href, { waitUntil: 'domcontentloaded' })
     await page.waitForSelector('text=fc4e8ec', { state: 'visible' })
+    assert.match(gitLogRequestURL, /[?&]branch=dev(?:&|$)/, 'Activity must request the project default branch')
 
     // Verify DoD 1: Zero screaming neon colors & no redundant [Terapkan Perubahan] buttons
     const applyButtons = await page.locator('text=Terapkan Perubahan').count()
