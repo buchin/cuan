@@ -787,7 +787,7 @@ func (s *Server) handleTaskAgentBoundaryEvent(w http.ResponseWriter, r *http.Req
 		return
 	}
 	attemptRef := g.AttemptID
-	_ = s.taskSvc.Store().CreateActivity(r.Context(), &task.TaskActivity{
+	if err := s.taskSvc.Store().CreateActivity(r.Context(), &task.TaskActivity{
 		ID:           taskActivityID("platform-boundary", g.TaskID, g.AttemptID, ev.Code+":"+ev.Tool),
 		TaskID:       g.TaskID,
 		AttemptID:    &attemptRef,
@@ -795,7 +795,9 @@ func (s *Server) handleTaskAgentBoundaryEvent(w http.ResponseWriter, r *http.Req
 		Author:       "mcp-boundary",
 		Message:      string(raw),
 		CreatedAt:    time.Now().UTC(),
-	})
+	}); err != nil {
+		log.Printf("[task-agent] task=%s attempt=%s record boundary event failed: %v", g.TaskID, g.AttemptID, err)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

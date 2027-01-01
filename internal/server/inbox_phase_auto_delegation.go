@@ -104,7 +104,9 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 		if handoff != nil {
 			handoff.Content = text
 			handoff.UpdatedAt = time.Now().UTC()
-			_ = s.projectStudioRepo.UpdateMessage(ctx, handoff)
+			if err := s.projectStudioRepo.UpdateMessage(ctx, handoff); err != nil {
+				log.Printf("[phase-auto-delegation] handoff message=%s update failed: %v", handoff.ID, err)
+			}
 		}
 		return text, cause
 	}

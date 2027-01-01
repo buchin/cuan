@@ -570,7 +570,9 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 					DoDChecklist: &completedDoD,
 				}, "verified commit "+verifiedCommit)
 				if ok {
-					_ = s.PostTaskCompletionMessage(ctx, updated)
+					if err := s.PostTaskCompletionMessage(ctx, updated); err != nil {
+						log.Printf("[WatchdogReconcile] PostTaskCompletionMessage failed task=%s: %v", updated.ID, err)
+					}
 					s.DispatchTaskCompletedPush(ctx, updated)
 					if detail.SourceRoomID != "" {
 						s.publishInbox(detail.SourceRoomID)
@@ -621,7 +623,9 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 				DoDChecklist: &completedDoD,
 			}, "completed audit report")
 			if ok {
-				_ = s.PostTaskCompletionMessage(ctx, updated)
+				if err := s.PostTaskCompletionMessage(ctx, updated); err != nil {
+					log.Printf("[WatchdogReconcile] PostTaskCompletionMessage failed task=%s: %v", updated.ID, err)
+				}
 				s.DispatchTaskCompletedPush(ctx, updated)
 				if detail.SourceRoomID != "" {
 					s.publishInbox(detail.SourceRoomID)
@@ -670,7 +674,9 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			}
 			if targetRoom != "" {
 				detail.SourceRoomID = targetRoom
-				_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &targetRoom})
+				if _, err := s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &targetRoom}); err != nil {
+					log.Printf("[WatchdogReconcile] bind source_room_id failed task=%s room=%s: %v", detail.ID, targetRoom, err)
+				}
 			}
 		}
 		if targetRoom != "" {
