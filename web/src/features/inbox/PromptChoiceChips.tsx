@@ -225,11 +225,11 @@ export function PromptChoiceChips({
               <Button
                 key={opt.id}
                 type="button"
-                variant="ghost"
+                variant="outline"
                 size="sm"
                 disabled={disabled || selectedId !== null}
                 onClick={() => handleChoose(opt)}
-                className="rounded-full text-muted-foreground hover:text-foreground"
+                className="rounded-full border-border/40 bg-muted/40 px-3.5 text-foreground/85 hover:bg-muted hover:text-foreground"
               >
                 {resolveSystemOptionLabel(opt, options.length, t)}
               </Button>
@@ -298,10 +298,10 @@ export function PromptChoiceChips({
                         data-primary-action={isSelected || (!otherOpen && !selectedId && isPrimary) ? true : undefined}
                         aria-pressed={isSelected}
                         className={cn(
-                          'prompt-choice-option h-9 px-3.5 text-xs font-medium shadow-none cursor-pointer',
+                          'prompt-choice-option h-9 rounded-full px-4 text-xs font-medium shadow-none cursor-pointer',
                           isPrimary
-                            ? 'bg-primary/12 hover:bg-primary/18 border-primary/40 hover:border-primary/65 text-foreground'
-                            : 'bg-muted/10 hover:bg-muted/25 border-border/40 hover:border-border/70 text-foreground/90',
+                            ? 'bg-primary text-primary-foreground border-primary hover:bg-primary/90'
+                            : 'bg-muted/50 hover:bg-muted border-border/50 text-foreground/90',
                           isSelected && 'border-primary/60 bg-primary/15 text-primary font-semibold',
                         )}
                       >
