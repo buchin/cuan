@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { ApiError, apiFetch } from '../../api/client'
 import { useLanguage } from '../../context/LanguageContext'
@@ -29,6 +29,8 @@ export function CodexSubscriptionConnect({
   const [login, setLogin] = useState<DeviceLogin>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const onConnectedRef = useRef(onConnected)
+  onConnectedRef.current = onConnected
   const pending = isPending(login)
 
   useEffect(() => {
@@ -37,8 +39,26 @@ export function CodexSubscriptionConnect({
       // Resume only a sign-in aimed at this same target: adopting a pending
       // new-brain login here would create a duplicate instead of repairing
       // the account the owner opened.
-      if (!controller.signal.aborted && isPending(saved) && (!accountId || saved.account_id === accountId))
+      // Authorization can finish just before a refresh or a temporary
+      // disconnect. An unscoped Add-brain form must not mistake an older
+      // completed login for the new account the owner is trying to add.
+      if (
+        !controller.signal.aborted &&
+        isPending(saved) &&
+        (!accountId || saved.account_id === accountId)
+      )
         setLogin((current) => current || saved)
+      else if (
+        !controller.signal.aborted &&
+        Boolean(accountId) &&
+        saved.state === 'connected' &&
+        saved.account_id === accountId
+      ) {
+        // A completed reconnect already changed the saved credential. Let the
+        // parent refresh and verify the account instead of rendering a success
+        // panel beside its stale "sign in required" account state.
+        onConnectedRef.current(saved.account_id)
+      }
     }).catch(() => {})
     return () => controller.abort()
   }, [])
