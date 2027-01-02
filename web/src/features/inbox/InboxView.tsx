@@ -2176,14 +2176,18 @@ export function InboxView({
                     ]}>
                     {hasBubbleContent && (
                     <div
-                      data-bubble-tail={groupStart && hasSpeech ? (isOutgoing ? 'outgoing' : 'incoming') : undefined}
+                      data-bubble-tail={groupStart && hasSpeech && !(isOutgoing && activeContact.type === 'agent' && /^\/(plan|status|review|retro)$/i.test(msgContent.trim())) ? (isOutgoing ? 'outgoing' : 'incoming') : undefined}
                       className={cn(
-                        'wa-message-bubble relative min-w-0 rounded-2xl',
-                        imageBubble && 'wa-image-bubble',
-                        imageOnly && 'wa-image-only',
-                        isInternalNote && 'wa-whisper',
-                        msg.uuid === requestedMessageId && 'ring-2 ring-ring',
-                        isOutgoing ? 'wa-outgoing' : 'wa-incoming',
+                        isOutgoing && activeContact.type === 'agent' && /^\/(plan|status|review|retro)$/i.test(msgContent.trim())
+                          ? 'relative min-w-0 flex flex-col items-end gap-1 py-0.5'
+                          : cn(
+                              'wa-message-bubble relative min-w-0 rounded-2xl',
+                              imageBubble && 'wa-image-bubble',
+                              imageOnly && 'wa-image-only',
+                              isInternalNote && 'wa-whisper',
+                              msg.uuid === requestedMessageId && 'ring-2 ring-ring',
+                              isOutgoing ? 'wa-outgoing' : 'wa-incoming',
+                            ),
                       )}
                     >
                       {isInternalNote && !imageBubble && (msgContent.trim() || !(msg.attachments?.length || msg.attachment_url)) && (
