@@ -1,6 +1,9 @@
 package runner
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -152,6 +155,55 @@ func TestCodexBrainResumesLatestSessionOnlyWhenRequested(t *testing.T) {
 	joined := strings.Join(continued.Args, " ")
 	if !strings.Contains(joined, " resume --last") {
 		t.Fatalf("Codex retry did not select its native latest-session resume: %q", continued.Args)
+	}
+}
+
+func TestCodexResumeStubExecutesWithIsolatedWorkspaceAndEnv(t *testing.T) {
+	installHarnessStatus(t, true)
+	tmp := t.TempDir()
+	logFile := filepath.Join(tmp, "codex-calls.log")
+	wsA := filepath.Join(tmp, "ws-a")
+	codexHome := filepath.Join(tmp, "codex-home")
+	for _, dir := range []string{wsA, codexHome} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stub := filepath.Join(tmp, "codex")
+	script := "#!/bin/sh\nprintf 'cwd=%s|home=%s|args=%s\\n' \"$PWD\" \"$CODEX_HOME\" \"$*\" >> " + logFile + "\n"
+	if err := os.WriteFile(stub, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	brain := &agent.ProviderAccount{ID: "acct_codex", Provider: agent.ProviderOpenAI, ModelID: "gpt-test"}
+	fresh, ok := interactiveHarnessForBrain(brain, "task prompt", wsA)
+	if !ok {
+		t.Fatal("expected Codex interactive harness")
+	}
+	continued, ok := interactiveHarnessForBrain(brain, "task prompt", wsA, interactiveHarnessOptions{codexResumeLast: true})
+	if !ok {
+		t.Fatal("expected Codex continuation harness")
+	}
+	for _, args := range [][]string{fresh.Args, continued.Args} {
+		cmd := exec.Command(stub, args...)
+		cmd.Dir = wsA
+		cmd.Env = append(os.Environ(), "CODEX_HOME="+codexHome)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("stub codex failed: %v (%s)", err, string(out))
+		}
+	}
+	data, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 stub invocations, got %d: %q", len(lines), string(data))
+	}
+	if strings.Contains(lines[0], "resume --last") {
+		t.Fatalf("fresh attempt unexpectedly resumed prior session: %q", lines[0])
+	}
+	if !strings.Contains(lines[1], "cwd="+wsA+"|home="+codexHome+"|") || !strings.Contains(lines[1], "resume --last") {
+		t.Fatalf("continuation did not preserve workspace/env or pass resume --last: %q", lines[1])
 	}
 }
 

@@ -260,6 +260,28 @@ func TestFailedReviewLaunchNoticeIsNotSuppressed(t *testing.T) {
 	}
 }
 
+func TestBlockedOrIdleTaskReviewIsNeverSwallowed(t *testing.T) {
+	s, d, q := transitionReviewFixture(t)
+	ctx := context.Background()
+	raw, _ := json.Marshal(inboxReviewEvaluation{
+		Decision:      "revise",
+		Finding:       "CLI codex tidak tersedia di lingkungan verifikasi.",
+		Explanation:   "Perubahan sudah lulus unit test, tetapi belum diuji pada sesi Codex nyata.",
+		RemainingWork: "verification",
+		Revision:      "Verify live resume when Codex CLI is available.",
+		ManagerAction: "replan",
+		ManagerReason: "Needs runtime verification.",
+	})
+	_ = s.applyInboxReviewEvaluation(ctx, q, string(raw))
+	d.Status = task.TaskStatusBlocked
+	if err := s.taskSvc.Store().UpdateTask(ctx, &d.Task); err != nil {
+		t.Fatal(err)
+	}
+	if s.isInternalReviewTransition(ctx, q) {
+		t.Fatal("blocked task explanation must never be swallowed as an internal transition")
+	}
+}
+
 // seedReviewImage publishes one native-shaped render capture for the attempt and
 // returns its attachment id, so the completed report can prove the gallery stays.
 func seedReviewImage(t *testing.T, s *Server, d *task.TaskDetailResponse, name string, width, height int) string {

@@ -94,7 +94,7 @@ func (s *Server) isInternalReviewTransition(ctx context.Context, q db.InboxReque
 		return false
 	}
 	switch d.Status {
-	case task.TaskStatusDone, "cancelled", "canceled":
+	case task.TaskStatusDone, task.TaskStatusBlocked, "cancelled", "canceled":
 		return false
 	}
 	assessment, found := reviewAssessmentByRequestID(d, q.RequestID)
@@ -118,6 +118,11 @@ func (s *Server) isInternalReviewTransition(ctx context.Context, q db.InboxReque
 		return false
 	}
 	if assessment.RequestedOutcome == "needs_input" || assessment.ManagerAction == "needs_owner" {
+		return false
+	}
+	// Never swallow an explanation unless an active attempt is actually running
+	// or queued to continue the work.
+	if d.LatestAttempt.Status != task.AttemptStatusRunning && d.LatestAttempt.Status != task.AttemptStatusQueued {
 		return false
 	}
 	// Retrying verification or handing the result back for another internal
