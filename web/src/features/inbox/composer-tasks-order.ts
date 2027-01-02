@@ -30,3 +30,28 @@ export function sortComposerTasks(tasks: Task[]): Task[] {
       b.id.localeCompare(a.id),
   )
 }
+
+/**
+ * Returns true when the top ComposerTasks banner adds information that is not
+ * already shown inside an inline Daftar kerja card for the same conversation.
+ *
+ * Agent rooms always use inline Daftar kerja cards. Customer rooms also attach
+ * inline Daftar kerja cards to internal agent whisper bubbles — hiding the top
+ * banner when the latest banner task is already rendered inline eliminates the
+ * duplicate title/status bar in the same viewport while keeping legacy/unlinked
+ * tasks accessible.
+ */
+export function shouldShowComposerTasksBanner({
+  contactType,
+  tasks,
+  inlineTaskIds,
+}: {
+  contactType?: string
+  tasks: Task[]
+  inlineTaskIds: ReadonlySet<string>
+}): boolean {
+  if (!tasks.length || contactType === 'agent') return false
+  const latest = sortComposerTasks(tasks)[0]
+  if (!latest) return false
+  return !inlineTaskIds.has(latest.id)
+}

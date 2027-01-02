@@ -107,6 +107,7 @@ import { TerminalModeSwitch, isTerminalModeRoom, markTerminalModeRoom } from './
 import { InboxTerminalShortcut } from './InboxTerminalShortcut'
 import { useActiveTerminals } from '../tasks/terminal/useActiveTerminals'
 import { ComposerTasks } from './ComposerTasks'
+import { shouldShowComposerTasksBanner } from './composer-tasks-order'
 import { InlineTaskTodoList } from './InlineTaskTodoList'
 import { StatusDot } from '../../components/ui/StatusDot'
 
@@ -598,6 +599,30 @@ export function InboxView({
     }
     return byMessage
   }, [linkedTasks, latestMessageIdPerTask])
+  const inlineTaskIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const msg of messages) {
+      const isInlineAgentMsg =
+        (msg.author_type === 'agent' && activeContact?.type === 'agent') ||
+        (msg.author_type === 'agent' && msg.is_internal === true)
+      if (!isInlineAgentMsg) continue
+      const msgKey = msg.uuid || String(msg.id)
+      const msgTasks = linkedTasksByMessageId.get(msgKey) || []
+      if (msgTasks.length === 0) continue
+      if (msg.work_update?.kind === 'result' && msgTasks.length === 1) continue
+      for (const t of msgTasks) ids.add(t.id)
+    }
+    return ids
+  }, [messages, activeContact?.type, linkedTasksByMessageId])
+  const showComposerTasksBanner = useMemo(
+    () =>
+      shouldShowComposerTasksBanner({
+        contactType: activeContact?.type,
+        tasks: linkedTasks,
+        inlineTaskIds,
+      }),
+    [activeContact?.type, linkedTasks, inlineTaskIds],
+  )
   const linkedTaskById = useMemo(
     () => new Map(linkedTasks.map((task) => [task.id, task])),
     [linkedTasks],
@@ -2999,8 +3024,8 @@ export function InboxView({
               />
             ) : (
             <>
-            {/* ── Task Banner relocated below Navbar (customer rooms only; agent rooms use inline Daftar kerja inside SM bubbles) ── */}
-            {linkedTasks.length > 0 && activeContact.type !== 'agent' && (
+            {/* ── Task Banner relocated below Navbar (hidden when the latest task is already rendered inline in Daftar kerja) ── */}
+            {showComposerTasksBanner && (
               <ComposerTasks
                 key={activeContact.conversation_id || activeContact.id}
                 tasks={linkedTasks}
@@ -3024,7 +3049,7 @@ export function InboxView({
                 }
               />
             )}
-            {activeContact.type === 'agent' && autoContinue?.enabled && (
+            {!showComposerTasksBanner && autoContinue?.enabled && (
               <div className="border-b border-border/30 px-3 sm:px-6 py-1.5 shrink-0">
                 <div className="calm-stream-constraint max-w-[75ch] mx-auto w-full flex items-center justify-between gap-2">
                   <span className="truncate text-xs text-muted-foreground">

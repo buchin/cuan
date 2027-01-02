@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { sortComposerTasks } from '../src/features/inbox/composer-tasks-order.ts'
+import { shouldShowComposerTasksBanner, sortComposerTasks } from '../src/features/inbox/composer-tasks-order.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const composerTasksPath = path.resolve(__dirname, '../src/features/inbox/ComposerTasks.tsx')
@@ -161,5 +161,35 @@ test('7. SlideDrawer Integration & Zero Layout Shift on chat area', () => {
   assert.ok(
     composerTasksSrc.includes('data-testid="composer-tasks-drawer"'),
     'ComposerTasks must designate drawer with data-testid composer-tasks-drawer'
+  )
+})
+
+test('8. Top ComposerTasks banner is suppressed when latest task is already inline in Daftar kerja', () => {
+  const olderDone = { id: 't-old', title: 'Old task', status: 'done', updated_at: '2027-01-02T08:00:00Z' }
+  const active = { id: 't-active', title: 'Periksa penyebab upload EOF di VPS Nopa', status: 'doing', updated_at: '2027-01-02T09:07:00Z' }
+  assert.equal(
+    shouldShowComposerTasksBanner({ contactType: 'agent', tasks: [active], inlineTaskIds: new Set() }),
+    false,
+    'Agent rooms always suppress the top banner',
+  )
+  assert.equal(
+    shouldShowComposerTasksBanner({ contactType: 'customer', tasks: [olderDone, active], inlineTaskIds: new Set(['t-active']) }),
+    false,
+    'Customer room must suppress duplicate top banner when latest active task is already rendered in inline Daftar kerja',
+  )
+  assert.equal(
+    shouldShowComposerTasksBanner({ contactType: 'customer', tasks: [olderDone, active], inlineTaskIds: new Set(['t-old']) }),
+    true,
+    'Customer room must keep top banner when latest task is NOT rendered in any inline Daftar kerja card',
+  )
+  assert.equal(
+    shouldShowComposerTasksBanner({ contactType: 'customer', tasks: [active], inlineTaskIds: new Set() }),
+    true,
+    'Legacy customer room without inline Daftar kerja keeps the top banner',
+  )
+  assert.equal(
+    shouldShowComposerTasksBanner({ contactType: 'customer', tasks: [], inlineTaskIds: new Set() }),
+    false,
+    'Empty task list never shows the top banner',
   )
 })
