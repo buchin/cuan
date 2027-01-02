@@ -292,10 +292,13 @@ setup_environment() {
     db_secret="$(generate_secret)"
     local auth_secret
     auth_secret="$(generate_secret)"
+    local runner_secret
+    runner_secret="$(generate_secret)"
     (umask 077; cp .env.example "$ENV_FILE")
 
     sedi "s/replace_with_strong_password_min_16_chars/${db_secret}/g" "$ENV_FILE"
     sedi "s/replace_with_random_32_character_auth_secret_key/${auth_secret}/g" "$ENV_FILE"
+    sedi "s/replace_with_separate_random_32_character_runner_token/${runner_secret}/g" "$ENV_FILE"
     
     if [[ "$TARGET_ENV" == "staging" ]]; then
       sedi "s/CUAN_ENV=production/CUAN_ENV=staging/g" "$ENV_FILE"
