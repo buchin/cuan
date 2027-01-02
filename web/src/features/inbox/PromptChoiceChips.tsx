@@ -12,6 +12,7 @@ export interface PromptChoiceChipsProps {
   prompt: PromptChoices
   disabled?: boolean
   submitted?: boolean
+  hideQuestion?: boolean
   onSelect: (option: PromptOption) => void
   onOther?: () => void
   className?: string
@@ -42,6 +43,7 @@ export function PromptChoiceChips({
   prompt,
   disabled = false,
   submitted = false,
+  hideQuestion = false,
   onSelect,
   onOther,
   className,
@@ -161,7 +163,7 @@ export function PromptChoiceChips({
       data-testid="prompt-choice-chips"
       className={cn('prompt-choice-container space-y-2.5 bg-transparent border-0 shadow-none', className)}
     >
-      {prompt.question && (
+      {prompt.question && !(hideQuestion && isMultiSelect) && (
         <p className="text-xs font-medium text-muted-foreground/90 pl-0.5 tracking-tight">
           {prompt.question}
         </p>
@@ -198,11 +200,11 @@ export function PromptChoiceChips({
                     {checked && <Check className="h-3 w-3" strokeWidth={2.75} />}
                   </span>
                   <span className="min-w-0 flex-1 space-y-0.5">
-                    <span className={cn('block text-[13.5px] leading-snug text-foreground', opt.variant === 'primary' || checked ? 'font-medium' : 'font-normal')}>
+                    <span className={cn('block text-[14.5px] leading-snug text-foreground', opt.variant === 'primary' || checked ? 'font-medium' : 'font-normal')}>
                       {label}
                     </span>
                     {reason && (
-                      <span className="block text-xs leading-relaxed text-muted-foreground">
+                      <span className="block text-[13px] leading-relaxed text-muted-foreground">
                         {reason}
                       </span>
                     )}
@@ -211,7 +213,7 @@ export function PromptChoiceChips({
               )
             })}
           </div>
-          <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 pt-0.5">
             {submitted ? (
               <span
                 data-testid="prompt-multi-submitted"
@@ -222,17 +224,6 @@ export function PromptChoiceChips({
               </span>
             ) : (
               <>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={disabled || selectedId !== null || checkedIds.length === 0}
-                  onClick={submitMultiSelect}
-                  data-testid="prompt-multi-submit"
-                  className="gap-1.5 rounded-full px-4"
-                >
-                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                  {checkedIds.length > 0 ? `${t('Run selected')} (${checkedIds.length})` : t('Run selected')}
-                </Button>
                 {prompt.allow_other && (
                   <Button
                     type="button"
@@ -252,6 +243,17 @@ export function PromptChoiceChips({
                     {t('Others')}
                   </Button>
                 )}
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={disabled || selectedId !== null || checkedIds.length === 0}
+                  onClick={submitMultiSelect}
+                  data-testid="prompt-multi-submit"
+                  className="gap-1.5 rounded-full px-4"
+                >
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  {checkedIds.length > 0 ? `${t('Run selected')} (${checkedIds.length})` : t('Run selected')}
+                </Button>
               </>
             )}
             {multiStopOptions.map((opt) => (
