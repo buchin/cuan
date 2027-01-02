@@ -52,6 +52,7 @@ type inboxDelegation struct {
 	TaskID            string `json:"task_id,omitempty"`
 	Revision          string `json:"revision,omitempty"`
 	AgentID           string `json:"agent_id,omitempty"`
+	batchKey          string // unexported; disambiguates multiple tasks created from one batch approval
 	// RequiredStages carries the approved acceptance stages from the plan.
 	// Nil means the approval did not declare them.
 	RequiredStages     []string       `json:"required_stages,omitempty"`
@@ -330,6 +331,8 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		prefix := ""
 		if i == 0 {
 			prefix = cleanText
+		} else {
+			d.batchKey = fmt.Sprintf(":batch:%d", i)
 		}
 		part := strings.TrimSpace(s.applyInboxDelegationRequest(ctx, q, prefix, d))
 		if part != "" {
@@ -1011,7 +1014,8 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		if d.ExecutionCategory == "" {
 			d.ExecutionCategory = task.InferExecutionCategoryWithStages(taskTitle, instructions, d.RequiredStages)
 		}
-		created, e := s.taskSvc.CreateTaskFromMessage(ctx, q.OwnerID, d.AuthorizationID, task.CreateTaskRequest{
+		taskSourceID := d.AuthorizationID + d.batchKey
+		created, e := s.taskSvc.CreateTaskFromMessage(ctx, q.OwnerID, taskSourceID, task.CreateTaskRequest{
 			SourceRoomID:      q.RoomID,
 			ProjectID:         d.ProjectID,
 			Title:             taskTitle,
@@ -1077,7 +1081,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			}
 		}
 	} else {
-		launchID = delegationMessageID("task-run:" + q.RoomID + ":" + d.AuthorizationID)
+		launchID = delegationMessageID("task-run:" + q.RoomID + ":" + d.AuthorizationID + d.batchKey)
 	}
 	if s.verifiedImplementationCorrectionAllowed(ctx, q, t, d.Revision) {
 		d.Revision += s.verifiedCorrectionExecutionContext(ctx, t)
