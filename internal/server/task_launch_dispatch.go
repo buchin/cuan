@@ -604,6 +604,12 @@ func (s *Server) publishTaskLaunchOutcome(ctx context.Context, job task.TaskLaun
 		return
 	}
 
+	if state == "started" && s.hasActiveSiblingTask(ctx, job.RoomID, job.TaskID) {
+		// Inside a multi-task Daftar kerja batch, the task row itself switches to
+		// the calm blue working dot; skip emitting a separate start bubble.
+		return
+	}
+
 	if state == "stopped" {
 		errLower := strings.ToLower(job.SafeError)
 		// A deduped duplicate closes as done; the completion delivery posts
