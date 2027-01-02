@@ -9,7 +9,8 @@ const settingsViewSrc = readFileSync(new URL('../src/features/settings/SettingsV
 
 test('1. ThemeContext exposes strictly two Things 3 modes (light & dark) and migrates legacy keys', () => {
   assert.ok(themeContextSrc.includes("export type Theme = 'light' | 'dark'"), 'Theme must be strictly light | dark')
-  assert.ok(themeContextSrc.includes('Classic Things 3'), 'Light mode must be labeled Classic Things 3')
+  assert.ok(themeContextSrc.includes('Clean Daylight'), 'Light mode must be labeled Clean Daylight')
+  assert.ok(!themeContextSrc.includes('Things 3'), 'Settings theme label must not mention third-party app names')
   assert.ok(themeContextSrc.includes('Warm Charcoal'), 'Dark mode must be labeled Warm Charcoal')
   assert.ok(themeContextSrc.includes("root.removeAttribute('data-theme')"), 'Must clear legacy data-theme attribute')
   assert.ok(themeContextSrc.includes('migrateStoredTheme'), 'Must migrate legacy stored theme keys cleanly')

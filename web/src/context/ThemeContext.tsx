@@ -6,7 +6,7 @@ export const THEME_OPTIONS = [
   {
     id: 'light' as const,
     label: 'Light',
-    description: 'Classic Things 3',
+    description: 'Clean Daylight',
     swatch: '#2f6fe4',
     surface: '#ffffff',
   },
