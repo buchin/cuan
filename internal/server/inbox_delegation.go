@@ -403,6 +403,11 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			return deduplicateWorkLinks(res)
 		}
 		trimmedRes := strings.TrimSpace(res)
+		for _, fallbackStart := range []string{taskLaunchStartedTextID, taskLaunchStartedTextEN} {
+			if strings.HasPrefix(trimmedRes, fallbackStart) {
+				trimmedRes = strings.TrimSpace(strings.TrimPrefix(trimmedRes, fallbackStart))
+			}
+		}
 		if trimmedRes == "" {
 			return deduplicateWorkLinks(clean)
 		}

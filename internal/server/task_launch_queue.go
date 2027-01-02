@@ -292,6 +292,11 @@ const supersededRecoveryLaunchReason = "A newer execution replaced this recovery
 
 const staleInspectionLaunchReason = task.InspectionPredecessorPreparationError
 
+const (
+	taskLaunchStartedTextID = "Siap, pekerjaan mulai dikerjakan. Ane kabari hasilnya di sini."
+	taskLaunchStartedTextEN = "Started working on this task. I’ll report the result here."
+)
+
 func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch, background bool, state, reason string) string {
 	if state == "stopped" && isConcurrentTaskLaunchResponse("", reason) {
 		// Another request may win attempt or launch admission after this
@@ -471,9 +476,9 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 	}
 	if state == "started" {
 		if isID {
-			text = "Siap, pekerjaan mulai dikerjakan. Ane kabari hasilnya di sini." + link
+			text = taskLaunchStartedTextID + link
 		} else {
-			text = "Started working on this task. I’ll report the result here." + link
+			text = taskLaunchStartedTextEN + link
 		}
 	}
 	if background && state != "queued" {
