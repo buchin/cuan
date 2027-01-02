@@ -2490,7 +2490,7 @@ export function InboxView({
                             onDetails={(task) => handleOpenTaskDrawer(task, 'details')}
                           />
                         )}
-                      {isFormattedMessage && (
+                      {isFormattedMessage && !msg.prompt_choices && (
                         <div className="wa-markdown-footer">{metadata}</div>
                       )}
                     </div>
