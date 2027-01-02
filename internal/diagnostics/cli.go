@@ -318,7 +318,10 @@ func runRepoPush(args []string, out, errOut io.Writer) int {
 		return 2
 	}
 
-	if boundTaskSession() && (GetCuanClient() == nil || !GetCuanClient().IsConfigured()) {
+	// A bound task capability always selects the task-scoped workspace API.
+	// An ambient Owner client may also be configured in the process, but it must
+	// never redirect a task-session write into the Owner API path.
+	if boundTaskSession() {
 		targetRef := strings.TrimSpace(*projectFlag)
 		explicitPath := strings.TrimSpace(*pathFlag)
 		targetDir := explicitPath

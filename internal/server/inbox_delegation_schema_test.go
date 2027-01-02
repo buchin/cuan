@@ -41,12 +41,28 @@ func TestCoordinatorDelegationSchemaMatchesNativePayload(t *testing.T) {
 				t.Fatal(err)
 			}
 			native := reflect.TypeOf(inboxDelegation{})
-			if payload.AdditionalProperties || len(payload.Properties) != native.NumField() {
-				t.Fatal("provider accepts free-form delegation rejected by native parser")
+			// inboxDelegation includes unexported launch bookkeeping fields that
+			// are deliberately absent from its JSON payload. Compare only the
+			// fields encoding/json can serialize into the native contract.
+			serializedFields := 0
+			for i := 0; i < native.NumField(); i++ {
+				field := native.Field(i)
+				if field.PkgPath == "" && strings.Split(field.Tag.Get("json"), ",")[0] != "-" {
+					serializedFields++
+				}
+			}
+			if payload.AdditionalProperties || len(payload.Properties) != serializedFields {
+				t.Fatal("provider schema does not match serialized native delegation fields")
 			}
 			for i := 0; i < native.NumField(); i++ {
 				field := native.Field(i)
+				if field.PkgPath != "" {
+					continue
+				}
 				key := strings.Split(field.Tag.Get("json"), ",")[0]
+				if key == "-" {
+					continue
+				}
 				want := "string"
 				switch field.Type.Kind() {
 				case reflect.Bool:

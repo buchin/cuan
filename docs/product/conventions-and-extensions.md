@@ -8,7 +8,9 @@ These are design decisions and proposals, not a claim that the capabilities belo
 
 Accept legitimately supplied access needed for approved work, such as the VPS used to deploy Cuan. Do not require the user to operate a separate secret-manager product. Reuse existing secure environment/configuration facilities where suitable. Bind access to the discussed project; ask a simple project/target clarification when ambiguous. Reuse it for later authorized work and support replacing outdated access.
 
-The implementation must persist protected values separately from ordinary chat, sanitize persisted messages before their use in previews/search/notifications/logs, and inject access into execution only as needed. A confirmation bubble can say “VPS access saved for Cuan” without echoing values. Cosmetic frontend masking or committing credentials into a repository `.env` is insufficient. Automatic capture, protected storage, masking and execution injection remain future work; existing search currently treats saved messages/notes as ordinary text.
+Project access can be collected with the Inbox `secret_input` form and saved as encrypted project environment values. Single-field and multi-field project forms use the same encrypted storage, support rotating an existing value, and supply it to authorized runtime/deployment paths without copying plaintext into ordinary project settings or task guidance. The confirmation names the project/key and does not echo the value.
+
+This does not make arbitrary secrets pasted into ordinary chat safe: those messages remain ordinary conversation text and can appear in history or search. Do not claim automatic detection, removal from historical messages, or broad preview/notification redaction. Prefer the protected form whenever access is needed, and ask for the project target when it is ambiguous.
 
 ## Extensibility
 

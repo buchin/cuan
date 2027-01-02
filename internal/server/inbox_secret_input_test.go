@@ -78,9 +78,66 @@ func TestProjectEnvironmentSecretInputUsesSingleLineEnvironmentContract(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := project.ParseEnvironment(project.SettingsFromMetadata(saved.Metadata).Environment)
-	if got["DOJO_VPS_TOKEN"] != secret || len(got) != 1 {
-		t.Fatalf("project environment does not contain only the intended entry: %#v", got)
+	if strings.Contains(project.SettingsFromMetadata(saved.Metadata).Environment, secret) {
+		t.Fatal("single-field project access was saved in plaintext project settings")
+	}
+	if got, err := s.projectSvc.ResolveResourceSecret(context.Background(), projectID, "DOJO_VPS_TOKEN"); err != nil || got != secret {
+		t.Fatalf("single-field encrypted project value unavailable at runtime: got=%q err=%v", got, err)
+	}
+}
+
+func TestHandleSubmitInboxSecret_ProjectEnvironmentEncrypted(t *testing.T) {
+	s, token := setupTestChatServer(t)
+	store := project.NewMemoryStore()
+	const projectID = "proj_secure_chat_access"
+	if err := store.CreateProject(context.Background(), &project.Project{ID: projectID, Name: "Cuan", DefaultBranch: "main", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	s.projectSvc = project.NewService(store, nil, "fixture-auth-secret", t.TempDir())
+	roomID, messageID := db.GenerateUUID(), db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(context.Background(), &db.ProjectRoom{ID: roomID, ProjectID: projectID, Title: "Project access"}); err != nil {
+		t.Fatal(err)
+	}
+	form, err := json.Marshal(InboxSecretInput{
+		Label: "VPS access", Target: "project_env", Params: map[string]string{"project_id": projectID},
+		Fields: []InboxSecretInputField{{Name: "VPS_HOST", Label: "Host", Secret: boolPtr(false)}, {Name: "VPS_USER", Label: "Username", Secret: boolPtr(false)}, {Name: "VPS_PASSWORD", Label: "Password"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.projectStudioRepo.CreateMessage(context.Background(), &db.ProjectMessage{ID: messageID, RoomID: roomID, AuthorType: "agent", AuthorID: "agent_cuan", Content: "Masukkan akses di formulir.\n```cuan-secret\n" + string(form) + "\n```", CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]string{"VPS_HOST": "203.0.113.12", "VPS_USER": "deploy", "VPS_PASSWORD": "fixture-vps-secret"}
+	body, _ := json.Marshal(submitInboxSecretRequest{Values: values})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/conversations/"+roomID+"/messages/"+messageID+"/secret", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	s.Router().ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("project access form submission failed: %d %s", response.Code, response.Body.String())
+	}
+	messages, err := s.projectStudioRepo.ListMessagesByRoomID(context.Background(), roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range messages {
+		for _, value := range values {
+			if strings.Contains(message.Content, value) {
+				t.Fatalf("submitted value persisted in chat message %s", message.ID)
+			}
+		}
+	}
+	saved, err := s.projectSvc.Get(context.Background(), projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(saved.Metadata), "fixture-vps-secret") || strings.Contains(project.SettingsFromMetadata(saved.Metadata).Environment, "203.0.113.12") {
+		t.Fatal("project metadata contains plaintext chat-supplied access")
+	}
+	if got, err := s.projectSvc.ResolveResourceSecret(context.Background(), projectID, "VPS_PASSWORD"); err != nil || got != values["VPS_PASSWORD"] {
+		t.Fatalf("authorized runtime cannot resolve submitted project credential: got=%q err=%v", got, err)
 	}
 }
 
@@ -325,7 +382,7 @@ func TestMultiFieldSecretInput_ProjectEnv(t *testing.T) {
 	s, _ := setupTestChatServer(t)
 	store := project.NewMemoryStore()
 	const projectID = "proj_vps"
-	if err := store.CreateProject(context.Background(), &project.Project{ID: projectID, Name: "Cuan", DefaultBranch: "dev", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}); err != nil {
+	if err := store.CreateProject(context.Background(), &project.Project{ID: projectID, Name: "Cuan", DefaultBranch: "dev", Metadata: json.RawMessage(`{"cuan_settings":{"environment":"KEEP=preserved\nNEW_VPS_IP=legacy-plaintext"}}`), CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	s.projectSvc = project.NewService(store, nil, "test-auth-secret", t.TempDir())
@@ -344,8 +401,37 @@ func TestMultiFieldSecretInput_ProjectEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := project.ParseEnvironment(project.SettingsFromMetadata(saved.Metadata).Environment)
-	if got["NEW_VPS_IP"] != "203.0.113.10" || got["NEW_VPS_USER"] != "ubuntu" || got["NEW_VPS_SSH_PASSWORD"] != "super-secret-password" {
-		t.Fatalf("unexpected saved env map: %#v", got)
+	settings := project.SettingsFromMetadata(saved.Metadata)
+	if strings.Contains(settings.Environment, "203.0.113.10") || strings.Contains(settings.Environment, "ubuntu") || strings.Contains(settings.Environment, "super-secret-password") {
+		t.Fatalf("project settings contain plaintext values: %q", settings.Environment)
+	}
+	if settings.Environment != "KEEP=preserved" {
+		t.Fatalf("encrypted save did not preserve unrelated settings and remove the old plaintext key: %q", settings.Environment)
+	}
+	for key, want := range map[string]string{
+		"NEW_VPS_IP": "203.0.113.10", "NEW_VPS_USER": "ubuntu", "NEW_VPS_SSH_PASSWORD": "super-secret-password",
+	} {
+		got, resolveErr := s.projectSvc.ResolveResourceSecret(context.Background(), projectID, key)
+		if resolveErr != nil || got != want {
+			t.Fatalf("encrypted project value %s unavailable at runtime: got=%q err=%v", key, got, resolveErr)
+		}
+	}
+	values, secrets := s.projectSvc.DeployEnvironmentForProject(projectID, saved.Metadata)
+	if values["NEW_VPS_IP"] != "203.0.113.10" || values["NEW_VPS_USER"] != "ubuntu" || values["NEW_VPS_SSH_PASSWORD"] != "super-secret-password" {
+		t.Fatalf("encrypted project values unavailable for execution: %#v", values)
+	}
+	if !strings.Contains(strings.Join(secrets, "\n"), "super-secret-password") {
+		t.Fatal("deployment secret redaction list omitted the encrypted password")
+	}
+	if _, _, err := s.processInboxSecretFieldsTarget(context.Background(), "room", "msg", sec, map[string]string{
+		"NEW_VPS_IP":           "203.0.113.11",
+		"NEW_VPS_USER":         "deploy",
+		"NEW_VPS_SSH_PASSWORD": "rotated-secret-password",
+	}); err != nil {
+		t.Fatalf("credential rotation failed: %v", err)
+	}
+	rotated, err := s.projectSvc.ResolveResourceSecret(context.Background(), projectID, "NEW_VPS_SSH_PASSWORD")
+	if err != nil || rotated != "rotated-secret-password" {
+		t.Fatalf("rotated credential unavailable: got=%q err=%v", rotated, err)
 	}
 }
