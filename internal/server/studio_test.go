@@ -40,7 +40,7 @@ func TestStudioGoalAcceptanceAndReplay(t *testing.T) {
 		t.Fatal("ordinary Studio goal started task execution")
 	}
 	room, err := s.projectStudioRepo.GetRoomByID(context.Background(), accepted.ConversationID)
-	if err != nil || roomAgentID(room.Topic) != "agent_lifecycle" {
+	if err != nil || roomAgentID(room.Topic) != "agent_cuan" {
 		t.Fatal(room, err)
 	}
 	for _, invalid := range []string{`{}`, `{"goal":"hello","request_id":"bad"}`, `{"goal":"","request_id":"` + db.GenerateUUID() + `"}`} {
