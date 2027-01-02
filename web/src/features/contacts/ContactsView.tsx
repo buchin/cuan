@@ -7,6 +7,7 @@ import { Avatar } from '../../components/ui/Avatar'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
 import { useArchivedItems, ArchiveNotice } from '../../hooks/useArchivedItems'
 import { ContactMemoryPanel } from './ContactMemoryPanel'
+import { ContactCredentialsPanel } from './ContactCredentialsPanel'
 import { BroadcastAudiencePanel } from './BroadcastAudiencePanel'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -764,6 +765,8 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                       noteDirty.current = dirty
                     }}
                   />
+
+                  <ContactCredentialsPanel contactId={selected.id} />
 
                   {/* Tags Section: Bear-style Hashtags at Bottom */}
                   <section

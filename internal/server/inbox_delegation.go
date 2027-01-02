@@ -1035,6 +1035,9 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		if ownerAuthorizedCustomerCreds {
 			instructions += "\n\n" + customerCredentialHygieneNote
 		}
+		if credSummary := s.formatContactCredentialSummary(ctx, q.RoomID); credSummary != "" {
+			instructions += "\n\n" + credSummary
+		}
 		if d.batchTotal > 1 {
 			instructions += "\n\nReport actual progress and verification evidence. Stay strictly within this single task's scope (do NOT absorb sibling batch items). Negative boundaries and explicit requests from the conversation history above apply to this item; do not introduce unsolicited redesigns or expand scope beyond what was asked."
 		} else {

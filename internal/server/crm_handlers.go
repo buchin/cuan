@@ -34,8 +34,9 @@ type CRMContact struct {
 
 type crmStore struct {
 	sync.Mutex
-	contacts map[string]CRMContact
-	memory   map[string]ContactMemory
+	contacts    map[string]CRMContact
+	memory      map[string]ContactMemory
+	credentials map[string]ContactCredential
 }
 
 func scanCRM(row interface{ Scan(...any) error }) (CRMContact, error) {
