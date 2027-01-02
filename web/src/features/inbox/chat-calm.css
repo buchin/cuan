@@ -617,7 +617,10 @@
   .message-menu-trigger:focus-visible {
     opacity: 1;
     pointer-events: auto;
-    background: var(--wa-incoming);
+    background: transparent;
+  }
+  .message-menu-trigger:hover {
+    background: color-mix(in srgb, var(--wa-text) 6%, transparent);
   }
 }
 

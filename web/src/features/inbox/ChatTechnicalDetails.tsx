@@ -98,7 +98,7 @@ export function ChatTechnicalDetails({
     <div
       data-testid="chat-technical-details"
       data-open={open ? 'true' : 'false'}
-      className="chat-technical-details my-2 w-full min-w-0 max-w-full overflow-hidden rounded-lg border border-border/40 bg-muted/20"
+      className="chat-technical-details my-2 w-full min-w-0 max-w-full overflow-hidden rounded-xl border-0 bg-foreground/[0.04]"
     >
       <button
         type="button"
