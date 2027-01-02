@@ -6,10 +6,16 @@ work when needed. You do not need to choose an agent or fill in a task form.
 
 ## Choose a deployment path
 
-Native Linux is the verified path for AGY chat and task execution. Docker Compose
-starts the web application and PostgreSQL; the stock image does **not** include
-an authenticated AI CLI or a verified nested AGY sandbox. Application health does
-not prove agent readiness. See [sandbox prerequisites](chat-sandbox.md).
+| Install/runtime | What is supported |
+| --- | --- |
+| Native Linux service | Verified AGY chat and task execution after installing the native runtime, completing provider sign-in, and checking readiness. |
+| Docker Compose | Web application and PostgreSQL. The stock image does not include an authenticated AI CLI or a verified nested AGY sandbox. |
+| Other provider runtimes | Follow provider-specific setup and readiness checks. This guide does not establish that a provider CLI works inside stock Docker. |
+
+No installer command by itself completes AI setup. The native AGY path needs a
+Linux service user, persistent HOME, sandbox, provider sign-in, and a harmless
+chat/task check. See [sandbox prerequisites](chat-sandbox.md). A healthy web app
+or database does not prove that an agent can answer or execute work.
 
 Allow at least 2 GB RAM for the application/build, with additional capacity for
 concurrent AI processes. Use persistent storage, Git, PostgreSQL 16, and HTTPS for
@@ -137,8 +143,9 @@ chat/task execution. Other supported provider paths keep their own setup checks.
    For native AGY, run
    `sudo python3 scripts/setup-agent-runtime.py --user cuan`, replacing `cuan`
    with the actual non-root service user. This sets up the verified official CLI
-   and sandbox together. Ensure `$HOME/.local/bin` is on the service PATH. Complete Google sign-in inside **Settings → Agents** so the
-   account uses its dedicated persistent profile. Retain profiles with backups.
+   and sandbox together. Ensure `$HOME/.local/bin` is on the service PATH. Complete
+   Google sign-in inside **Settings → Agents** so the account uses its dedicated
+   persistent profile. Retain profiles with backups.
 3. Verify with `sudo python3 scripts/setup-agent-runtime.py --user cuan --check`.
    This checks CLI startup inside isolation without accessing accounts or using
    provider quota. It does not establish authentication or task readiness. See the
