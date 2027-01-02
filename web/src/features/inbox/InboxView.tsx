@@ -2311,9 +2311,16 @@ export function InboxView({
                           )
                         }
                         if (isFormattedMessage) {
+                          const showInlineTodoList =
+                            (isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) &&
+                            linkedTasksForMsg.length > 0 &&
+                            !(msg.work_update?.kind === 'result' && linkedTasksForMsg.length === 1)
+                          const displayedContent = showInlineTodoList
+                            ? msgContent.replace(/\n*\[(?:View work|Lihat pekerjaan)\]\(\/projects\/[^)]+\/tasks\/[^)]+\)/gi, '').trim()
+                            : msgContent
                           return (
                             <MessageContent
-                              content={msgContent}
+                              content={displayedContent}
                               hideTaskActions={Boolean(linkedTaskForMsg || isSupersededTaskMessage)}
                               receiptExtraction={msg.receipt_extraction}
                               onTaskClick={handleTaskDetailsClick}
