@@ -69,7 +69,12 @@ export function InlineTaskTodoList({
       <ul className="divide-y divide-border/15">
         {ordered.map((task) => {
           const isDone = isTaskDone(task)
-          const isBlocked = !isDone && (task.status === 'blocked' || workStatus(task) === 'Needs attention')
+          const isBlocked =
+            !isDone &&
+            task.status !== 'doing' &&
+            task.status !== 'review' &&
+            task.status !== 'queued' &&
+            (task.status === 'blocked' || workStatus(task) === 'Needs attention')
           const progressText = isDone
             ? isID
               ? 'Selesai'
