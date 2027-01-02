@@ -64,6 +64,12 @@ retain their previous behavior and allow all discovered tools until an
 operator narrows that list. New tools discovered after an explicit list is
 saved remain blocked until an operator allows them.
 
+Review existing connections in each agent's skill settings. A legacy connection
+with no saved list is shown with its current tools enabled; changing a tool
+permission saves an explicit list for that agent and connector. Check the full
+list before saving so tools that should remain available stay enabled. Repeat the
+review for each agent that uses the connector.
+
 Where a provider supports it, use a read-only credential or a separate server
 configuration for read-only work as an additional boundary. Do not claim that
 MCP tool discovery is a security review.
