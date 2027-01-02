@@ -35,9 +35,13 @@ Punya segudang ide proyek digital — dari website, toko online, script otomatis
 
 ---
 
-## ⚡ Coba dalam 30 Detik (Quick Start)
+## ⚡ Instal Cuan
 
-Jalankan Cuan di komputer lokal (Mac/Windows/Linux) atau server pribadi (VPS) dengan 1 baris perintah:
+Installer satu perintah menyiapkan aplikasi Cuan. Untuk menjalankan AI dan tugas,
+ikuti [panduan setup AI pertama](docs/guides/onboarding.md): jalur AI AGY yang
+terverifikasi memerlukan runtime native Linux, sandbox, dan sign-in provider.
+Docker Compose menyediakan aplikasi dan PostgreSQL; image bawaan belum menyertakan
+runtime AGY yang terautentikasi. Status aplikasi sehat tidak berarti AI siap.
 
 ### Opsi 1: 1 Baris Perintah Universal (Komputer Lokal)
 
@@ -52,7 +56,7 @@ irm https://cuan.work/install.ps1 | iex
 ```
 *(Installer otomatis mendeteksi OS, menyiapkan folder data `~/.cuan` atau `%USERPROFILE%\.cuan`, memverifikasi Docker Desktop, dan membuka browser ke `http://localhost:8080`).*
 
-### Opsi 2: 1 Baris Perintah Linux (VPS + Domain Pribadi)
+### Opsi 2: Linux (VPS + Domain Pribadi)
 
 Arahkan DNS A-Record (misal `cuan.bisnisanda.com`) ke IP VPS Anda, lalu jalankan:
 
@@ -83,7 +87,7 @@ go run ./cmd/server
 
 Panduan lengkap, konfigurasi AI, dan operasional server dipusatkan di **[cuan.work/docs](https://cuan.work/docs)**:
 
-- 🚀 [Panduan Memulai & Instalasi 30 Detik](https://cuan.work/docs/getting-started)
+- 🚀 [Panduan Memulai & Setup AI](https://cuan.work/docs/getting-started)
 - 🌐 [Menghubungkan Domain Pribadi (cuan.bisnisanda.com) & HTTPS](https://cuan.work/docs/getting-started#domain-setup)
 - 🤖 [Menghubungkan AI (Claude Pro, ChatGPT Plus, DeepSeek, OpenAI)](https://cuan.work/docs/ai-providers)
 - 📁 [Proyek & Task Otonom (Pendelegasian & Human Approval)](https://cuan.work/docs/projects-tasks)
