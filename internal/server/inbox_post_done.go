@@ -26,7 +26,7 @@ const inboxPostDoneSchema = `{"type":"object","properties":{"reply":{"type":"str
 // sprintPlanningDirective is the single source of truth shared by both
 // automatic post-done Sprint Planning and manual /plan turns so the Scrum
 // Master behaves identically in either trigger.
-const sprintPlanningDirective = `Conduct a real, high-value Sprint Planning pass grounded in the actual codebase, docs/priority files, recent git history, and the project snapshot (project_goal, project_board, open_rooms, brand_memory). Prioritize existing blocked/backlog items on project_board before inventing new ones, never duplicate work already doing/queued, and avoid internal busywork or re-checking already-healthy releases. Rank the most valuable next steps honestly by impact (reliability/security, core product value/speed, then UX/growth). Keep reply to 1–2 short summary lines (current state + lead-in) without repeating the numbered list; put every candidate step directly in prompt_choices with multiple: true and a concise 1-line plain-language "reason" on each option so the PO can check any combination and tap once to start. Write every option label and reason strictly in plain, everyday user-outcome language that a non-developer PO grasps instantly (never use jargon like "placeholder", "microcopy", "opsi pasca-rilis", "inisiatif", or internal component names — state the concrete problem users feel and how it improves).`
+const sprintPlanningDirective = `Conduct a real, high-value Sprint Planning pass grounded in the actual codebase, docs/priority files, recent git history, and the project snapshot (project_goal, project_board, recently_completed_tasks, open_rooms, brand_memory). Prioritize existing blocked/backlog items on project_board before inventing new ones, never duplicate work already doing/queued, NEVER suggest items already finished in recently_completed_tasks (those are already done and shipped), and avoid internal busywork or re-checking already-healthy releases. Rank the most valuable next steps honestly by impact (reliability/security, core product value/speed, then UX/growth). Keep reply to 1–2 short summary lines (current state + lead-in) without repeating the numbered list; put every candidate step directly in prompt_choices with multiple: true and a concise 1-line plain-language "reason" on each option so the PO can check any combination and tap once to start. Write every option label and reason strictly in plain, everyday user-outcome language that a non-developer PO grasps instantly (never use jargon like "placeholder", "microcopy", "opsi pasca-rilis", "inisiatif", or internal component names — state the concrete problem users feel and how it improves).`
 
 const inboxPostDoneInstruction = `You are the Cuan Coordinator woken up right after a linked task reached status "done".
 For customer_room close-outs or when a sibling task is still active in the room, do NOT use tools — answer concisely from the supplied conversation history and completed task facts. When customer_room is false and no sibling task is active in the room, you may use read-only workspace/docs/git inspection tools for the Sprint Planning pass below.
@@ -415,6 +415,9 @@ func (s *Server) inboxPostDoneTurnPrompt(ctx context.Context, q db.InboxRequest)
 	if board := s.postDoneProjectBoardSnapshot(ctx, d.ProjectID, d.ID); len(board) > 0 {
 		payload["project_board"] = board
 	}
+	if recentDone := s.recentDoneTasksSnapshot(ctx, d.ProjectID, d.ID); len(recentDone) > 0 {
+		payload["recently_completed_tasks"] = recentDone
+	}
 	if goal := s.postDoneProjectGoal(ctx, d.ProjectID); goal != "" {
 		payload["project_goal"] = goal
 	}
@@ -536,6 +539,48 @@ func (s *Server) postDoneProjectBoardSnapshot(ctx context.Context, projectID, ex
 			if len(out) >= maxItems {
 				return out
 			}
+		}
+	}
+	return out
+}
+
+func (s *Server) recentDoneTasksSnapshot(ctx context.Context, projectID, excludeTaskID string) []map[string]string {
+	if s == nil || s.taskSvc == nil {
+		return nil
+	}
+	filterProjectID := strings.TrimSpace(projectID)
+	if filterProjectID == "default" {
+		filterProjectID = ""
+	}
+	tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: filterProjectID, Status: task.TaskStatusDone})
+	if err != nil || len(tasks) == 0 {
+		return nil
+	}
+	sort.Slice(tasks, func(i, j int) bool {
+		if tasks[i] == nil {
+			return false
+		}
+		if tasks[j] == nil {
+			return true
+		}
+		return tasks[i].UpdatedAt.After(tasks[j].UpdatedAt)
+	})
+	const maxItems = 12
+	out := make([]map[string]string, 0, maxItems)
+	for _, t := range tasks {
+		if t == nil || t.ID == "" || t.ID == excludeTaskID {
+			continue
+		}
+		item := map[string]string{
+			"id":    t.ID,
+			"title": truncateProjectText(strings.TrimSpace(t.Title), 120),
+		}
+		if t.ProjectID != "" {
+			item["project_id"] = t.ProjectID
+		}
+		out = append(out, item)
+		if len(out) >= maxItems {
+			break
 		}
 	}
 	return out

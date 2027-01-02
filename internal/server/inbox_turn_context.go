@@ -194,6 +194,9 @@ func (s *Server) inboxSlashCommandContext(ctx context.Context, q db.InboxRequest
 	if board := s.postDoneProjectBoardSnapshot(ctx, projectID, ""); len(board) > 0 {
 		snapshot["project_board"] = board
 	}
+	if recentDone := s.recentDoneTasksSnapshot(ctx, projectID, ""); len(recentDone) > 0 {
+		snapshot["recently_completed_tasks"] = recentDone
+	}
 	if openRooms := s.postDoneOpenRoomsSnapshot(ctx, q.RoomID); len(openRooms) > 0 {
 		snapshot["open_rooms"] = openRooms
 	}
