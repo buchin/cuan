@@ -471,9 +471,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		  )
 		ORDER BY
 			CASE WHEN $11 != '' AND a.task_id = $11 THEN 0 ELSE 1 END ASC,
-			(CASE WHEN COALESCE(a.attempt_number, 1) > 1
-				THEN a.created_at - INTERVAL '` + continuationPriorityIntervalSQL() + `'
-				ELSE a.created_at END) ASC,
+			t.created_at ASC,
 			a.created_at ASC
 		LIMIT 1
 		FOR UPDATE OF a SKIP LOCKED
