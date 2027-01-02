@@ -36,7 +36,7 @@ func (s *Server) applyInboxContactMemory(ctx context.Context, q db.InboxRequest,
 	}
 	normalized := strings.ReplaceAll(strings.TrimSpace(content), "\r\n", "\n")
 	start := strings.Index(normalized, marker)
-	if start < 0 || strings.Count(normalized, marker) != 1 || !strings.HasSuffix(normalized, "```") || strings.Contains(normalized, "```cuan-delegate") || strings.Contains(normalized, "```cuan-task") || strings.Contains(normalized, "```cuan-approval") {
+	if start < 0 || strings.Count(normalized, marker) != 1 || !strings.HasSuffix(normalized, "```") || strings.Contains(normalized, "```cuan-delegate") || strings.Contains(normalized, "```cuan-task") || strings.Contains(normalized, "```cuan-approval") || strings.Contains(normalized, "```cuan-credential") {
 		return fail("invalid memory action. Please try again.")
 	}
 	var action inboxMemoryAction

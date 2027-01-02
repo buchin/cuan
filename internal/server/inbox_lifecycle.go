@@ -307,6 +307,8 @@ func (s *Server) applyInboxReplyActions(ctx context.Context, q db.InboxRequest, 
 	}
 	if strings.Contains(output, "```cuan-memory") {
 		return s.applyInboxContactMemory(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-credential") {
+		return s.applyInboxContactCredential(ctx, q, output)
 	} else if strings.Contains(output, "```cuan-task-cancel") {
 		return s.applyInboxTaskCancel(ctx, q, output)
 	} else if strings.Contains(output, "```cuan-task-reopen") {

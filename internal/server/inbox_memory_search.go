@@ -31,7 +31,7 @@ func (s *Server) inboxMemorySearchResults(ctx context.Context, q db.InboxRequest
 	if q.OwnerID == "" || q.AgentID == "" || start < 0 || !strings.HasSuffix(raw, "```") || strings.Count(raw, marker) != 1 {
 		return "", true, bad
 	}
-	for _, kind := range []string{"cuan-memory", "cuan-delegate", "cuan-task", "cuan-approval"} {
+	for _, kind := range []string{"cuan-memory", "cuan-credential", "cuan-delegate", "cuan-task", "cuan-approval"} {
 		if strings.Contains(raw, "```"+kind) {
 			return "", true, bad
 		}

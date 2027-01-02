@@ -385,9 +385,72 @@ func (s *Server) findContactForRoom(ctx context.Context, roomID string) (CRMCont
 	return CRMContact{}, false
 }
 
+// handleTaskAgentContactCredentials lists saved CRM credential metadata
+// strictly scoped to the contact bound to the task's SourceRoomID. Plaintext
+// secrets are never included in list responses.
+func (s *Server) handleTaskAgentContactCredentials(w http.ResponseWriter, r *http.Request) {
+	_, detail, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	contact, found := s.findContactForRoom(r.Context(), detail.SourceRoomID)
+	if !found {
+		respondJSON(w, http.StatusOK, map[string]any{"items": []ContactCredential{}})
+		return
+	}
+	items, err := s.credentialList(r.Context(), contact.ID)
+	if err != nil {
+		respondJSONError(w, http.StatusInternalServerError, "failed to load credentials")
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"contact_id": contact.ID, "items": items})
+}
+
+// handleTaskAgentContactCredentialReveal decrypts a single CRM credential
+// strictly scoped to the contact bound to the task's SourceRoomID.
+func (s *Server) handleTaskAgentContactCredentialReveal(w http.ResponseWriter, r *http.Request) {
+	_, detail, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	credID := strings.TrimSpace(chi.URLParam(r, "credID"))
+	if !db.IsValidUUID(credID) {
+		respondJSONError(w, http.StatusBadRequest, "invalid credential id")
+		return
+	}
+	contact, found := s.findContactForRoom(r.Context(), detail.SourceRoomID)
+	if !found {
+		respondJSONError(w, http.StatusNotFound, "credential not found")
+		return
+	}
+	existing, err := s.credentialFind(r.Context(), contact.ID, credID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			respondJSONError(w, http.StatusNotFound, "credential not found")
+			return
+		}
+		respondJSONError(w, http.StatusInternalServerError, "failed to load credential")
+		return
+	}
+	secret, err := agent.DecryptCredential(existing.SecretCiphertext)
+	if err != nil {
+		respondJSONError(w, http.StatusInternalServerError, "failed to decrypt credential")
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]string{
+		"id":       existing.ID,
+		"label":    existing.Label,
+		"host":     existing.Host,
+		"username": existing.Username,
+		"secret":   secret,
+	})
+}
+
 // formatContactCredentialSummary lists saved CRM credential metadata (never
 // plaintext secrets!) so a worker executing an Owner-authorized customer task
-// knows what access records exist on the contact.
+// knows what access records exist on the contact and how to fetch them safely.
 func (s *Server) formatContactCredentialSummary(ctx context.Context, roomID string) string {
 	contact, ok := s.findContactForRoom(ctx, roomID)
 	if !ok {
@@ -407,10 +470,14 @@ func (s *Server) formatContactCredentialSummary(ctx context.Context, roomID stri
 		if c.Username != "" {
 			parts = append(parts, "user="+c.Username)
 		}
-		b.WriteString("- " + strings.Join(parts, " | ") + " (secret stored encrypted on contact " + contact.ID + ", credential " + c.ID + ")\n")
+		b.WriteString("- " + strings.Join(parts, " | ") + " (contact " + contact.ID + ", credential_id=" + c.ID + ")\n")
 		if c.Notes != "" {
 			b.WriteString("  Notes: " + c.Notes + "\n")
 		}
 	}
+	b.WriteString("To read/reveal a secret at runtime (using CUAN_TASK_CAPABILITY_JSON `api` and Bearer `token`):\n")
+	b.WriteString("- List metadata: `GET <api>/contact-credentials`\n")
+	b.WriteString("- Reveal secret: `POST <api>/contact-credentials/<credential_id>/reveal`\n")
+	b.WriteString("Credential hygiene: never print, log, echo, commit, or include the revealed secret in chat replies, task summaries, or diffs.")
 	return strings.TrimRight(b.String(), "\n")
 }

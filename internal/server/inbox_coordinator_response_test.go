@@ -33,6 +33,7 @@ func TestCoordinatorResponseActionsUseExistingContracts(t *testing.T) {
 		{"delegation", inboxDelegation{Title: "Build calculator", Description: "Deliver and verify the approved calculator.", ProjectID: "default", AuthorizationID: "owner-message"}, "cuan-delegate"},
 		{"delegation", inboxDelegation{TaskID: "existing-task", Revision: "Gap: missing download. Area: existing output. Verify download. Finish when attached.", ProjectID: "default", AuthorizationID: "original-approval"}, "cuan-delegate"},
 		{"memory", inboxMemoryAction{ContactID: "contact", Kind: "note", Body: "Enjoys hiking", AuthorizationID: "owner-message"}, "cuan-memory"},
+		{"contact_credential", inboxContactCredentialAction{Label: "VPS Dracin", Host: "202.155.94.46", Username: "root", Secret: "pw-placeholder", AuthorizationID: "owner-message"}, "cuan-credential"},
 		{"memory_search", inboxMemorySearch{Query: "hiking", AuthorizationID: "owner-message"}, "cuan-search"},
 		{"task_draft", InboxTaskDraft{Title: "Draft calculator", Description: "Draft only", ProjectID: "default"}, "cuan-task"},
 		{"task_cancel", inboxTaskCancelAction{TaskID: "task-123", Reason: "User decided to cancel"}, "cuan-task-cancel"},
@@ -235,6 +236,7 @@ func coordinatorFixtureResponse(content string) string {
 		"cuan-approval":    "approval",
 		"cuan-delegate":    "delegation",
 		"cuan-memory":      "memory",
+		"cuan-credential":  "contact_credential",
 		"cuan-search":      "memory_search",
 		"cuan-task":        "task_draft",
 		"cuan-task-cancel": "task_cancel",
@@ -741,7 +743,7 @@ func TestDeniedToolRecoveryAllowsOnlyFreshUnexecutedProposal(t *testing.T) {
 }
 
 func TestReadOnlyRecoveryNeverSalvagesApplicationMarkers(t *testing.T) {
-	for _, marker := range []string{"cuan-memory", "cuan-search", "cuan-task", "cuan-task-cancel", "cuan-task-reopen", "cuan-prompt", "cuan-customer-reply", "cuan-approval", "cuan-delegate", "cuan-title"} {
+	for _, marker := range []string{"cuan-memory", "cuan-credential", "cuan-search", "cuan-task", "cuan-task-cancel", "cuan-task-reopen", "cuan-prompt", "cuan-customer-reply", "cuan-approval", "cuan-delegate", "cuan-title"} {
 		text := "Recovered text\n```" + marker + "\n{}\n```"
 		wrapped, _ := json.Marshal(map[string]any{"reply": text, "topic_title": "", "action": nil, "extra": "lenient"})
 		for _, raw := range []string{text, string(wrapped)} {

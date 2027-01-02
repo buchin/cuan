@@ -40,7 +40,7 @@ func inboxResponseDiagnostic(raw string) string {
 	}
 	if json.Unmarshal(fields["action"], &action) == nil && string(fields["action"]) != "null" {
 		switch action.Kind {
-		case "approval", "delegation", "memory", "memory_search", "task_draft", "task_cancel", "task_reopen", "task_link", "prompt_choices", "secret_input", "mcp_input", "customer_reply", "schedule", "project", "skill", "team", "brain", "brand_memory":
+		case "approval", "delegation", "memory", "contact_credential", "memory_search", "task_draft", "task_cancel", "task_reopen", "task_link", "prompt_choices", "secret_input", "mcp_input", "customer_reply", "schedule", "project", "skill", "team", "brain", "brand_memory":
 		default:
 			return "Response format: unsupported action kind."
 		}
@@ -98,6 +98,15 @@ func inboxResponseDiagnostic(raw string) string {
 				return "Response format: brand memory payload fields or types rejected."
 			}
 			if _, _, err := parseInboxBrandMemory("```cuan-brand-memory\n" + string(action.Payload) + "\n```"); err != nil {
+				return "Response format: " + err.Error()
+			}
+		}
+		if action.Kind == "contact_credential" {
+			var payload inboxContactCredentialAction
+			if strictCoordinatorJSON(action.Payload, &payload) != nil {
+				return "Response format: contact credential payload fields or types rejected."
+			}
+			if _, _, err := parseInboxContactCredential("```cuan-credential\n" + string(action.Payload) + "\n```"); err != nil {
 				return "Response format: " + err.Error()
 			}
 		}
