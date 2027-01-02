@@ -395,23 +395,7 @@ func (s *Server) processInboxSecretFieldsTarget(ctx context.Context, roomID, mes
 		if err != nil || curr == nil {
 			return "", http.StatusNotFound, errors.New("Project tidak ditemukan")
 		}
-		settings := project.SettingsFromMetadata(curr.Metadata)
-		envMap := parseEnvLines(settings.Environment)
-		for k, v := range values {
-			envMap[k] = v
-		}
-		_, err = s.projectSvc.UpdateSettings(ctx, curr.ID, project.UpdateSettingsRequest{
-			Name:              curr.Name,
-			RepoURL:           curr.RepoURL,
-			DefaultBranch:     curr.DefaultBranch,
-			Goal:              settings.Goal,
-			Instructions:      settings.Instructions,
-			DeployBranch:      settings.DeployBranch,
-			DeployScript:      settings.DeployScript,
-			AutoDeploy:        settings.AutoDeploy,
-			Environment:       serializeEnvLines(envMap),
-			ExpectedUpdatedAt: curr.UpdatedAt,
-		})
+		_, err = s.projectSvc.UpsertEnvironmentSecrets(ctx, curr.ID, values)
 		if err != nil {
 			return "", http.StatusInternalServerError, fmt.Errorf("Gagal menyimpan environment variable: %v", err)
 		}
@@ -519,21 +503,7 @@ func (s *Server) processInboxSecretTarget(ctx context.Context, roomID, messageID
 		if err != nil || curr == nil {
 			return "", http.StatusNotFound, errors.New("Project tidak ditemukan")
 		}
-		settings := project.SettingsFromMetadata(curr.Metadata)
-		envMap := parseEnvLines(settings.Environment)
-		envMap[envKey] = secretValue
-		_, err = s.projectSvc.UpdateSettings(ctx, curr.ID, project.UpdateSettingsRequest{
-			Name:              curr.Name,
-			RepoURL:           curr.RepoURL,
-			DefaultBranch:     curr.DefaultBranch,
-			Goal:              settings.Goal,
-			Instructions:      settings.Instructions,
-			DeployBranch:      settings.DeployBranch,
-			DeployScript:      settings.DeployScript,
-			AutoDeploy:        settings.AutoDeploy,
-			Environment:       serializeEnvLines(envMap),
-			ExpectedUpdatedAt: curr.UpdatedAt,
-		})
+		_, err = s.projectSvc.UpsertEnvironmentSecrets(ctx, curr.ID, map[string]string{envKey: secretValue})
 		if err != nil {
 			return "", http.StatusInternalServerError, fmt.Errorf("Gagal menyimpan environment variable: %v", err)
 		}

@@ -1440,6 +1440,78 @@ func (s *Service) ImportEnvironmentSecret(ctx context.Context, id, key, value st
 	return next.UpdatedAt, nil
 }
 
+// UpsertEnvironmentSecrets stores project environment values encrypted in
+// project metadata. Existing encrypted values are rotated in place; matching
+// legacy plaintext entries are removed from ordinary settings in the same CAS.
+func (s *Service) UpsertEnvironmentSecrets(ctx context.Context, id string, values map[string]string) (time.Time, error) {
+	if len(values) == 0 || s == nil || s.store == nil || s.authSecret == "" {
+		return time.Time{}, errors.New("project environment encryption is unavailable")
+	}
+	for key, value := range values {
+		if ValidateImportedEnvironmentSecret(key, value) != nil {
+			return time.Time{}, errors.New("invalid project environment entry")
+		}
+	}
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	current, err := s.store.GetProject(ctx, id)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if current == nil {
+		return time.Time{}, ErrProjectNotFound
+	}
+	metadata := map[string]json.RawMessage{}
+	if len(current.Metadata) > 0 && json.Unmarshal(current.Metadata, &metadata) != nil || metadata == nil {
+		return time.Time{}, errors.New("project metadata is invalid")
+	}
+	const encryptedEnvironmentKey = "cuan_encrypted_environment"
+	secrets := map[string]string{}
+	if raw := metadata[encryptedEnvironmentKey]; len(raw) > 0 && json.Unmarshal(raw, &secrets) != nil {
+		return time.Time{}, errors.New("project environment storage is invalid")
+	}
+	if secrets == nil {
+		secrets = map[string]string{}
+	}
+	settings := SettingsFromMetadata(current.Metadata)
+	for key, value := range values {
+		ciphertext, encryptErr := crypto.Encrypt(value, s.authSecret)
+		if encryptErr != nil {
+			return time.Time{}, errors.New("project environment could not be encrypted")
+		}
+		secrets[key] = ciphertext
+		settings.Environment = removeEnvironmentKey(settings.Environment, key)
+	}
+	metadata[encryptedEnvironmentKey], _ = json.Marshal(secrets)
+	settingsJSON, err := json.Marshal(settings)
+	if err != nil {
+		return time.Time{}, errors.New("project environment could not be saved")
+	}
+	metadata["cuan_settings"] = settingsJSON
+	next := *current
+	next.Metadata, err = json.Marshal(metadata)
+	if err != nil {
+		return time.Time{}, errors.New("project environment could not be saved")
+	}
+	next.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
+	if err := s.saveSettings(ctx, &next, current.UpdatedAt); err != nil {
+		return time.Time{}, err
+	}
+	return next.UpdatedAt, nil
+}
+
+func removeEnvironmentKey(raw, key string) string {
+	prefix := key + "="
+	lines := strings.Split(raw, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		if !strings.HasPrefix(strings.TrimSpace(line), prefix) {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
 // ResolveResourceSecret resolves one project or shared credential for an
 // already-authorized server-side broker invocation. Callers must enforce the
 // current project/task grant before calling; the value must never be serialized
