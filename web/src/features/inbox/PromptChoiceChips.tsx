@@ -53,6 +53,7 @@ export function PromptChoiceChips({
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [otherOpen, setOtherOpen] = useState(false)
   const [otherText, setOtherText] = useState('')
+  const [customOptions, setCustomOptions] = useState<PromptOption[]>([])
   const [inputValue, setInputValue] = useState('')
   const [rangeStart, setRangeStart] = useState('')
   const [rangeEnd, setRangeEnd] = useState('')
@@ -63,7 +64,10 @@ export function PromptChoiceChips({
   const options = prompt?.options ?? []
   const typedInput = prompt?.input
   const isMultiSelect = Boolean(prompt?.multiple) && !typedInput && options.length > 0
-  const multiSelectableOptions = options.filter((opt) => opt.variant !== 'ghost' && opt.id !== 'stop_here')
+  const multiSelectableOptions = [
+    ...options.filter((opt) => opt.variant !== 'ghost' && opt.id !== 'stop_here'),
+    ...customOptions,
+  ]
   const multiStopOptions = options.filter((opt) => opt.variant === 'ghost' || opt.id === 'stop_here')
   const defaultCheckedIds = () => {
     if (!isMultiSelect) return []
@@ -116,6 +120,14 @@ export function PromptChoiceChips({
   const sendOther = () => {
     const label = otherText.trim()
     if (!label) return
+    if (isMultiSelect) {
+      const id = `custom_${customOptions.length + 1}`
+      setCustomOptions((prev) => [...prev, { id, label, variant: 'outline' }])
+      setCheckedIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
+      setOtherText('')
+      setOtherOpen(false)
+      return
+    }
     handleChoose({ id: 'custom', label })
   }
 
