@@ -227,22 +227,11 @@ func isPlainTextLogArtifact(name string) bool {
 // remain strictly idempotent). Only attachments whose filename matches
 // wantedNames are read from disk.
 func (s *Server) existingRoomArtifactHashes(ctx context.Context, roomID, owner, currentMsgID string, wantedNames map[string]struct{}) map[string]string {
-	if s.projectStudioRepo == nil || roomID == "" || owner == "" || len(wantedNames) == 0 {
-		return nil
-	}
-	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
-	if err != nil || len(messages) == 0 {
+	if s.projectStudioRepo == nil || owner == "" || len(wantedNames) == 0 {
 		return nil
 	}
 	seen := make(map[string]string)
-	for _, msg := range messages {
-		if msg.ID == currentMsgID {
-			continue
-		}
-		text, attIDs := decodeAttachmentMessage(msg.Content)
-		if text != "Files from this work session" || len(attIDs) == 0 {
-			continue
-		}
+	recordHashes := func(attIDs []string) {
 		for _, attID := range attIDs {
 			meta, path, err := loadAttachment(owner, attID)
 			if err != nil {
@@ -259,6 +248,30 @@ func (s *Server) existingRoomArtifactHashes(ctx context.Context, roomID, owner, 
 			key := meta.Name + "\x00" + hex.EncodeToString(sum[:])
 			if _, exists := seen[key]; !exists {
 				seen[key] = attID
+			}
+		}
+	}
+	if s.taskSvc != nil && s.taskSvc.Store() != nil && currentMsgID != "" {
+		if activities, err := s.taskSvc.Store().ListActivities(ctx, currentMsgID); err == nil {
+			for _, a := range activities {
+				if a != nil && a.ActivityType == "work_files" {
+					_, attIDs := decodeAttachmentMessage(a.Message)
+					recordHashes(attIDs)
+				}
+			}
+		}
+	}
+	if roomID != "" {
+		if messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID); err == nil {
+			for _, msg := range messages {
+				if msg.ID == currentMsgID {
+					continue
+				}
+				text, attIDs := decodeAttachmentMessage(msg.Content)
+				if text != "Files from this work session" || len(attIDs) == 0 {
+					continue
+				}
+				recordHashes(attIDs)
 			}
 		}
 	}
@@ -299,7 +312,7 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 	if len(files) == 0 {
 		return nil
 	}
-	id := delegationMessageID(key)
+	// Check existing room/activity hashes so identical bytes are reused.
 	foldRoomArtifacts := s.allowsCrossAttemptArtifactFolding(ctx, d, key)
 	var reusedIDs []string
 	if foldRoomArtifacts {
@@ -307,7 +320,7 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 		for _, f := range files {
 			wantedNames[f.attachment.Name] = struct{}{}
 		}
-		existingHashes := s.existingRoomArtifactHashes(ctx, d.SourceRoomID, owner, id, wantedNames)
+		existingHashes := s.existingRoomArtifactHashes(ctx, d.SourceRoomID, owner, d.ID, wantedNames)
 		if len(existingHashes) > 0 {
 			filtered := make([]preparedTaskArtifact, 0, len(files))
 			for _, f := range files {
@@ -367,18 +380,22 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 		}
 	}
 	content := encodeAttachmentMessage("Files from this work session", ids)
-	if d.SourceRoomID == "" {
-		attemptID := ""
-		if d.LatestAttempt != nil {
-			attemptID = d.LatestAttempt.ID
-		}
-		activityID := taskActivityID("task-files", d.ID, key)
+	// Store task output artifacts solely in task_activities ("work_files") so
+	// they remain available to the task drawer, verifier, and completion cards
+	// without inserting ghost "Files from this work session" chat bubbles into
+	// project_messages.
+	attemptID := ""
+	if d.LatestAttempt != nil {
+		attemptID = d.LatestAttempt.ID
+	}
+	activityID := taskActivityID("task-files", d.ID, key)
+	if s.taskSvc != nil && s.taskSvc.Store() != nil {
 		if activities, err := s.taskSvc.Store().ListActivities(ctx, d.ID); err == nil {
 			for _, existing := range activities {
 				if existing.ID != activityID {
 					continue
 				}
-				if existing.ActivityType == "work_files" && existing.Author == "Cuan" && existing.Message == content && existing.AttemptID != nil && *existing.AttemptID == attemptID {
+				if existing.ActivityType == "work_files" && existing.Author == "Cuan" && existing.Message == content && (attemptID == "" || (existing.AttemptID != nil && *existing.AttemptID == attemptID)) {
 					return nil
 				}
 				return errArtifactDeliveryConflict
@@ -390,56 +407,12 @@ func (s *Server) publishTaskArtifactsWithKey(ctx context.Context, d *task.TaskDe
 		if attemptID != "" {
 			attempt = &attemptID
 		}
-		return s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: activityID, TaskID: d.ID, AttemptID: attempt, ActivityType: "work_files", Author: "Cuan", Message: content, CreatedAt: time.Now().UTC()})
-	}
-	if existing, err := s.projectStudioRepo.GetMessageByID(ctx, id); err == nil && existing != nil {
-		if existing.RoomID == d.SourceRoomID && existing.Content == content {
-			return nil
-		}
-		return errArtifactDeliveryConflict
-	}
-	now := time.Now().UTC()
-	// Coalesce repeated plain-text log uploads with the same filename on the same
-	// task by updating the existing message to point at the newest file, keeping
-	// the Inbox feed calm without losing the latest log contents.
-	if foldRoomArtifacts && len(files) == 1 && isPlainTextLogArtifact(files[0].attachment.Name) && d.SourceMessageID != "" {
-		if messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, d.SourceRoomID); err == nil {
-			for i := len(messages) - 1; i >= 0; i-- {
-				msg := messages[i]
-				if msg.ID == id || msg.ReplyToID == nil || *msg.ReplyToID != d.SourceMessageID {
-					continue
-				}
-				text, attIDs := decodeAttachmentMessage(msg.Content)
-				if text != "Files from this work session" || len(attIDs) != 1 {
-					continue
-				}
-				if meta, _, err := loadAttachment(owner, attIDs[0]); err == nil && meta.Name == files[0].attachment.Name {
-					msg.Content = content
-					msg.UpdatedAt = now
-					if uErr := s.projectStudioRepo.UpdateMessage(ctx, &msg); uErr == nil {
-						s.publishInbox(d.SourceRoomID)
-						return nil
-					}
-					break
-				}
-			}
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: activityID, TaskID: d.ID, AttemptID: attempt, ActivityType: "work_files", Author: "Cuan", Message: content, CreatedAt: time.Now().UTC()}); err != nil {
+			return err
 		}
 	}
-	author := d.AssignedAgent
-	if strings.HasPrefix(key, "task-visual-delivery:") {
-		author = db.AgentIDCuan
+	if d.SourceRoomID != "" {
+		s.publishInbox(d.SourceRoomID)
 	}
-	m := &db.ProjectMessage{ID: id, RoomID: d.SourceRoomID, AuthorType: "agent", AuthorID: author, AuthorName: "Cuan", Content: content, ReplyToID: &d.SourceMessageID, CreatedAt: now, UpdatedAt: now}
-	if err := s.projectStudioRepo.CreateMessage(ctx, m); err != nil {
-		return err
-	}
-	if len(reusedIDs) == 0 && d.LatestAttempt != nil && s.taskSvc != nil && s.taskSvc.Store() != nil {
-		attemptID := d.LatestAttempt.ID
-		activityID := taskActivityID("task-files", d.ID, key)
-		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: activityID, TaskID: d.ID, AttemptID: &attemptID, ActivityType: "work_files", Author: "Cuan", Message: content, CreatedAt: now}); err != nil {
-			log.Printf("[artifacts] task=%s attempt=%s record work_files failed: %v", d.ID, attemptID, err)
-		}
-	}
-	s.publishInbox(d.SourceRoomID)
 	return nil
 }

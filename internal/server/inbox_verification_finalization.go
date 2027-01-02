@@ -107,11 +107,14 @@ func verificationFinalizationNotice(d *task.TaskDetailResponse) string {
 // hashes. The finalizer does not claim to have generated the screenshots.
 func (s *Server) finalizationFiles(ctx context.Context, d *task.TaskDetailResponse, proof *task.VerificationIntent) ([]preparedTaskArtifact, error) {
 	bad := errors.New("saved verification files could not be authenticated")
-	message, err := s.projectStudioRepo.GetMessageByID(ctx, delegationMessageID("task-delivery:"+proof.FinalizeAttemptID))
-	if err != nil || message == nil || message.AuthorType != "agent" || message.RoomID != d.SourceRoomID || message.ReplyToID == nil || *message.ReplyToID != d.SourceMessageID {
-		return nil, bad
+	ids := taskActivityDeliveryAttachmentIDs(d, proof.FinalizeAttemptID, "task-delivery:")
+	if len(ids) == 0 {
+		message, err := s.projectStudioRepo.GetMessageByID(ctx, delegationMessageID("task-delivery:"+proof.FinalizeAttemptID))
+		if err != nil || message == nil || message.AuthorType != "agent" || message.RoomID != d.SourceRoomID || message.ReplyToID == nil || *message.ReplyToID != d.SourceMessageID {
+			return nil, bad
+		}
+		_, ids = decodeAttachmentMessage(message.Content)
 	}
-	_, ids := decodeAttachmentMessage(message.Content)
 	raw, _ := json.Marshal(ids)
 	if len(ids) == 0 || len(ids) > 8 || task.VerificationSummaryHash(string(raw)) != proof.ArtifactManifestHash {
 		return nil, bad

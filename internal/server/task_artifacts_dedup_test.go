@@ -16,7 +16,8 @@ func TestPublishTaskArtifactsDeduplicatesIdenticalRoomFiles(t *testing.T) {
 	t.Setenv("CUAN_ATTACHMENTS_DIR", t.TempDir())
 	ctx := context.Background()
 	repo := db.NewMemoryProjectStudioRepository()
-	srv := &Server{projectStudioRepo: repo}
+	store := task.NewMemoryStore()
+	srv := &Server{projectStudioRepo: repo, taskSvc: task.NewService(store, nil)}
 
 	roomID := db.GenerateUUID()
 	srcMsgID := db.GenerateUUID()
@@ -73,14 +74,21 @@ func TestPublishTaskArtifactsDeduplicatesIdenticalRoomFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(msgs) != 1 {
-		t.Fatalf("expected 1 message after duplicate delivery, got %d", len(msgs))
+	if len(msgs) != 0 {
+		t.Fatalf("expected 0 ghost chat messages after artifact delivery, got %d", len(msgs))
+	}
+	activities, err := store.ListActivities(ctx, "task-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(activities) != 2 {
+		t.Fatalf("expected 2 work_files activities (initial + reused), got %d", len(activities))
 	}
 	if _, _, err := loadAttachment(owner, file2); !os.IsNotExist(err) && err == nil {
 		t.Fatal("duplicate artifact file-2 must not be persisted")
 	}
 
-	// Third attempt with same filename but updated bytes IS delivered.
+	// Third attempt with same filename but updated bytes IS delivered as a new work_files activity.
 	if err := srv.publishTaskArtifacts(ctx, makeDetail("att_3"), owner, []preparedTaskArtifact{
 		makeArtifact(file3, "verify-390.png", imgV2),
 	}); err != nil {
@@ -90,8 +98,15 @@ func TestPublishTaskArtifactsDeduplicatesIdenticalRoomFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(msgs) != 2 {
-		t.Fatalf("expected 2 messages after changed bytes delivery, got %d", len(msgs))
+	if len(msgs) != 0 {
+		t.Fatalf("expected 0 ghost chat messages after changed bytes delivery, got %d", len(msgs))
+	}
+	activities, err = store.ListActivities(ctx, "task-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(activities) != 3 {
+		t.Fatalf("expected 3 work_files activities after changed bytes delivery, got %d", len(activities))
 	}
 }
 
@@ -99,7 +114,8 @@ func TestPublishTaskArtifactsCoalescesUpdatedPlainTextLogsInPlace(t *testing.T) 
 	t.Setenv("CUAN_ATTACHMENTS_DIR", t.TempDir())
 	ctx := context.Background()
 	repo := db.NewMemoryProjectStudioRepository()
-	srv := &Server{projectStudioRepo: repo}
+	store := task.NewMemoryStore()
+	srv := &Server{projectStudioRepo: repo, taskSvc: task.NewService(store, nil)}
 
 	roomID := db.GenerateUUID()
 	srcMsgID := db.GenerateUUID()
@@ -136,12 +152,19 @@ func TestPublishTaskArtifactsCoalescesUpdatedPlainTextLogsInPlace(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(msgs) != 1 {
-		t.Fatalf("expected 1 coalesced log message, got %d", len(msgs))
+	if len(msgs) != 0 {
+		t.Fatalf("expected 0 ghost chat messages for log artifacts, got %d", len(msgs))
 	}
-	_, attIDs := decodeAttachmentMessage(msgs[0].Content)
+	activities, err := store.ListActivities(ctx, "task-log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(activities) != 2 {
+		t.Fatalf("expected 2 attempt-scoped work_files activities, got %d", len(activities))
+	}
+	_, attIDs := decodeAttachmentMessage(activities[1].Message)
 	if len(attIDs) != 1 || attIDs[0] != log2 {
-		t.Fatalf("expected coalesced message to reference newest log %s, got %v", log2, attIDs)
+		t.Fatalf("expected newest work_files activity to reference log %s, got %v", log2, attIDs)
 	}
 }
 
@@ -261,12 +284,15 @@ func TestPublishTaskArtifactsPreservesImmutableManifestForVerificationAndInspect
 	}); err != nil {
 		t.Fatal(err)
 	}
-	msg, err := repo.GetMessageByID(ctx, delegationMessageID("task-delivery:"+verifAttempt.ID))
-	if err != nil || msg == nil {
-		t.Fatalf("verification attempt delivery message missing: %v", err)
+	verifDetail, err = srv.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, ids := decodeAttachmentMessage(msg.Content); len(ids) != 1 || ids[0] != verifImgID {
-		t.Fatalf("expected verification delivery [%s], got %v", verifImgID, ids)
+	if ids := taskActivityDeliveryAttachmentIDs(verifDetail, verifAttempt.ID, "task-delivery:"); len(ids) != 1 || ids[0] != verifImgID {
+		t.Fatalf("expected verification work_files activity [%s], got %v", verifImgID, ids)
+	}
+	if msg, _ := repo.GetMessageByID(ctx, delegationMessageID("task-delivery:"+verifAttempt.ID)); msg != nil {
+		t.Fatalf("expected no ghost chat message for verification attempt, got %+v", msg)
 	}
 	zero := 0
 	if _, err := srv.taskSvc.UpdateAttemptStatus(ctx, verifAttempt.ID, "runner-1", task.UpdateAttemptRequest{
@@ -336,11 +362,14 @@ func TestPublishTaskArtifactsPreservesImmutableManifestForVerificationAndInspect
 	}); err != nil {
 		t.Fatal(err)
 	}
-	liveMsg, err := repo.GetMessageByID(ctx, delegationMessageID("task-delivery:"+liveAttempt.ID))
-	if err != nil || liveMsg == nil {
-		t.Fatalf("live inspection delivery message missing: %v", err)
+	liveDetail, err = srv.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, ids := decodeAttachmentMessage(liveMsg.Content); len(ids) != 1 || ids[0] != liveLogID {
-		t.Fatalf("expected live inspection delivery [%s], got %v", liveLogID, ids)
+	if ids := taskActivityDeliveryAttachmentIDs(liveDetail, liveAttempt.ID, "task-delivery:"); len(ids) != 1 || ids[0] != liveLogID {
+		t.Fatalf("expected live inspection work_files activity [%s], got %v", liveLogID, ids)
+	}
+	if liveMsg, _ := repo.GetMessageByID(ctx, delegationMessageID("task-delivery:"+liveAttempt.ID)); liveMsg != nil {
+		t.Fatalf("expected no ghost chat message for live inspection attempt, got %+v", liveMsg)
 	}
 }
