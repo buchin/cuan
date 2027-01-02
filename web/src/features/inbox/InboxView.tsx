@@ -76,6 +76,7 @@ import {
   Copy,
   Undo2,
   Loader2,
+  Zap,
   Inbox as InboxIcon,
 } from 'lucide-react'
 import { Task } from '../../api/types'
@@ -2298,7 +2299,27 @@ export function InboxView({
                         />
                       ) : (
                         <div className="wa-plain-text whitespace-pre-wrap break-words font-sans">
-                          <span>{msgContent}</span>
+                          {(() => {
+                            const slashMatch =
+                              isOutgoing && activeContact.type === 'agent'
+                                ? msgContent.trim().match(/^\/(plan|status|review|retro)(?:\s+([\s\S]+))?$/i)
+                                : null
+                            if (!slashMatch) return <span>{msgContent}</span>
+                            const cmd = slashMatch[1].toLowerCase()
+                            const rest = slashMatch[2]?.trim()
+                            return (
+                              <span className="inline-flex flex-wrap items-center gap-1.5 align-middle">
+                                <span
+                                  data-testid="slash-command-pill"
+                                  className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-2.5 py-0.5 font-mono text-[13px] font-medium text-primary"
+                                >
+                                  <Zap className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  /{cmd}
+                                </span>
+                                {rest && <span>{rest}</span>}
+                              </span>
+                            )
+                          })()}
                           {metadata}
                         </div>
                       )}
@@ -2506,8 +2527,8 @@ export function InboxView({
                         disabled={sending || uploads.busy || retryCount >= 3 || !!pendingRef.current}
                         onSelect={(option) => handleSendMessageRef.current(undefined, undefined, undefined, activeContact.type === 'customer' ? '@cuan ' + option.label : option.label)}
                         className={cn(
-                          hasBubbleContent ? 'mt-2.5 pl-3.5 pr-1' : 'mt-0.5',
-                          'max-w-[85%] sm:max-w-[75%]',
+                          hasBubbleContent ? 'mt-2.5 pl-3.5 pr-3' : 'mt-0.5',
+                          'w-full',
                         )}
                       />
                     )}
