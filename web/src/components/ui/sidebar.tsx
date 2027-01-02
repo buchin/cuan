@@ -515,7 +515,7 @@ export const SidebarMenuButton = React.forwardRef<
         data-active={isActive}
         title={state === "collapsed" ? tooltip : undefined}
         className={cn(
-          "peer/menu-button flex w-full items-center gap-2.5 rounded-none font-medium transition-colors outline-hidden select-none",
+          "peer/menu-button flex w-full items-center gap-2.5 rounded-lg font-medium transition-colors outline-hidden select-none",
           "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring",
           isActive
             ? "bg-sidebar-accent text-sidebar-primary font-semibold shadow-xs"
@@ -545,7 +545,7 @@ export const SidebarMenuBadge = React.forwardRef<
       ref={ref}
       data-sidebar="menu-badge"
       className={cn(
-        "ml-auto flex h-5 min-w-5 items-center justify-center rounded-none px-1.5 text-[10px] font-mono font-medium text-sidebar-foreground/70 bg-sidebar-accent/80",
+        "ml-auto flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-mono font-medium text-sidebar-foreground/70 bg-sidebar-accent/80",
         className
       )}
       {...props}

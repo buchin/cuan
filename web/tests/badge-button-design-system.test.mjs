@@ -24,9 +24,9 @@ test('1. Badge component is a borderless pill (rounded-full, border-0, data-badg
   assert.ok(indexCss.includes('[data-badge] {\n  border-radius: 9999px !important;\n}'), 'index.css must enforce 9999px pill radius on [data-badge]')
 })
 
-test('2. Button component uses 0px square corners (rounded-none) and borders on action variants', () => {
-  assert.ok(buttonSrc.includes('rounded-none'), 'Button baseStyles must use rounded-none (0px)')
-  assert.ok(!buttonSrc.includes('rounded-lg') && !buttonSrc.includes('rounded-md'), 'Button must not use rounded-lg or rounded-md')
+test('2. Button component uses soft Things 3 rounded-lg corners and borders on action variants', () => {
+  assert.ok(buttonSrc.includes('rounded-lg'), 'Button baseStyles must use soft rounded-lg corners')
+  assert.ok(!buttonSrc.includes('rounded-none'), 'Button must not use brutalist rounded-none')
 
   const defaultLine = buttonSrc.match(/default:\s*"([^"]+)"/)?.[1] || ''
   const destructiveLine = buttonSrc.match(/destructive:\s*"([^"]+)"/)?.[1] || ''
@@ -43,8 +43,8 @@ test('2. Button component uses 0px square corners (rounded-none) and borders on 
   assert.ok(!linkLine.includes('border'), 'Button link variant must stay borderless at rest')
 })
 
-test('3. IconButton and .icon-action stay borderless at rest with 0px corners and uniform color-only hover/active/focus states (no bold stroke); .action-primary/secondary have 0px + border', () => {
-  assert.ok(iconButtonSrc.includes('rounded-none'), 'IconButton must use rounded-none')
+test('3. IconButton and .icon-action stay borderless at rest with soft rounded-lg corners; .action-primary/secondary use soft rounded-full pills', () => {
+  assert.ok(iconButtonSrc.includes('rounded-lg'), 'IconButton must use rounded-lg')
   assert.ok(!/\bborder\b/.test(iconButtonSrc), 'IconButton must stay borderless at rest')
   assert.ok(!iconButtonSrc.includes('hover:bg-') && !iconButtonSrc.includes('bg-muted'), 'IconButton must not render gray background box on hover or active')
   assert.ok(iconButtonSrc.includes('text-muted-foreground') && iconButtonSrc.includes('hover:text-foreground') && iconButtonSrc.includes('active:text-foreground') && iconButtonSrc.includes('focus-visible:text-foreground'), 'IconButton must transition from muted-foreground at rest to foreground on hover/active/focus')
@@ -55,13 +55,13 @@ test('3. IconButton and .icon-action stay borderless at rest with 0px corners an
   const actionPrimaryRule = indexCss.match(/\.action-primary\s*\{[^}]+\}/)?.[0] || ''
   const actionSecondaryRule = indexCss.match(/\.action-secondary\s*\{[^}]+\}/)?.[0] || ''
 
-  assert.ok(iconActionRule.includes('rounded-none'), '.icon-action must use rounded-none')
+  assert.ok(iconActionRule.includes('rounded-lg'), '.icon-action must use rounded-lg')
   assert.ok(!iconActionRule.includes('border'), '.icon-action must stay borderless at rest')
   assert.ok(!iconActionRule.includes('hover:bg-'), '.icon-action must not render background box on hover')
   assert.ok(iconActionRule.includes('text-muted-foreground') && iconActionRule.includes('hover:text-foreground') && iconActionRule.includes('active:text-foreground') && iconActionRule.includes('focus-visible:text-foreground'), '.icon-action must transition from muted-foreground to foreground on hover/active/focus')
   assert.ok(!indexCss.includes('stroke-width: 2.6'), '.icon-action must keep uniform stroke-width without bolding on hover/active/focus')
-  assert.ok(actionPrimaryRule.includes('rounded-none') && actionPrimaryRule.includes('border '), '.action-primary must use rounded-none and border')
-  assert.ok(actionSecondaryRule.includes('rounded-none') && actionSecondaryRule.includes('border '), '.action-secondary must use rounded-none and border')
+  assert.ok(actionPrimaryRule.includes('rounded-full') && actionPrimaryRule.includes('border '), '.action-primary must use rounded-full pill and border')
+  assert.ok(actionSecondaryRule.includes('rounded-full') && actionSecondaryRule.includes('border '), '.action-secondary must use rounded-full pill and border')
 })
 
 test('4. Shared task/room/report status badges reuse Badge without borders', async () => {

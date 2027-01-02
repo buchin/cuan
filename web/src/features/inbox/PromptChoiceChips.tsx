@@ -150,7 +150,7 @@ export function PromptChoiceChips({
 
   const inputLocked = disabled || selectedId !== null
   const inputClasses =
-    'w-full h-10 rounded-none border border-border/40 bg-background/70 px-3 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-primary/50 focus:border-primary/50 disabled:opacity-60'
+    'w-full h-10 rounded-lg border border-border/50 bg-background/70 px-3 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-primary/50 focus:border-primary/50 disabled:opacity-60'
 
   return (
     <div
@@ -478,7 +478,7 @@ export function PromptChoiceChips({
                 inputLocked ||
                 (typedInput.type === 'datetime-range' ? !rangeStart || !rangeEnd : !inputValue.trim())
               }
-              className="h-9 px-4 text-xs font-medium rounded-none shadow-none"
+              className="h-9 px-4 text-xs font-medium rounded-full shadow-none"
             >
               <Send aria-hidden className="mr-1.5 h-3.5 w-3.5" />
               {typedInput.submit_label || t('Send')}

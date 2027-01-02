@@ -192,19 +192,19 @@ body:has(.task-terminal-container),
 /* Shared interaction and type scale. Metadata stays 12px; content uses 14–16px. */
 @layer components {
   .icon-action {
-    @apply inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-none bg-transparent text-muted-foreground transition-colors hover:text-foreground active:text-foreground focus-visible:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring;
+    @apply inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-transparent text-muted-foreground transition-colors hover:text-foreground active:text-foreground focus-visible:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring;
   }
   .nav-action {
-    @apply flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm text-sidebar-foreground hover:bg-sidebar-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring;
+    @apply flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-sidebar-foreground hover:bg-sidebar-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring;
   }
   .action-primary {
-    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-none border border-primary bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring;
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-primary bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring;
   }
   .action-secondary {
-    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-none border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring;
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring;
   }
   .action-destructive {
-    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-none border border-destructive bg-destructive px-4 py-2 text-sm font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring;
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-destructive bg-destructive px-4 py-2 text-sm font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring;
   }
   .field-control {
     @apply h-11 min-h-11 w-full min-w-0 rounded-xl border border-border/60 bg-background/80 px-3.5 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50;

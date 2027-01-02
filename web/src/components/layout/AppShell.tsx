@@ -280,7 +280,7 @@ export function AppShell({
           <Link
             to="/studio"
             aria-label={t('Start new work')}
-            className="inline-flex h-8 items-center rounded-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+            className="inline-flex h-8 items-center rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
           >
             <CuanMark decorative className="h-7 w-7 shrink-0 text-foreground" />
           </Link>

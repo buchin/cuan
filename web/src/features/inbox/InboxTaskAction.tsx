@@ -133,13 +133,13 @@ export function InboxTaskAction({
       {attention && proposal && <p data-task-recommendation className="whitespace-pre-wrap break-words text-sm leading-5">{proposal.description}</p>}
       <CardActions className="-mx-4 px-4">
         {onViewTask ? <Button type="button" variant="ghost" size="sm" data-task-detail className="mr-auto h-auto min-h-9 px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground" onClick={() => onViewTask(existing)}><FileText aria-hidden className="h-4 w-4" />{t('Detail')}</Button>
-          : <Link data-task-detail className="mr-auto inline-flex min-h-9 items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-none hover:bg-muted text-muted-foreground hover:text-foreground transition-colors" to={taskDetailUrl(existing)}><FileText aria-hidden className="h-4 w-4" />{t('Detail')}</Link>}
+          : <Link data-task-detail className="mr-auto inline-flex min-h-9 items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors" to={taskDetailUrl(existing)}><FileText aria-hidden className="h-4 w-4" />{t('Detail')}</Link>}
         {attention && proposal && <>
           <Button type="button" variant="outline" size="sm" data-task-other disabled={proposal.disabled || proposal.accepted} className="h-auto min-h-9 px-3 py-1.5 text-xs" onClick={proposal.onOther}>{t('Others')}</Button>
           <Button type="button" variant="default" size="sm" data-task-approve data-primary-action disabled={proposal.disabled || proposal.accepted} className="h-auto min-h-9 px-3 py-1.5 text-xs shadow-none" onClick={proposal.onApprove}><Check aria-hidden className="h-4 w-4" />{t(proposal.accepted ? 'Approved' : 'Approve')}</Button>
         </>}
         {hasLiveTerminal && (onOpenTerminal ? <Button type="button" variant="ghost" size="sm" className="h-auto min-h-9 px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground" onClick={() => onOpenTerminal(existing)}><Terminal aria-hidden className="h-4 w-4" />{t('Terminal')}</Button>
-          : <Link className="inline-flex min-h-9 items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-none hover:bg-muted text-muted-foreground hover:text-foreground transition-colors" to={taskTerminalUrl(existing)}><Terminal aria-hidden className="h-4 w-4" />{t('Terminal')}</Link>)}
+          : <Link className="inline-flex min-h-9 items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors" to={taskTerminalUrl(existing)}><Terminal aria-hidden className="h-4 w-4" />{t('Terminal')}</Link>)}
       </CardActions>
     </section>
   }
