@@ -9,7 +9,7 @@ import { AttachmentFile } from '../inbox/Attachments'
 import { workTimeline } from './task-timeline'
 import { relativeTime } from './task-ui'
 
-export function TaskTimeline({ task, scrollRef }: {task: TaskDetail; scrollRef: RefObject<HTMLElement>}) {
+export function TaskTimeline({ task, scrollRef, hideTechnical = false }: {task: TaskDetail; scrollRef: RefObject<HTMLElement>; hideTechnical?: boolean}) {
   const { language } = useLanguage(), id = language === 'id'
   const {events,technical} = useMemo(() => workTimeline(task,id),[task,id])
   const follow = useRef(true), previousTop = useRef(0)
@@ -53,6 +53,6 @@ export function TaskTimeline({ task, scrollRef }: {task: TaskDetail; scrollRef: 
       </div> : undefined,
     }))} />
     {active&&paused&&<div className="pointer-events-none sticky bottom-3 flex justify-end"><button type="button" className="pointer-events-auto inline-flex min-h-11 items-center gap-2 rounded-lg bg-popover px-3 text-xs text-muted-foreground shadow-sm" onClick={()=>{follow.current=true;setPaused(false);const body=scrollRef.current;if(body)body.scrollTop=body.scrollHeight}}><ArrowDown className="h-4 w-4"/>{id?'Progres terbaru':'Latest activity'}</button></div>}
-    {!!technical.length&&<details className="border-t border-border/40 pt-1"><summary className="flex min-h-10 cursor-pointer items-center text-xs text-muted-foreground hover:text-foreground">{id?'Rincian teknis':'Technical details'}</summary><div className="space-y-2 pb-2 pt-1">{technical.map(event=><details key={event.id}><summary className="min-h-9 cursor-pointer break-words text-xs text-muted-foreground">{event.activity_type.replace(/_/g,' ')} · {relativeTime(event.created_at)}</summary><pre className="whitespace-pre-wrap break-words text-xs text-muted-foreground">{event.message}</pre></details>)}</div></details>}
+    {!hideTechnical&&!!technical.length&&<details className="border-t border-border/40 pt-1"><summary className="flex min-h-10 cursor-pointer items-center text-xs text-muted-foreground hover:text-foreground">{id?'Rincian teknis':'Technical details'}</summary><div className="space-y-2 pb-2 pt-1">{technical.map(event=><details key={event.id}><summary className="min-h-9 cursor-pointer break-words text-xs text-muted-foreground">{event.activity_type.replace(/_/g,' ')} · {relativeTime(event.created_at)}</summary><pre className="whitespace-pre-wrap break-words text-xs text-muted-foreground">{event.message}</pre></details>)}</div></details>}
   </section>
 }
