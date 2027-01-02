@@ -985,8 +985,13 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		// At most one task per user-approved scope. Repeated responses reuse it.
 		approvalText, _ := decodeAttachmentMessage(authorization.Content)
 		history := messages
+		ownerAuthorizedCustomerCreds := false
 		if s.isCustomerRoom(ctx, q.RoomID) {
-			history = redactCustomerCredentialContext(messages)
+			if currentUserTurn && authenticatedCurrentTurn {
+				ownerAuthorizedCustomerCreds = true
+			} else {
+				history = redactCustomerCredentialContext(messages)
+			}
 		}
 		historyContext := formatConversationHistoryContext(history, d.AuthorizationID, 10)
 		contractLine := ""
@@ -1009,6 +1014,9 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		}
 		if historyContext != "" {
 			instructions += "\n\n" + historyContext
+		}
+		if ownerAuthorizedCustomerCreds {
+			instructions += "\n\nCredential hygiene: never echo, quote, log, commit, or repeat customer passwords/keys in chat replies, reports, summaries, or files. After resolving the issue, remind the customer to rotate the shared password."
 		}
 		if d.batchTotal > 1 {
 			instructions += "\n\nReport actual progress and verification evidence. Stay strictly within this single task's scope (do NOT absorb sibling batch items). Negative boundaries and explicit requests from the conversation history above apply to this item; do not introduce unsolicited redesigns or expand scope beyond what was asked."
