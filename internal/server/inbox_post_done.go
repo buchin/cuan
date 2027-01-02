@@ -505,13 +505,17 @@ func (s *Server) postDoneBrandMemorySnapshot(ownerID string) []map[string]string
 }
 
 func (s *Server) postDoneProjectBoardSnapshot(ctx context.Context, projectID, excludeTaskID string) []map[string]string {
-	if s == nil || s.taskSvc == nil || strings.TrimSpace(projectID) == "" {
+	if s == nil || s.taskSvc == nil {
 		return nil
 	}
-	const maxItems = 12
+	filterProjectID := strings.TrimSpace(projectID)
+	if filterProjectID == "default" {
+		filterProjectID = ""
+	}
+	const maxItems = 16
 	out := make([]map[string]string, 0, maxItems)
 	for _, status := range []string{"blocked", "doing", "queued", "backlog"} {
-		tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: projectID, Status: status})
+		tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: filterProjectID, Status: status})
 		if err != nil {
 			continue
 		}
@@ -519,12 +523,16 @@ func (s *Server) postDoneProjectBoardSnapshot(ctx context.Context, projectID, ex
 			if t == nil || t.ID == "" || t.ID == excludeTaskID {
 				continue
 			}
-			out = append(out, map[string]string{
+			item := map[string]string{
 				"id":       t.ID,
 				"status":   t.Status,
 				"priority": t.Priority,
 				"title":    truncateProjectText(strings.TrimSpace(t.Title), 120),
-			})
+			}
+			if t.ProjectID != "" {
+				item["project_id"] = t.ProjectID
+			}
+			out = append(out, item)
 			if len(out) >= maxItems {
 				return out
 			}

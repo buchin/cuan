@@ -115,7 +115,7 @@ var poSlashCommands = map[string]slashCommandSpec{
 		stepKey:   "sprint_planning",
 		stepMsg:   "Running Sprint Planning against codebase, backlog, and project goals.",
 		directive: sprintPlanningDirective,
-		noTopic:   `The PO intentionally sent /plan with no extra topic — do NOT ask "what topic do you want to plan?"; inspect the repository, docs/priority files, recent git history, and snapshot now, then present the prioritized shortlist with prompt_choices.`,
+		noTopic:   `The PO intentionally sent /plan with no extra topic — do NOT ask "what topic do you want to plan?" and do NOT add a meta fallback option telling the team to check notes/projects. Inspect the repository, docs/priority files, recent git history, and snapshot (which covers all active projects when the room is unbound) now, then present only concrete prioritized work items with prompt_choices.`,
 	},
 	"status": {
 		name:      "status",
