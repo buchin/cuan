@@ -887,7 +887,13 @@ export function AgentSettingsView({
     try {
       const list = await accountsApi.list()
       setAccounts(list)
-      const fresh = list.find((a) => a.id === id)
+      let fresh = list.find((a) => a.id === id)
+      // A page refresh can recover a completed device login while the account
+      // list still carries its pre-login state. Verify that saved credential
+      // before replacing the drawer snapshot so expired and connected never
+      // appear together.
+      if (fresh?.state === 'login_required' || fresh?.state === 'unavailable')
+        fresh = await accountsApi.verify(id).catch(() => fresh)
       if (fresh) setSelected({ ...selected, state: fresh.state, account: fresh })
     } catch {
       const verified = await accountsApi.verify(id).catch(() => null)

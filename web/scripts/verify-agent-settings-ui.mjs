@@ -199,6 +199,11 @@ const server = await createServer({
           if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/verify')) {
             const id = url.split('/')[4]
             const found = accounts.find((a) => a.id === id) || accounts[0]
+            if (id === 'acct_codex' && codexDeviceState === 'connected') {
+              found.state = 'verified'
+              found.message = 'ChatGPT sign-in verified'
+              delete found.quota_retry_at
+            }
             if (id === 'acct_tim5') {
               // A real Antigravity probe returns 429 while its per-model meter
               // still reads 100%. Verification must not fabricate recovery.
@@ -253,6 +258,9 @@ const server = await createServer({
             })
           }
           if (url === '/api/v1/agents/codex/device' && req.method === 'GET') {
+            if (codexDeviceState === 'connected') {
+              return json({ id: 'login-codex-1', state: 'connected', account_id: 'acct_codex' })
+            }
             return json({ error: 'Start a Codex sign-in from Settings.' }, 404)
           }
           if (url.startsWith('/api/v1/agents/codex/device/login-codex-1') && req.method === 'GET') {
@@ -429,6 +437,28 @@ try {
     !(await page.locator('dialog[open]').innerText()).includes('ChatGPT sign-in expired'))
   await page.screenshot({ path: path.join(outputDir, 'agent-settings-codex-reconnected-1440.png'), fullPage: false })
   console.log('Saved agent-settings-codex-reconnected-1440.png')
+  // Reopening after a refresh must reconcile the completed device login with
+  // the account snapshot before showing the drawer again.
+  const codexAccount = accounts.find((account) => account.id === 'acct_codex')
+  codexAccount.state = 'login_required'
+  codexAccount.message = 'ChatGPT sign-in expired or was revoked. Sign in again.'
+  codexDeviceState = 'connected'
+  await page.keyboard.press('Escape')
+  await page.locator('dialog[open]').waitFor({ state: 'detached' })
+  await page.getByText('Codex ChatGPT', { exact: true }).click()
+  await page.getByRole('button', { name: /Masuk kembali|Sign in again/ }).click()
+  await page.getByText(/Codex ChatGPT reconnected\./).waitFor({ timeout: 10000 })
+  const recoveredCodexText = await page.locator('dialog[open]').innerText()
+  check('A saved sign-in is reconciled after remount without conflicting expired status',
+    recoveredCodexText.includes('reconnected') &&
+    !recoveredCodexText.includes('ChatGPT sign-in expired') &&
+    (await page.locator('dialog[open]').getByRole('button', { name: /Masuk kembali|Sign in again/ }).count()) === 0,
+    recoveredCodexText.slice(0, 300))
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-codex-recovered-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-codex-recovered-1440.png')
+  codexDeviceState = 'awaiting_authorization'
+  codexAccount.state = 'verified'
+  codexAccount.message = 'ChatGPT sign-in verified'
   await page.keyboard.press('Escape')
   await page.locator('dialog[open]').waitFor({ state: 'detached' })
 
@@ -687,10 +717,30 @@ try {
   await mpage.screenshot({ path: path.join(outputDir, 'agent-settings-390.png'), fullPage: false })
   console.log('Saved agent-settings-390.png')
 
+  const mobileCodex = accounts.find((a) => a.id === 'acct_codex')
+  mobileCodex.state = 'login_required'
+  mobileCodex.message = 'ChatGPT sign-in expired or was revoked. Sign in again.'
+  codexDeviceState = 'connected'
+  await mpage.reload()
+  await mpage.getByText('CC Brain', { exact: true }).first().waitFor({ timeout: 10000 })
+  await mpage.getByText('Codex ChatGPT', { exact: true }).click()
+  const mobileRestoreButton = mpage.locator('dialog[open]').getByRole('button', { name: /Masuk kembali|Sign in again/ })
+  await mobileRestoreButton.click()
+  await mpage.getByText(/Codex ChatGPT reconnected\./).waitFor({ timeout: 10000 })
+  const mobileRecoveredText = await mpage.locator('dialog[open]').innerText()
+  check('A saved sign-in is reconciled at 390px without conflicting expired status',
+    mobileRecoveredText.includes('reconnected') &&
+    !mobileRecoveredText.includes('ChatGPT sign-in expired') &&
+    (await mpage.locator('dialog[open]').getByRole('button', { name: /Masuk kembali|Sign in again/ }).count()) === 0,
+    mobileRecoveredText.slice(0, 300))
+  await mpage.screenshot({ path: path.join(outputDir, 'agent-settings-codex-recovered-390.png'), fullPage: false })
+  console.log('Saved agent-settings-codex-recovered-390.png')
+  await mpage.keyboard.press('Escape')
+  await mpage.locator('dialog[open]').waitFor({ state: 'detached' })
+
   // The expired-sign-in panel at mobile width: restore the production broken
   // shape, open the device sign-in, and capture it before restoring the
   // verified fixture the model-picker checks below expect.
-  const mobileCodex = accounts.find((a) => a.id === 'acct_codex')
   mobileCodex.state = 'login_required'
   mobileCodex.message = 'ChatGPT sign-in expired or was revoked. Sign in again.'
   mobileCodex.quota_retry_at = '2026-12-19T06:49:04Z'
