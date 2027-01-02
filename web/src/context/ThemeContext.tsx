@@ -14,7 +14,7 @@ export const THEME_OPTIONS = [
     id: 'dark' as const,
     label: 'Dark',
     description: 'Warm Charcoal',
-    swatch: '#d98236',
+    swatch: '#4f8df5',
     surface: '#161412',
   },
 ] as const
