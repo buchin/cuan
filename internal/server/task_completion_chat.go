@@ -480,8 +480,14 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 // without a new LLM assessment—from the most recent coordinator handoff
 // assessment (source_review=pass, remaining_work=publication).
 func latestPostReleaseNextOptionsAssessment(d *task.TaskDetailResponse) (inboxReviewEvaluation, bool) {
-	if assessment, found := reviewAssessment(d, ""); found && len(assessment.NextOptions) > 0 {
-		return assessment, true
+	if assessment, found := reviewAssessment(d, ""); found {
+		assessment.NextOptions = filterPostReleaseNextOptions(assessment.NextOptions)
+		if len(assessment.NextOptions) > 0 {
+			return assessment, true
+		}
+		if assessment.Decision == "pass" {
+			return assessment, false
+		}
 	}
 	if d == nil {
 		return inboxReviewEvaluation{}, false
@@ -495,8 +501,11 @@ func latestPostReleaseNextOptionsAssessment(d *task.TaskDetailResponse) (inboxRe
 		if err := json.Unmarshal([]byte(a.Message), &record); err != nil {
 			continue
 		}
-		if record.Assessment.SourceReview == "pass" && record.Assessment.RemainingWork == "publication" && len(record.Assessment.NextOptions) > 0 {
-			return record.Assessment, true
+		if record.Assessment.SourceReview == "pass" && record.Assessment.RemainingWork == "publication" {
+			record.Assessment.NextOptions = filterPostReleaseNextOptions(record.Assessment.NextOptions)
+			if len(record.Assessment.NextOptions) > 0 {
+				return record.Assessment, true
+			}
 		}
 	}
 	return inboxReviewEvaluation{}, false

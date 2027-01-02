@@ -203,7 +203,7 @@ export function CannedResponsesDialog({
                   prefixIcon={<span className="font-mono text-sm">/</span>}
                   value={formShortcut}
                   onChange={(e) => setFormShortcut(e.target.value.replace(/\s+/g, ''))}
-                  placeholder="shortcut"
+                  placeholder={t('e.g. greeting')}
                 />
               </FormField>
 

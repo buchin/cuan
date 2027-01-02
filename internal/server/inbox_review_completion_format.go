@@ -148,7 +148,7 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 		taskLink := fmt.Sprintf("[%s](%s)", lc.viewDetails, taskWebPath(d.ProjectID, taskID))
 		content = content + "\n\n" + taskLink
 	}
-	content += formatNextOptionsOrStopFence(decision.NextOptions, decision.ResponseLanguage)
+	content += formatNextOptionsOrStopFence(filterPostReleaseNextOptions(decision.NextOptions), decision.ResponseLanguage)
 	return content
 }
 

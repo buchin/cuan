@@ -420,9 +420,9 @@ export const TaskCard = memo(function TaskCard({
 
   const envelopeResult = parseTaskReviewEnvelope(currentTask)
   const summary = envelopeResult.summary || taskSummaryText(currentTask)
-  const liveActivity = taskLiveActivityText(currentTask, t('Runner aktif...'))
+  const liveActivity = taskLiveActivityText(currentTask, t('Working…'))
   const queuedActivity =
-    currentTask.latest_progress || t('Menunggu antrean worker…')
+    currentTask.latest_progress || t('Waiting in queue…')
 
   return (
     <div

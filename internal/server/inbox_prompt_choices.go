@@ -246,7 +246,68 @@ const (
 // nextOptionsQualityRule is the single source of truth shared by both
 // inbox_review_evaluation and inbox_post_done prompts so follow-up option
 // quality stays consistent without duplicating prompt prose.
-const nextOptionsQualityRule = `Priority: (1) Security, reliability, data safety & active outages FIRST; (2) Core product value, cost/speed; (3) UX polish/growth once safe. Put the single #1 option first with variant="primary", append "(rekomendasi)"/"(recommended)", and a 1-sentence plain-language "reason" (zero jargon); use variant="outline" for alternatives. Prefer complete end-to-end tasks over thin micro-steps. Keep internal chores (branch cleanup, minor refactors, doc checks) between SM and Dev — never show them as PO options. Include every genuinely valuable, distinct option without arbitrary truncation (no duplicate catch-all like "Do all" when only 1 item remains), and never suggest re-checking completed work. The server adds the stop option automatically.`
+const nextOptionsQualityRule = `Priority: (1) Security, reliability, data safety & active outages FIRST; (2) Core product value, cost/speed; (3) UX polish/growth once safe. Put the single #1 option first with variant="primary", append "(rekomendasi)"/"(recommended)", and a 1-sentence plain-language "reason" (zero jargon); use variant="outline" for alternatives. Prefer complete end-to-end tasks over thin micro-steps. Keep internal chores (branch cleanup, minor refactors, doc checks) between SM and Dev — never show them as PO options. Include every genuinely valuable, distinct option without arbitrary truncation (no duplicate catch-all like "Do all" when only 1 item remains), and never suggest re-checking or re-publishing completed/live work. The server adds the stop option automatically.`
+
+// isPostReleaseRepublishOption reports whether an option redundantly offers
+// to publish, re-publish, or deploy a task that is already live or handed off
+// to managed release. Real board task links (start_backlog:*, open_blocked:*)
+// and stop_here are never filtered.
+func isPostReleaseRepublishOption(opt InboxPromptOption) bool {
+	id := strings.ToLower(strings.TrimSpace(opt.ID))
+	if id == nextOptionsStopID || strings.HasPrefix(id, nextOptionsStartBacklogPrefix) || strings.HasPrefix(id, nextOptionsOpenBlockedPrefix) {
+		return false
+	}
+	for _, token := range strings.FieldsFunc(id, func(r rune) bool {
+		return r == '_' || r == '-' || r == ':' || r == ' '
+	}) {
+		switch token {
+		case "publish", "republish", "publikasi", "publikasikan", "deploy", "redeploy", "rilis":
+			return true
+		}
+	}
+	for _, raw := range []string{opt.Label, opt.Title} {
+		text := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(raw)), " "))
+		if text == "" {
+			continue
+		}
+		for _, prefix := range []string{
+			"publish ", "re-publish ", "republish ",
+			"deploy ", "re-deploy ", "redeploy ",
+			"publikasi ", "publikasikan ", "terbitkan ",
+			"rilis ke ", "rilis ulang", "lanjutkan publikasi",
+			"push ke produksi", "push to prod",
+		} {
+			if strings.HasPrefix(text, prefix) {
+				return true
+			}
+		}
+		for _, phrase := range []string{
+			"publikasi ulang", "publikasikan ulang", "publikasikan ke produksi",
+			"rilis ulang", "rilis ke produksi", "lanjutkan publikasi",
+			"publish to prod", "re-publish", "republish",
+			"deploy to prod", "redeploy",
+		} {
+			if strings.Contains(text, phrase) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func filterPostReleaseNextOptions(options []InboxPromptOption) []InboxPromptOption {
+	if len(options) == 0 {
+		return nil
+	}
+	filtered := make([]InboxPromptOption, 0, len(options))
+	for _, opt := range options {
+		if isPostReleaseRepublishOption(opt) {
+			continue
+		}
+		filtered = append(filtered, opt)
+	}
+	return filtered
+}
 
 // formatNextOptionsPromptFence converts structured coordinator next_options
 // into a calm cuan-prompt fence with an automatic stop option. Returns "" when

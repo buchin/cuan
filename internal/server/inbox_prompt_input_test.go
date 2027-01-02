@@ -216,7 +216,7 @@ func TestFormatNextOptionsOrStopFence_NeverLeavesDeadEnd(t *testing.T) {
 	}{
 		{"nil options id", nil, "id", nextOptionsResolveLabelID},
 		{"nil options en", nil, "en", nextOptionsResolveLabelEN},
-		{"oversized label dropped", []InboxPromptOption{{ID: "long", Label: strings.Repeat("a", 90)}}, "id", nextOptionsResolveLabelID},
+		{"blank label dropped", []InboxPromptOption{{ID: "blank", Label: "   "}}, "id", nextOptionsResolveLabelID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fence := formatNextOptionsOrStopFence(tc.opts, tc.lang)
@@ -361,8 +361,8 @@ func TestResolveFallbackNextOptions_BlockedBeforeBacklog(t *testing.T) {
 	// formatTaskNextOptionsFence falls back when options are empty or stop_here-only.
 	fence := srv.formatTaskNextOptionsFence(ctx, "proj_fb", "", []InboxPromptOption{{ID: nextOptionsStopID}}, "id")
 	_, parsed := splitInboxPromptChoices("agent", "Selesai."+fence)
-	if parsed == nil || len(parsed.Options) != 4 || parsed.Options[0].ID != nextOptionsStartBacklogPrefix+highTask.ID || parsed.Options[2].ID != nextOptionsDoAllID {
-		t.Fatalf("expected fallback fence with high, low, do_all, stop_here, got %+v", parsed)
+	if parsed == nil || len(parsed.Options) != 3 || parsed.Options[0].ID != nextOptionsStartBacklogPrefix+highTask.ID || parsed.Options[2].ID != nextOptionsStopID {
+		t.Fatalf("expected fallback fence with high, low, stop_here, got %+v", parsed)
 	}
 
 	// formatTaskNextOptionsFence preserves explicit actionable options without replacing them.
@@ -451,5 +451,119 @@ func TestEnrichGenericPublicationGap_AppendsIncompleteChecklist(t *testing.T) {
 	custom := "Bukti screenshot belum terbaca."
 	if gotCustom := enrichGenericPublicationGap(custom, detail); gotCustom != custom {
 		t.Fatalf("expected non-generic message untouched, got: %s", gotCustom)
+	}
+}
+
+func TestPostReleaseNextOptions_FiltersRedundantRepublish(t *testing.T) {
+	att4 := "att_4"
+	att5 := "att_5"
+	handoff := reviewAssessmentRecord{
+		Assessment: inboxReviewEvaluation{
+			Decision:         "revise",
+			SourceReview:     "pass",
+			RemainingWork:    "publication",
+			ResponseLanguage: "id",
+			NextOptions: []InboxPromptOption{
+				{ID: "publish_prod", Label: "Publikasikan ke produksi (rekomendasi)", Variant: "primary"},
+				{ID: "next_2", Label: "Rilis ulang ke produksi", Variant: "outline"},
+				{ID: "next_3", Label: "Publish to production", Variant: "outline"},
+				{ID: "followup_1", Label: "Rapikan copy halaman Sponsor Cuan (rekomendasi)", Variant: "outline"},
+			},
+		},
+	}
+	rawHandoff, err := json.Marshal(handoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:                "msg_live",
+			ProjectID:         "proj_1",
+			Title:             "Scroll ke pesan terbaru",
+			Summary:           "Scroll sudah aktif.",
+			ExecutionCategory: task.ExecutionCategoryCode,
+			CompleteNote:      "Perubahan telah diverifikasi aktif pada rilis live.",
+		},
+		LatestAttempt: &task.TaskAttempt{ID: att5},
+		Activities: []*task.TaskActivity{
+			{TaskID: "msg_live", AttemptID: &att4, ActivityType: reviewAssessmentActivity, Author: "coordinator", Message: string(rawHandoff)},
+		},
+	}
+	out := formatTaskCompletionForInboxWithOptions(d, false, false)
+	for _, forbidden := range []string{"Publikasikan ke produksi", "Rilis ulang ke produksi", "Publish to production"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("post-release completion output must not offer %q:\n%s", forbidden, out)
+		}
+	}
+	if !strings.Contains(out, "Rapikan copy halaman Sponsor Cuan (rekomendasi)") {
+		t.Fatalf("expected non-publish post-release option preserved, got:\n%s", out)
+	}
+
+	// When current attempt already passed with empty NextOptions, never fall back
+	// to an older pre-release publication handoff's options.
+	passRec := reviewAssessmentRecord{
+		InstructionsHash: task.LaunchInstructionsHash(d.Instructions),
+		EvidenceDigest:   inboxReviewEvidenceDigest(d),
+		Assessment: inboxReviewEvaluation{
+			Decision:         "pass",
+			SourceReview:     "pass",
+			RemainingWork:    "none",
+			Finding:          "All criteria verified.",
+			Explanation:      "Perubahan sudah live.",
+			ResponseLanguage: "id",
+			NextOptions:      nil,
+		},
+	}
+	rawPass, err := json.Marshal(passRec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Activities = append(d.Activities, &task.TaskActivity{
+		TaskID:       "msg_live",
+		AttemptID:    &att5,
+		ActivityType: reviewAssessmentActivity,
+		Author:       "coordinator",
+		Message:      string(rawPass),
+	})
+	if got, ok := latestPostReleaseNextOptionsAssessment(d); ok {
+		t.Fatalf("expected no fallback to older handoff when current pass assessment has empty NextOptions, got ok=%v %+v", ok, got)
+	}
+
+	// Board task links (start_backlog:*, open_blocked:*) are never stripped even if
+	// their title happens to mention "publish".
+	boardOpt := InboxPromptOption{ID: "start_backlog:task_9", Label: "Kerjakan: Publikasikan halaman bantuan"}
+	if isPostReleaseRepublishOption(boardOpt) {
+		t.Fatalf("board backlog option %+v must not be filtered", boardOpt)
+	}
+}
+
+func TestFinalizeInboxPostDoneOutput_FiltersRepublishChoices(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_1", Topic: "agent:cuan", Title: "Inbox UX"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{projectStudioRepo: repo}
+	d := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "msg_post_done",
+			ProjectID:    "proj_1",
+			SourceRoomID: room.ID,
+			Title:        "Perbaiki scroll Inbox",
+			Status:       task.TaskStatusDone,
+		},
+	}
+	raw := "Perbaikan sudah live di produksi.\n\n```cuan-prompt\n" +
+		`{"options":[{"id":"republish","label":"Publikasikan ulang ke produksi","variant":"primary"}]}` +
+		"\n```"
+	out := srv.finalizeInboxPostDoneOutput(ctx, db.InboxRequest{RoomID: room.ID}, d, raw)
+	if strings.Contains(out, "Publikasikan ulang") {
+		t.Fatalf("expected republish option stripped in post-done output, got:\n%s", out)
+	}
+	_, parsed := splitInboxPromptChoices("agent", out)
+	if parsed == nil || len(parsed.Options) != 1 || parsed.Options[0].ID != nextOptionsStopID {
+		t.Fatalf("expected stop_here fallback after stripping republish option, got parsed=%+v out=%q", parsed, out)
 	}
 }

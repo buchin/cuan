@@ -943,7 +943,7 @@ export function InboxSubPanel({
                 onClick={onLoadMore}
                 className="action-secondary text-xs"
               >
-                {t('Muat lebih banyak')}
+                {t('Load more')}
               </button>
             </div>
           )}

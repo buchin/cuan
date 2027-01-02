@@ -601,7 +601,7 @@ func (s *Server) finalizeInboxPostDoneOutput(ctx context.Context, q db.InboxRequ
 		}
 		if strings.Contains(output, "```cuan-prompt") {
 			if cleanBody, parsed := splitInboxPromptChoices("agent", output); parsed != nil && !parsed.AllowOther && parsed.Input == nil {
-				output = cleanBody + s.formatTaskNextOptionsFence(ctx, d.ProjectID, d.ID, parsed.Options, lang)
+				output = cleanBody + s.formatTaskNextOptionsFence(ctx, d.ProjectID, d.ID, filterPostReleaseNextOptions(parsed.Options), lang)
 			}
 		} else if assessment, found := latestPostReleaseNextOptionsAssessment(d); found {
 			output += s.formatTaskNextOptionsFence(ctx, d.ProjectID, d.ID, assessment.NextOptions, assessment.ResponseLanguage)
