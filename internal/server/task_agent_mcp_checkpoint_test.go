@@ -26,6 +26,7 @@ func TestTaskAgentRemoteMCPResumesSavedTaskAfterStatusReadError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer os.RemoveAll(taskAgentMCPCheckpointDirForTask(created.ID))
 	attempt, err := s.taskSvc.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "agent_cuan"})
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +108,11 @@ func TestTaskAgentRemoteMCPResumesSavedTaskAfterStatusReadError(t *testing.T) {
 	if first.Code != http.StatusBadGateway {
 		t.Fatalf("first task call status=%d body=%s; want provider status error", first.Code, first.Body.String())
 	}
-	checkpoint, err := s.findTaskAgentMCPCheckpoint(digest, taskAgentGrant{TaskID: created.ID, AttemptID: attempt.ID}, "agent_cuan", "default", tools[0].Name, "jsonrpc-call-1", arguments)
+	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := s.findTaskAgentMCPCheckpoint(digest, taskAgentGrant{TaskID: created.ID, AttemptID: attempt.ID}, detail, "agent_cuan", "default", tools[0].Name, "jsonrpc-call-1", arguments)
 	if err != nil || checkpoint == nil || !strings.HasPrefix(checkpoint.Checkpoint.RequestState, "mcp-task:") {
 		t.Fatalf("provider task handle was not durably checkpointed: checkpoint=%+v err=%v", checkpoint, err)
 	}
@@ -116,18 +121,37 @@ func TestTaskAgentRemoteMCPResumesSavedTaskAfterStatusReadError(t *testing.T) {
 		t.Fatalf("provider task handle was not kept encrypted: err=%v", err)
 	}
 
-	// Drop the in-memory capability so the retry has to restore the saved grant
-	// and task checkpoint just as it would after a server restart.
-	if value, ok := s.taskAgentGrants.Load(digest); ok {
-		grant := value.(taskAgentGrant)
-		if grant.ArtifactRoot != nil {
-			_ = grant.ArtifactRoot.Close()
-		}
-		if grant.EvidenceRoot != nil {
-			_ = grant.EvidenceRoot.Close()
-		}
+	// A real disconnected task is recovered as a new attempt with a new token.
+	// The checkpoint must follow only the same task and approved instructions.
+	interrupted := task.AttemptStatusInterrupted
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: interrupted}); err != nil {
+		t.Fatal(err)
 	}
-	s.taskAgentGrants.Delete(digest)
+	blocked := task.TaskStatusBlocked
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "owner", task.UpdateTaskRequest{Status: &blocked}); err != nil {
+		t.Fatal(err)
+	}
+	nextAttempt, err := s.taskSvc.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "agent_cuan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing = task.TaskStatusDoing
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "owner", task.UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, nextAttempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, resumedToken, resumedCleanup, err := s.issueTaskAgent(ctx, created.ID, nextAttempt.ID, "agent_cuan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resumedCleanup()
+	token = resumedToken
+	digest = sha256.Sum256([]byte(token))
+
+	// New attempts have a different capability and invocation ID. The provider
+	// task must continue from its opaque handle without another tools/call.
 	resumed := invoke("jsonrpc-call-2")
 	if resumed.Code != http.StatusOK || !strings.Contains(resumed.Body.String(), "job finished") {
 		t.Fatalf("saved provider task did not resume: status=%d body=%s", resumed.Code, resumed.Body.String())
@@ -144,6 +168,44 @@ func TestTaskAgentRemoteMCPResumesSavedTaskAfterStatusReadError(t *testing.T) {
 	}
 	if toolCalls.Load() != 1 || taskReads.Load() != 2 {
 		t.Fatalf("replay touched provider again: tools/call=%d tasks/get=%d", toolCalls.Load(), taskReads.Load())
+	}
+}
+
+func TestTaskAgentMCPCheckpointCrossAttemptScopeIsFailClosed(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID: "default", Title: "Checkpoint scope", Instructions: "Continue this exact approved task.", AssignedAgent: "agent_cuan",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(taskAgentMCPCheckpointDirForTask(created.ID))
+	old := &task.TaskAttempt{ID: "interrupted-provider-attempt", TaskID: created.ID, Status: task.AttemptStatusInterrupted}
+	current := &task.TaskAttempt{ID: "recovery-provider-attempt", TaskID: created.ID, Status: task.AttemptStatusRunning}
+	detail := &task.TaskDetailResponse{Task: *created, Attempts: []*task.TaskAttempt{old, current}, LatestAttempt: current}
+	arguments := map[string]any{"job": "publish-1"}
+	argumentsHash, err := taskAgentMCPArgumentsHash("agent_cuan", "default", "publish", arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte("fixture-grant"))
+	checkpoint := taskAgentMCPCheckpoint{TaskID: created.ID, AttemptID: old.ID, InstructionsHash: task.LaunchInstructionsHash(created.Instructions), AgentID: "agent_cuan", ProjectID: "default", ToolName: "publish", ArgumentsHash: argumentsHash, InvocationID: "old-invocation", RequestState: "mcp-task:opaque", Started: true}
+	if err := s.writeTaskAgentMCPCheckpoint(digest, checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	grant := taskAgentGrant{TaskID: created.ID, AttemptID: current.ID}
+	if got, err := s.findTaskAgentMCPCheckpoint(digest, grant, detail, "agent_cuan", "default", "publish", "new-invocation", arguments); err != nil || got == nil {
+		t.Fatalf("same-scope interrupted checkpoint unavailable: candidate=%+v err=%v", got, err)
+	}
+	detail.Instructions += " and rewrite the approved task"
+	if got, err := s.findTaskAgentMCPCheckpoint(digest, grant, detail, "agent_cuan", "default", "publish", "new-invocation", arguments); err != nil || got != nil {
+		t.Fatalf("checkpoint crossed a changed instruction scope: candidate=%+v err=%v", got, err)
+	}
+	detail.Instructions = created.Instructions
+	old.CancelRequested = true
+	if got, err := s.findTaskAgentMCPCheckpoint(digest, grant, detail, "agent_cuan", "default", "publish", "new-invocation", arguments); err != nil || got != nil {
+		t.Fatalf("checkpoint crossed a canceled predecessor: candidate=%+v err=%v", got, err)
 	}
 }
 
@@ -368,7 +430,11 @@ func TestTaskAgentRemoteMCPPrerequisiteErrorDoesNotReserveInvocation(t *testing.
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("missing tool attempt %d status=%d body=%s; want 404 both times", i+1, w.Code, w.Body.String())
 		}
-		checkpoint, findErr := s.findTaskAgentMCPCheckpoint(digest, taskAgentGrant{TaskID: created.ID, AttemptID: attempt.ID}, "agent_cuan", "default", "missing_remote_tool", "missing-tool-call", map[string]any{})
+		detail, detailErr := s.taskSvc.GetTaskDetail(ctx, created.ID)
+		if detailErr != nil {
+			t.Fatal(detailErr)
+		}
+		checkpoint, findErr := s.findTaskAgentMCPCheckpoint(digest, taskAgentGrant{TaskID: created.ID, AttemptID: attempt.ID}, detail, "agent_cuan", "default", "missing_remote_tool", "missing-tool-call", map[string]any{})
 		if findErr != nil || checkpoint != nil {
 			t.Fatalf("missing tool left a poisoned invocation checkpoint: checkpoint=%+v err=%v", checkpoint, findErr)
 		}
