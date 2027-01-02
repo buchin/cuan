@@ -52,8 +52,11 @@ type inboxDelegation struct {
 	TaskID            string `json:"task_id,omitempty"`
 	Revision          string `json:"revision,omitempty"`
 	AgentID           string `json:"agent_id,omitempty"`
-	batchKey          string // unexported; disambiguates launch keys for batch tasks
-	batchSourceID     string // unexported; valid deterministic UUID for Postgres source_message_id
+	batchKey          string   // unexported; disambiguates launch keys for batch tasks
+	batchSourceID     string   // unexported; valid deterministic UUID for Postgres source_message_id
+	batchIndex        int      // unexported; 1-based position within a multi-task batch (0 for single tasks)
+	batchTotal        int      // unexported; total tasks in the batch (0 for single tasks)
+	batchSiblings     []string // unexported; titles of sibling tasks handled separately in the same batch
 	// RequiredStages carries the approved acceptance stages from the plan.
 	// Nil means the approval did not declare them.
 	RequiredStages     []string       `json:"required_stages,omitempty"`
@@ -330,6 +333,17 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 	var sections []string
 	for i, d := range delegations {
 		prefix := ""
+		d.batchIndex = i + 1
+		d.batchTotal = len(delegations)
+		d.batchSiblings = nil
+		for j, other := range delegations {
+			if j == i || other == nil {
+				continue
+			}
+			if title := strings.TrimSpace(other.Title); title != "" {
+				d.batchSiblings = append(d.batchSiblings, title)
+			}
+		}
 		if i == 0 {
 			prefix = cleanText
 		} else {
@@ -342,6 +356,26 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		}
 	}
 	return deduplicateWorkLinks(strings.Join(sections, "\n\n"))
+}
+
+func formatBatchScopeBoundary(d inboxDelegation) string {
+	if d.batchTotal <= 1 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n\n## Batch Scope Boundary (Task %d of %d)\n", d.batchIndex, d.batchTotal)
+	b.WriteString("This task owns ONLY the single approved item described above")
+	if title := strings.TrimSpace(d.Title); title != "" {
+		fmt.Fprintf(&b, " (%q)", title)
+	}
+	b.WriteString(". The shared user authorization message may list multiple items; each item has its own separate task.\n")
+	if len(d.batchSiblings) > 0 {
+		b.WriteString("Out of scope for this task (handled by separate sibling tasks — do NOT implement, cherry-pick, merge, modify, or verify them here):\n")
+		for _, sibling := range d.batchSiblings {
+			fmt.Fprintf(&b, "- %s\n", sibling)
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequest, cleanText string, d *inboxDelegation) string {
@@ -963,6 +997,9 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			contractLine = "\n" + executionpolicy.FormatContract(allowPush, allowDeploy, readOnly)
 		}
 		instructions := "Cuan managed delegation v1.\n" + delegationScopeDigest(*d) + contractLine + "\n" + d.Description + "\n\nApproval message: " + d.AuthorizationID + "\nUser authorization: " + approvalText + attachmentContextWithBudget(q.OwnerID, s.inboxAttachmentIDs(ctx, q), 0) + "\nConversation: " + q.RoomID
+		if batchBoundary := formatBatchScopeBoundary(*d); batchBoundary != "" {
+			instructions += batchBoundary
+		}
 		if d.ProjectID == project.ProjectIDOps {
 			instructions += "\n\nHost scope: This task targets the local Cuan host installation itself (project 'ops' / Server Ops; no external repository or separate server). inspect_system_health and runner disk checks read this same host directly."
 		}
@@ -973,7 +1010,11 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		if historyContext != "" {
 			instructions += "\n\n" + historyContext
 		}
-		instructions += "\n\nReport actual progress and verification evidence. Stay within this scope. Negative boundaries and explicit requests from the conversation history above are the single source of truth; do not introduce unsolicited redesigns or expand scope beyond what was asked."
+		if d.batchTotal > 1 {
+			instructions += "\n\nReport actual progress and verification evidence. Stay strictly within this single task's scope (do NOT absorb sibling batch items). Negative boundaries and explicit requests from the conversation history above apply to this item; do not introduce unsolicited redesigns or expand scope beyond what was asked."
+		} else {
+			instructions += "\n\nReport actual progress and verification evidence. Stay within this scope. Negative boundaries and explicit requests from the conversation history above are the single source of truth; do not introduce unsolicited redesigns or expand scope beyond what was asked."
+		}
 		if d.Reconcile {
 			instructions += "\n\n" + inboxReconciliationExecutionContract
 		}

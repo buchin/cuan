@@ -1662,3 +1662,110 @@ func TestCancelledLaunchNeedsOutcomeDeliverySkipsSettledWork(t *testing.T) {
 		t.Fatal("expected already-posted cancelled launch to be skipped without GetTaskDetail")
 	}
 }
+
+func TestFormatBatchScopeBoundary(t *testing.T) {
+	if got := formatBatchScopeBoundary(inboxDelegation{Title: "Solo task"}); got != "" {
+		t.Fatalf("expected empty boundary for single task, got %q", got)
+	}
+	got := formatBatchScopeBoundary(inboxDelegation{
+		Title:         "Pisahkan kredensial MCP per proyek",
+		batchIndex:    2,
+		batchTotal:    3,
+		batchSiblings: []string{"Batasi akses GitHub per repositori", "Percepat pemberitahuan web push"},
+	})
+	for _, want := range []string{
+		"## Batch Scope Boundary (Task 2 of 3)",
+		`"Pisahkan kredensial MCP per proyek"`,
+		"Out of scope for this task",
+		"- Batasi akses GitHub per repositori",
+		"- Percepat pemberitahuan web push",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("boundary missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestApplyInboxDelegationBatchIsolatesPerTaskScope(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	now := time.Now().UTC()
+	msgID := db.GenerateUUID()
+	msgText := "Kerjakan:\n- Batasi akses GitHub per repositori\n- Pisahkan akun koneksi MCP untuk tiap proyek\n- Percepat pemberitahuan web push"
+	msg := &db.ProjectMessage{
+		ID:         msgID,
+		RoomID:     room.RoomID,
+		AuthorType: "user",
+		AuthorID:   "owner",
+		Content:    msgText,
+		CreatedAt:  now,
+	}
+	q := db.InboxRequest{
+		RequestID:   db.GenerateUUID(),
+		MessageID:   msg.ID,
+		ReplyID:     db.GenerateUUID(),
+		RoomID:      room.RoomID,
+		OwnerID:     "owner",
+		AgentID:     "agent_lifecycle",
+		State:       "queued",
+		PayloadHash: "batch-scope",
+		CreatedAt:   now,
+		Deadline:    now.Add(time.Hour),
+	}
+	if _, _, err := s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, q, msg); err != nil {
+		t.Fatalf("accept inbox request: %v", err)
+	}
+	proj, err := s.projectSvc.EnsureDefault(ctx)
+	if err != nil {
+		t.Fatalf("ensure default project: %v", err)
+	}
+	makeBlock := func(title, desc string) string {
+		raw, _ := json.Marshal(inboxDelegation{
+			Title:           title,
+			Description:     desc,
+			ProjectID:       proj.ID,
+			AuthorizationID: msg.ID,
+		})
+		return "```cuan-delegate\n" + string(raw) + "\n```"
+	}
+	content := strings.Join([]string{
+		"Siap, ane lanjutkan tiga prioritas.",
+		makeBlock("Batasi akses GitHub per repositori", "Only restrict GitHub repository scope."),
+		makeBlock("Pisahkan kredensial MCP per proyek", "Only isolate MCP credentials per project."),
+		makeBlock("Percepat pemberitahuan web push", "Only speed up web push notifications."),
+	}, "\n")
+	out := s.applyInboxDelegation(ctx, q, content)
+	if strings.Contains(out, "I could not start the work:") {
+		t.Fatalf("batch delegation failed: %s", out)
+	}
+	tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: room.RoomID})
+	if err != nil {
+		t.Fatalf("list tasks: %v", err)
+	}
+	if len(tasks) != 3 {
+		t.Fatalf("expected 3 tasks, got %d", len(tasks))
+	}
+	byTitle := map[string]*task.TaskDetailResponse{}
+	for _, item := range tasks {
+		detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+		if err != nil {
+			t.Fatalf("get detail %s: %v", item.ID, err)
+		}
+		byTitle[detail.Title] = detail
+	}
+	mcpTask := byTitle["Pisahkan kredensial MCP per proyek"]
+	if mcpTask == nil {
+		t.Fatalf("missing MCP task in %+v", byTitle)
+	}
+	for _, want := range []string{
+		"## Batch Scope Boundary (Task 2 of 3)",
+		"- Batasi akses GitHub per repositori",
+		"- Percepat pemberitahuan web push",
+		"do NOT absorb sibling batch items",
+	} {
+		if !strings.Contains(mcpTask.Instructions, want) {
+			t.Fatalf("MCP task missing %q:\n%s", want, mcpTask.Instructions)
+		}
+	}
+}
