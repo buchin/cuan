@@ -607,6 +607,8 @@ func codexTaskApprovedMCPTools(limits executionpolicy.PublicationPolicy) []strin
 		"resource_read",
 		"resource_invoke",
 		"get_current_task",
+		"list_current_task_contact_credentials",
+		"reveal_current_task_contact_credential",
 		"inspect_current_project_repository",
 		"prepare_current_task_report",
 		"report_current_task",

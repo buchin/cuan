@@ -959,6 +959,10 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 					instructionsChanged = true
 				}
 			}
+			if credSummary := s.formatContactCredentialSummary(ctx, q.RoomID); credSummary != "" && !strings.Contains(updatedInstructions, credSummary) {
+				updatedInstructions += "\n\n" + credSummary
+				instructionsChanged = true
+			}
 			if instructionsChanged {
 				pubReq.Instructions = &updatedInstructions
 			}

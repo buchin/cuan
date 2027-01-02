@@ -129,7 +129,7 @@ func TestTaskSessionMCPUsesOnlyBoundCapability(t *testing.T) {
 func TestTaskSessionMCPWithoutCapabilityNeverUsesOwner(t *testing.T) {
 	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
 	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
-	for _, name := range []string{"get_current_task", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository", "provision_current_project_remote_mcp"} {
+	for _, name := range []string{"get_current_task", "list_current_task_contact_credentials", "reveal_current_task_contact_credential", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository", "provision_current_project_remote_mcp"} {
 		if _, err := callTaskSessionTool(name, map[string]any{"progress": "Checkpoint"}); err == nil {
 			t.Fatal("unbound tool accepted")
 		}
@@ -303,6 +303,47 @@ func TestCreateCurrentProjectRepositoryMCP(t *testing.T) {
 	}
 	if calledPath != "GET /api/v1/task-agent/grant-1/github/repository" {
 		t.Fatalf("inspect_current_project_repository did not dispatch via RunMCP: lastPath=%s out=%s", calledPath, stdout.String())
+	}
+}
+
+func TestCurrentTaskContactCredentialsMCP(t *testing.T) {
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/task-agent/grant-1/contact-credentials" {
+			_, _ = w.Write([]byte(`{"contact_id":"c1","items":[{"id":"cred-1","label":"VPS Dracin","host":"10.0.0.1","username":"root","has_secret":true}]}`))
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/task-agent/grant-1/contact-credentials/cred-1/reveal" {
+			_, _ = w.Write([]byte(`{"id":"cred-1","label":"VPS Dracin","host":"10.0.0.1","username":"root","secret":"RevealedSecret!1"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	capJSON, _ := json.Marshal(map[string]string{
+		"api":        server.URL + "/api/v1/task-agent/grant-1",
+		"token":      "bound-cap-secret",
+		"task_id":    "task-1",
+		"attempt_id": "att-1",
+	})
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", string(capJSON))
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+
+	var stdout, stderr bytes.Buffer
+	req := `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"list_current_task_contact_credentials","arguments":{}}}` + "\n" +
+		`{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"reveal_current_task_contact_credential","arguments":{"credential_id":"cred-1"}}}` + "\n"
+	if code := RunMCP(strings.NewReader(req), &stdout, &stderr); code != 0 {
+		t.Fatalf("RunMCP failed (%d): stderr=%s", code, stderr.String())
+	}
+	if len(seen) != 2 || seen[0] != "GET /api/v1/task-agent/grant-1/contact-credentials" || seen[1] != "POST /api/v1/task-agent/grant-1/contact-credentials/cred-1/reveal" {
+		t.Fatalf("unexpected requests: %v", seen)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "VPS Dracin") || !strings.Contains(out, "RevealedSecret!1") || strings.Contains(out, "bound-cap-secret") {
+		t.Fatalf("unexpected MCP output: %s", out)
 	}
 }
 

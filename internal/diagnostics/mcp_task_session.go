@@ -25,6 +25,8 @@ func RunBoundTaskMCP(in io.Reader, out io.Writer, errOut io.Writer) int {
 var taskSessionMCPTools = []mcpToolDefinition{
 	{Name: "prepare_current_task_report", Description: "Read the bound current task and prepare review JSON with unchanged original acceptance IDs/text/order and empty evidence. This does not submit a report or accept work. Fill factual observations and leave unmet criteria false before report_current_task. No task IDs or Owner credentials are accepted.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 	{Name: "get_current_task", Description: "Read the task and attempt bound to this worker session using its private task capability. No task ID or Owner credentials are accepted.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
+	{Name: "list_current_task_contact_credentials", Description: "List encrypted CRM access credential metadata (label, host, username, notes, id — never plaintext secrets) strictly scoped to the customer contact bound to this task's source room.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
+	{Name: "reveal_current_task_contact_credential", Description: "Decrypt and fetch a single CRM access credential (host, username, secret) strictly scoped to the customer contact bound to this task's source room. Hygiene: NEVER print, echo, log, commit, or include the secret in chat replies, reports, or diffs.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"credential_id": map[string]any{"type": "string", "description": "Credential UUID returned by list_current_task_contact_credentials"}}, "required": []string{"credential_id"}, "additionalProperties": false}},
 	{Name: "report_current_task", Description: "Report progress or verified results for the bound task attempt. Use state progress for checkpoints; final reports need actual summary, verification and unchanged acceptance criteria with evidence. Attach deliverables using workspace-relative artifacts, or session:PATH for files under CUAN_TASK_ARTIFACTS_DIR outside the repository. This is a worker report, not an Owner message or coordinator acceptance.", InputSchema: taskSessionReportSchema()},
 	{Name: "push_current_task", Description: "Publish only the bound task branch through its scoped capability when approved scope allows it. Does not prove deployment or complete the task. Never use for no-push work.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 	{Name: "create_current_project_repository", Description: "Create a GitHub repository (defaults to private) using the Owner's saved GitHub connection and connect it to this task's unbound project when approved scope allows pushing (never exposes tokens and never replaces an existing connected repo_url).", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string", "description": "Optional repository name (defaults to project name)"}, "description": map[string]any{"type": "string", "description": "Optional repository description"}, "private": map[string]any{"type": "boolean", "description": "Whether the repository is private (default: true)"}}, "additionalProperties": false}},
@@ -79,6 +81,15 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 		args = []string{"report-template"}
 	case "get_current_task":
 		args = []string{"get"}
+	case "list_current_task_contact_credentials":
+		args = []string{"contact-credentials"}
+	case "reveal_current_task_contact_credential":
+		id, _ := arguments["credential_id"].(string)
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil, errors.New("credential_id is required")
+		}
+		args = []string{"contact-credential-reveal", "--id", id}
 	case "push_current_task":
 		if len(arguments) > 0 {
 			return nil, errors.New("current-task tools do not accept task IDs or other arguments")
@@ -149,7 +160,7 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 	default:
 		return nil, errors.New("unknown task session tool")
 	}
-	if name != "report_current_task" && name != "create_current_project_repository" && name != "inspect_current_project_repository" && name != "push_current_task" && name != "provision_current_project_remote_mcp" && len(arguments) > 0 {
+	if name != "report_current_task" && name != "create_current_project_repository" && name != "inspect_current_project_repository" && name != "push_current_task" && name != "provision_current_project_remote_mcp" && name != "reveal_current_task_contact_credential" && len(arguments) > 0 {
 		return nil, errors.New("current-task tools do not accept task IDs or other arguments")
 	}
 	var out, errOut bytes.Buffer
