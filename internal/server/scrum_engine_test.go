@@ -725,7 +725,7 @@ func TestEnsureTaskCompletionDeliveredReportsLivePublication(t *testing.T) {
 	if !strings.Contains(msgs[0].Content, "sudah aktif berjalan di produksi") {
 		t.Fatalf("expected live publication status, got: %s", msgs[0].Content)
 	}
-	if !strings.Contains(msgs[0].Content, "```cuan-details") {
-		t.Fatalf("expected structured technical details, got: %s", msgs[0].Content)
+	if strings.Contains(msgs[0].Content, "```cuan-details") {
+		t.Fatalf("completion bubble must not include cuan-details: %s", msgs[0].Content)
 	}
 }

@@ -644,7 +644,7 @@ func TestPostTaskCompletionMessage_PostsAfterHeldPublicationNotice(t *testing.T)
 	}
 }
 
-func TestFormatTaskCompletionForInbox_CollapsibleTechnicalDetails(t *testing.T) {
+func TestFormatTaskCompletionForInbox_OmitsTechnicalDetailsFromChat(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	d := &task.TaskDetailResponse{Task: task.Task{
 		ID:           "task-details",
@@ -660,81 +660,14 @@ func TestFormatTaskCompletionForInbox_CollapsibleTechnicalDetails(t *testing.T) 
 	if strings.Contains(out, "### Bukti Verifikasi") {
 		t.Fatalf("completion message must not dump the raw verification heading, got:\n%s", out)
 	}
-	summaryAt := strings.Index(out, "Audit read-only selesai: temuan utama sudah tersusun rapi.")
-	fenceAt := strings.Index(out, "```cuan-details")
-	if summaryAt < 0 || fenceAt < 0 || summaryAt > fenceAt {
-		t.Fatalf("result summary must appear above the technical details fence, got:\n%s", out)
+	if strings.Contains(out, "```cuan-details") {
+		t.Fatalf("technical details belong in the task detail drawer, not chat bubble, got:\n%s", out)
 	}
-	raw := out[fenceAt+len("```cuan-details\n"):]
-	end := strings.Index(raw, "\n```")
-	if end < 0 {
-		t.Fatalf("technical details fence must be closed, got:\n%s", out)
+	if !strings.Contains(out, "Audit read-only selesai: temuan utama sudah tersusun rapi.") {
+		t.Fatalf("expected concise result summary in chat bubble, got:\n%s", out)
 	}
-	var payload chatTechnicalDetailsPayload
-	if err := json.Unmarshal([]byte(raw[:end]), &payload); err != nil {
-		t.Fatalf("technical details payload must be structured JSON: %v\n%s", err, raw[:end])
-	}
-	if payload.Commit != commit {
-		t.Fatalf("expected full commit in payload, got %q", payload.Commit)
-	}
-	if len(payload.Checks) != 2 || len(payload.Files) != 2 {
-		t.Fatalf("expected two checks and two files, got checks=%v files=%v", payload.Checks, payload.Files)
-	}
-	if !strings.Contains(payload.Note, "Verifikasi lengkap") {
-		t.Fatalf("expected verification note to stay available in the collapsed payload, got %q", payload.Note)
-	}
-}
-
-// The chat bubble must stay concise: raw test logs and large diffstats belong
-// in the task details view. Oversized evidence is bounded in the payload
-// (line counts, line length, note length) with an explicit overflow marker.
-func TestFormatTaskCompletionForInbox_BoundsTechnicalDetails(t *testing.T) {
-	longLine := strings.Repeat("x", 500)
-	checkLines := make([]string, 0, 20)
-	for i := 0; i < 20; i++ {
-		checkLines = append(checkLines, "go test ./... "+longLine)
-	}
-	fileLines := make([]string, 0, 20)
-	for i := 0; i < 20; i++ {
-		fileLines = append(fileLines, "web/src/features/inbox/file-"+strings.Repeat("y", 300)+" | 1 +")
-	}
-	d := &task.TaskDetailResponse{Task: task.Task{
-		ID:           "task-bounded",
-		Title:        "Audit besar",
-		Summary:      "Hasil singkat.",
-		CompleteNote: strings.Repeat("catatan verifikasi mentah ", 100),
-		CommitSHA:    strings.Repeat("b", 40),
-		TestSummary:  strings.Join(checkLines, "\n"),
-		DiffSummary:  strings.Join(fileLines, "\n"),
-	}}
-
-	out := formatTaskCompletionForInbox(d, false)
-	fenceAt := strings.Index(out, "```cuan-details")
-	if fenceAt < 0 {
-		t.Fatalf("expected technical details fence, got:\n%s", out)
-	}
-	raw := out[fenceAt+len("```cuan-details\n"):]
-	end := strings.Index(raw, "\n```")
-	var payload chatTechnicalDetailsPayload
-	if err := json.Unmarshal([]byte(raw[:end]), &payload); err != nil {
-		t.Fatalf("payload must parse: %v", err)
-	}
-	if len(payload.Checks) > maxChatDetailChecks+1 {
-		t.Fatalf("checks must be bounded, got %d lines", len(payload.Checks))
-	}
-	if len(payload.Files) > maxChatDetailFiles+1 {
-		t.Fatalf("files must be bounded, got %d lines", len(payload.Files))
-	}
-	for _, line := range append(append([]string{}, payload.Checks...), payload.Files...) {
-		if len([]rune(line)) > maxChatDetailLine {
-			t.Fatalf("detail line exceeds %d runes: %q", maxChatDetailLine, line)
-		}
-	}
-	if len([]rune(payload.Note)) > maxChatDetailNote {
-		t.Fatalf("note must be bounded to %d runes, got %d", maxChatDetailNote, len([]rune(payload.Note)))
-	}
-	if !strings.Contains(payload.Checks[len(payload.Checks)-1], "more in task details") {
-		t.Fatalf("truncated checks must point at task details, got %q", payload.Checks[len(payload.Checks)-1])
+	if !strings.Contains(out, "[Lihat rincian pekerjaan](/tasks/task-details)") {
+		t.Fatalf("expected link to task details drawer, got:\n%s", out)
 	}
 }
 
@@ -994,13 +927,12 @@ func TestFormatUnifiedTaskCompletionReadOnlyResultsAppearOnce(t *testing.T) {
 		Explanation:  "Keluaran aktual di runner-01:\n\n- " + strings.ReplaceAll(detail.Summary, "\n", "\n- "),
 		Deliverables: []string{"`uname -r` → `6.8.0-138-generic`", "`uname -m` → `x86_64`"},
 	})
-	visible, details, ok := strings.Cut(result, "```cuan-details")
-	if !ok || !strings.Contains(details, "kode keluar 0") {
-		t.Fatalf("verified runtime details are missing: %s", result)
+	if strings.Contains(result, "```cuan-details") {
+		t.Fatalf("technical details must stay in task details drawer, not chat bubble: %s", result)
 	}
 	for _, value := range []string{"6.8.0-138-generic", "x86_64"} {
-		if strings.Count(visible, value) != 1 {
-			t.Errorf("expected exactly one visible occurrence of %q: %s", value, visible)
+		if strings.Count(result, value) != 1 {
+			t.Errorf("expected exactly one visible occurrence of %q: %s", value, result)
 		}
 	}
 }
@@ -1018,15 +950,14 @@ func TestFormatUnifiedTaskCompletionReadOnlyKeepsSummaryWithFilenames(t *testing
 		Explanation:  "Aktivitas login berasal dari dua akun admin terdaftar; tidak ditemukan indikasi pembobolan.",
 		Deliverables: []string{"admin_login_investigation_2026-12-30.md", "01_nginx_and_system.txt"},
 	})
-	visible, _, ok := strings.Cut(result, "```cuan-details")
-	if !ok {
-		t.Fatalf("expected cuan-details block: %s", result)
+	if strings.Contains(result, "```cuan-details") {
+		t.Fatalf("unexpected cuan-details block in chat bubble: %s", result)
 	}
-	if !strings.Contains(visible, "tidak ditemukan indikasi pembobolan") {
-		t.Fatalf("readonly completion dropped coordinator explanation: %s", visible)
+	if !strings.Contains(result, "tidak ditemukan indikasi pembobolan") {
+		t.Fatalf("readonly completion dropped coordinator explanation: %s", result)
 	}
-	if !strings.Contains(visible, "admin_login_investigation_2026-12-30.md") {
-		t.Fatalf("readonly completion dropped deliverable filename: %s", visible)
+	if !strings.Contains(result, "admin_login_investigation_2026-12-30.md") {
+		t.Fatalf("readonly completion dropped deliverable filename: %s", result)
 	}
 	// Fallback when explanation is empty: summary must still be visible above deliverables.
 	fallback := formatUnifiedTaskCompletionMessage(detail, inboxReviewEvaluation{
@@ -1089,10 +1020,8 @@ func TestFormatTaskCompletionDeliverables_SurfacesConcreteOutputsWithoutDuplicat
 			t.Fatalf("expected URL %s exactly once in completion message, got %d:\n%s", u, strings.Count(out, u), out)
 		}
 	}
-	detailsAt := strings.Index(out, "```cuan-details")
-	firstURLAt := strings.Index(out, "https://www.threads.com")
-	if detailsAt < 0 || firstURLAt < 0 || firstURLAt > detailsAt {
-		t.Fatalf("deliverables must appear above collapsed technical details, got:\n%s", out)
+	if strings.Contains(out, "```cuan-details") {
+		t.Fatalf("unexpected cuan-details block in completion message:\n%s", out)
 	}
 	if !strings.Contains(out, "[Lihat rincian pekerjaan](/tasks/msg_19ad53d1-34dc-48cf-b9a7-16494cdee921)") {
 		t.Fatalf("expected task details link, got:\n%s", out)
@@ -1156,8 +1085,8 @@ func TestFormatTaskCompletionDeliverables_SurfacesConcreteOutputsWithoutDuplicat
 	if !strings.Contains(outRepo, "\n- dev "+sha) {
 		t.Fatalf("must preserve distinct branch+SHA deliverable when branch label is absent from summary, got:\n%s", outRepo)
 	}
-	if strings.Contains(outRepo, "No supported project verifier was available") || !strings.Contains(outRepo, "Tidak ada suite test otomatis pada proyek ini") {
-		t.Fatalf("runner verifier fallback should be localized in cuan-details, got:\n%s", outRepo)
+	if strings.Contains(outRepo, "```cuan-details") || strings.Contains(outRepo, "No supported project verifier was available") {
+		t.Fatalf("raw technical verifier note must not leak into chat bubble, got:\n%s", outRepo)
 	}
 }
 

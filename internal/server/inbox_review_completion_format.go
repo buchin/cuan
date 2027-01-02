@@ -137,12 +137,6 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 
 	writeTaskCompletionResults(&sb, summary, explanation, resolveAcceptedDeliverables(d, decision))
 
-	includeNote := completeNote != "" && !strings.Contains(explanation, completeNote)
-	if details := formatChatTechnicalDetails(d, includeNote); details != "" {
-		sb.WriteString(details)
-		sb.WriteString("\n\n")
-	}
-
 	content := strings.TrimSpace(sb.String())
 	if taskID != "" && !strings.Contains(content, "/tasks/"+taskID) {
 		taskLink := fmt.Sprintf("[%s](%s)", lc.viewDetails, taskWebPath(d.ProjectID, taskID))
@@ -160,7 +154,7 @@ func writeTaskCompletionResults(sb *strings.Builder, summary, explanation string
 	// Show the coordinator's concise, owner-facing explanation alone when
 	// available (never repeating both explanation and worker summary), then
 	// surface concrete non-duplicate deliverables (e.g. published URLs). Full
-	// technical summary stays inside cuan-details and the task detail view.
+	// technical summary stays inside the task detail view.
 	if explanation != "" {
 		sb.WriteString(explanation)
 		sb.WriteString("\n\n")

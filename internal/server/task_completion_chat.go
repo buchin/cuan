@@ -199,88 +199,6 @@ func completionLocaleCopy(lang string) completionCopyStrings {
 	}
 }
 
-// chatTechnicalDetailsPayload is the structured contract for the collapsible
-// technical details block in a task completion chat bubble. The web renderer
-// formats every field, so commit ids, checks and file lists never have to be
-// re-parsed from prose inside the bubble.
-type chatTechnicalDetailsPayload struct {
-	Commit string   `json:"commit,omitempty"`
-	Checks []string `json:"checks,omitempty"`
-	Files  []string `json:"files,omitempty"`
-	Note   string   `json:"note,omitempty"`
-}
-
-// Bounds for the chat-bubble technical details: the completion message
-// shows a concise verdict (commit, a few checks/files, short note). Raw
-// test logs and large diffstats stay in the task details view instead of
-// being dumped into chat. The web parser applies matching caps so legacy
-// oversized payloads already stored in chat cannot re-expand either.
-const (
-	maxChatDetailChecks = 5
-	maxChatDetailFiles  = 8
-	maxChatDetailLine   = 200 // runes per check/file line
-	maxChatDetailNote   = 600 // runes for the verification note
-)
-
-func truncateChatDetailRunes(value string, max int) string {
-	runes := []rune(value)
-	if len(runes) <= max {
-		return value
-	}
-	return string(runes[:max-1]) + "…"
-}
-
-func chatDetailLines(raw string, limit int) []string {
-	raw = strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
-	if raw == "" {
-		return nil
-	}
-	lines := make([]string, 0, limit+1)
-	omitted := 0
-	for _, line := range strings.Split(raw, "\n") {
-		if line = strings.TrimSpace(line); line == "" {
-			continue
-		}
-		if len(lines) >= limit {
-			omitted++
-			continue
-		}
-		lines = append(lines, truncateChatDetailRunes(line, maxChatDetailLine))
-	}
-	if omitted > 0 {
-		lines = append(lines, fmt.Sprintf("… (+%d more in task details)", omitted))
-	}
-	return lines
-}
-
-// formatChatTechnicalDetails builds the collapsed technical details fence for
-// completion messages from the task's structured evidence fields.
-func formatChatTechnicalDetails(d *task.TaskDetailResponse, includeNote bool) string {
-	if d == nil {
-		return ""
-	}
-	checks := chatDetailLines(d.TestSummary, maxChatDetailChecks)
-	for i, line := range checks {
-		checks[i] = normalizeChatDetailCheckLine(line)
-	}
-	payload := chatTechnicalDetailsPayload{
-		Commit: strings.TrimSpace(d.CommitSHA),
-		Checks: checks,
-		Files:  chatDetailLines(d.DiffSummary, maxChatDetailFiles),
-	}
-	if note := strings.TrimSpace(d.CompleteNote); includeNote && note != "" && note != strings.TrimSpace(d.Summary) {
-		payload.Note = truncateChatDetailRunes(note, maxChatDetailNote)
-	}
-	if payload.Commit == "" && len(payload.Checks) == 0 && len(payload.Files) == 0 && payload.Note == "" {
-		return ""
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return ""
-	}
-	return "```cuan-details\n" + string(raw) + "\n```"
-}
-
 // formatTaskCompletionDeliverables formats user-requested concrete outputs
 // (e.g. published URLs, created links/IDs, key answers) into a clean bulleted
 // list for the closing chat bubble, omitting items already present in visible text.
@@ -332,17 +250,6 @@ func hasExplicitListPrefix(item string) bool {
 		i++
 	}
 	return i > 0 && i+1 < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') && trimmed[i+1] == ' '
-}
-
-func normalizeChatDetailCheckLine(line string) string {
-	switch strings.TrimSpace(line) {
-	case "No supported project verifier was available; agent report evidence retained.":
-		return "Tidak ada suite test otomatis pada proyek ini; hasil diverifikasi melalui pemeriksaan langsung."
-	case "Lane 'ops' executed operational/read-only task without modifying git deployment branch.":
-		return "Tugas operasional dijalankan tanpa mengubah branch deploy."
-	default:
-		return line
-	}
 }
 
 func deliverableAlreadyVisible(core, existingVisibleText string) bool {
@@ -462,10 +369,6 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 		}
 	}
 	writeTaskCompletionResults(&sb, summary, "", task.TaskDeliverables(d))
-	if details := formatChatTechnicalDetails(d, true); details != "" {
-		sb.WriteString(details)
-		sb.WriteString("\n\n")
-	}
 	sb.WriteString(fmt.Sprintf("[Lihat rincian pekerjaan](%s)", taskWebPath(d.ProjectID, d.ID)))
 	if assessment, found := latestPostReleaseNextOptionsAssessment(d); found {
 		sb.WriteString(formatNextOptionsOrStopFence(assessment.NextOptions, assessment.ResponseLanguage))
