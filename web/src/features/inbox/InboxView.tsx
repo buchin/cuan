@@ -3328,9 +3328,9 @@ export function InboxView({
                     }
                   />
 
-                  {activeContact.type === 'customer' && (
-                    <ComposerAccessory>
+                  <ComposerAccessory>
                     <CannedResponsesPicker
+                      mode={activeContact.type === 'agent' ? 'agent' : 'customer'}
                       inputMessage={inputMessage}
                       onSelect={(content) => {
                         unsentDrafts.current[activeConvRef.current] = content
@@ -3344,8 +3344,7 @@ export function InboxView({
                       onOpenManage={() => setShowCannedManageModal(true)}
                       disabled={sending}
                     />
-                    </ComposerAccessory>
-                  )}
+                  </ComposerAccessory>
 
                   <ComposerSendButton
                     type="button"

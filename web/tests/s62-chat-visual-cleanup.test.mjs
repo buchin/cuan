@@ -145,11 +145,10 @@ test('4. S62-T2: Floating borderless soft surface composer and quick reply light
     'Dark mode wa-input-capsule must have floating soft surface elevation',
   )
 
-  // Quick reply lightning bolt (⚡) hidden on agent chat
+  // Quick reply lightning bolt (⚡) switches between PO slash commands (agent) and canned responses (customer)
   assert.ok(
-    inboxSource.includes("activeContact.type === 'customer' && (\n                    <CannedResponsesPicker") ||
-    inboxSource.includes("activeContact.type === 'customer' && (\n                      <CannedResponsesPicker") ||
-    (inboxSource.includes("activeContact.type === 'customer'") && inboxSource.includes('<CannedResponsesPicker')),
-    'CannedResponsesPicker (⚡) must only be rendered for customer chats and hidden for AI agents',
+    inboxSource.includes("mode={activeContact.type === 'agent' ? 'agent' : 'customer'}") &&
+    inboxSource.includes('<CannedResponsesPicker'),
+    'CannedResponsesPicker (⚡) must pass mode so agent chats show PO slash commands and customer chats show saved replies',
   )
 })
