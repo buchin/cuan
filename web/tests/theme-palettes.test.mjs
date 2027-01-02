@@ -20,6 +20,7 @@ test('2. index.css and chat-calm.css remove all legacy [data-theme] palettes and
   assert.ok(!chatCalmCssSrc.includes('[data-theme="'), 'chat-calm.css must not contain legacy [data-theme] blocks')
   assert.ok(indexCssSrc.includes('--radius: 0.625rem;'), 'Must use soft Things 3 border radius (0.625rem)')
   assert.ok(!indexCssSrc.includes('--radius: 0rem;'), 'Must remove legacy brutalist 0rem radius')
+  assert.ok(!indexCssSrc.includes('border-radius: 0px !important'), 'Must not force 0px border-radius globally')
 })
 
 test('3. SettingsView renders only the two clean display mode options', () => {

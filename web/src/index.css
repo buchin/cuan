@@ -412,24 +412,6 @@ body:has(.task-terminal-container),
   display: none !important;
 }
 
-/* Sharp work surfaces; identity avatars and status indicators remain circular. */
-*,
-::before,
-::after {
-  --radius: 0rem !important;
-}
-
-.rounded,
-.rounded-sm,
-.rounded-md,
-.rounded-lg,
-.rounded-xl,
-.rounded-2xl:not(.wa-message-bubble):not(.calm-message-bubble),
-.rounded-3xl,
-.rounded-full:not([data-badge]):not(.notification-count):not([data-unread-dot]):not(.status-dot):not([data-status-dot]):not(.status-indicator):not(.avatar-dot):not(.avatar):not([data-avatar]):not(.user-avatar):not(.agent-avatar):not(.action-trigger-circle):not([data-action-trigger]):not(.typing-dot):not(.typing-dot-1):not(.typing-dot-2):not(.typing-dot-3) {
-  border-radius: 0px !important;
-}
-
 [data-badge] {
   border-radius: 9999px !important;
 }
@@ -473,7 +455,7 @@ body:has(.task-terminal-container),
 .wa-input-capsule,
 .calm-input-capsule,
 [data-inbox-composer] {
-  border-radius: 0px !important;
+  border-radius: 24px;
 }
 
 

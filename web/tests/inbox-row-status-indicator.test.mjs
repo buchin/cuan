@@ -30,9 +30,8 @@ test('idle and failed conversations get solid non-pulsing status dots', () => {
   assert.ok(!subPanel.includes('data-task-empty'), 'the old hollow empty indicator must be removed')
 })
 
-// The product deliberately squares every radius except an allowlist, so a new
-// round element must join that contract instead of fighting it.
-test('the quiet dot relies on the squared-radius contract', () => {
-  assert.ok(indexCss.includes('.rounded-full:not([data-badge])'), 'the product-wide radius rule must still exist')
-  assert.ok(indexCss.includes('.status-dot'), 'status-dot must stay an allowed round shape')
+// Dots keep circular rounded-full radii without a global 0px override fighting them.
+test('the quiet dot keeps circular radius', () => {
+  assert.ok(!indexCss.includes('border-radius: 0px !important'), 'global 0px border-radius override must remain removed')
+  assert.ok(indexCss.includes('.status-dot'), 'status-dot must stay styled as a round shape')
 })

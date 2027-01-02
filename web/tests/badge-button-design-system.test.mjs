@@ -20,7 +20,7 @@ test('1. Badge component is a borderless pill (rounded-full, border-0, data-badg
   const variantBlock = badgeSrc.slice(badgeSrc.indexOf('const variantStyles'), badgeSrc.indexOf('return ('))
   assert.ok(!/\bborder-/.test(variantBlock), 'Badge variants must not apply border-* classes')
 
-  assert.ok(indexCss.includes(':not([data-badge])'), 'index.css .rounded-full 0px override must exempt [data-badge]')
+  assert.ok(!indexCss.includes('border-radius: 0px !important'), 'index.css must not force 0px border-radius globally')
   assert.ok(indexCss.includes('[data-badge] {\n  border-radius: 9999px !important;\n}'), 'index.css must enforce 9999px pill radius on [data-badge]')
 })
 

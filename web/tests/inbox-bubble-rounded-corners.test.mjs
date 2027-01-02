@@ -45,10 +45,10 @@ test('2. index.css: message bubbles are exempt from zero border-radius overrides
     'index.css must not force .wa-message-bubble to 0px'
   )
 
-  // .rounded-2xl must exempt message bubbles
+  // Global 0px !important override is gone so message bubbles keep their rounded corners
   assert.ok(
-    indexCss.includes('.rounded-2xl:not(.wa-message-bubble):not(.calm-message-bubble)'),
-    'index.css must exempt message bubbles from 0px override on .rounded-2xl'
+    !indexCss.includes('border-radius: 0px !important'),
+    'index.css must not force rounded utilities to 0px'
   )
 })
 

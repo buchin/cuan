@@ -300,8 +300,8 @@ test('8. Typing dots are circular (exempt from global 0px rounded-full override 
   const inboxViewSource = fs.readFileSync(inboxViewPath, 'utf8')
 
   assert.ok(
-    indexCss.includes(':not(.typing-dot):not(.typing-dot-1):not(.typing-dot-2):not(.typing-dot-3)'),
-    'index.css must exempt typing dots from the 0px border-radius override on .rounded-full',
+    !indexCss.includes('border-radius: 0px !important'),
+    'index.css must not globally override border-radius to 0px',
   )
   assert.ok(
     indexCss.includes('.typing-dot,\n.typing-dot-1,\n.typing-dot-2,\n.typing-dot-3 {\n  border-radius: 9999px !important;\n}'),
