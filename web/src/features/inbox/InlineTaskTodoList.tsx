@@ -73,7 +73,7 @@ export function InlineTaskTodoList({
                 type="button"
                 data-testid={`inline-todo-item-${task.id}`}
                 onClick={() => onDetails(task)}
-                className="group w-full flex items-start gap-2.5 rounded-lg px-2 py-2.5 -mx-2 text-left transition-colors hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
+                className="group w-[calc(100%+2rem)] -mx-4 px-4 flex items-start gap-2.5 py-2.5 text-left transition-colors hover:bg-foreground/[0.03] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring cursor-pointer"
               >
                 <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
                   <TaskStatusIcon task={task} size="sm" />
