@@ -76,10 +76,67 @@ func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest)
 		} else {
 			var projectContext string
 			workspace, projectContext = s.inboxProjectContext(ctx, q)
-			prompt = truncateProjectContextPreservingCritical(projectContext, 24000) + "\n\n" + s.inboxCoordinatorTopicContext(ctx, q) + prompt
+			planContext := s.inboxPlanCommandContext(ctx, q)
+			prompt = planContext + truncateProjectContextPreservingCritical(projectContext, 24000) + "\n\n" + s.inboxCoordinatorTopicContext(ctx, q) + prompt
 		}
 	}
 	return inboxTurnContext{Prompt: prompt, Workspace: workspace}, nil
+}
+
+// parsePlanCommand matches an Owner message starting cleanly with /plan
+// (exact "/plan" or "/plan <focus>"), case-insensitive.
+func parsePlanCommand(content string) (focus string, ok bool) {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return "", false
+	}
+	lower := strings.ToLower(trimmed)
+	if lower == "/plan" {
+		return "", true
+	}
+	if strings.HasPrefix(lower, "/plan ") || strings.HasPrefix(lower, "/plan\t") || strings.HasPrefix(lower, "/plan\n") {
+		return strings.TrimSpace(trimmed[len("/plan"):]), true
+	}
+	return "", false
+}
+
+// inboxPlanCommandContext adds a Sprint Planning directive and project snapshot
+// when the PO explicitly sends /plan in a non-customer room, keeping full
+// read-only codebase/docs/git access intact.
+func (s *Server) inboxPlanCommandContext(ctx context.Context, q db.InboxRequest) string {
+	if s == nil || s.projectStudioRepo == nil || s.isCustomerRoom(ctx, q.RoomID) {
+		return ""
+	}
+	m, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+	if err != nil || m == nil || m.RoomID != q.RoomID || m.AuthorType != "user" {
+		return ""
+	}
+	focus, ok := parsePlanCommand(m.Content)
+	if !ok {
+		return ""
+	}
+	var projectID string
+	if room, err := s.projectStudioRepo.GetRoomByID(ctx, q.RoomID); err == nil && room != nil {
+		projectID = room.ProjectID
+	}
+	snapshot := map[string]any{}
+	if goal := s.postDoneProjectGoal(ctx, projectID); goal != "" {
+		snapshot["project_goal"] = goal
+	}
+	if board := s.postDoneProjectBoardSnapshot(ctx, projectID, ""); len(board) > 0 {
+		snapshot["project_board"] = board
+	}
+	if openRooms := s.postDoneOpenRoomsSnapshot(ctx, q.RoomID); len(openRooms) > 0 {
+		snapshot["open_rooms"] = openRooms
+	}
+	if brand := s.postDoneBrandMemorySnapshot(q.OwnerID); len(brand) > 0 {
+		snapshot["brand_memory"] = brand
+	}
+	if focus != "" {
+		snapshot["focus"] = focus
+	}
+	raw, _ := json.Marshal(snapshot)
+	return "Sprint Planning mode (/plan): Conduct a real, high-value Sprint Planning pass grounded in the actual codebase, docs/priority files, recent git history, and the project snapshot below. Rank the most valuable next steps honestly by impact (reliability/security, core product value/speed, then UX/growth). Surface the prioritized shortlist clearly in your reply and offer clickable options via prompt_choices so the PO can pick what to pull into the sprint. Avoid internal busywork or re-checking already-healthy releases.\n\nPlanning snapshot:\n" + string(raw) + "\n\n"
 }
 
 // Explicit project work can be delegated from the saved conversation. Source

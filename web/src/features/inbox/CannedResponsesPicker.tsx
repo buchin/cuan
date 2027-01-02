@@ -222,13 +222,37 @@ export function CannedResponsesPicker({
       )}
 
       {/* 2. Slash Autocomplete Popup when user types `/` in textarea */}
-      {isSlashActive && filteredItems.length > 0 && (
+      {isSlashActive && (filteredItems.length > 0 || 'plan'.startsWith(slashQuery)) && (
         <div className="absolute left-0 right-0 bottom-full mb-2 z-50 sm:left-auto sm:right-0 sm:bottom-12 sm:mb-0 sm:w-80 rounded-2xl border border-border/60 bg-card/95 backdrop-blur-md p-2.5 text-card-foreground shadow-xl animate-in fade-in slide-in-from-bottom-2 duration-150">
           <div className="px-1.5 pb-2 border-b border-border/40 mb-1.5 flex items-center justify-between text-[11px] text-muted-foreground">
             <span className="font-medium">{t('Matching templates')}</span>
             <span className="font-mono text-[10px]">/{slashQuery}</span>
           </div>
           <div className="max-h-56 overflow-y-auto space-y-0.5">
+            {'plan'.startsWith(slashQuery) && (
+              <button
+                key="builtin-plan"
+                type="button"
+                onClick={() => {
+                  const beforeSlash = inputMessage.replace(/(?:^|\s)\/[a-zA-Z0-9_-]*$/, '')
+                  const nextText = beforeSlash ? `${beforeSlash.trimEnd()} /plan ` : '/plan '
+                  handleApply(nextText)
+                }}
+                className="w-full text-left px-2.5 py-2.5 sm:py-2 rounded-lg hover:bg-muted/60 active:bg-muted transition-colors flex flex-col gap-1 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] sm:text-xs font-medium text-foreground truncate flex-1">
+                    {t('Sprint planning')}
+                  </span>
+                  <span className="font-mono text-[11px] font-medium text-muted-foreground/80 shrink-0">
+                    /plan
+                  </span>
+                </div>
+                <p className="text-xs sm:text-[11px] text-muted-foreground/85 line-clamp-1 leading-relaxed">
+                  {t('Review repo & backlog, propose next priorities')}
+                </p>
+              </button>
+            )}
             {filteredItems.slice(0, 5).map((item) => (
               <button
                 key={item.id}
