@@ -546,6 +546,10 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 								output = autoDelegation
 							} else {
 								inferenceCtx := inboxWorkInferenceContext(ctx, turn)
+								if turn.PlanMode {
+									inferenceCtx = context.WithValue(inferenceCtx, inboxPlanModeKey{}, true)
+									step("sprint_planning", "Running Sprint Planning against codebase, backlog, and project goals.")
+								}
 								if turn.DirectWork {
 									step("work_intake", "Preparing the requested project task directly from the conversation.")
 								}

@@ -131,6 +131,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	directCoordinator, _ := ctx.Value(inboxCoordinatorDirectKey{}).(bool)
 	regenerate, _ := ctx.Value(inboxRegenerateReplyKey{}).(bool)
 	postDone, _ := ctx.Value(inboxPostDoneKey{}).(bool)
+	planMode, _ := ctx.Value(inboxPlanModeKey{}).(bool)
 	terminalInspection, _ := ctx.Value(inboxTerminalInspectionKey{}).(bool)
 	directCoordinator = directCoordinator || reconcileRetry || regenerate || postDone
 	toolFreeReview := snapshotReview && len(attachmentPaths) == 0
@@ -294,7 +295,12 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			guidance += "\n\n" + cuanPrompt.NoWorkspaceGuidance
 		}
 		guidance += "\n\n" + cuanPrompt.SMSoul() + "\n" + inboxScrumMasterDirectives
-		system = inboxCoordinatorInstruction + "\n\nWhen delegating project work (inspect, audit, fix, or build), emit the delegation or approval action directly without reading repository source files first; leave source inspection to the task runner.\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + guidance + "\n\nYour display name: " + name + "\n\nContext data:\n" + prompt
+		if planMode {
+			directCoordinator = false
+			system = inboxCoordinatorInstruction + "\n\nSPRINT PLANNING MODE (/plan):\n" + sprintPlanningDirective + " The PO intentionally sent /plan with no extra topic — do NOT ask \"what topic do you want to plan?\"; inspect the repository, docs/priority files, recent git history, and snapshot now, then present the prioritized shortlist with prompt_choices.\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + guidance + "\n\nYour display name: " + name + "\n\nContext data:\n" + prompt
+		} else {
+			system = inboxCoordinatorInstruction + "\n\nWhen delegating project work (inspect, audit, fix, or build), emit the delegation or approval action directly without reading repository source files first; leave source inspection to the task runner.\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + guidance + "\n\nYour display name: " + name + "\n\nContext data:\n" + prompt
+		}
 		if directCoordinator {
 			directGuidance := "DO NOT CALL ANY TOOLS (zero file/search tools)."
 			if len(attachmentPaths) > 0 {

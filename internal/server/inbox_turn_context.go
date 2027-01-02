@@ -31,6 +31,8 @@ func terminalInspectionHandoff(output string) string {
 	return "```cuan-delegate\n" + string(payload) + "\n```"
 }
 
+type inboxPlanModeKey struct{}
+
 type inboxTurnContext struct {
 	Prompt, Workspace  string
 	Review             bool
@@ -38,6 +40,7 @@ type inboxTurnContext struct {
 	TerminalInspection bool
 	PostDone           bool
 	PostDoneTask       *task.TaskDetailResponse
+	PlanMode           bool
 }
 
 func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest) (inboxTurnContext, error) {
@@ -67,6 +70,14 @@ func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest)
 	}
 	workspace := ""
 	if !reconcile {
+		if planContext := s.inboxPlanCommandContext(ctx, q); planContext != "" {
+			workspace, projectContext := s.inboxProjectContext(ctx, q)
+			return inboxTurnContext{
+				Prompt:    planContext + truncateProjectContextPreservingCritical(projectContext, 24000) + "\n\n" + s.inboxCoordinatorTopicContext(ctx, q) + prompt,
+				Workspace: workspace,
+				PlanMode:  true,
+			}, nil
+		}
 		if workContext, terminalInspection := s.inboxDirectWorkContext(ctx, q); workContext != "" {
 			return inboxTurnContext{
 				Prompt:             workContext + s.inboxCoordinatorTopicContext(ctx, q) + prompt,
@@ -76,8 +87,7 @@ func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest)
 		} else {
 			var projectContext string
 			workspace, projectContext = s.inboxProjectContext(ctx, q)
-			planContext := s.inboxPlanCommandContext(ctx, q)
-			prompt = planContext + truncateProjectContextPreservingCritical(projectContext, 24000) + "\n\n" + s.inboxCoordinatorTopicContext(ctx, q) + prompt
+			prompt = truncateProjectContextPreservingCritical(projectContext, 24000) + "\n\n" + s.inboxCoordinatorTopicContext(ctx, q) + prompt
 		}
 	}
 	return inboxTurnContext{Prompt: prompt, Workspace: workspace}, nil
