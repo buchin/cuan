@@ -37,7 +37,15 @@ export function CodexSubscriptionConnect({
       // Resume only a sign-in aimed at this same target: adopting a pending
       // new-brain login here would create a duplicate instead of repairing
       // the account the owner opened.
-      if (!controller.signal.aborted && isPending(saved) && (!accountId || saved.account_id === accountId))
+      // Authorization can finish just before a refresh or a temporary
+      // disconnect. A reconnect has a specific target, so restore its completed
+      // result; an unscoped Add-brain form must not mistake an older completed
+      // login for the new account the owner is trying to add.
+      if (
+        !controller.signal.aborted &&
+        (isPending(saved) || (Boolean(accountId) && saved.state === 'connected')) &&
+        (!accountId || saved.account_id === accountId)
+      )
         setLogin((current) => current || saved)
     }).catch(() => {})
     return () => controller.abort()
