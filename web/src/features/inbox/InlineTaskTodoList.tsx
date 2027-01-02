@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import type { Task } from '../../api/types'
 import { useLanguage } from '../../context/LanguageContext'
@@ -9,7 +9,7 @@ import { TaskStatusIcon, resolveActiveBannerSubtitle } from './ComposerTasks'
 export interface InlineTaskTodoListProps {
   tasks: Task[]
   onDetails: (task: Task) => void
-  onResume?: (task: Task) => void
+  onResume?: (task: Task) => void | Promise<void>
   footer?: ReactNode
   joined?: boolean
   className?: string
@@ -25,6 +25,7 @@ export function InlineTaskTodoList({
 }: InlineTaskTodoListProps) {
   const { language } = useLanguage()
   const isID = language === 'id'
+  const [resumingId, setResumingId] = useState<string | null>(null)
   const ordered = useMemo(() => {
     return [...tasks].sort((a, b) => {
       const aTime = a.created_at ? new Date(a.created_at).getTime() : 0
@@ -123,14 +124,21 @@ export function InlineTaskTodoList({
                   {onResume && (
                     <button
                       type="button"
+                      disabled={resumingId === task.id}
                       data-testid={`inline-todo-resume-${task.id}`}
                       onClick={(e) => {
                         e.stopPropagation()
-                        onResume(task)
+                        if (resumingId === task.id) return
+                        setResumingId(task.id)
+                        Promise.resolve(onResume(task)).finally(() => {
+                          setResumingId((cur) => (cur === task.id ? null : cur))
+                        })
                       }}
-                      className="text-[12.5px] font-medium text-sky-400 hover:text-sky-300 transition-colors cursor-pointer"
+                      className="text-[12.5px] font-medium text-sky-400 hover:text-sky-300 disabled:opacity-50 transition-colors cursor-pointer disabled:cursor-default"
                     >
-                      {isID ? 'Lanjutkan' : 'Resume'}
+                      {resumingId === task.id
+                        ? (isID ? 'Melanjutkan…' : 'Resuming…')
+                        : (isID ? 'Lanjutkan' : 'Resume')}
                     </button>
                   )}
                   <button

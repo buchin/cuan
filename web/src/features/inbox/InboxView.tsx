@@ -2600,16 +2600,7 @@ export function InboxView({
                         <InlineTaskTodoList
                           tasks={linkedTasksForMsg}
                           onDetails={(task) => handleOpenTaskDrawer(task, 'details')}
-                          onResume={(task) => {
-                            handleSendMessageRef.current(
-                              undefined,
-                              undefined,
-                              undefined,
-                              activeContact.type === 'customer'
-                                ? `@cuan Lanjutkan pekerjaan: ${task.title}`
-                                : `Lanjutkan pekerjaan: ${task.title}`,
-                            )
-                          }}
+                          onResume={handleTaskRetry}
                           joined={hasBubbleContent}
                           footer={
                             isFormattedMessage && !msg.prompt_choices ? (
