@@ -134,6 +134,27 @@ func TestCommandCodeBrainResumesOnlyTheSuppliedNativeSession(t *testing.T) {
 	}
 }
 
+func TestCodexBrainResumesLatestSessionOnlyWhenRequested(t *testing.T) {
+	installHarnessStatus(t, true)
+	brain := &agent.ProviderAccount{ID: "acct_codex", Provider: agent.ProviderOpenAI, ModelID: "gpt-test"}
+	fresh, ok := interactiveHarnessForBrain(brain, "continue approved work", "/workspace")
+	if !ok || !fresh.Codex {
+		t.Fatal("Codex must use its interactive task harness")
+	}
+	if strings.Contains(strings.Join(fresh.Args, " "), "resume") {
+		t.Fatalf("first Codex attempt unexpectedly resumed a prior session: %q", fresh.Args)
+	}
+
+	continued, ok := interactiveHarnessForBrain(brain, "continue approved work", "/workspace", interactiveHarnessOptions{codexResumeLast: true})
+	if !ok || !continued.Codex {
+		t.Fatal("Codex continuation must use its interactive task harness")
+	}
+	joined := strings.Join(continued.Args, " ")
+	if !strings.Contains(joined, " resume --last") {
+		t.Fatalf("Codex retry did not select its native latest-session resume: %q", continued.Args)
+	}
+}
+
 // A missing harness must fall back, not spawn an empty path.
 func TestInteractiveHarnessRequiresAnInstalledCLI(t *testing.T) {
 	installHarnessStatus(t, false)

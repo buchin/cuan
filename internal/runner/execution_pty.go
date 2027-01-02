@@ -265,6 +265,10 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		harness, harnessInteractive := interactiveHarnessForBrain(brain, nextPrompt, workingDir)
 		openCodeSessionID := ""
 		commandCodeSessionID := ""
+		codexResumeLast := harness.Codex && shouldContinueTaskConversation(r.cfg.WorkspacesDir, claim, t, att, workingDir, childEnv)
+		if codexResumeLast {
+			r.streamLogLine(routed, att.ID, "system", "Resuming the latest Codex session for this task workspace and AI account; saved task context remains authoritative.")
+		}
 		providerName := strings.ToLower(strings.TrimSpace(brain.Provider))
 		if harnessInteractive && (providerName == agent.ProviderOpenCode || providerName == agent.ProviderCommandCode) {
 			if strings.TrimSpace(childEnv["HOME"]) == "" && strings.TrimSpace(home) != "" {
@@ -329,10 +333,11 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 				}
 			}
 		}
-		if openCodeSessionID != "" || commandCodeSessionID != "" {
+		if openCodeSessionID != "" || commandCodeSessionID != "" || codexResumeLast {
 			harness, harnessInteractive = interactiveHarnessForBrain(brain, nextPrompt, workingDir, interactiveHarnessOptions{
 				openCodeSessionID:    openCodeSessionID,
 				commandCodeSessionID: commandCodeSessionID,
+				codexResumeLast:      codexResumeLast,
 			})
 		}
 		routeLabel, interactive := describeBrainRoute(brain, activeModel)
