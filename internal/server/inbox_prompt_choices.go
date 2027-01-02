@@ -288,9 +288,6 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 			variant = "outline"
 		}
 		reason := strings.TrimSpace(opt.Reason)
-		if runes := []rune(reason); len(runes) > 300 {
-			reason = string(runes[:297]) + "..."
-		}
 		cleaned = append(cleaned, InboxPromptOption{ID: id, Label: label, Title: strings.TrimSpace(opt.Title), Reason: reason, Variant: variant})
 	}
 	if len(cleaned) == 0 && !hasStop {
