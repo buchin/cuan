@@ -47,8 +47,8 @@ export function InlineTaskTodoList({
     <div
       data-testid="inline-task-todo-list"
       className={cn(
-        'w-full bg-card/90 p-4 space-y-2.5 shadow-2xs',
-        joined ? 'rounded-t-none rounded-b-2xl' : 'rounded-2xl',
+        'w-full p-4 space-y-2.5 shadow-2xs',
+        joined ? 'rounded-t-none rounded-b-2xl bg-[var(--wa-incoming)]' : 'rounded-2xl bg-card/90',
         className,
       )}
     >

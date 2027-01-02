@@ -183,8 +183,8 @@ export function PromptChoiceChips({
       {isMultiSelect && multiSelectableOptions.length > 0 && (
         <div
           className={cn(
-            'bg-card/90 p-4 space-y-3.5 shadow-2xs',
-            joined ? 'rounded-t-none rounded-b-2xl' : 'rounded-2xl',
+            'p-4 space-y-3.5 shadow-2xs',
+            joined ? 'rounded-t-none rounded-b-2xl bg-[var(--wa-incoming)]' : 'rounded-2xl bg-card/90',
           )}
           data-testid="prompt-multi-checklist"
         >

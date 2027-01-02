@@ -2588,7 +2588,7 @@ export function InboxView({
                               </span>
                             ) : undefined
                           }
-                          className={hasBubbleContent ? 'mt-px' : 'mt-0.5'}
+                          className={hasBubbleContent ? 'mt-0' : 'mt-0.5'}
                         />
                       )}
                     {(isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) && msg.prompt_choices && (
@@ -2602,7 +2602,7 @@ export function InboxView({
                         disabled={sending || uploads.busy || retryCount >= 3 || !!pendingRef.current}
                         onSelect={(option) => handleSendMessageRef.current(undefined, undefined, undefined, activeContact.type === 'customer' ? '@cuan ' + option.label : option.label)}
                         className={cn(
-                          hasBubbleContent ? 'mt-px' : 'mt-0.5',
+                          hasBubbleContent ? 'mt-0' : 'mt-0.5',
                           'w-full',
                         )}
                       />
