@@ -64,9 +64,12 @@ export function workTimeline(task: TaskDetail, id: boolean): { events: WorkEvent
       case 'agent_report': {
         if (activity.message.startsWith('Result saved; output file delivery is pending.')) break
         const report = ['done', 'review', 'blocked'].includes(activity.new_status || '')
-        const msg = sanitizeCompletedTaskNote(activity.message, isDone)
+        const cleaned = activity.message
+          .replace(/^Agent report:\s*(?:progress|review|done|blocked)\s*/i, '')
+          .trim()
+        const msg = sanitizeCompletedTaskNote(cleaned, isDone)
         if (!msg) break
-        events.push({ ...base, title: report ? text('Laporan agen disimpan', 'Agent report saved') : '', ...(report ? { report: msg } : { body: msg }) }); break
+        events.push({ ...base, title: report ? text('Laporan hasil disimpan', 'Result report saved') : '', ...(report ? { report: msg } : { body: msg }) }); break
       }
       case 'coordinator_review_assessment': {
         try {

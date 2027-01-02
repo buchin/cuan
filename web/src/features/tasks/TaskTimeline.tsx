@@ -49,7 +49,16 @@ export function TaskTimeline({ task, scrollRef, hideTechnical = false }: {task: 
       content: event.body || event.report || event.files?.length ? <div className="space-y-3">
         {event.body && <ChatMarkdown content={event.body} className="text-[14px] !leading-[22px]" />}
         {event.files && <div className="grid gap-2">{event.files.map(file => <AttachmentFile key={file.id} attachment={file} />)}</div>}
-        {event.report && <div className="task-prose break-words"><ChatMarkdown content={event.report} /></div>}
+        {event.report && (
+          <div className="rounded-xl bg-card/85 px-4 py-3.5 space-y-2.5 shadow-2xs" data-testid="task-report-paper">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+              {id ? 'Laporan hasil' : 'Result report'}
+            </div>
+            <div className="task-prose break-words text-[13.5px] leading-relaxed [&_h2]:mt-3 [&_h2]:mb-1 [&_h2]:text-xs [&_h2]:font-medium [&_h2]:text-muted-foreground [&_h3]:mt-2.5 [&_h3]:mb-1 [&_h3]:text-xs [&_h3]:font-medium [&_h3]:text-muted-foreground">
+              <ChatMarkdown content={event.report} />
+            </div>
+          </div>
+        )}
       </div> : undefined,
     }))} />
     {active&&paused&&<div className="pointer-events-none sticky bottom-3 flex justify-end"><button type="button" className="pointer-events-auto inline-flex min-h-11 items-center gap-2 rounded-lg bg-popover px-3 text-xs text-muted-foreground shadow-sm" onClick={()=>{follow.current=true;setPaused(false);const body=scrollRef.current;if(body)body.scrollTop=body.scrollHeight}}><ArrowDown className="h-4 w-4"/>{id?'Progres terbaru':'Latest activity'}</button></div>}
