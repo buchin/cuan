@@ -2897,16 +2897,8 @@ export function InboxView({
               />
             ) : (
             <>
-            {/* ── Task Banner relocated below Navbar (hidden when every linked task already lives inline in SM bubbles) ── */}
-            {linkedTasks.length > 0 && (
-              autoContinue?.enabled ||
-              activeContact.type !== 'agent' ||
-              !linkedTasks.every((task) =>
-                Array.from(linkedTasksByMessageId.values()).some((list) =>
-                  list.some((lt) => lt.id === task.id),
-                ),
-              )
-            ) && (
+            {/* ── Task Banner relocated below Navbar (customer rooms only; agent rooms use inline Daftar kerja inside SM bubbles) ── */}
+            {linkedTasks.length > 0 && activeContact.type !== 'agent' && (
               <ComposerTasks
                 key={activeContact.conversation_id || activeContact.id}
                 tasks={linkedTasks}
@@ -2929,6 +2921,28 @@ export function InboxView({
                   />
                 }
               />
+            )}
+            {activeContact.type === 'agent' && autoContinue?.enabled && (
+              <div className="border-b border-border/30 px-3 sm:px-6 py-1.5 shrink-0">
+                <div className="calm-stream-constraint max-w-[75ch] mx-auto w-full flex items-center justify-between gap-2">
+                  <span className="truncate text-xs text-muted-foreground">
+                    {autoContinue.root_goal}
+                  </span>
+                  <AutoContinueBar
+                    roomId={activeContact.conversation_id || activeContact.id}
+                    summary={autoContinue}
+                    hasActiveWork={linkedTasks.some(task => {
+                      const w = workStatus(task)
+                      return taskExecutionActive(task) || w === 'Working' || w === 'Queued'
+                    })}
+                    onStopped={() => {
+                      const convId = activeContact.conversation_id || activeContact.id
+                      setAutoContinue(null)
+                      void loadConversation(convId)
+                    }}
+                  />
+                </div>
+              </div>
             )}
 
             {/* ── Main Chat Stream (WhatsApp/Telegram Style) ── */}
