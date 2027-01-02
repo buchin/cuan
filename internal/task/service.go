@@ -213,7 +213,9 @@ func (s *Service) CreateTask(ctx context.Context, author string, req CreateTaskR
 // response or concurrent click cannot create a second task for the same message.
 func (s *Service) CreateTaskFromMessage(ctx context.Context, author, source string, req CreateTaskRequest) (*Task, error) {
 	id := "msg_" + source
-	req.SourceMessageID = source
+	if strings.TrimSpace(req.SourceMessageID) == "" {
+		req.SourceMessageID = source
+	}
 	if existing, err := s.store.GetTask(ctx, id); err == nil {
 		return existing, nil
 	}

@@ -1021,6 +1021,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			taskSourceID = d.batchSourceID
 		}
 		created, e := s.taskSvc.CreateTaskFromMessage(ctx, q.OwnerID, taskSourceID, task.CreateTaskRequest{
+			SourceMessageID:   d.AuthorizationID,
 			SourceRoomID:      q.RoomID,
 			ProjectID:         d.ProjectID,
 			Title:             taskTitle,
