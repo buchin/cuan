@@ -19,7 +19,7 @@ import {
 import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import type { Project } from '../../api/types'
-import { PALETTE_THEME_GROUPS, useTheme } from '../../context/ThemeContext'
+import { THEME_OPTIONS, useTheme } from '../../context/ThemeContext'
 import { AppsSkillsView } from './AppsSkillsView'
 import { ExtensionsSettingsCard } from './ExtensionsSettingsCard'
 import { AgentSettingsView } from '../agents/AgentSettingsView'
@@ -177,68 +177,33 @@ export function SettingsView({
                   )}
                   control={
                     <div className="flex items-center gap-1.5">
-                      {(['light', 'dark', 'system'] as const).map((id) => (
-                        <button
-                          key={id}
-                          type="button"
-                          aria-pressed={theme === id}
-                          onClick={() => setTheme(id)}
-                          className={`action-secondary text-xs px-2.5 py-1 ${
-                            theme === id ? 'bg-accent font-semibold ring-2 ring-ring' : ''
-                          }`}
-                        >
-                          {
-                            { light: t('Light'), dark: t('Dark'), system: t('System') }[
-                              id
-                            ]
-                          }
-                        </button>
-                      ))}
-                    </div>
-                  }
-                />
-                <GroupedRow
-                  label={t('Theme')}
-                  className="sm:flex-col sm:items-stretch"
-                  controlClassName="sm:w-full"
-                  control={
-                    <div className="flex w-full flex-col gap-3">
-                      {PALETTE_THEME_GROUPS.map((group) => (
-                        <div
-                          key={group.polarity}
-                          role="group"
-                          aria-label={t(group.label)}
-                          data-testid={`theme-group-${group.polarity}`}
-                          className="space-y-1.5"
-                        >
-                          <div className="text-[11px] font-medium text-muted-foreground">
-                            {t(group.label)}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {group.options.map((palette) => (
-                              <button
-                                key={palette.id}
-                                type="button"
-                                data-testid={`theme-palette-${palette.id}`}
-                                aria-pressed={theme === palette.id}
-                                onClick={() => setTheme(palette.id)}
-                                className={`action-secondary inline-flex items-center gap-1.5 text-xs px-2.5 py-1 ${
-                                  theme === palette.id
-                                    ? 'bg-accent font-semibold ring-2 ring-ring'
-                                    : ''
-                                }`}
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  className="inline-block h-3 w-3 shrink-0 rounded-full border border-border"
-                                  style={{ backgroundColor: palette.swatch }}
-                                />
-                                <span>{t(palette.label)}</span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      ))}
+                      {THEME_OPTIONS.map((option) => {
+                        const active = theme === option.id
+                        return (
+                          <button
+                            key={option.id}
+                            type="button"
+                            data-testid={`theme-mode-${option.id}`}
+                            aria-pressed={active}
+                            onClick={() => setTheme(option.id)}
+                            className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-primary text-primary-foreground font-medium'
+                                : 'bg-muted/60 text-foreground hover:bg-muted'
+                            }`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: active ? option.surface : option.swatch }}
+                            />
+                            <span>{t(option.label)}</span>
+                            <span className={active ? 'opacity-80' : 'text-muted-foreground'}>
+                              · {option.description}
+                            </span>
+                          </button>
+                        )
+                      })}
                     </div>
                   }
                 />

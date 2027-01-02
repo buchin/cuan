@@ -1,17 +1,16 @@
-/* Cuan Calm Design System — Monochromatic Chat Stream (Things 3 & Bear Notes Inspired)
-   Eliminates all legacy WhatsApp styles (green bubble colors, clip-path tails, wallpaper dot-pattern). */
+/* Cuan Calm Design System — Two Things 3 Modes (Classic Light & Warm Charcoal Dark). */
 
 .wa-chat,
 .calm-chat {
-  --wa-bg: oklch(var(--background));
-  --wa-header: oklch(var(--card));
-  --wa-incoming: oklch(var(--muted) / 0.5);
-  --wa-outgoing: oklch(var(--secondary) / 0.85);
-  --wa-text: oklch(var(--foreground));
-  --wa-meta: oklch(var(--muted-foreground));
-  --wa-outgoing-meta: oklch(var(--muted-foreground));
-  --wa-send: oklch(var(--foreground));
-  --wa-send-text: oklch(var(--background));
+  --wa-bg: #ffffff;
+  --wa-header: #f5f5f7;
+  --wa-incoming: #f2f2f5;
+  --wa-outgoing: #ebf2fe;
+  --wa-text: #1d1d1f;
+  --wa-meta: #6e6e73;
+  --wa-outgoing-meta: #5a6678;
+  --wa-send: #3478f6;
+  --wa-send-text: #ffffff;
   --wa-pattern: transparent;
   background: var(--wa-bg);
   color: var(--wa-text);
@@ -20,212 +19,15 @@
 
 .dark .wa-chat,
 .dark .calm-chat {
-  --wa-bg: #121215;
-  --wa-header: #17181c;
-  --wa-incoming: #1f2127;
-  --wa-outgoing: #30343e;
-  --wa-text: #f2f3f5;
-  --wa-meta: #a0a4ad;
-  --wa-outgoing-meta: #a8adb8;
-  --wa-send: #f2f3f5;
-  --wa-send-text: #121215;
-  --wa-pattern: transparent;
-}
-
-/* Optional calm chat palettes synced with ThemeContext data-theme. */
-[data-theme="warm-paper"] .wa-chat,
-[data-theme="warm-paper"] .calm-chat {
-  --wa-bg: #faf6ee;
-  --wa-header: #f5f0e6;
-  --wa-incoming: #efe9dc;
-  --wa-outgoing: #e3d9c6;
-  --wa-text: #2c241b;
-  --wa-meta: #635647;
-  --wa-outgoing-meta: #635647;
-  --wa-send: #3b2f24;
-  --wa-send-text: #faf6ee;
-  --wa-pattern: transparent;
-}
-
-[data-theme="evergreen-mist"] .wa-chat,
-[data-theme="evergreen-mist"] .calm-chat {
-  --wa-bg: #f5f8f5;
-  --wa-header: #eff4ef;
-  --wa-incoming: #e6ede7;
-  --wa-outgoing: #d4e2d7;
-  --wa-text: #1f2a23;
-  --wa-meta: #4b5d51;
-  --wa-outgoing-meta: #4b5d51;
-  --wa-send: #244736;
-  --wa-send-text: #f5f8f5;
-  --wa-pattern: transparent;
-}
-
-[data-theme="nordic-slate"] .wa-chat,
-[data-theme="nordic-slate"] .calm-chat {
-  --wa-bg: #f7f9fc;
-  --wa-header: #f0f4f8;
-  --wa-incoming: #e8edf4;
-  --wa-outgoing: #d7e2f0;
-  --wa-text: #1c2430;
-  --wa-meta: #556275;
-  --wa-outgoing-meta: #556275;
-  --wa-send: #253852;
-  --wa-send-text: #f7f9fc;
-  --wa-pattern: transparent;
-}
-
-.dark[data-theme="midnight-espresso"] .wa-chat,
-.dark[data-theme="midnight-espresso"] .calm-chat {
-  --wa-bg: #151210;
-  --wa-header: #1e1916;
-  --wa-incoming: #25201c;
-  --wa-outgoing: #372e28;
-  --wa-text: #f3ece4;
-  --wa-meta: #aba095;
-  --wa-outgoing-meta: #aba095;
-  --wa-send: #f3ece4;
-  --wa-send-text: #171311;
-  --wa-pattern: transparent;
-}
-
-.dark[data-theme="catppuccin-mocha"] .wa-chat,
-.dark[data-theme="catppuccin-mocha"] .calm-chat {
-  --wa-bg: #1e1e2e;
-  --wa-header: #181825;
-  --wa-incoming: #252638;
-  --wa-outgoing: #36384e;
-  --wa-text: #cdd6f4;
-  --wa-meta: #a6adc8;
-  --wa-outgoing-meta: #a6adc8;
-  --wa-send: #89b4fa;
-  --wa-send-text: #11111b;
-  --wa-pattern: transparent;
-}
-
-.dark[data-theme="tokyo-night"] .wa-chat,
-.dark[data-theme="tokyo-night"] .calm-chat {
-  --wa-bg: #1a1b26;
-  --wa-header: #16161e;
-  --wa-incoming: #212433;
-  --wa-outgoing: #2f354d;
-  --wa-text: #c0caf5;
-  --wa-meta: #9aa5ce;
-  --wa-outgoing-meta: #9aa5ce;
-  --wa-send: #7aa2f7;
-  --wa-send-text: #15161e;
-  --wa-pattern: transparent;
-}
-
-.dark[data-theme="gruvbox-dark"] .wa-chat,
-.dark[data-theme="gruvbox-dark"] .calm-chat {
-  --wa-bg: #282828;
-  --wa-header: #1d2021;
-  --wa-incoming: #32302f;
-  --wa-outgoing: #45403d;
-  --wa-text: #ebdbb2;
-  --wa-meta: #bdae93;
-  --wa-outgoing-meta: #bdae93;
-  --wa-send: #d79921;
-  --wa-send-text: #1d2021;
-  --wa-pattern: transparent;
-}
-
-.dark[data-theme="dracula"] .wa-chat,
-.dark[data-theme="dracula"] .calm-chat {
-  --wa-bg: #282a36;
-  --wa-header: #21222c;
-  --wa-incoming: #303241;
-  --wa-outgoing: #414458;
-  --wa-text: #f8f8f2;
-  --wa-meta: #b8bfd6;
-  --wa-outgoing-meta: #b8bfd6;
-  --wa-send: #bd93f9;
-  --wa-send-text: #1d1e26;
-  --wa-pattern: transparent;
-}
-
-[data-theme="solarized-light"] .wa-chat,
-[data-theme="solarized-light"] .calm-chat {
-  --wa-bg: #fdf6e3;
-  --wa-header: #f3ecd9;
-  --wa-incoming: #f1ebd8;
-  --wa-outgoing: #e3dbc5;
-  --wa-text: #073642;
-  --wa-meta: #4a5d63;
-  --wa-outgoing-meta: #4a5d63;
-  --wa-send: #1c6fa8;
-  --wa-send-text: #fdf6e3;
-  --wa-pattern: transparent;
-}
-
-.dark[data-theme="monokai"] .wa-chat,
-.dark[data-theme="monokai"] .calm-chat {
-  --wa-bg: #272822;
-  --wa-header: #1e1f1c;
-  --wa-incoming: #30312a;
-  --wa-outgoing: #424136;
-  --wa-text: #f8f8f2;
-  --wa-meta: #bfbeb2;
-  --wa-outgoing-meta: #bfbeb2;
-  --wa-send: #a6e22e;
-  --wa-send-text: #1e1f1c;
-  --wa-pattern: transparent;
-}
-
-.dark[data-theme="one-dark-pro"] .wa-chat,
-.dark[data-theme="one-dark-pro"] .calm-chat {
-  --wa-bg: #282c34;
-  --wa-header: #21252b;
-  --wa-incoming: #2f343e;
-  --wa-outgoing: #3f4654;
-  --wa-text: #d7dce5;
-  --wa-meta: #b1b8c6;
-  --wa-outgoing-meta: #b1b8c6;
-  --wa-send: #61afef;
-  --wa-send-text: #181a1f;
-  --wa-pattern: transparent;
-}
-
-.dark[data-theme="nord"] .wa-chat,
-.dark[data-theme="nord"] .calm-chat {
-  --wa-bg: #2e3440;
-  --wa-header: #272c36;
-  --wa-incoming: #353c49;
-  --wa-outgoing: #434c5e;
-  --wa-text: #eceff4;
-  --wa-meta: #c1cad9;
-  --wa-outgoing-meta: #c1cad9;
-  --wa-send: #88c0d0;
-  --wa-send-text: #242933;
-  --wa-pattern: transparent;
-}
-
-.dark[data-theme="rose-pine"] .wa-chat,
-.dark[data-theme="rose-pine"] .calm-chat {
-  --wa-bg: #191724;
-  --wa-header: #1f1d2e;
-  --wa-incoming: #232035;
-  --wa-outgoing: #342f4b;
-  --wa-text: #e0def4;
-  --wa-meta: #a9a4c4;
-  --wa-outgoing-meta: #a9a4c4;
-  --wa-send: #ebbcba;
-  --wa-send-text: #191724;
-  --wa-pattern: transparent;
-}
-
-[data-theme="github-light"] .wa-chat,
-[data-theme="github-light"] .calm-chat {
-  --wa-bg: #ffffff;
-  --wa-header: #f6f8fa;
-  --wa-incoming: #f2f5f8;
-  --wa-outgoing: #e1ecfb;
-  --wa-text: #1f2328;
-  --wa-meta: #505964;
-  --wa-outgoing-meta: #505964;
-  --wa-send: #0969da;
-  --wa-send-text: #ffffff;
+  --wa-bg: #161412;
+  --wa-header: #1b1815;
+  --wa-incoming: #211d1a;
+  --wa-outgoing: #2d2722;
+  --wa-text: #ede9e3;
+  --wa-meta: #9a938b;
+  --wa-outgoing-meta: #a89f95;
+  --wa-send: #d98236;
+  --wa-send-text: #161412;
   --wa-pattern: transparent;
 }
 

@@ -165,8 +165,8 @@ export function PromptChoiceChips({
         </p>
       )}
       {isMultiSelect && multiSelectableOptions.length > 0 && (
-        <div className="space-y-3" data-testid="prompt-multi-checklist">
-          <div className="divide-y divide-border/25">
+        <div className="space-y-4 pt-1" data-testid="prompt-multi-checklist">
+          <div className="space-y-1.5">
             {multiSelectableOptions.map((opt) => {
               const checked = checkedIds.includes(opt.id)
               const label = resolveSystemOptionLabel(opt, options.length, t)
@@ -180,23 +180,23 @@ export function PromptChoiceChips({
                   disabled={disabled || selectedId !== null}
                   onClick={() => toggleChecked(opt.id)}
                   className={cn(
-                    'w-full flex items-start gap-3 py-2.5 px-1 text-left transition-colors cursor-pointer disabled:opacity-60',
-                    'hover:bg-muted/25 rounded-lg',
+                    'w-full flex items-start gap-3 py-2 px-1.5 -mx-1.5 text-left transition-colors cursor-pointer disabled:opacity-60',
+                    'hover:bg-muted/35 rounded-lg',
                   )}
                 >
                   <span
                     aria-hidden="true"
                     className={cn(
-                      'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
+                      'mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] border transition-colors',
                       checked
                         ? 'border-primary bg-primary text-primary-foreground'
-                        : 'border-muted-foreground/40 bg-transparent',
+                        : 'border-muted-foreground/35 bg-transparent',
                     )}
                   >
-                    {checked && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
+                    {checked && <Check className="h-3 w-3" strokeWidth={2.75} />}
                   </span>
                   <span className="min-w-0 flex-1 space-y-0.5">
-                    <span className={cn('block text-[13px] leading-snug text-foreground', opt.variant === 'primary' || checked ? 'font-medium' : 'font-normal')}>
+                    <span className={cn('block text-[13.5px] leading-snug text-foreground', opt.variant === 'primary' || checked ? 'font-medium' : 'font-normal')}>
                       {label}
                     </span>
                     {reason && (
@@ -209,14 +209,14 @@ export function PromptChoiceChips({
               )
             })}
           </div>
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
             <Button
               type="button"
               size="sm"
               disabled={disabled || selectedId !== null || checkedIds.length === 0}
               onClick={submitMultiSelect}
               data-testid="prompt-multi-submit"
-              className="gap-1.5"
+              className="gap-1.5 rounded-full px-4"
             >
               <Play className="h-3.5 w-3.5" aria-hidden="true" />
               {checkedIds.length > 0 ? `${t('Start')} (${checkedIds.length})` : t('Start')}
@@ -229,7 +229,7 @@ export function PromptChoiceChips({
                 size="sm"
                 disabled={disabled || selectedId !== null}
                 onClick={() => handleChoose(opt)}
-                className="text-muted-foreground hover:text-foreground"
+                className="rounded-full text-muted-foreground hover:text-foreground"
               >
                 {resolveSystemOptionLabel(opt, options.length, t)}
               </Button>

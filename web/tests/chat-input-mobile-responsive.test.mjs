@@ -58,8 +58,8 @@ test('2. Visual Border/Radius and Dark/Light Mode Contrast', () => {
   assert.ok(darkChatBlockMatch, '.dark .wa-chat block must exist')
   const darkChatProps = darkChatBlockMatch[1]
   assert.ok(
-    darkChatProps.includes('--wa-send-text: #121215;'),
-    'Dark mode send button text/icon must be #121215 for clear contrast on light #f2f3f5 button'
+    darkChatProps.includes('--wa-send-text: #161412;'),
+    'Dark mode send button text/icon must be #161412 for clear contrast on warm amber #d98236 button'
   )
 
   // In dark mode, .wa-input-capsule must have refined background #1e2023 and border

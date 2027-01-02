@@ -59,8 +59,8 @@ test('2. S61-T2: Low-Contrast Chat Bubbles & Elimination of Harsh White Borders'
     'Outgoing bubble must use elevated charcoal neutral #30343e in dark mode'
   )
   assert.ok(
-    chatCalmCss.includes('--wa-bg: #121215;'),
-    'Canvas background must be deep charcoal #121215 in dark mode'
+    chatCalmCss.includes('--wa-bg: #161412;'),
+    'Canvas background must be warm charcoal #161412 in dark mode'
   )
 
   // Strict elimination of WhatsApp speech bubble tails
@@ -136,8 +136,8 @@ test('5. S61-T2: Things 3 & Bear Notes CSS Overhaul in index.css', () => {
     'index.css must eliminate neon oversaturated dark mode primary'
   )
   assert.ok(
-    indexCss.includes('--primary: 0.72 0.04 250;'),
-    'index.css must use calm Things 3 low-chroma primary in dark mode'
+    indexCss.includes('--primary: 0.6880 0.1450 57.5;'),
+    'index.css must use calm warm amber primary in dark mode'
   )
 })
 
