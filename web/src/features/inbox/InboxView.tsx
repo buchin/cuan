@@ -2520,14 +2520,13 @@ export function InboxView({
                       <PromptChoiceChips
                         prompt={msg.prompt_choices}
                         submitted={messages.slice(index + 1).some((later) => later.author_type === 'user')}
-                        hideQuestion={hasBubbleContent}
                         onOther={() => {
                           if (activeContact.type === 'customer') setWhisperMode(true)
                         }}
                         disabled={sending || uploads.busy || retryCount >= 3 || !!pendingRef.current}
                         onSelect={(option) => handleSendMessageRef.current(undefined, undefined, undefined, activeContact.type === 'customer' ? '@cuan ' + option.label : option.label)}
                         className={cn(
-                          hasBubbleContent ? 'mt-2.5 pl-3.5 pr-3' : 'mt-0.5',
+                          hasBubbleContent ? 'mt-2' : 'mt-0.5',
                           'w-full',
                         )}
                       />

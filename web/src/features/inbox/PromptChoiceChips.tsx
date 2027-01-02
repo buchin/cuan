@@ -12,7 +12,6 @@ export interface PromptChoiceChipsProps {
   prompt: PromptChoices
   disabled?: boolean
   submitted?: boolean
-  hideQuestion?: boolean
   onSelect: (option: PromptOption) => void
   onOther?: () => void
   className?: string
@@ -43,7 +42,6 @@ export function PromptChoiceChips({
   prompt,
   disabled = false,
   submitted = false,
-  hideQuestion = false,
   onSelect,
   onOther,
   className,
@@ -163,13 +161,19 @@ export function PromptChoiceChips({
       data-testid="prompt-choice-chips"
       className={cn('prompt-choice-container space-y-2.5 bg-transparent border-0 shadow-none', className)}
     >
-      {prompt.question && !(hideQuestion && isMultiSelect) && (
+      {prompt.question && !isMultiSelect && (
         <p className="text-xs font-medium text-muted-foreground/90 pl-0.5 tracking-tight">
           {prompt.question}
         </p>
       )}
       {isMultiSelect && multiSelectableOptions.length > 0 && (
-        <div className="space-y-4 pt-1" data-testid="prompt-multi-checklist">
+        <div
+          className="rounded-2xl bg-card/90 p-4 space-y-3.5 shadow-2xs"
+          data-testid="prompt-multi-checklist"
+        >
+          <p className="text-xs font-semibold tracking-tight text-muted-foreground">
+            {t('Next priorities')}
+          </p>
           <div className="space-y-1.5">
             {multiSelectableOptions.map((opt) => {
               const checked = checkedIds.includes(opt.id)
