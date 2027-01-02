@@ -51,6 +51,11 @@ func AgentNice() int {
 	return DefaultAgentNice
 }
 
+func sameGuardedProcess(pid int, expectedStartTime uint64) bool {
+	current, err := terminal.GetProcessStartTime(pid)
+	return err == nil && current == expectedStartTime
+}
+
 // LowerAgentPriority gives interactive server work a head start over a long
 // agent execution. Raising niceness is always permitted for an owned process, so
 // a failure here is only logged.
@@ -87,6 +92,7 @@ func StartAgentMemoryGuardrail(ctx context.Context, pid, limitMB int, report fun
 	if pid <= 0 || limitMB <= 0 {
 		return guardrail
 	}
+	startTime, startErr := terminal.GetProcessStartTime(pid)
 	limitBytes := uint64(limitMB) * 1024 * 1024
 	go func() {
 		ticker := time.NewTicker(agentGuardrailInterval)
@@ -96,13 +102,16 @@ func StartAgentMemoryGuardrail(ctx context.Context, pid, limitMB int, report fun
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				// Stop once the guarded process is gone. Otherwise the ticker keeps
-				// sampling a freed PID; when the kernel reuses that number for an
-				// unrelated process, the next sample can trip the limit and
-				// stopProcessGroup an innocent process group (observed as parallel
-				// runner tests being killed after the guardrail helper exited).
+				// Stop once the guarded process is gone. A liveness check alone is
+				// insufficient: the kernel can reuse the PID between samples, making
+				// an unrelated process look like the guarded agent.
 				if _, _, err := terminal.GetProcessRSS(pid); err != nil {
 					return
+				}
+				if startErr == nil {
+					if !sameGuardedProcess(pid, startTime) {
+						return
+					}
 				}
 				total, comm := agentTreeRSS(pid)
 				if total <= limitBytes {
@@ -115,7 +124,7 @@ func StartAgentMemoryGuardrail(ctx context.Context, pid, limitMB int, report fun
 				if report != nil {
 					report(detail)
 				}
-				stopProcessGroup(pid)
+				stopProcessGroup(pid, startTime, startErr == nil)
 				return
 			}
 		}
@@ -148,23 +157,27 @@ func agentTreeRSS(pid int) (uint64, string) {
 // stopProcessGroup terminates the agent and every child it spawned. A graceful
 // signal comes first so the CLI can flush its own diagnostics, then the group is
 // killed if anything survives.
-func stopProcessGroup(pid int) {
+func stopProcessGroup(pid int, expectedStartTime uint64, identityKnown bool) {
 	if pid <= 0 {
 		return
 	}
-	// Record this process instance's kernel start time. The delayed SIGKILL
+	// The caller captured this process instance's kernel start time. The delayed SIGKILL
 	// below must only fire if the same process still owns this PID: after the
 	// graceful SIGTERM the leader is often reaped within 3s, and the kernel can
 	// hand the freed PID to an unrelated process. A bare liveness check (kill 0)
 	// then succeeds on that stranger and -pid SIGKILLs its whole group, which in
 	// the test suite tore down parallel tests (the 8 MB guardrail helper killing
 	// runner.test). A different start time means the PID was reused, so we skip.
-	startTime, startErr := terminal.GetProcessStartTime(pid)
+	if identityKnown {
+		if !sameGuardedProcess(pid, expectedStartTime) {
+			return
+		}
+	}
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	go func() {
 		time.Sleep(3 * time.Second)
-		if startErr == nil {
-			if current, err := terminal.GetProcessStartTime(pid); err != nil || current != startTime {
+		if identityKnown {
+			if !sameGuardedProcess(pid, expectedStartTime) {
 				return
 			}
 		} else if err := syscall.Kill(pid, 0); err != nil && err != syscall.EPERM {

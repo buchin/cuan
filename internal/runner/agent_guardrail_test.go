@@ -10,7 +10,21 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/task"
+	"github.com/buchin/cuan/internal/terminal"
 )
+
+func TestAgentGuardrailRejectsReusedProcessID(t *testing.T) {
+	startTime, err := terminal.GetProcessStartTime(os.Getpid())
+	if err != nil {
+		t.Skipf("process identity is unavailable: %v", err)
+	}
+	if !sameGuardedProcess(os.Getpid(), startTime) {
+		t.Fatal("current process identity did not match its captured start time")
+	}
+	if sameGuardedProcess(os.Getpid(), startTime+1) {
+		t.Fatal("guardrail accepted a PID with a different process start time")
+	}
+}
 
 func TestAgentMaxRSSMB(t *testing.T) {
 	t.Setenv("CUAN_AGENT_MAX_RSS_MB", "")

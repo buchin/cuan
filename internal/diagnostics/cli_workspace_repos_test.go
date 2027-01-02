@@ -14,6 +14,14 @@ import (
 )
 
 func TestRepoProjectsAndOpenCLI(t *testing.T) {
+	previousClient, previousConfig := globalCuanClient, cachedCuanConfig
+	t.Cleanup(func() {
+		globalCuanClient, cachedCuanConfig = previousClient, previousConfig
+	})
+	// Bound task access must take precedence even when an ambient Owner client
+	// has already been configured in this process.
+	SetCuanClientConfig("http://owner-api.invalid", "owner-token")
+
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer cap-secret" {
