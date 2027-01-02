@@ -24,7 +24,12 @@ export function taskMessageBindings(tasks: Task[], messages: Message[], requests
     if (message.work_update && known.has(message.work_update.task_id)) ids.add(message.work_update.task_id)
     for (const task of sources.get(replies.get(id) || '') || []) ids.add(task)
     for (const match of content.matchAll(/\/tasks\/([A-Za-z0-9_-]+)/g)) if (known.has(match[1])) ids.add(match[1])
-    for (const task of ids) result.set(task, id)
+    for (const task of ids) {
+      // Keep tasks anchored to their original Daftar kerja bubble in agent rooms
+      // so later agent completion/update messages do not split one list into multiple cards.
+      if (!customer && message.author_type === 'agent' && result.has(task)) continue
+      result.set(task, id)
+    }
   }
   return result
 }

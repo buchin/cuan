@@ -2227,6 +2227,29 @@ export function InboxView({
                               }]
                             : []
                         if (!allAttachments.length) return null
+                        // In agent rooms, task completion/update messages that refer back to a
+                        // task anchored in an earlier Daftar kerja bubble should not dump duplicate
+                        // screenshot galleries into chat — the full gallery lives in Task Detail.
+                        if (
+                          activeContact.type === 'agent' &&
+                          isAgentMessage &&
+                          !msg.prompt_choices &&
+                          !msg.approval_plan &&
+                          !msg.secret_input &&
+                          !msg.mcp_input &&
+                          !msg.action_card
+                        ) {
+                          const msgKey = msg.uuid || String(msg.id)
+                          const referencesBoundTask =
+                            (msg.work_update?.task_id &&
+                              latestMessageIdPerTask.get(msg.work_update.task_id) &&
+                              latestMessageIdPerTask.get(msg.work_update.task_id) !== msgKey) ||
+                            [...msgContent.matchAll(/\/tasks\/([A-Za-z0-9_-]+)/g)].some((m) => {
+                              const owner = latestMessageIdPerTask.get(m[1])
+                              return Boolean(owner && owner !== msgKey)
+                            })
+                          if (referencesBoundTask) return null
+                        }
 
                         const hasMultiImage = allAttachments.filter(isImageAttachment).length > 1
                         if (hasMultiImage) {
@@ -2544,7 +2567,18 @@ export function InboxView({
                         <InlineTaskTodoList
                           tasks={linkedTasksForMsg}
                           onDetails={(task) => handleOpenTaskDrawer(task, 'details')}
-                          footer={isFormattedMessage && !msg.prompt_choices ? metadata : undefined}
+                          footer={
+                            isFormattedMessage && !msg.prompt_choices ? (
+                              <span className="wa-message-meta">
+                                {isEditedMessage && (
+                                  <span className="italic opacity-75">({t('edited')})</span>
+                                )}
+                                <time dateTime={msg.created_at}>
+                                  {formatMessageTime(msg.created_at)}
+                                </time>
+                              </span>
+                            ) : undefined
+                          }
                           className={hasBubbleContent ? 'mt-2' : 'mt-0.5'}
                         />
                       )}

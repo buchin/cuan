@@ -27,3 +27,13 @@ test('customer task attachments require internal agent authorship',()=>{
  assert.equal(bind(tasks,publicMessages,[],true).size,0)
  assert.equal(bind(tasks,[...publicMessages,message('internal','agent','/tasks/task_a',{is_internal:true})],[],true).get('task_a'),'internal')
 })
+test('agent room keeps batch tasks anchored in original Daftar kerja after agent completion reply',()=>{
+ const batch=[{id:'t1'},{id:'t2'},{id:'t3'}]
+ const messages=[
+  message('list','agent','[View work](/tasks/t1) [View work](/tasks/t2) [View work](/tasks/t3)'),
+  message('files','agent','Files',{work_update:{task_id:'t2',kind:'files'}}),
+  message('done','agent','t2 finished. [Lihat rincian](/tasks/t2)'),
+ ]
+ const result=bind(batch,messages,[],false)
+ assert.deepEqual([...result],[['t1','list'],['t2','list'],['t3','list']])
+})
