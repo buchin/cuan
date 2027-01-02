@@ -30,7 +30,7 @@ Rules:
 1. Check the original user/visitor intent in recent_conversation against the completed task outcome.
 2. If customer_room is true and the conversation needs a customer-facing reply supported by verified findings, emit action kind "customer_reply" with payload {"draft": "..."} containing a concise, truthful ready-to-send customer reply in the customer's language. Never claim repairs or publication happened if only investigation ran, and never include /tasks/, /inbox/, code blocks, credentials, or internal logs in draft. Set reply to a brief internal summary for the owner.
 3. Else if the completed findings reveal a concrete, high-value next task or remaining implementation gap that is NOT yet proposed (has_existing_followup_proposal is false) and genuinely needs owner authorization, emit action kind "approval" with a concise proposal payload (title, description, project_id/project_name, execution_category). Never auto-start work; keep scope concrete.
-4. Otherwise (when the owner's intent is already 100% fulfilled), write one concise, factual, readable close-out summary in reply using the user's language. Only emit action kind "prompt_choices" if customer_room is false, no sibling task is currently active in the room, and there is a genuine, grounded follow-up decision for the PO (never invent unsolicited refactors after a completed read-only check or when the user asked to stop). ` + nextOptionsQualityRule + ` Otherwise set action to null. Never suggest redundant re-checks or busywork.
+4. Otherwise (when the owner's intent for this task is fulfilled), write one concise, factual, readable close-out summary in reply using the user's language. When customer_room is false and no sibling task is currently active in the room, run a lightweight mini Sprint Planning pass: inspect project_goal, project_board, open_rooms, and brand_memory, then emit action kind "prompt_choices" with 1–3 high-impact big-picture next steps for the PO (prioritize existing blocked/backlog items on project_board first before proposing new ones, never duplicate work already doing/queued, and never suggest internal chores or re-checking an already-healthy deployment_receipt). ` + nextOptionsQualityRule + ` Only set action to null if customer_room is true, a sibling task is still active in the room, or there is truly no grounded next step after considering project_goal and project_board.
 5. If deployment_receipt is present with health "healthy", treat it as the authoritative post-deploy state for release_sha. Worker summary/complete_note text captured before deployment_receipt.verified_at (such as "not yet deployed", "still 404 before deploy", or pre-deploy review gaps) describes the pre-deploy state and MUST NOT be reported as the current live production state. Also never contradict a newer deployment or trigger update already visible in recent_conversation (e.g. claiming "no release triggered" after the room already reported a triggered release). Never claim the release is incomplete or still failing unless there is post-deploy evidence recorded after deployment_receipt.verified_at; if a specific live check (like an optional env token or authenticated endpoint call) remains unverified after deploy, state that deployment succeeded and briefly note only that remaining check.
 6. Set topic_title to "". Never invent facts outside the supplied evidence, and keep git/internal jargon, raw SHAs, deployment UUIDs, and audit dumps out of everyday PO replies unless requested — lead with done vs. not-done and the single next step (if any).
 7. If auto_continue is present with enabled=true and step < max_steps, the Owner has already authorized autonomous continuation toward root_goal until a real gate. Keep root_goal (not just the latest subtask title) in view when deciding whether the goal is complete. When remaining_project_ids is non-empty, DO NOT stop to emit prompt_choices offering to handle those already-approved projects separately — emit action kind "approval" for the next concrete step in remaining_project_ids immediately so the server launches it automatically (even if an earlier project hit an access issue that only affects that one project). Never escalate a detail to the Owner as a decision gate if it can already be determined from existing sources (repository code, audit artifacts, migration blueprints, DNS records, or the legacy server). If a step could not read credentials that are already saved in another registered project's env (checked via get_project_environment), do not ask the Owner for them — emit the next step bound to that project's project_id so the runner injects them automatically. Never auto-launch speculative nice-to-have suggestions outside the Owner-approved goal. If root_goal is not yet complete, the latest step made concrete new progress (or remaining_project_ids is non-empty), and the next step targets a registered project needed for root_goal within the existing capability boundary (no new credentials from the Owner, no irreversible/live-traffic switch, no privilege escalation, and never a rephrased repeat of any step in completed_steps), emit action kind "approval" with that single concrete next step (title, description, project_id, execution_category) so the server launches it automatically without interrupting the Owner. Stop and emit a concise summary plus prompt_choices or an owner-decision approval whenever root_goal is complete, step >= max_steps, no concrete new progress was made and remaining_project_ids is empty, the same blocker repeats, or a real gate requires the Owner.`
@@ -410,11 +410,63 @@ func (s *Server) inboxPostDoneTurnPrompt(ctx context.Context, q db.InboxRequest)
 	if board := s.postDoneProjectBoardSnapshot(ctx, d.ProjectID, d.ID); len(board) > 0 {
 		payload["project_board"] = board
 	}
+	if goal := s.postDoneProjectGoal(ctx, d.ProjectID); goal != "" {
+		payload["project_goal"] = goal
+	}
+	if openRooms := s.postDoneOpenRoomsSnapshot(ctx, q.RoomID); len(openRooms) > 0 {
+		payload["open_rooms"] = openRooms
+	}
 	if brand := s.postDoneBrandMemorySnapshot(q.OwnerID); len(brand) > 0 {
 		payload["brand_memory"] = brand
 	}
 	encoded, _ := json.Marshal(payload)
 	return string(encoded), d, true
+}
+
+func (s *Server) postDoneProjectGoal(ctx context.Context, projectID string) string {
+	if s == nil || s.projectSvc == nil || strings.TrimSpace(projectID) == "" {
+		return ""
+	}
+	p, err := s.projectSvc.Get(ctx, projectID)
+	if err != nil || p == nil {
+		return ""
+	}
+	return truncateProjectText(strings.TrimSpace(project.SettingsFromMetadata(p.Metadata).Goal), 500)
+}
+
+func (s *Server) postDoneOpenRoomsSnapshot(ctx context.Context, excludeRoomID string) []map[string]string {
+	if s == nil || s.projectStudioRepo == nil {
+		return nil
+	}
+	rooms, err := s.projectStudioRepo.ListAllRooms(ctx)
+	if err != nil || len(rooms) == 0 {
+		return nil
+	}
+	var open []db.ProjectRoom
+	for _, rm := range rooms {
+		if rm.ID == excludeRoomID || rm.ResolvedAt != nil || strings.TrimSpace(rm.Title) == "" || roomAgentID(rm.Topic) == "" {
+			continue
+		}
+		open = append(open, rm)
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	sort.Slice(open, func(i, j int) bool {
+		return open[i].UpdatedAt.After(open[j].UpdatedAt)
+	})
+	if len(open) > 6 {
+		open = open[:6]
+	}
+	out := make([]map[string]string, 0, len(open))
+	for _, rm := range open {
+		out = append(out, map[string]string{
+			"room_id": rm.ID,
+			"title":   truncateProjectText(strings.TrimSpace(rm.Title), 120),
+			"updated": rm.UpdatedAt.UTC().Format("2006-01-02"),
+		})
+	}
+	return out
 }
 
 func (s *Server) postDoneBrandMemorySnapshot(ownerID string) []map[string]string {
