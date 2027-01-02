@@ -31,7 +31,7 @@ func terminalInspectionHandoff(output string) string {
 	return "```cuan-delegate\n" + string(payload) + "\n```"
 }
 
-type inboxPlanModeKey struct{}
+type inboxSlashCommandKey struct{}
 
 type inboxTurnContext struct {
 	Prompt, Workspace  string
@@ -40,7 +40,7 @@ type inboxTurnContext struct {
 	TerminalInspection bool
 	PostDone           bool
 	PostDoneTask       *task.TaskDetailResponse
-	PlanMode           bool
+	SlashCommand       string
 }
 
 func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest) (inboxTurnContext, error) {
@@ -70,12 +70,12 @@ func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest)
 	}
 	workspace := ""
 	if !reconcile {
-		if planContext := s.inboxPlanCommandContext(ctx, q); planContext != "" {
+		if cmd, cmdContext := s.inboxSlashCommandContext(ctx, q); cmd != "" {
 			workspace, projectContext := s.inboxProjectContext(ctx, q)
 			return inboxTurnContext{
-				Prompt:    planContext + truncateProjectContextPreservingCritical(projectContext, 24000) + "\n\n" + s.inboxCoordinatorTopicContext(ctx, q) + prompt,
-				Workspace: workspace,
-				PlanMode:  true,
+				Prompt:       cmdContext + truncateProjectContextPreservingCritical(projectContext, 24000) + "\n\n" + s.inboxCoordinatorTopicContext(ctx, q) + prompt,
+				Workspace:    workspace,
+				SlashCommand: cmd,
 			}, nil
 		}
 		if workContext, terminalInspection := s.inboxDirectWorkContext(ctx, q); workContext != "" {
@@ -93,38 +93,96 @@ func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest)
 	return inboxTurnContext{Prompt: prompt, Workspace: workspace}, nil
 }
 
-// parsePlanCommand matches an Owner message starting cleanly with /plan
-// (exact "/plan" or "/plan <focus>"), case-insensitive.
-func parsePlanCommand(content string) (focus string, ok bool) {
-	trimmed := strings.TrimSpace(content)
-	if trimmed == "" {
-		return "", false
-	}
-	lower := strings.ToLower(trimmed)
-	if lower == "/plan" {
-		return "", true
-	}
-	if strings.HasPrefix(lower, "/plan ") || strings.HasPrefix(lower, "/plan\t") || strings.HasPrefix(lower, "/plan\n") {
-		return strings.TrimSpace(trimmed[len("/plan"):]), true
-	}
-	return "", false
+const (
+	statusCommandDirective = `Give the PO a clear, calm, plain-language snapshot of where things stand right now: active tasks in this room, any blockers or waiting approvals, latest completed/release status, and relevant open rooms or queued work elsewhere. Use the provided snapshot first; only use light read-only checks (like git log or health) if needed for accuracy. Avoid jargon and keep it concise and scannable.`
+	reviewCommandDirective = `Audit the latest completed work, recent changes, or the focus area requested by the PO using read-only repository/doc/git tools. Give an honest, concrete PO-facing evaluation covering quality, usability, edge cases, and risks. Do not modify files. If you find actionable issues or improvements, offer them as a plain-language multi-select checklist in prompt_choices (multiple: true).`
+	retroCommandDirective  = `Run a concise, honest Scrum retrospective for this room/sprint using the conversation history, task outcomes, and snapshot: briefly note what went smoothly, what caused friction, slowness, or rework, and propose practical process or product improvements. Do not modify files. Offer actionable follow-up improvements as an optional multi-select checklist in prompt_choices (multiple: true).`
+)
+
+type slashCommandSpec struct {
+	name      string
+	label     string
+	stepKey   string
+	stepMsg   string
+	directive string
+	noTopic   string
 }
 
-// inboxPlanCommandContext adds a Sprint Planning directive and project snapshot
-// when the PO explicitly sends /plan in a non-customer room, keeping full
-// read-only codebase/docs/git access intact.
-func (s *Server) inboxPlanCommandContext(ctx context.Context, q db.InboxRequest) string {
+var poSlashCommands = map[string]slashCommandSpec{
+	"plan": {
+		name:      "plan",
+		label:     "SPRINT PLANNING MODE (/plan)",
+		stepKey:   "sprint_planning",
+		stepMsg:   "Running Sprint Planning against codebase, backlog, and project goals.",
+		directive: sprintPlanningDirective,
+		noTopic:   `The PO intentionally sent /plan with no extra topic — do NOT ask "what topic do you want to plan?"; inspect the repository, docs/priority files, recent git history, and snapshot now, then present the prioritized shortlist with prompt_choices.`,
+	},
+	"status": {
+		name:      "status",
+		label:     "SPRINT STATUS MODE (/status)",
+		stepKey:   "sprint_status",
+		stepMsg:   "Summarizing active tasks, blockers, and release status.",
+		directive: statusCommandDirective,
+		noTopic:   `Answer immediately with the current room and project status from the snapshot without asking clarifying questions.`,
+	},
+	"review": {
+		name:      "review",
+		label:     "WORK REVIEW MODE (/review)",
+		stepKey:   "work_review",
+		stepMsg:   "Reviewing recent changes, quality, and risks.",
+		directive: reviewCommandDirective,
+		noTopic:   `Inspect the most recent completed work or git changes now without asking what to review unless nothing exists.`,
+	},
+	"retro": {
+		name:      "retro",
+		label:     "SPRINT RETROSPECTIVE MODE (/retro)",
+		stepKey:   "sprint_retro",
+		stepMsg:   "Running a concise Scrum retrospective for this sprint.",
+		directive: retroCommandDirective,
+		noTopic:   `Review the room history and snapshot now and deliver the retrospective directly.`,
+	},
+}
+
+// parseSlashCommand matches an Owner message starting cleanly with a supported
+// PO slash command (/plan, /status, /review, /retro), case-insensitive, with
+// optional whitespace and focus text.
+func parseSlashCommand(content string) (cmd, focus string, ok bool) {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "/") {
+		return "", "", false
+	}
+	rest := trimmed[1:]
+	idx := strings.IndexAny(rest, " \t\n\r")
+	var name, tail string
+	if idx == -1 {
+		name = rest
+	} else {
+		name = rest[:idx]
+		tail = strings.TrimSpace(rest[idx:])
+	}
+	name = strings.ToLower(name)
+	if _, supported := poSlashCommands[name]; !supported {
+		return "", "", false
+	}
+	return name, tail, true
+}
+
+// inboxSlashCommandContext adds the command directive and project snapshot when
+// the PO explicitly sends a supported slash command in a non-customer room,
+// keeping read-only codebase/docs/git access intact.
+func (s *Server) inboxSlashCommandContext(ctx context.Context, q db.InboxRequest) (string, string) {
 	if s == nil || s.projectStudioRepo == nil || s.isCustomerRoom(ctx, q.RoomID) {
-		return ""
+		return "", ""
 	}
 	m, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
 	if err != nil || m == nil || m.RoomID != q.RoomID || m.AuthorType != "user" {
-		return ""
+		return "", ""
 	}
-	focus, ok := parsePlanCommand(m.Content)
+	cmd, focus, ok := parseSlashCommand(m.Content)
 	if !ok {
-		return ""
+		return "", ""
 	}
+	spec := poSlashCommands[cmd]
 	var projectID string
 	if room, err := s.projectStudioRepo.GetRoomByID(ctx, q.RoomID); err == nil && room != nil {
 		projectID = room.ProjectID
@@ -146,7 +204,7 @@ func (s *Server) inboxPlanCommandContext(ctx context.Context, q db.InboxRequest)
 		snapshot["focus"] = focus
 	}
 	raw, _ := json.Marshal(snapshot)
-	return "Sprint Planning mode (/plan): " + sprintPlanningDirective + "\n\nPlanning snapshot:\n" + string(raw) + "\n\n"
+	return cmd, spec.label + ": " + spec.directive + "\n\nCommand snapshot:\n" + string(raw) + "\n\n"
 }
 
 // Explicit project work can be delegated from the saved conversation. Source

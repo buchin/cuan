@@ -17,6 +17,21 @@ export const PO_SLASH_COMMANDS: SlashCommandItem[] = [
     titleKey: 'Sprint planning',
     descriptionKey: 'Review repo & backlog, propose next priorities',
   },
+  {
+    command: 'status',
+    titleKey: 'Sprint status',
+    descriptionKey: 'Summary of active tasks, blockers & release state',
+  },
+  {
+    command: 'review',
+    titleKey: 'Review work',
+    descriptionKey: 'Audit recent results, UI & risks before moving on',
+  },
+  {
+    command: 'retro',
+    titleKey: 'Sprint retro',
+    descriptionKey: 'Spot friction & suggest improvements for next sprint',
+  },
 ]
 
 interface CannedResponsesPickerProps {

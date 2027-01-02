@@ -1299,5 +1299,11 @@
   "Commands": "Commands",
   "Matching commands": "Matching commands",
   "Sprint planning": "Sprint planning",
-  "Review repo & backlog, propose next priorities": "Review repo & backlog, propose next priorities"
+  "Review repo & backlog, propose next priorities": "Review repo & backlog, propose next priorities",
+  "Sprint status": "Sprint status",
+  "Summary of active tasks, blockers & release state": "Summary of active tasks, blockers & release state",
+  "Review work": "Review work",
+  "Audit recent results, UI & risks before moving on": "Audit recent results, UI & risks before moving on",
+  "Sprint retro": "Sprint retro",
+  "Spot friction & suggest improvements for next sprint": "Spot friction & suggest improvements for next sprint"
 }
