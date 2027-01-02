@@ -609,6 +609,7 @@ func codexTaskApprovedMCPTools(limits executionpolicy.PublicationPolicy) []strin
 		"get_current_task",
 		"list_current_task_contact_credentials",
 		"run_current_task_contact_ssh",
+		"upload_current_task_contact_file",
 		"inspect_current_project_repository",
 		"prepare_current_task_report",
 		"report_current_task",

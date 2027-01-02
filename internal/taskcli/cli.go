@@ -64,7 +64,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		return 0
 	}
 	command := args[0]
-	if command != "get" && command != "attachment" && command != "archive" && command != "report" && command != "push" && command != "report-template" && command != "create-repo" && command != "inspect-repo" && command != "provision-remote" && command != "env-import" && command != "contact-credentials" && command != "contact-ssh" {
+	if command != "get" && command != "attachment" && command != "archive" && command != "report" && command != "push" && command != "report-template" && command != "create-repo" && command != "inspect-repo" && command != "provision-remote" && command != "env-import" && command != "contact-credentials" && command != "contact-ssh" && command != "contact-upload" {
 		fmt.Fprintln(errOut, "Unknown task command; use task --help")
 		return 2
 	}
@@ -93,9 +93,11 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	archiveRef := fs.String("ref", "", "Optional branch, tag or commit")
 	envKey := fs.String("key", "", "Project environment key to create")
 	envFile := fs.String("file", "", "Read secret value from this file (otherwise stdin)")
-	credID := fs.String("id", "", "Contact credential UUID for contact-ssh")
+	credID := fs.String("id", "", "Contact credential UUID for contact-ssh / contact-upload")
 	sshCommand := fs.String("command", "", "Remote SSH command to execute using the injected credential")
-	sshTimeout := fs.Int("timeout", 30, "Timeout in seconds for contact-ssh (1–120)")
+	localPath := fs.String("local", "", "Local file path to stream over SSH for contact-upload")
+	remotePath := fs.String("remote", "", "Remote destination file path for contact-upload")
+	sshTimeout := fs.Int("timeout", 0, "Timeout in seconds for contact-ssh (1–120) or contact-upload (1–300)")
 	var artifacts []string
 	fs.Func("artifact", "Output file relative to WORKSPACE_DIR, or session:PATH under CUAN_TASK_ARTIFACTS_DIR, to deliver privately in Inbox (repeatable)", func(path string) error { artifacts = append(artifacts, path); return nil })
 	var deliverables []string
@@ -271,6 +273,8 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		endpoint = strings.TrimRight(endpoint, "/") + "/contact-credentials"
 	} else if command == "contact-ssh" {
 		return runContactSSHCommand(c, *credID, *sshCommand, *sshTimeout, out, errOut)
+	} else if command == "contact-upload" {
+		return runContactSSHUpload(c, *credID, *localPath, *remotePath, *sshTimeout, out, errOut)
 	} else if command == "inspect-repo" {
 		method = "GET"
 		if strings.TrimSpace(*repoOwner) != "" {

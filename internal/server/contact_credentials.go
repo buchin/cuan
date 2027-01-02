@@ -475,6 +475,6 @@ func (s *Server) formatContactCredentialSummary(ctx context.Context, roomID stri
 			b.WriteString("  Notes: " + c.Notes + "\n")
 		}
 	}
-	b.WriteString("Use `list_current_task_contact_credentials` and `run_current_task_contact_ssh` (secrets are injected directly into SSH and never returned to you).")
+	b.WriteString("Use `list_current_task_contact_credentials`, `run_current_task_contact_ssh`, and `upload_current_task_contact_file` (secrets are injected directly into SSH and never returned to you).")
 	return strings.TrimRight(b.String(), "\n")
 }

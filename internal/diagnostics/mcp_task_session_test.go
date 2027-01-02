@@ -129,7 +129,7 @@ func TestTaskSessionMCPUsesOnlyBoundCapability(t *testing.T) {
 func TestTaskSessionMCPWithoutCapabilityNeverUsesOwner(t *testing.T) {
 	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
 	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
-	for _, name := range []string{"get_current_task", "list_current_task_contact_credentials", "run_current_task_contact_ssh", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository", "provision_current_project_remote_mcp"} {
+	for _, name := range []string{"get_current_task", "list_current_task_contact_credentials", "run_current_task_contact_ssh", "upload_current_task_contact_file", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository", "provision_current_project_remote_mcp"} {
 		if _, err := callTaskSessionTool(name, map[string]any{"progress": "Checkpoint"}); err == nil {
 			t.Fatal("unbound tool accepted")
 		}
@@ -355,6 +355,9 @@ func TestCurrentTaskContactCredentialsMCP(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "run_current_task_contact_ssh") {
 		t.Fatal("missing run_current_task_contact_ssh in MCP tools/list")
+	}
+	if !strings.Contains(stdout.String(), "upload_current_task_contact_file") {
+		t.Fatal("missing upload_current_task_contact_file in MCP tools/list")
 	}
 }
 

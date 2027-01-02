@@ -157,7 +157,7 @@ func TestInboxContactCredentialChatAction(t *testing.T) {
 
 	// Coordinator context & summary expose metadata and zero-plaintext SSH tool without secret
 	ctxText := s.inboxContactCredentialContext(ctx, q)
-	if !strings.Contains(ctxText, "VPS Dracin") || !strings.Contains(ctxText, "run_current_task_contact_ssh") || strings.Contains(ctxText, "reveal_current_task_contact_credential") || strings.Contains(ctxText, "FirstSecret!1") {
+	if !strings.Contains(ctxText, "VPS Dracin") || !strings.Contains(ctxText, "run_current_task_contact_ssh") || !strings.Contains(ctxText, "upload_current_task_contact_file") || strings.Contains(ctxText, "reveal_current_task_contact_credential") || strings.Contains(ctxText, "FirstSecret!1") {
 		t.Fatalf("unexpected credential context: %q", ctxText)
 	}
 

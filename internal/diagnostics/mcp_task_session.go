@@ -27,6 +27,7 @@ var taskSessionMCPTools = []mcpToolDefinition{
 	{Name: "get_current_task", Description: "Read the task and attempt bound to this worker session using its private task capability. No task ID or Owner credentials are accepted.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 	{Name: "list_current_task_contact_credentials", Description: "List encrypted CRM access credential metadata (label, host, username, notes, id — never plaintext secrets) strictly scoped to the customer contact bound to this task's source room.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 	{Name: "run_current_task_contact_ssh", Description: "Run a remote SSH command using a saved CRM contact credential strictly scoped to this task's source room. The secret is injected directly into the SSH subprocess environment and scrubbed from all output — never returned to the model.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"credential_id": map[string]any{"type": "string", "description": "Credential UUID returned by list_current_task_contact_credentials"}, "command": map[string]any{"type": "string", "description": "Remote shell command to execute over SSH"}, "timeout_seconds": map[string]any{"type": "integer", "description": "Optional timeout in seconds (default 30, max 120)"}}, "required": []string{"credential_id", "command"}, "additionalProperties": false}},
+	{Name: "upload_current_task_contact_file", Description: "Stream a local file over SSH to a remote destination path (atomic .part rename) using a saved CRM contact credential strictly scoped to this task's source room. Returns uploaded byte count and SHA-256; secrets are injected directly into SSH and never returned to the model.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"credential_id": map[string]any{"type": "string", "description": "Credential UUID returned by list_current_task_contact_credentials"}, "local_path": map[string]any{"type": "string", "description": "Existing local regular file path (max 128 MiB)"}, "remote_path": map[string]any{"type": "string", "description": "Remote destination file path"}, "timeout_seconds": map[string]any{"type": "integer", "description": "Optional timeout in seconds (default 120, max 300)"}}, "required": []string{"credential_id", "local_path", "remote_path"}, "additionalProperties": false}},
 	{Name: "report_current_task", Description: "Report progress or verified results for the bound task attempt. Use state progress for checkpoints; final reports need actual summary, verification and unchanged acceptance criteria with evidence. Attach deliverables using workspace-relative artifacts, or session:PATH for files under CUAN_TASK_ARTIFACTS_DIR outside the repository. This is a worker report, not an Owner message or coordinator acceptance.", InputSchema: taskSessionReportSchema()},
 	{Name: "push_current_task", Description: "Publish only the bound task branch through its scoped capability when approved scope allows it. Does not prove deployment or complete the task. Never use for no-push work.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 	{Name: "create_current_project_repository", Description: "Create a GitHub repository (defaults to private) using the Owner's saved GitHub connection and connect it to this task's unbound project when approved scope allows pushing (never exposes tokens and never replaces an existing connected repo_url).", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string", "description": "Optional repository name (defaults to project name)"}, "description": map[string]any{"type": "string", "description": "Optional repository description"}, "private": map[string]any{"type": "boolean", "description": "Whether the repository is private (default: true)"}}, "additionalProperties": false}},
@@ -92,6 +93,20 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 			return nil, errors.New("credential_id and command are required")
 		}
 		args = []string{"contact-ssh", "--id", id, "--command", cmdStr}
+		if rawTimeout, ok := arguments["timeout_seconds"].(float64); ok && rawTimeout > 0 {
+			args = append(args, "--timeout", fmt.Sprintf("%d", int(rawTimeout)))
+		}
+	case "upload_current_task_contact_file":
+		id, _ := arguments["credential_id"].(string)
+		localStr, _ := arguments["local_path"].(string)
+		remoteStr, _ := arguments["remote_path"].(string)
+		id = strings.TrimSpace(id)
+		localStr = strings.TrimSpace(localStr)
+		remoteStr = strings.TrimSpace(remoteStr)
+		if id == "" || localStr == "" || remoteStr == "" {
+			return nil, errors.New("credential_id, local_path, and remote_path are required")
+		}
+		args = []string{"contact-upload", "--id", id, "--local", localStr, "--remote", remoteStr}
 		if rawTimeout, ok := arguments["timeout_seconds"].(float64); ok && rawTimeout > 0 {
 			args = append(args, "--timeout", fmt.Sprintf("%d", int(rawTimeout)))
 		}
@@ -165,7 +180,7 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 	default:
 		return nil, errors.New("unknown task session tool")
 	}
-	if name != "report_current_task" && name != "create_current_project_repository" && name != "inspect_current_project_repository" && name != "push_current_task" && name != "provision_current_project_remote_mcp" && name != "run_current_task_contact_ssh" && len(arguments) > 0 {
+	if name != "report_current_task" && name != "create_current_project_repository" && name != "inspect_current_project_repository" && name != "push_current_task" && name != "provision_current_project_remote_mcp" && name != "run_current_task_contact_ssh" && name != "upload_current_task_contact_file" && len(arguments) > 0 {
 		return nil, errors.New("current-task tools do not accept task IDs or other arguments")
 	}
 	var out, errOut bytes.Buffer
