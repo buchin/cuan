@@ -3129,7 +3129,7 @@ export function InboxView({
               className="pointer-events-none absolute inset-x-0 bottom-3 z-30 px-3 sm:px-6"
               aria-hidden={!showScrollBottom}
             >
-              <div className="mx-auto flex max-w-4xl justify-end">
+              <div className="mx-auto flex max-w-[75ch] justify-end">
                 <button
                   type="button"
                   data-testid="scroll-to-bottom-button"
