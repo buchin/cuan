@@ -7,14 +7,14 @@ export const THEME_OPTIONS = [
     id: 'light' as const,
     label: 'Light',
     description: 'Classic Things 3',
-    swatch: '#3478f6',
+    swatch: '#2f6fe4',
     surface: '#ffffff',
   },
   {
     id: 'dark' as const,
     label: 'Dark',
     description: 'Warm Charcoal',
-    swatch: '#4f8df5',
+    swatch: '#2f6fe4',
     surface: '#161412',
   },
 ] as const

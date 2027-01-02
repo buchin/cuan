@@ -9,7 +9,7 @@
   --wa-text: #1d1d1f;
   --wa-meta: #6e6e73;
   --wa-outgoing-meta: #5a6678;
-  --wa-send: #3478f6;
+  --wa-send: #2f6fe4;
   --wa-send-text: #ffffff;
   --wa-pattern: transparent;
   background: var(--wa-bg);
@@ -26,7 +26,7 @@
   --wa-text: #ede9e3;
   --wa-meta: #9a938b;
   --wa-outgoing-meta: #a89f95;
-  --wa-send: #4f8df5;
+  --wa-send: #2f6fe4;
   --wa-send-text: #ffffff;
   --wa-pattern: transparent;
 }

@@ -9,7 +9,7 @@
 @tailwind utilities;
 
 @layer base {
-  /* Classic Things 3 Light Mode (#ffffff canvas, #f5f5f7 sidebar, #3478f6 Things blue). */
+  /* Classic Things 3 Light Mode (#ffffff canvas, #f5f5f7 sidebar, #2f6fe4 Things blue WCAG AA 4.65:1). */
   :root {
     --background: 1 0 0;
     --foreground: 0.2314 0.0038 286.17;
@@ -17,7 +17,7 @@
     --card-foreground: 0.2314 0.0038 286.17;
     --popover: 1 0 0;
     --popover-foreground: 0.2314 0.0038 286.17;
-    --primary: 0.5948 0.1932 259.65;
+    --primary: 0.5560 0.1940 260.0;
     --primary-foreground: 1 0 0;
     --secondary: 0.955 0.004 264.542;
     --secondary-foreground: 0.2314 0.0038 286.17;
@@ -29,8 +29,8 @@
     --destructive-foreground: 1 0 0;
     --border: 0.925 0.004 264.542;
     --input: 0.89 0.005 264.542;
-    --ring: 0.5948 0.1932 259.65;
-    --chart-1: 0.5948 0.1932 259.65;
+    --ring: 0.5560 0.1940 260.0;
+    --chart-1: 0.5560 0.1940 260.0;
     --chart-2: 0.6221 0.1726 40.1122;
     --chart-3: 0.6212 0.1283 163.1147;
     --chart-4: 0.6402 0.1361 73.3684;
@@ -38,12 +38,12 @@
     --radius: 0.625rem;
     --sidebar-background: 0.9702 0.0029 264.542;
     --sidebar-foreground: 0.2314 0.0038 286.17;
-    --sidebar-primary: 0.5948 0.1932 259.65;
+    --sidebar-primary: 0.5560 0.1940 260.0;
     --sidebar-primary-foreground: 1 0 0;
     --sidebar-accent: 0.935 0.006 264.542;
     --sidebar-accent-foreground: 0.2314 0.0038 286.17;
     --sidebar-border: 0.93 0.004 264.542;
-    --sidebar-ring: 0.5948 0.1932 259.65;
+    --sidebar-ring: 0.5560 0.1940 260.0;
     --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
     --font-display: 'Archivo Variable', 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
     --font-serif: Noto Serif Georgian, ui-serif, serif;
@@ -67,7 +67,7 @@
     --tracking-normal: 0em;
   }
 
-  /* Warm Charcoal Dark Mode (#161412 canvas, #1b1815 sidebar, #4f8df5 calm Things blue). */
+  /* Warm Charcoal Dark Mode (#161412 canvas, #1b1815 sidebar, #2f6fe4 Things blue WCAG AA 4.65:1). */
   .dark {
     --background: 0.1920 0.0052 67.3;
     --foreground: 0.9350 0.0095 78.3;
@@ -75,7 +75,7 @@
     --card-foreground: 0.9350 0.0095 78.3;
     --popover: 0.2465 0.0074 67.3;
     --popover-foreground: 0.9350 0.0095 78.3;
-    --primary: 0.6480 0.1580 259.5;
+    --primary: 0.5560 0.1940 260.0;
     --primary-foreground: 1 0 0;
     --secondary: 0.2620 0.0080 67.3;
     --secondary-foreground: 0.9350 0.0095 78.3;
@@ -87,8 +87,8 @@
     --destructive-foreground: 1 0 0;
     --border: 0.2850 0.0085 67.3;
     --input: 0.3120 0.0090 67.3;
-    --ring: 0.6480 0.1580 259.5;
-    --chart-1: 0.6480 0.1580 259.5;
+    --ring: 0.5560 0.1940 260.0;
+    --chart-1: 0.5560 0.1940 260.0;
     --chart-2: 0.6221 0.1726 40.1122;
     --chart-3: 0.6212 0.1283 163.1147;
     --chart-4: 0.6699 0.1425 73.2269;
@@ -96,12 +96,12 @@
     --radius: 0.625rem;
     --sidebar-background: 0.2110 0.0062 67.3;
     --sidebar-foreground: 0.9350 0.0095 78.3;
-    --sidebar-primary: 0.6480 0.1580 259.5;
+    --sidebar-primary: 0.5560 0.1940 260.0;
     --sidebar-primary-foreground: 1 0 0;
     --sidebar-accent: 0.2580 0.0090 65.0;
     --sidebar-accent-foreground: 0.9350 0.0095 78.3;
     --sidebar-border: 0.2680 0.0078 67.3;
-    --sidebar-ring: 0.6480 0.1580 259.5;
+    --sidebar-ring: 0.5560 0.1940 260.0;
     --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
     --font-display: 'Archivo Variable', 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
     --font-serif: Noto Serif Georgian, ui-serif, serif;

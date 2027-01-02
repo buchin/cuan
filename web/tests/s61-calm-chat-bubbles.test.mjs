@@ -136,8 +136,8 @@ test('5. S61-T2: Things 3 & Bear Notes CSS Overhaul in index.css', () => {
     'index.css must eliminate neon oversaturated dark mode primary'
   )
   assert.ok(
-    indexCss.includes('--primary: 0.6480 0.1580 259.5;'),
-    'index.css must use calm Things 3 blue primary in dark mode'
+    indexCss.includes('--primary: 0.5560 0.1940 260.0;'),
+    'index.css must use WCAG AA Things 3 blue primary in dark mode'
   )
 })
 
