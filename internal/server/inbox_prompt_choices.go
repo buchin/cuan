@@ -300,11 +300,12 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 	// Do not auto-append a generic "Do all" button: PO next_options are often
 	// mutually exclusive alternatives (e.g. "release live" vs "keep code only"),
 	// so auto-injecting "Do all" creates ambiguous/contradictory choices.
+	actionableCount := len(cleaned)
 	stopLabel := nextOptionsStopLabelEN
 	if isID {
 		stopLabel = nextOptionsStopLabelID
 	}
-	if len(cleaned) == 0 {
+	if actionableCount == 0 {
 		stopLabel = nextOptionsResolveLabelEN
 		if isID {
 			stopLabel = nextOptionsResolveLabelID
@@ -315,10 +316,19 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 		Label:   stopLabel,
 		Variant: "ghost",
 	})
-	raw, err := json.Marshal(InboxPromptChoices{
+	choices := InboxPromptChoices{
 		Options:    cleaned,
 		AllowOther: false,
-	})
+	}
+	if actionableCount >= 2 {
+		choices.Multiple = true
+		if isID {
+			choices.Question = "Prioritas berikutnya"
+		} else {
+			choices.Question = "Next priorities"
+		}
+	}
+	raw, err := json.Marshal(choices)
 	if err != nil {
 		return ""
 	}
