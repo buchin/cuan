@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -62,15 +63,15 @@ func TestFormatNextOptionsPromptFence(t *testing.T) {
 			{ID: "clean", Label: "Bersihkan workspace lama (rekomendasi)", Variant: "primary"},
 			{ID: "check", Label: "Cek ulang ukuran disk", Variant: "primary"},
 			{ID: "report", Label: "Kirim ringkasan ke tim", Variant: "outline"},
-			{ID: "extra", Label: "Opsi keempat harus dipangkas", Variant: "outline"},
+			{ID: "extra", Label: "Opsi keempat tetap dipertahankan", Variant: "outline"},
 		}
 		fence := formatNextOptionsPromptFence(opts, "id")
 		body, parsed := splitInboxPromptChoices("agent", "Selesai."+fence)
 		if body != "Selesai." || parsed == nil {
 			t.Fatalf("failed to parse next_options fence: body=%q parsed=%+v fence=%q", body, parsed, fence)
 		}
-		if len(parsed.Options) != 4 {
-			t.Fatalf("expected 3 options + 1 stop option (no auto do_all), got %d: %+v", len(parsed.Options), parsed.Options)
+		if len(parsed.Options) != 5 {
+			t.Fatalf("expected 4 options + 1 stop option (no auto do_all, no truncation at 3), got %d: %+v", len(parsed.Options), parsed.Options)
 		}
 		if parsed.Options[0].Variant != "primary" || parsed.Options[1].Variant != "outline" {
 			t.Fatalf("expected only first option to stay primary, got %+v", parsed.Options)
@@ -451,5 +452,77 @@ func TestEnrichGenericPublicationGap_AppendsIncompleteChecklist(t *testing.T) {
 	custom := "Bukti screenshot belum terbaca."
 	if gotCustom := enrichGenericPublicationGap(custom, detail); gotCustom != custom {
 		t.Fatalf("expected non-generic message untouched, got: %s", gotCustom)
+	}
+}
+
+func TestFormatNextOptionsPromptFence_PreservesFullAuditBacklog(t *testing.T) {
+	opts := make([]InboxPromptOption, 0, 8)
+	for i := 1; i <= 8; i++ {
+		variant := "outline"
+		if i == 1 {
+			variant = "primary"
+		}
+		opts = append(opts, InboxPromptOption{
+			ID:      fmt.Sprintf("item_%d", i),
+			Label:   fmt.Sprintf("Item %d", i),
+			Reason:  fmt.Sprintf("Alasan konkret untuk item %d.", i),
+			Variant: variant,
+		})
+	}
+	fence := formatNextOptionsPromptFence(opts, "id")
+	_, parsed := splitInboxPromptChoices("agent", "Selesai."+fence)
+	if parsed == nil {
+		t.Fatal("expected parsed prompt choices")
+	}
+	if !parsed.Multiple {
+		t.Fatal("expected multiple=true for 8 options")
+	}
+	if len(parsed.Options) != 9 {
+		t.Fatalf("expected 8 options + stop_here = 9 (no truncation to 3), got %d", len(parsed.Options))
+	}
+	if parsed.Options[8].ID != nextOptionsStopID {
+		t.Fatalf("expected stop_here last, got %+v", parsed.Options[8])
+	}
+}
+
+func TestFormatUnifiedTaskCompletionMessage_PrefersWorkerBacklogOptions(t *testing.T) {
+	workerPrompt := "```cuan-prompt\n" +
+		`{"question":"Prioritas berikutnya","multiple":true,"options":[` +
+		`{"id":"b1","label":"Amankan akses proyek (rekomendasi)","reason":"Kredensial belum terisolasi.","variant":"primary"},` +
+		`{"id":"b2","label":"Siapkan Docker runtime","reason":"Build lokal masih gagal.","variant":"outline"},` +
+		`{"id":"b3","label":"Rapikan onboarding kosong","reason":"Akun baru bingung mulai.","variant":"outline"},` +
+		`{"id":"b4","label":"Percepat notifikasi push","reason":"Peringatan telat masuk.","variant":"outline"},` +
+		`{"id":"stop_here","label":"Cukup","variant":"ghost"}` +
+		`]}` +
+		"\n```"
+	d := &task.TaskDetailResponse{
+		ID:           "msg_audit_1",
+		ProjectID:    "proj_1",
+		Title:        "Audit codebase dan susun backlog prioritas",
+		Summary:      "Audit menghasilkan 4 item backlog prioritas.",
+		CompleteNote: "Laporan selesai.\n\n" + workerPrompt,
+	}
+	// Simulate review_evaluation collapsing 4 items down to 1.
+	decision := inboxReviewEvaluation{
+		Decision:         "pass",
+		ResponseLanguage: "id",
+		Explanation:      "Audit selesai dan menghasilkan 4 item backlog.",
+		NextOptions: []InboxPromptOption{
+			{ID: "b1", Label: "Amankan akses proyek (rekomendasi)", Variant: "primary"},
+		},
+	}
+	got := formatUnifiedTaskCompletionMessage(d, decision)
+	_, parsed := splitInboxPromptChoices("agent", got)
+	if parsed == nil {
+		t.Fatalf("expected parsed prompt choices in completion message:\n%s", got)
+	}
+	if !parsed.Multiple {
+		t.Fatalf("expected multiple=true when worker supplied 4 backlog options, got %+v", parsed)
+	}
+	if len(parsed.Options) != 5 {
+		t.Fatalf("expected 4 worker options + stop_here = 5, got %d (%+v)", len(parsed.Options), parsed.Options)
+	}
+	if parsed.Options[0].ID != "b1" || parsed.Options[3].ID != "b4" || parsed.Options[4].ID != nextOptionsStopID {
+		t.Fatalf("unexpected option order: %+v", parsed.Options)
 	}
 }

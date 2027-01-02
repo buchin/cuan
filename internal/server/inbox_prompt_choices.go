@@ -227,20 +227,23 @@ func (s *Server) inboxSelectedPromptChoiceOption(ctx context.Context, q db.Inbox
 }
 
 const (
-	nextOptionsStopID             = "stop_here"
-	nextOptionsStopLabelID        = "Cukup, berhenti di sini"
-	nextOptionsStopLabelEN        = "That's enough, stop here"
-	nextOptionsResolveLabelID     = "Tandai selesai"
-	nextOptionsResolveLabelEN     = "Mark resolved"
-	nextOptionsDoAllID            = "do_all"
-	nextOptionsDoAllLabelID       = "Kerjakan semua"
-	nextOptionsDoAllLabelEN       = "Do all"
-	nextOptionsOpenBlockedLabelID = "Bereskan: "
-	nextOptionsOpenBlockedLabelEN = "Unblock: "
+	nextOptionsStopID              = "stop_here"
+	nextOptionsStopLabelID         = "Cukup, berhenti di sini"
+	nextOptionsStopLabelEN         = "That's enough, stop here"
+	nextOptionsResolveLabelID      = "Tandai selesai"
+	nextOptionsResolveLabelEN      = "Mark resolved"
+	nextOptionsDoAllID             = "do_all"
+	nextOptionsDoAllLabelID        = "Kerjakan semua"
+	nextOptionsDoAllLabelEN        = "Do all"
+	nextOptionsOpenBlockedLabelID  = "Bereskan: "
+	nextOptionsOpenBlockedLabelEN  = "Unblock: "
 	nextOptionsStartBacklogLabelID = "Kerjakan: "
 	nextOptionsStartBacklogLabelEN = "Start: "
-	nextOptionsStartBacklogPrefix = "start_backlog:"
-	nextOptionsOpenBlockedPrefix  = "open_blocked:"
+	nextOptionsStartBacklogPrefix  = "start_backlog:"
+	nextOptionsOpenBlockedPrefix   = "open_blocked:"
+	// maxNextOptions matches maxBatchDelegations so a structured audit/planning
+	// backlog is never silently truncated below what a single batch can run.
+	maxNextOptions = 20
 )
 
 // nextOptionsQualityRule is the single source of truth shared by both
@@ -255,7 +258,7 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 	if len(options) == 0 {
 		return ""
 	}
-	cleaned := make([]InboxPromptOption, 0, 4)
+	cleaned := make([]InboxPromptOption, 0, min(len(options), maxNextOptions)+1)
 	hasPrimary := false
 	hasStop := false
 	for _, opt := range options {
@@ -271,7 +274,7 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 		if label == "" {
 			continue
 		}
-		if len(cleaned) >= 3 {
+		if len(cleaned) >= maxNextOptions {
 			continue
 		}
 		if id == "" {
@@ -342,6 +345,40 @@ func formatNextOptionsOrStopFence(options []InboxPromptOption, lang string) stri
 		return fence
 	}
 	return formatNextOptionsPromptFence([]InboxPromptOption{{ID: nextOptionsStopID}}, lang)
+}
+
+// extractTaskPromptOptions extracts structured cuan-prompt options emitted
+// directly by a worker (for example, a read-only audit/planning task) in its
+// complete_note or summary so the server renders them verbatim without a lossy
+// LLM re-translation step inside review_evaluation.
+func extractTaskPromptOptions(d *task.TaskDetailResponse) []InboxPromptOption {
+	if d == nil {
+		return nil
+	}
+	for _, candidate := range []string{d.CompleteNote, d.Summary} {
+		if !strings.Contains(candidate, "```cuan-prompt") {
+			continue
+		}
+		_, choices := splitInboxPromptChoices("agent", candidate)
+		if choices == nil || len(choices.Options) == 0 {
+			continue
+		}
+		var out []InboxPromptOption
+		for _, opt := range choices.Options {
+			id := strings.TrimSpace(opt.ID)
+			if id == nextOptionsStopID || id == nextOptionsDoAllID {
+				continue
+			}
+			if strings.TrimSpace(opt.Label) == "" {
+				continue
+			}
+			out = append(out, opt)
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
 }
 
 // populateMessagePromptChoices extracts any trailing cuan-prompt fence from
