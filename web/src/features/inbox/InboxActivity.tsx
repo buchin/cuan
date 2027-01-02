@@ -649,7 +649,7 @@ export function InboxActivity({
           <button type="button" aria-expanded={expanded} onClick={() => setExpanded(true)}
             className={
               compact
-                ? 'inline-flex min-h-11 cursor-pointer list-none items-center gap-1 px-1 text-xs text-muted-foreground hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
+                ? 'inline-flex min-h-9 cursor-pointer list-none items-center gap-1.5 rounded-full bg-muted/40 px-3 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
                 : bubble
                   ? 'inline-flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-md px-2 text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
                   : 'flex min-h-11 w-full cursor-pointer list-none items-center gap-2 rounded-md px-2 text-muted-foreground hover:bg-muted/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'

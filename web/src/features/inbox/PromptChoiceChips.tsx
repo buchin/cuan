@@ -79,7 +79,7 @@ export function PromptChoiceChips({
     const lines = chosen.map((opt) => `- ${resolveSystemOptionLabel(opt, options.length, t)}`)
     handleChoose({
       id: 'batch_select',
-      label: `${t('Start')}:\n${lines.join('\n')}`,
+      label: `${t('Run selected')}:\n${lines.join('\n')}`,
     })
   }
   const isAccordionOption = (opt: PromptOption) =>
@@ -87,7 +87,7 @@ export function PromptChoiceChips({
   const accordionOptions = isMultiSelect ? [] : options.filter(isAccordionOption)
   const chipOptions = isMultiSelect ? [] : options.filter((opt) => !isAccordionOption(opt))
   const recommendedReason =
-    accordionOptions.length === 0
+    !isMultiSelect && accordionOptions.length === 0
       ? options.find((opt) => opt.variant === 'primary' && opt.reason?.trim())?.reason?.trim()
       : undefined
   if (!prompt || (options.length === 0 && !typedInput)) {
@@ -219,8 +219,27 @@ export function PromptChoiceChips({
               className="gap-1.5 rounded-full px-4"
             >
               <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              {checkedIds.length > 0 ? `${t('Start')} (${checkedIds.length})` : t('Start')}
+              {checkedIds.length > 0 ? `${t('Run selected')} (${checkedIds.length})` : t('Run selected')}
             </Button>
+            {prompt.allow_other && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={selectedId !== null}
+                onClick={openOther}
+                aria-expanded={otherOpen}
+                aria-pressed={otherOpen || selectedId === 'custom'}
+                data-testid="prompt-choice-other"
+                className={cn(
+                  'rounded-full border-border/40 bg-muted/50 px-4 text-xs font-medium text-foreground/85 hover:bg-muted hover:text-foreground shadow-none',
+                  (otherOpen || selectedId === 'custom') && 'border-primary/60 bg-primary/10 text-primary font-semibold',
+                )}
+              >
+                {selectedId === 'custom' && <span aria-hidden className="mr-1.5">✓</span>}
+                {t('Others')}
+              </Button>
+            )}
             {multiStopOptions.map((opt) => (
               <Button
                 key={opt.id}
@@ -355,7 +374,7 @@ export function PromptChoiceChips({
               </Button>
             )
           })}
-          {prompt.allow_other && (
+          {!isMultiSelect && prompt.allow_other && (
             <Button
               type="button"
               size="sm"
@@ -367,8 +386,8 @@ export function PromptChoiceChips({
               data-primary-action={otherOpen || selectedId === 'custom' ? true : undefined}
               data-testid="prompt-choice-other"
               className={cn(
-                'prompt-choice-option h-auto min-h-11 px-3.5 py-2 text-xs font-medium max-w-full text-left whitespace-normal break-words leading-snug cursor-pointer transition-all duration-150 shadow-none',
-                'bg-transparent hover:bg-muted/20 border-border/30 hover:border-border/60 text-muted-foreground hover:text-foreground',
+                'prompt-choice-option h-auto min-h-10 rounded-full px-4 py-2 text-xs font-medium max-w-full text-left whitespace-normal break-words leading-snug cursor-pointer transition-all duration-150 shadow-none',
+                'bg-muted/50 hover:bg-muted border-border/40 hover:border-border/70 text-foreground/85 hover:text-foreground',
                 (otherOpen || selectedId === 'custom') && 'border-primary/60 bg-primary/10 text-primary font-semibold',
               )}
             >
