@@ -173,6 +173,13 @@ func (s *Server) escalateRecoveryBreaker(ctx context.Context, d *task.TaskDetail
 	if d == nil || s.projectStudioRepo == nil || d.SourceRoomID == "" {
 		return
 	}
+	// While sibling batch tasks are still active or queued, surface the paused
+	// state and Resume action inline on this task's row inside Daftar kerja
+	// instead of interrupting the chat with a separate duplicate bubble.
+	if s.hasActiveSiblingTask(ctx, d.SourceRoomID, d.ID) {
+		log.Printf("[Watchdog] recovery breaker open for task %s cause %s (suppressed separate bubble while sibling batch tasks are active)", d.ID, cause)
+		return
+	}
 	key := "recovery-breaker:" + d.ID + ":" + string(cause)
 	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, d.SourceRoomID)
 	if err == nil {
@@ -183,8 +190,12 @@ func (s *Server) escalateRecoveryBreaker(ctx context.Context, d *task.TaskDetail
 		}
 	}
 	reason := recoveryCauseOwnerMessageForTask(d, cause)
-	content := fmt.Sprintf("%s\n\nCuan berhenti mencoba otomatis agar tidak mengulang kesalahan yang sama. Pekerjaan dan hasil yang sudah ada tetap tersimpan.\n\n%s\n\n[Lihat pekerjaan](%s)\n\n<!-- %s -->",
-		reason, recoveryCauseOwnerNextStep(cause, d.ProjectID), taskWebPath(d.ProjectID, d.ID), key)
+	heading := "Pekerjaan berhenti sementara."
+	if title := strings.TrimSpace(d.Title); title != "" {
+		heading = fmt.Sprintf("**%s** berhenti sementara.", title)
+	}
+	content := fmt.Sprintf("%s\n\n%s\n\n[Lihat pekerjaan](%s)\n\n<!-- %s -->",
+		heading, reason, taskWebPath(d.ProjectID, d.ID), key)
 	if !s.isCustomerRoom(ctx, d.SourceRoomID) {
 		content += formatNextOptionsOrStopFence([]InboxPromptOption{
 			{ID: "retry_task", Label: "Lanjutkan", Variant: "primary"},

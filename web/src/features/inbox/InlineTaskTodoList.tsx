@@ -9,6 +9,7 @@ import { TaskStatusIcon, resolveActiveBannerSubtitle } from './ComposerTasks'
 export interface InlineTaskTodoListProps {
   tasks: Task[]
   onDetails: (task: Task) => void
+  onResume?: (task: Task) => void
   footer?: ReactNode
   joined?: boolean
   className?: string
@@ -17,6 +18,7 @@ export interface InlineTaskTodoListProps {
 export function InlineTaskTodoList({
   tasks,
   onDetails,
+  onResume,
   footer,
   joined,
   className,
@@ -66,6 +68,7 @@ export function InlineTaskTodoList({
       <ul className="divide-y divide-border/15">
         {ordered.map((task) => {
           const isDone = isTaskDone(task)
+          const isBlocked = !isDone && (task.status === 'blocked' || workStatus(task) === 'Needs attention')
           const progressText = isDone
             ? isID
               ? 'Selesai'
@@ -73,12 +76,15 @@ export function InlineTaskTodoList({
             : resolveActiveBannerSubtitle(task, isID)
 
           return (
-            <li key={task.id}>
+            <li key={task.id} className="w-[calc(100%+2rem)] -mx-4 px-4 transition-colors hover:bg-foreground/[0.03]">
               <button
                 type="button"
                 data-testid={`inline-todo-item-${task.id}`}
                 onClick={() => onDetails(task)}
-                className="group w-[calc(100%+2rem)] -mx-4 px-4 flex items-start gap-2.5 py-2.5 text-left transition-colors hover:bg-foreground/[0.03] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring cursor-pointer"
+                className={cn(
+                  'group w-full flex items-start gap-2.5 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring cursor-pointer',
+                  isBlocked ? 'pt-2.5 pb-1' : 'py-2.5',
+                )}
               >
                 <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
                   <TaskStatusIcon task={task} size="sm" />
@@ -112,6 +118,34 @@ export function InlineTaskTodoList({
                   />
                 </span>
               </button>
+              {isBlocked && (
+                <div className="flex items-center gap-4 pl-[26px] pb-2.5 pt-0.5">
+                  {onResume && (
+                    <button
+                      type="button"
+                      data-testid={`inline-todo-resume-${task.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onResume(task)
+                      }}
+                      className="text-[12.5px] font-medium text-sky-400 hover:text-sky-300 transition-colors cursor-pointer"
+                    >
+                      {isID ? 'Lanjutkan' : 'Resume'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid={`inline-todo-details-${task.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onDetails(task)
+                    }}
+                    className="text-[12.5px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                  >
+                    {isID ? 'Lihat rincian' : 'View details'}
+                  </button>
+                </div>
+              )}
             </li>
           )
         })}
