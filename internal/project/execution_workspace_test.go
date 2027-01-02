@@ -253,7 +253,7 @@ func TestExecutionWorkspaceFetchesFreshRemoteDefaultBranchForNewWorktree(t *test
 		}
 		return strings.TrimSpace(string(out))
 	}
-	run("init", "--bare", remote)
+	run("init", "--bare", "--initial-branch=main", remote)
 	run("init", "--initial-branch=main", source)
 	run("-C", source, "config", "user.name", "Fixture")
 	run("-C", source, "config", "user.email", "fixture@example.invalid")
