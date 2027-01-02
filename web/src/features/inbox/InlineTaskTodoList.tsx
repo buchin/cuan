@@ -31,11 +31,15 @@ export function InlineTaskTodoList({
 
   if (ordered.length === 0) return null
 
-  const doneCount = ordered.filter((task) => {
+  const isTaskDone = (task: Task) => {
+    if (task.status === 'done') return true
+    if (task.status === 'doing' || task.status === 'queued' || task.status === 'review' || task.status === 'blocked' || task.status === 'backlog') return false
     const work = workStatus(task)
     const display = workDisplayStatus(task)
     return display === 'Completed' || work === 'Answered'
-  }).length
+  }
+
+  const doneCount = ordered.filter(isTaskDone).length
 
   return (
     <div
@@ -58,9 +62,7 @@ export function InlineTaskTodoList({
 
       <ul className="divide-y divide-border/15">
         {ordered.map((task) => {
-          const work = workStatus(task)
-          const display = workDisplayStatus(task)
-          const isDone = display === 'Completed' || work === 'Answered'
+          const isDone = isTaskDone(task)
           const progressText = isDone
             ? isID
               ? 'Selesai'
