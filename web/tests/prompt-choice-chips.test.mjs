@@ -60,7 +60,7 @@ test('5. Option buttons feature clean subtle pill/border ghost styling with smoo
   const chipsSrc = fs.readFileSync(chipsPath, 'utf8')
   assert.ok(chipsSrc.includes('border-border/40'), 'Buttons must use subtle border-border/40')
   assert.ok(chipsSrc.includes('hover:border-border/70'), 'Buttons must have smooth hover border transition')
-  assert.ok(chipsSrc.includes('bg-transparent hover:bg-muted/20'), 'Buttons must have subtle ghost hover background')
+  assert.ok(chipsSrc.includes('bg-muted/40 hover:bg-muted'), 'Ghost option buttons must use calm soft pill surface with hover state')
   assert.ok(chipsSrc.includes('transition-all duration-150'), 'Buttons must have smooth 150ms transitions')
 })
 
