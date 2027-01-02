@@ -71,6 +71,31 @@ func TestParseAllInboxDelegationsBatch(t *testing.T) {
 	}
 }
 
+func TestDecodeBatchDelegationsWithBothProjectFieldsAndLenient(t *testing.T) {
+	raw := `{"reply":"Siap, semua antre.","topic_title":"","action":null,"batch_delegations":[{"title":"Dojo A","description":"Fix balance","project_id":"proj_dojo","project_name":"Dojo","authorization_message_id":"u1"},{"title":"Cuan B","description":"Fix copy","project_id":"proj_cuan","authorization_message_id":"u1"}]}`
+	out, err := decodeInboxCoordinatorResponse(raw)
+	if err != nil {
+		t.Fatalf("strict decode failed: %v", err)
+	}
+	_, list, err := parseAllInboxDelegations(out)
+	if err != nil || len(list) != 2 || list[0].ProjectID != "proj_dojo" || list[0].ProjectName != "" {
+		t.Fatalf("unexpected decoded batch: list=%+v err=%v", list, err)
+	}
+	if diag := inboxResponseDiagnostic(raw); strings.Contains(diag, "unexpected envelope fields") {
+		t.Fatalf("diagnostic rejected batch_delegations envelope: %q", diag)
+	}
+	// Lenient path (extra field 'thought') must preserve batch_delegations instead of dropping them.
+	rawExtra := `{"thought":"plan","reply":"Siap, semua antre.","topic_title":"","action":null,"batch_delegations":[{"title":"Dojo A","description":"Fix balance","project_id":"proj_dojo","project_name":"Dojo","authorization_message_id":"u1"}]}`
+	lenientOut, reason := recoverCoordinatorReply(rawExtra, false)
+	if reason != "" {
+		t.Fatalf("lenient decode rejected batch_delegations: %s", reason)
+	}
+	_, lenientList, err := parseAllInboxDelegations(lenientOut)
+	if err != nil || len(lenientList) != 1 || lenientList[0].ProjectID != "proj_dojo" {
+		t.Fatalf("lenient decode dropped batch_delegations: out=%q list=%+v err=%v", lenientOut, lenientList, err)
+	}
+}
+
 func TestInboxDelegationRunsAndReturnsResult(t *testing.T) {
 	for _, topic := range []bool{false, true} {
 		name := "legacy"

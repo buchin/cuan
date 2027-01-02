@@ -246,8 +246,14 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 	}
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(firstRaw, &fields)
-	hasTopChoices := len(fields["prompt_choices"]) > 0
-	if (len(fields) != 3 && !(len(fields) == 4 && hasTopChoices)) || len(fields["reply"]) == 0 || fields["reply"][0] != '"' || len(fields["topic_title"]) == 0 || fields["topic_title"][0] != '"' || len(fields["action"]) == 0 {
+	for key := range fields {
+		switch key {
+		case "reply", "topic_title", "action", "prompt_choices", "batch_delegations":
+		default:
+			return "", bad
+		}
+	}
+	if len(fields["reply"]) == 0 || fields["reply"][0] != '"' || len(fields["topic_title"]) == 0 || fields["topic_title"][0] != '"' || len(fields["action"]) == 0 {
 		return "", bad
 	}
 	value.Reply = strings.TrimSpace(value.Reply)
@@ -423,11 +429,11 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 			if strictCoordinatorJSON(item, &payload) != nil {
 				return "", bad
 			}
+			if payload.ProjectID != "" && strings.TrimSpace(payload.ProjectName) != "" {
+				payload.ProjectName = ""
+			}
 			encoded, _ := json.Marshal(&payload)
 			if _, err := decodeInboxDelegationBlock(string(encoded)); err != nil {
-				return "", bad
-			}
-			if payload.ProjectID != "" && strings.TrimSpace(payload.ProjectName) != "" && !strings.EqualFold(payload.ProjectID, payload.ProjectName) {
 				return "", bad
 			}
 			output += "\n```cuan-delegate\n" + string(encoded) + "\n```"
@@ -544,8 +550,9 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 		Message    string `json:"message"`
 		Text       string `json:"text"`
 		Response   string `json:"response"`
-		TopicTitle string `json:"topic_title"`
-		Action     *struct {
+		TopicTitle       string            `json:"topic_title"`
+		BatchDelegations []json.RawMessage `json:"batch_delegations"`
+		Action           *struct {
 			Kind    string          `json:"kind"`
 			Payload json.RawMessage `json:"payload"`
 		} `json:"action"`
@@ -568,10 +575,32 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 
 		if textReply != "" {
 			if analysisRecovery {
-				if (lenient.Action != nil && len(lenient.Action.Payload) > 0 && !bytes.Equal(bytes.TrimSpace(lenient.Action.Payload), []byte("null"))) || lenient.TopicTitle != "" {
+				if (lenient.Action != nil && len(lenient.Action.Payload) > 0 && !bytes.Equal(bytes.TrimSpace(lenient.Action.Payload), []byte("null"))) || len(lenient.BatchDelegations) > 0 || lenient.TopicTitle != "" {
 					return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 				}
 				return textReply, ""
+			}
+			if len(lenient.BatchDelegations) > 0 {
+				out := textReply
+				for _, item := range lenient.BatchDelegations {
+					var payload inboxDelegation
+					if json.Unmarshal(item, &payload) != nil {
+						return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
+					}
+					if payload.ProjectID != "" && strings.TrimSpace(payload.ProjectName) != "" {
+						payload.ProjectName = ""
+					}
+					encoded, _ := json.Marshal(&payload)
+					if _, err := decodeInboxDelegationBlock(string(encoded)); err != nil {
+						return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
+					}
+					out += "\n```cuan-delegate\n" + string(encoded) + "\n```"
+				}
+				if lenient.TopicTitle != "" && len([]rune(lenient.TopicTitle)) <= 72 {
+					encodedTitle, _ := json.Marshal(map[string]string{"title": lenient.TopicTitle})
+					out += "\n```cuan-title\n" + string(encodedTitle) + "\n```"
+				}
+				return strings.TrimSpace(out), ""
 			}
 			if lenient.Action != nil && len(lenient.Action.Payload) > 0 && !bytes.Equal(bytes.TrimSpace(lenient.Action.Payload), []byte("null")) {
 				marker := lookupInboxActionMarker(lenient.Action.Kind)
