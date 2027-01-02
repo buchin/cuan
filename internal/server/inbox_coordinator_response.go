@@ -75,6 +75,23 @@ const inboxAnalysisRecoverySchema = `{"type":"object","properties":{"reply":{"ty
 
 const inboxDeniedToolRecoverySchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string","maxLength":0},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["approval"]},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
 
+var allowedCoordinatorEnvelopeFields = map[string]bool{
+	"reply":             true,
+	"topic_title":       true,
+	"action":            true,
+	"prompt_choices":    true,
+	"batch_delegations": true,
+}
+
+func hasOnlyAllowedCoordinatorEnvelopeFields(fields map[string]json.RawMessage) bool {
+	for key := range fields {
+		if !allowedCoordinatorEnvelopeFields[key] {
+			return false
+		}
+	}
+	return true
+}
+
 var inboxCoordinatorInstruction = cuanPrompt.ConversationStyle + "\n\n" + workflow.Coordinator
 
 // inboxScrumMasterDirectives closes the two passivity loops observed in real
@@ -246,12 +263,8 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 	}
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(firstRaw, &fields)
-	for key := range fields {
-		switch key {
-		case "reply", "topic_title", "action", "prompt_choices", "batch_delegations":
-		default:
-			return "", bad
-		}
+	if !hasOnlyAllowedCoordinatorEnvelopeFields(fields) {
+		return "", bad
 	}
 	if len(fields["reply"]) == 0 || fields["reply"][0] != '"' || len(fields["topic_title"]) == 0 || fields["topic_title"][0] != '"' || len(fields["action"]) == 0 {
 		return "", bad

@@ -21,12 +21,8 @@ func inboxResponseDiagnostic(raw string) string {
 			return "Response format: required envelope field missing."
 		}
 	}
-	for key := range fields {
-		switch key {
-		case "reply", "topic_title", "action", "prompt_choices", "batch_delegations":
-		default:
-			return "Response format: unexpected envelope fields."
-		}
+	if !hasOnlyAllowedCoordinatorEnvelopeFields(fields) {
+		return "Response format: unexpected envelope fields."
 	}
 	var reply, title string
 	if json.Unmarshal(fields["reply"], &reply) != nil || json.Unmarshal(fields["topic_title"], &title) != nil {
