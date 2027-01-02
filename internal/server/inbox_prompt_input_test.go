@@ -208,28 +208,26 @@ func TestLatestPostReleaseNextOptionsAssessment(t *testing.T) {
 	}
 }
 
-func TestFormatNextOptionsOrStopFence_NeverLeavesDeadEnd(t *testing.T) {
+func TestFormatNextOptionsOrStopFence_OmitsRedundantResolveButtonWhenEmpty(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		opts []InboxPromptOption
 		lang string
-		want string
 	}{
-		{"nil options id", nil, "id", nextOptionsResolveLabelID},
-		{"nil options en", nil, "en", nextOptionsResolveLabelEN},
-		{"oversized label dropped", []InboxPromptOption{{ID: "long", Label: strings.Repeat("a", 90)}}, "id", nextOptionsResolveLabelID},
+		{"nil options id", nil, "id"},
+		{"nil options en", nil, "en"},
+		{"stop only id", []InboxPromptOption{{ID: nextOptionsStopID}}, "id"},
+		{"blank label dropped", []InboxPromptOption{{ID: "blank", Label: "   "}}, "id"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fence := formatNextOptionsOrStopFence(tc.opts, tc.lang)
-			_, parsed := splitInboxPromptChoices("agent", "Selesai."+fence)
-			if parsed == nil || len(parsed.Options) != 1 || parsed.Options[0].ID != nextOptionsStopID || parsed.Options[0].Label != tc.want {
-				t.Fatalf("expected single stop_here option %q, got parsed=%+v fence=%q", tc.want, parsed, fence)
+			if fence := formatNextOptionsOrStopFence(tc.opts, tc.lang); fence != "" {
+				t.Fatalf("expected empty fence when no actionable options remain, got %q", fence)
 			}
 		})
 	}
 }
 
-func TestFormatTaskCompletionForInbox_EmitsStopOptionWithoutAssessment(t *testing.T) {
+func TestFormatTaskCompletionForInbox_OmitsStandaloneStopWithoutAssessment(t *testing.T) {
 	d := &task.TaskDetailResponse{
 		Task: task.Task{
 			ID:        "msg_no_assessment",
@@ -240,8 +238,8 @@ func TestFormatTaskCompletionForInbox_EmitsStopOptionWithoutAssessment(t *testin
 	}
 	out := formatTaskCompletionForInboxWithOptions(d, false, false)
 	clean, parsed := splitInboxPromptChoices("agent", out)
-	if parsed == nil || len(parsed.Options) != 1 || parsed.Options[0].ID != nextOptionsStopID {
-		t.Fatalf("expected stop_here fallback in completion output, got parsed=%+v out=%q", parsed, out)
+	if parsed != nil {
+		t.Fatalf("expected no standalone stop/resolve button without follow-up options, got parsed=%+v out=%q", parsed, out)
 	}
 	if !strings.Contains(clean, "[Lihat rincian pekerjaan](/projects/proj_1/tasks/msg_no_assessment)") {
 		t.Fatalf("expected task link preserved in clean body, got %q", clean)

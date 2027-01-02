@@ -301,15 +301,12 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 	// mutually exclusive alternatives (e.g. "release live" vs "keep code only"),
 	// so auto-injecting "Do all" creates ambiguous/contradictory choices.
 	actionableCount := len(cleaned)
+	if actionableCount == 0 {
+		return ""
+	}
 	stopLabel := nextOptionsStopLabelEN
 	if isID {
 		stopLabel = nextOptionsStopLabelID
-	}
-	if actionableCount == 0 {
-		stopLabel = nextOptionsResolveLabelEN
-		if isID {
-			stopLabel = nextOptionsResolveLabelID
-		}
 	}
 	cleaned = append(cleaned, InboxPromptOption{
 		ID:      nextOptionsStopID,
@@ -336,15 +333,12 @@ func formatNextOptionsPromptFence(options []InboxPromptOption, lang string) stri
 }
 
 // formatNextOptionsOrStopFence converts structured next_options into a
-// cuan-prompt fence with stop_here automatically appended, or emits a
-// stop_here-only fence when no options remain. Use this on terminal done or
-// blocked surfaces so non-customer Inbox rooms never end as buttonless
-// dead-ends.
+// cuan-prompt fence with stop_here automatically appended when actionable
+// choices remain. When no options remain, it returns "" so completed bubbles
+// do not render a redundant standalone resolve button duplicating the header
+// resolve icon.
 func formatNextOptionsOrStopFence(options []InboxPromptOption, lang string) string {
-	if fence := formatNextOptionsPromptFence(options, lang); fence != "" {
-		return fence
-	}
-	return formatNextOptionsPromptFence([]InboxPromptOption{{ID: nextOptionsStopID}}, lang)
+	return formatNextOptionsPromptFence(options, lang)
 }
 
 // extractTaskPromptOptions extracts structured cuan-prompt options emitted
