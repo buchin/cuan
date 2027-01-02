@@ -20,7 +20,6 @@ import {
   ExternalLink,
   Rocket,
   CheckCircle2,
-  Clock3,
   AlertCircle,
   FolderOpen,
   ChevronDown,
@@ -621,7 +620,7 @@ function TaskDetailView({
             ) : taskExecutionActive(detail) ? (
               <StatusDot status={activePhaseDotStatus(workDisplayStatus(detail))} pulse size="xs" aria-hidden />
             ) : taskAgentQueued(detail) ? (
-              <Clock3 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+              <StatusDot status="queued" size="xs" aria-hidden />
             ) : detail.status === 'review' ? (
               <StatusDot status="review" pulse size="xs" aria-hidden />
             ) : detail.status === 'blocked' ? (

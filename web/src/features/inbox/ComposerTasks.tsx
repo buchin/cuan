@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { CheckCircle2, Clock3, AlertCircle, ChevronDown, Terminal } from 'lucide-react'
+import { CheckCircle2, AlertCircle, ChevronDown, Terminal } from 'lucide-react'
 import type { Task } from '../../api/types'
 import { useLanguage } from '../../context/LanguageContext'
 import { StatusDot } from '../../components/ui/StatusDot'
@@ -299,7 +299,7 @@ export function TaskStatusIcon({ task, size = 'md' }: { task: Task; size?: 'sm' 
     return <StatusDot status={activePhaseDotStatus(status)} pulse size="xs" label={t(status)} />
   }
   if (work === 'Queued') {
-    return <Clock3 className={cn(sizeClass, 'shrink-0 text-muted-foreground')} aria-label={t(status)} />
+    return <StatusDot status="queued" size="xs" label={t(status)} />
   }
   if (work === 'Ready for review') {
     return <StatusDot status="review" pulse size="xs" label={t(status)} />

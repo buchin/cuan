@@ -10,7 +10,6 @@ import {
   Copy,
   Check,
   CheckCircle2,
-  Clock3,
   X,
   RefreshCw,
   FileText,
@@ -451,13 +450,13 @@ export const TaskCard = memo(function TaskCard({
             ) : isDone ? (
               <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[color:var(--status-success)]" />
             ) : isQueued ? (
-              <Clock3 aria-hidden="true" className="h-3 w-3 shrink-0 text-muted-foreground" />
+              <StatusDot status="queued" size="xs" aria-hidden />
             ) : isNeedsAttention ? (
               <AlertCircle className="h-3 w-3 shrink-0 text-destructive" />
             ) : status === 'Cancelled' ? (
               <X className="h-3 w-3 shrink-0 text-muted-foreground" />
             ) : taskAgentPending(currentTask) ? (
-              <Clock3 aria-hidden="true" className="h-3 w-3 shrink-0 text-muted-foreground" />
+              <StatusDot status="queued" size="xs" aria-hidden />
             ) : (
               <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-muted-foreground/60 shrink-0" />
             )}

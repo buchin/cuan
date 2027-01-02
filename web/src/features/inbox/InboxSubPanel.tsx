@@ -17,7 +17,7 @@ import { useState, useEffect, useRef, memo } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ChatContact, chatApi } from '../../api/chat'
 import type { ActiveTerminalSession } from '../../api/tasks'
-import { CheckCircle2, CheckCheck, Search, X, Clock3, SlidersHorizontal } from 'lucide-react'
+import { CheckCircle2, CheckCheck, Search, X, SlidersHorizontal } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { activePhaseDotStatus, TASK_STATUS_THEMES, taskExecutionActive, workDisplayStatus, workStatus } from '../tasks/task-ui'
 import { useActiveTerminals } from '../tasks/terminal/useActiveTerminals'
@@ -449,11 +449,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
               ) : isWorking || convStatus === 'active' ? (
                 <StatusDot status={activePhaseDotStatus(resolvedStatus.substage ?? '')} pulse size="md" className="m-0.5" />
               ) : isQueued ? (
-                <Clock3
-                  className="h-3.5 w-3.5 rounded-full bg-background"
-                  strokeWidth={2}
-                  aria-label={t('Menunggu antrean')}
-                />
+                <StatusDot status="queued" size="md" className="m-0.5" label={t('Menunggu antrean')} />
               ) : convStatus === 'failed' ? (
                 <StatusDot status="exception" size="md" className="m-0.5" label={t('Action required / paused')} />
               ) : hasTasks && fraction >= 1 ? (

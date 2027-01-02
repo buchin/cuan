@@ -6,7 +6,6 @@ import {
   Folder,
   Terminal,
   CheckCircle2,
-  Clock3,
   X,
   AlertCircle,
   Play,
@@ -338,7 +337,7 @@ export const TaskItemCard = memo(function TaskItemCard({
             {taskExecutionActive(currentTask) ? (
               <StatusDot status={activePhaseDotStatus(displayStatus)} pulse size="sm" label={t(displayStatus)} />
             ) : isQueued ? (
-              <Clock3 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <StatusDot status="queued" size="xs" aria-hidden />
             ) : status === 'Ready for review' ? (
               <StatusDot status="review" pulse size="sm" label={t(displayStatus)} />
             ) : status === 'Completed' || status === 'Answered' ? (
