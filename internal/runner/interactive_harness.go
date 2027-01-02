@@ -9,6 +9,7 @@ import (
 type interactiveHarnessOptions struct {
 	openCodeSessionID    string
 	commandCodeSessionID string
+	codexResumeLast      bool
 }
 
 // interactiveHarnessForBrain returns the CLI arguments that let this brain run as
@@ -47,6 +48,9 @@ func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir
 		args := append([]string{"--no-alt-screen"}, agent.CodexInteractiveArgs()...)
 		args = append(args, agent.CodexModelArgs(brain.ExecutionModelID())...)
 		args = append(args, agent.CodexReasoningArgs(brain.CodexReasoningEffort(brain.ExecutionModelID()))...)
+		if option.codexResumeLast {
+			args = append(args, "resume", "--last")
+		}
 		return ptyHarness{Binary: bin, Args: args, Codex: true}, true
 	case agent.ProviderCommandCode:
 		bin := resolveHarnessBinary(agent.HarnessCommandCode)
