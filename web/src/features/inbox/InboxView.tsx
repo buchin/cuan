@@ -2958,7 +2958,7 @@ export function InboxView({
               <div className="border-b border-border/30 px-3 sm:px-6 py-1.5 shrink-0">
                 <div className="calm-stream-constraint max-w-[75ch] mx-auto w-full flex items-center justify-between gap-2">
                   <span className="truncate text-xs text-muted-foreground">
-                    {autoContinue.root_goal}
+                    {language === 'id' ? 'Sedang berjalan otomatis' : 'Running automatically'}
                   </span>
                   <AutoContinueBar
                     roomId={activeContact.conversation_id || activeContact.id}
