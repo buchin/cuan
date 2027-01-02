@@ -70,7 +70,7 @@ func TestCodexDeviceLoginRequiresBrowserAuthorizationAndIsolatesCredentials(t *t
 	t.Setenv("HOME", fixtureRoot)
 	t.Setenv("OPENAI_API_KEY", "ambient-key")
 	t.Setenv("CODEX_HOME", "/ambient-codex")
-	bin := filepath.Join(fixtureRoot, ".local", "bin")
+	bin := filepath.Join(fixtureRoot, ".local", "bin", ".codex-0.180.0", "bin")
 	if err := os.MkdirAll(bin, 0700); err != nil {
 		t.Fatal(err)
 	}
