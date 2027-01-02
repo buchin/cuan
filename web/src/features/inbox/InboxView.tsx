@@ -2283,31 +2283,16 @@ export function InboxView({
                             </button>
                           </div>
                         </div>
-                      ) : isFormattedMessage ? (
-                        <MessageContent
-                          content={msgContent}
-                          hideTaskActions={Boolean(linkedTaskForMsg || isSupersededTaskMessage)}
-                          receiptExtraction={msg.receipt_extraction}
-                          onTaskClick={handleTaskDetailsClick}
-                          onOpenTerminal={handleTaskTerminalClick}
-                          onUseDraft={handleUseDraft}
-                          onRetry={handleTaskRetry}
-                          onContinueChat={handleTaskDiscussion}
-                          isCustomerRoom={activeContact.type === 'customer'}
-                          hasSiblingCard={false}
-                          isOutgoing={isOutgoing}
-                        />
-                      ) : (
-                        <div className="wa-plain-text whitespace-pre-wrap break-words font-sans">
-                          {(() => {
-                            const slashMatch =
-                              isOutgoing && activeContact.type === 'agent'
-                                ? msgContent.trim().match(/^\/(plan|status|review|retro)(?:\s+([\s\S]+))?$/i)
-                                : null
-                            if (!slashMatch) return <span>{msgContent}</span>
-                            const cmd = slashMatch[1].toLowerCase()
-                            const rest = slashMatch[2]?.trim()
-                            return (
+                      ) : (() => {
+                        const slashMatch =
+                          isOutgoing && activeContact.type === 'agent'
+                            ? msgContent.trim().match(/^\/(plan|status|review|retro)(?:\s+([\s\S]+))?$/i)
+                            : null
+                        if (slashMatch) {
+                          const cmd = slashMatch[1].toLowerCase()
+                          const rest = slashMatch[2]?.trim()
+                          return (
+                            <div className="wa-plain-text whitespace-pre-wrap break-words font-sans">
                               <span className="inline-flex flex-wrap items-center gap-1.5 align-middle">
                                 <span
                                   data-testid="slash-command-pill"
@@ -2318,11 +2303,33 @@ export function InboxView({
                                 </span>
                                 {rest && <span>{rest}</span>}
                               </span>
-                            )
-                          })()}
-                          {metadata}
-                        </div>
-                      )}
+                            </div>
+                          )
+                        }
+                        if (isFormattedMessage) {
+                          return (
+                            <MessageContent
+                              content={msgContent}
+                              hideTaskActions={Boolean(linkedTaskForMsg || isSupersededTaskMessage)}
+                              receiptExtraction={msg.receipt_extraction}
+                              onTaskClick={handleTaskDetailsClick}
+                              onOpenTerminal={handleTaskTerminalClick}
+                              onUseDraft={handleUseDraft}
+                              onRetry={handleTaskRetry}
+                              onContinueChat={handleTaskDiscussion}
+                              isCustomerRoom={activeContact.type === 'customer'}
+                              hasSiblingCard={false}
+                              isOutgoing={isOutgoing}
+                            />
+                          )
+                        }
+                        return (
+                          <div className="wa-plain-text whitespace-pre-wrap break-words font-sans">
+                            <span>{msgContent}</span>
+                            {metadata}
+                          </div>
+                        )
+                      })()}
 
                       {(isAgentMessage || msg.author_type === 'agent') && msg.approval_plan &&
                         !isApprovalCardStale(

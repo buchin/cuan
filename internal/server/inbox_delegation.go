@@ -52,7 +52,8 @@ type inboxDelegation struct {
 	TaskID            string `json:"task_id,omitempty"`
 	Revision          string `json:"revision,omitempty"`
 	AgentID           string `json:"agent_id,omitempty"`
-	batchKey          string // unexported; disambiguates multiple tasks created from one batch approval
+	batchKey          string // unexported; disambiguates launch keys for batch tasks
+	batchSourceID     string // unexported; valid deterministic UUID for Postgres source_message_id
 	// RequiredStages carries the approved acceptance stages from the plan.
 	// Nil means the approval did not declare them.
 	RequiredStages     []string       `json:"required_stages,omitempty"`
@@ -332,6 +333,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		if i == 0 {
 			prefix = cleanText
 		} else {
+			d.batchSourceID = delegationMessageID(d.AuthorizationID + fmt.Sprintf(":batch:%d", i))
 			d.batchKey = fmt.Sprintf(":batch:%d", i)
 		}
 		part := strings.TrimSpace(s.applyInboxDelegationRequest(ctx, q, prefix, d))
@@ -1014,7 +1016,10 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		if d.ExecutionCategory == "" {
 			d.ExecutionCategory = task.InferExecutionCategoryWithStages(taskTitle, instructions, d.RequiredStages)
 		}
-		taskSourceID := d.AuthorizationID + d.batchKey
+		taskSourceID := d.AuthorizationID
+		if d.batchSourceID != "" {
+			taskSourceID = d.batchSourceID
+		}
 		created, e := s.taskSvc.CreateTaskFromMessage(ctx, q.OwnerID, taskSourceID, task.CreateTaskRequest{
 			SourceRoomID:      q.RoomID,
 			ProjectID:         d.ProjectID,
