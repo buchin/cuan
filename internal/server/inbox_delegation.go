@@ -378,6 +378,16 @@ func formatBatchScopeBoundary(d inboxDelegation) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+const customerCredentialHygieneNote = "Credential hygiene: never echo, quote, log, commit, or repeat customer passwords/keys in chat replies, reports, summaries, or files. After resolving the issue, remind the customer to rotate the shared password."
+
+func appendOwnerAuthorizedCustomerHistory(instructions string, messages []db.ProjectMessage, authorizationID string) string {
+	historyContext := formatConversationHistoryContext(messages, authorizationID, 10)
+	if historyContext == "" || strings.Contains(instructions, customerCredentialHygieneNote) {
+		return instructions
+	}
+	return instructions + "\n\n" + historyContext + "\n\n" + customerCredentialHygieneNote
+}
+
 func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequest, cleanText string, d *inboxDelegation) string {
 	fail := func(message string) string {
 		taskID, authID := "", ""
@@ -906,7 +916,8 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 		titleChanged := freshOwnerContinuation && trimmedTitle != "" && !strings.EqualFold(trimmedTitle, strings.TrimSpace(t.Title)) && (projectChanged || strings.Contains(t.Instructions, "\nApproved phase:"))
 		hasLegacyPlan := strings.Contains(t.Instructions, "\nApproved phase:") || strings.Contains(t.Instructions, "\nOriginal approved plan:")
 		supersedesLegacyPlan := freshOwnerContinuation && strings.TrimSpace(d.Revision) != "" && (projectChanged || hasLegacyPlan)
-		if currentUserTurn && authenticatedCurrentTurn && (d.AllowPush != nil || d.AllowDeploy != nil || d.ReadOnlyRepository != nil || d.RequiredStages != nil || len(d.DoDChecklist) > 0 || projectChanged || titleChanged || supersedesLegacyPlan) {
+		refreshCustomerHistory := freshOwnerContinuation && s.isCustomerRoom(ctx, q.RoomID)
+		if currentUserTurn && authenticatedCurrentTurn && (d.AllowPush != nil || d.AllowDeploy != nil || d.ReadOnlyRepository != nil || d.RequiredStages != nil || len(d.DoDChecklist) > 0 || projectChanged || titleChanged || supersedesLegacyPlan || refreshCustomerHistory) {
 			if invalid := task.InvalidStages(d.RequiredStages); len(invalid) > 0 {
 				return fail("the requested stages are invalid")
 			}
@@ -941,6 +952,12 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			if supersedesLegacyPlan {
 				updatedInstructions = appendOwnerScopeOverride(updatedInstructions, d.Revision)
 				instructionsChanged = true
+			}
+			if refreshCustomerHistory {
+				if next := appendOwnerAuthorizedCustomerHistory(updatedInstructions, messages, d.AuthorizationID); next != updatedInstructions {
+					updatedInstructions = next
+					instructionsChanged = true
+				}
 			}
 			if instructionsChanged {
 				pubReq.Instructions = &updatedInstructions
@@ -1016,7 +1033,7 @@ func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequ
 			instructions += "\n\n" + historyContext
 		}
 		if ownerAuthorizedCustomerCreds {
-			instructions += "\n\nCredential hygiene: never echo, quote, log, commit, or repeat customer passwords/keys in chat replies, reports, summaries, or files. After resolving the issue, remind the customer to rotate the shared password."
+			instructions += "\n\n" + customerCredentialHygieneNote
 		}
 		if d.batchTotal > 1 {
 			instructions += "\n\nReport actual progress and verification evidence. Stay strictly within this single task's scope (do NOT absorb sibling batch items). Negative boundaries and explicit requests from the conversation history above apply to this item; do not introduce unsolicited redesigns or expand scope beyond what was asked."
