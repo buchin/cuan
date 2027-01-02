@@ -191,7 +191,9 @@ func (s *Server) inboxSlashCommandContext(ctx context.Context, q db.InboxRequest
 	if goal := s.postDoneProjectGoal(ctx, projectID); goal != "" {
 		snapshot["project_goal"] = goal
 	}
-	if board := s.postDoneProjectBoardSnapshot(ctx, projectID, ""); len(board) > 0 {
+	var board []map[string]string
+	if b := s.postDoneProjectBoardSnapshot(ctx, projectID, ""); len(b) > 0 {
+		board = b
 		snapshot["project_board"] = board
 	}
 	if recentDone := s.recentDoneTasksSnapshot(ctx, projectID, ""); len(recentDone) > 0 {
@@ -207,7 +209,39 @@ func (s *Server) inboxSlashCommandContext(ctx context.Context, q db.InboxRequest
 		snapshot["focus"] = focus
 	}
 	raw, _ := json.Marshal(snapshot)
-	return cmd, spec.label + ": " + spec.directive + "\n\nCommand snapshot:\n" + string(raw) + "\n\n"
+	extra := ""
+	if cmd == "plan" && focus == "" && len(board) < 3 && !s.roomHasRecentReadonlyTask(ctx, q.RoomID) {
+		targetProjectID := strings.TrimSpace(projectID)
+		if targetProjectID == "" || targetProjectID == "default" {
+			targetProjectID = "registered project ID from context"
+		}
+		extra = fmt.Sprintf(
+			"Discovery rule (thin backlog): project_board has fewer than 3 open items and no focus was given. Delegate one quick read-only discovery task now so the dev runner inspects the real codebase, docs/, git history, and AARRR + Foundation lifecycle (skipping recently_completed_tasks). Return one raw JSON object with this shape:\n{\"reply\":\"Ane minta tim cek dulu kondisi kode dan dokumentasi terbaru supaya rencana sprint-nya akurat dan bernilai.\",\"topic_title\":\"\",\"action\":{\"kind\":\"delegation\",\"payload\":{\"execution_category\":\"readonly\",\"project_id\":\"%s\",\"authorization_message_id\":\"%s\",\"title\":\"Audit codebase dan susun backlog prioritas\",\"description\":\"Read-only audit of codebase, docs/, git history against AARRR + Reliability/Security/Performance lifecycle; skip recently_completed_tasks; split god scopes and bundle ant scopes; propose 4-8+ right-sized, plain-language business-value backlog items.\"}}}\n\n",
+			targetProjectID,
+			q.MessageID,
+		)
+	}
+	return cmd, spec.label + ": " + spec.directive + "\n\n" + extra + "Command snapshot:\n" + string(raw) + "\n\n"
+}
+
+func (s *Server) roomHasRecentReadonlyTask(ctx context.Context, roomID string) bool {
+	if s == nil || s.taskSvc == nil || strings.TrimSpace(roomID) == "" {
+		return false
+	}
+	tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: roomID})
+	if err != nil {
+		return false
+	}
+	for _, t := range tasks {
+		if t == nil || t.ExecutionCategory != "readonly" {
+			continue
+		}
+		switch t.Status {
+		case task.TaskStatusQueued, task.TaskStatusDoing, task.TaskStatusReview, task.TaskStatusDone:
+			return true
+		}
+	}
+	return false
 }
 
 // Explicit project work can be delegated from the saved conversation. Source
