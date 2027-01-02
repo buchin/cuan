@@ -2503,19 +2503,25 @@ export function InboxView({
                           }}
                         />
                       )}
-                      {(isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) &&
+                      {isFormattedMessage && !msg.prompt_choices && !(
+                        (isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) &&
                         linkedTasksForMsg.length > 0 &&
-                        !(msg.work_update?.kind === 'result' && linkedTasksForMsg.length === 1) && (
-                          <InlineTaskTodoList
-                            tasks={linkedTasksForMsg}
-                            onDetails={(task) => handleOpenTaskDrawer(task, 'details')}
-                          />
-                        )}
-                      {isFormattedMessage && !msg.prompt_choices && (
+                        !(msg.work_update?.kind === 'result' && linkedTasksForMsg.length === 1)
+                      ) && (
                         <div className="wa-markdown-footer">{metadata}</div>
                       )}
                     </div>
                     )}
+                    {(isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) &&
+                      linkedTasksForMsg.length > 0 &&
+                      !(msg.work_update?.kind === 'result' && linkedTasksForMsg.length === 1) && (
+                        <InlineTaskTodoList
+                          tasks={linkedTasksForMsg}
+                          onDetails={(task) => handleOpenTaskDrawer(task, 'details')}
+                          footer={isFormattedMessage && !msg.prompt_choices ? metadata : undefined}
+                          className={hasBubbleContent ? 'mt-2' : 'mt-0.5'}
+                        />
+                      )}
                     {(isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) && msg.prompt_choices && (
                       <PromptChoiceChips
                         prompt={msg.prompt_choices}

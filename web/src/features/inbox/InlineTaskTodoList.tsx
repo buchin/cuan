@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import type { Task } from '../../api/types'
 import { useLanguage } from '../../context/LanguageContext'
@@ -10,12 +10,14 @@ import { sortComposerTasks } from './composer-tasks-order'
 export interface InlineTaskTodoListProps {
   tasks: Task[]
   onDetails: (task: Task) => void
+  footer?: ReactNode
   className?: string
 }
 
 export function InlineTaskTodoList({
   tasks,
   onDetails,
+  footer,
   className,
 }: InlineTaskTodoListProps) {
   const { language } = useLanguage()
@@ -34,14 +36,14 @@ export function InlineTaskTodoList({
     <div
       data-testid="inline-task-todo-list"
       className={cn(
-        'mt-2.5 pt-2.5 border-t border-border/25 space-y-1.5',
+        'w-full rounded-2xl bg-card/90 p-4 space-y-2.5 shadow-2xs',
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2 px-0.5 text-[11px] font-medium text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 text-xs font-semibold tracking-tight text-muted-foreground">
         <span>{isID ? 'Daftar kerja' : 'Work list'}</span>
         {ordered.length > 1 && (
-          <span className="tabular-nums font-normal">
+          <span className="tabular-nums font-normal text-[11.5px]">
             {isID
               ? `${doneCount} dari ${ordered.length} selesai`
               : `${doneCount} of ${ordered.length} done`}
@@ -66,7 +68,7 @@ export function InlineTaskTodoList({
                 type="button"
                 data-testid={`inline-todo-item-${task.id}`}
                 onClick={() => onDetails(task)}
-                className="group w-full flex items-start gap-2.5 rounded-lg px-1.5 py-2 -mx-1.5 text-left transition-colors hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
+                className="group w-full flex items-start gap-2.5 rounded-lg px-2 py-2.5 -mx-2 text-left transition-colors hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
               >
                 <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
                   <TaskStatusIcon task={task} size="sm" />
@@ -74,7 +76,7 @@ export function InlineTaskTodoList({
                 <span className="min-w-0 flex-1 space-y-0.5">
                   <span
                     className={cn(
-                      'block text-[13px] leading-snug break-words',
+                      'block text-[14px] leading-snug break-words',
                       isDone
                         ? 'text-muted-foreground line-through decoration-muted-foreground/50'
                         : 'font-medium text-foreground',
@@ -83,20 +85,20 @@ export function InlineTaskTodoList({
                     {task.title}
                   </span>
                   {progressText && (
-                    <span className="block text-[11.5px] leading-relaxed text-muted-foreground">
+                    <span className="block text-[12.5px] leading-relaxed text-muted-foreground">
                       {progressText}
                     </span>
                   )}
                 </span>
-                <span className="shrink-0 flex items-center gap-1 pt-0.5">
+                <span className="shrink-0 flex items-center gap-1.5 pt-0.5">
                   {task.project_name && (
-                    <span className="text-[11px] text-muted-foreground/80">
+                    <span className="rounded-full bg-muted/45 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
                       {task.project_name}
                     </span>
                   )}
                   <ChevronRight
                     aria-hidden="true"
-                    className="h-3.5 w-3.5 text-muted-foreground/45 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                    className="h-3.5 w-3.5 text-muted-foreground/50 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
                   />
                 </span>
               </button>
@@ -104,6 +106,12 @@ export function InlineTaskTodoList({
           )
         })}
       </ul>
+
+      {footer && (
+        <div className="flex items-center justify-end pt-0.5">
+          {footer}
+        </div>
+      )}
     </div>
   )
 }
