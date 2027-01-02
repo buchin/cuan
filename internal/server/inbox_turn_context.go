@@ -136,7 +136,7 @@ func (s *Server) inboxPlanCommandContext(ctx context.Context, q db.InboxRequest)
 		snapshot["focus"] = focus
 	}
 	raw, _ := json.Marshal(snapshot)
-	return "Sprint Planning mode (/plan): Conduct a real, high-value Sprint Planning pass grounded in the actual codebase, docs/priority files, recent git history, and the project snapshot below. Rank the most valuable next steps honestly by impact (reliability/security, core product value/speed, then UX/growth). Surface the prioritized shortlist clearly in your reply and offer clickable options via prompt_choices so the PO can pick what to pull into the sprint. Avoid internal busywork or re-checking already-healthy releases.\n\nPlanning snapshot:\n" + string(raw) + "\n\n"
+	return "Sprint Planning mode (/plan): " + sprintPlanningDirective + "\n\nPlanning snapshot:\n" + string(raw) + "\n\n"
 }
 
 // Explicit project work can be delegated from the saved conversation. Source
