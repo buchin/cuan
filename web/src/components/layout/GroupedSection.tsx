@@ -5,6 +5,7 @@ export interface GroupedSectionProps
   extends Omit<React.HTMLAttributes<HTMLDivElement>, "title"> {
   title?: React.ReactNode
   description?: React.ReactNode
+  action?: React.ReactNode
   footerNote?: React.ReactNode
   inset?: boolean
   containerClassName?: string
@@ -16,6 +17,7 @@ export const GroupedSection = React.forwardRef<HTMLDivElement, GroupedSectionPro
       className,
       title,
       description,
+      action,
       footerNote,
       inset = true,
       containerClassName,
@@ -30,18 +32,21 @@ export const GroupedSection = React.forwardRef<HTMLDivElement, GroupedSectionPro
         className={cn("w-full mb-6 last:mb-0", className)}
         {...props}
       >
-        {(title || description) && (
-          <div className="px-3 mb-2">
-            {title && (
-              <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                {title}
-              </h3>
-            )}
-            {description && (
-              <p className="text-xs text-muted-foreground mt-0.5">
-                {description}
-              </p>
-            )}
+        {(title || description || action) && (
+          <div className="px-3 mb-2 flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              {title && (
+                <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  {title}
+                </h3>
+              )}
+              {description && (
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {description}
+                </p>
+              )}
+            </div>
+            {action && <div className="shrink-0">{action}</div>}
           </div>
         )}
 

@@ -158,7 +158,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	// Codex receives review images as input. A review needs neither a shell
 	// nor the project checkout, even when its snapshot includes images.
 	codexSnapshotTurn := normHarness == agent.HarnessCodex && (snapshotReview || formatRepair || directCoordinator || answerOnly)
-	readOnlyAttempt := inboxReadOnlyAttempt(directCoordinator, formatRepair, toolFreeReview, codexSnapshotTurn)
+	isReadOnlySlashCommand := poSlashCommands[slashCommand].name != ""
+	readOnlyAttempt := inboxReadOnlyAttempt(directCoordinator, formatRepair, toolFreeReview, codexSnapshotTurn) || isReadOnlySlashCommand
 
 	// Never pin a retired model id here. An empty model means Auto, and Auto is
 	// what survives a CLI release that drops the id this build knows about.
@@ -791,7 +792,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				// work, so it stays replayable on another brain. A dead turn
 				// context (cancellation, turn deadline) does not.
 				stageAlive := ctx.Err() == nil || (readOnlyAttempt && parentStageContext.Err() == nil && ctx.Err() == context.DeadlineExceeded)
-				*retrySafe = stageAlive && !runtime.UnsafeTool && !runtime.Invalid && !runtime.Overflow
+				*retrySafe = stageAlive && (!runtime.UnsafeTool || isReadOnlySlashCommand) && !runtime.Invalid && !runtime.Overflow
 			}
 		}()
 		cmd.Stdout = runtime
