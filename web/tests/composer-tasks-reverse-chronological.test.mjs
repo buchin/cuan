@@ -164,23 +164,18 @@ test('7. SlideDrawer Integration & Zero Layout Shift on chat area', () => {
   )
 })
 
-test('8. Top ComposerTasks banner is suppressed when latest task is already inline in Daftar kerja', () => {
+test('8. Top ComposerTasks banner is the SSOT for all rooms with linked tasks', () => {
   const olderDone = { id: 't-old', title: 'Old task', status: 'done', updated_at: '2027-01-02T08:00:00Z' }
   const active = { id: 't-active', title: 'Periksa penyebab upload EOF di VPS Nopa', status: 'doing', updated_at: '2027-01-02T09:07:00Z' }
   assert.equal(
-    shouldShowComposerTasksBanner({ contactType: 'agent', tasks: [active], inlineTaskIds: new Set() }),
-    false,
-    'Agent rooms always suppress the top banner',
+    shouldShowComposerTasksBanner({ contactType: 'agent', tasks: [active] }),
+    true,
+    'Agent rooms keep the persistent top ComposerTasks SSOT bar so todo progress never disappears on scroll',
   )
   assert.equal(
     shouldShowComposerTasksBanner({ contactType: 'customer', tasks: [olderDone, active], inlineTaskIds: new Set(['t-active']) }),
-    false,
-    'Customer room must suppress duplicate top banner when latest active task is already rendered in inline Daftar kerja',
-  )
-  assert.equal(
-    shouldShowComposerTasksBanner({ contactType: 'customer', tasks: [olderDone, active], inlineTaskIds: new Set(['t-old']) }),
     true,
-    'Customer room must keep top banner when latest task is NOT rendered in any inline Daftar kerja card',
+    'Customer room keeps the persistent top ComposerTasks SSOT bar regardless of inline Daftar kerja',
   )
   assert.equal(
     shouldShowComposerTasksBanner({ contactType: 'customer', tasks: [active], inlineTaskIds: new Set() }),
@@ -188,8 +183,13 @@ test('8. Top ComposerTasks banner is suppressed when latest task is already inli
     'Legacy customer room without inline Daftar kerja keeps the top banner',
   )
   assert.equal(
-    shouldShowComposerTasksBanner({ contactType: 'customer', tasks: [], inlineTaskIds: new Set() }),
+    shouldShowComposerTasksBanner({ contactType: 'agent', tasks: [] }),
     false,
-    'Empty task list never shows the top banner',
+    'Empty agent room never shows the top banner',
+  )
+  assert.equal(
+    shouldShowComposerTasksBanner({ contactType: 'customer', tasks: [] }),
+    false,
+    'Empty customer room never shows the top banner',
   )
 })

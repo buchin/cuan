@@ -32,26 +32,18 @@ export function sortComposerTasks(tasks: Task[]): Task[] {
 }
 
 /**
- * Returns true when the top ComposerTasks banner adds information that is not
- * already shown inside an inline Daftar kerja card for the same conversation.
- *
- * Agent rooms always use inline Daftar kerja cards. Customer rooms also attach
- * inline Daftar kerja cards to internal agent whisper bubbles — hiding the top
- * banner when the latest banner task is already rendered inline eliminates the
- * duplicate title/status bar in the same viewport while keeping legacy/unlinked
- * tasks accessible.
+ * Single source of truth for whether the persistent top ComposerTasks bar
+ * renders below the chat header: show it whenever the conversation has linked
+ * tasks (both agent and customer rooms) so todo progress, the SlideDrawer task
+ * list, and the auto-continue stop control never disappear when inline Daftar
+ * kerja scrolls out of view.
  */
 export function shouldShowComposerTasksBanner({
-  contactType,
   tasks,
-  inlineTaskIds,
 }: {
   contactType?: string
   tasks: Task[]
-  inlineTaskIds: ReadonlySet<string>
+  inlineTaskIds?: ReadonlySet<string>
 }): boolean {
-  if (!tasks.length || contactType === 'agent') return false
-  const latest = sortComposerTasks(tasks)[0]
-  if (!latest) return false
-  return !inlineTaskIds.has(latest.id)
+  return tasks.length > 0
 }
