@@ -2783,7 +2783,7 @@ export function InboxView({
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
-                {activeContact.type === 'agent' && activeTerminalTask && (
+                {activeContact.type === 'agent' && (activeConversationTasks.length > 0 || showInlineTerminal) && (
                   <TerminalModeSwitch
                     showChatLabel
                     checked={showInlineTerminal}
