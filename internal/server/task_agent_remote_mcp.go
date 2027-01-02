@@ -181,11 +181,13 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 	// Reserve the invocation before dialing the provider. An ambiguous
 	// disconnect must not cause a second execution of the same external action.
 	s.taskAgentMCPCheckpointMu.Lock()
-	checkpoint, findErr := s.findTaskAgentMCPCheckpoint(digest, g, agentID, projectID, toolName, invocationID, req.Arguments)
+	instructionsHash := task.LaunchInstructionsHash(detail.Instructions)
+	checkpoint, findErr := s.findTaskAgentMCPCheckpoint(digest, g, detail, agentID, projectID, toolName, invocationID, req.Arguments)
 	if findErr == nil && checkpoint == nil {
 		starting := taskAgentMCPCheckpoint{
 			TaskID: g.TaskID, AttemptID: g.AttemptID, AgentID: agentID,
-			ProjectID: projectID, ToolName: toolName, ArgumentsHash: argumentsHash,
+			InstructionsHash: instructionsHash,
+			ProjectID:        projectID, ToolName: toolName, ArgumentsHash: argumentsHash,
 			InvocationID: invocationID, RequestState: "task-agent-mcp-call:starting", Started: true,
 		}
 		findErr = s.writeTaskAgentMCPCheckpointLocked(digest, starting)
@@ -200,7 +202,7 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 			respondJSONError(w, http.StatusConflict, "MCP task continuation does not match the saved task-agent call")
 			return
 		}
-		if checkpoint.Checkpoint.Complete && checkpoint.Checkpoint.Response != nil && checkpoint.Exact {
+		if checkpoint.Checkpoint.Complete && checkpoint.Checkpoint.Response != nil {
 			respondJSON(w, http.StatusOK, checkpoint.Checkpoint.Response)
 			return
 		}
@@ -224,7 +226,7 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 	}
 	ctx := mcp.WithFormElicitation(r.Context(), false)
 	ctx = mcp.WithTaskCheckpoint(ctx, func(_ context.Context, update mcp.TaskCheckpoint) error {
-		checkpoint := taskAgentMCPCheckpointFromUpdate(g, agentID, projectID, toolName, argumentsHash, req.InvocationID, update)
+		checkpoint := taskAgentMCPCheckpointFromUpdate(g, instructionsHash, agentID, projectID, toolName, argumentsHash, req.InvocationID, update)
 		return s.writeTaskAgentMCPCheckpoint(digest, checkpoint)
 	})
 	ctx = mcp.WithTaskCancellationCheck(ctx, func(context.Context) bool {
@@ -239,7 +241,7 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 		return
 	}
 	if resp != nil {
-		checkpoint := taskAgentMCPCheckpointFromUpdate(g, agentID, projectID, toolName, argumentsHash, req.InvocationID, mcp.TaskCheckpoint{RequestState: resp.RequestState, Response: resp})
+		checkpoint := taskAgentMCPCheckpointFromUpdate(g, instructionsHash, agentID, projectID, toolName, argumentsHash, req.InvocationID, mcp.TaskCheckpoint{RequestState: resp.RequestState, Response: resp})
 		if err := s.writeTaskAgentMCPCheckpoint(digest, checkpoint); err != nil {
 			respondJSONError(w, http.StatusServiceUnavailable, "The provider action returned but its result could not be saved; Cuan will not repeat it")
 			return
@@ -247,4 +249,3 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 	}
 	respondJSON(w, http.StatusOK, resp)
 }
-

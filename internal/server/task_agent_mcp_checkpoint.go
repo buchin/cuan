@@ -14,34 +14,44 @@ import (
 
 	"github.com/buchin/cuan/internal/crypto"
 	"github.com/buchin/cuan/internal/mcp"
+	"github.com/buchin/cuan/internal/runner"
+	"github.com/buchin/cuan/internal/task"
 )
 
 const taskAgentMCPCheckpointMaxBytes = 64 * 1024
 
 type taskAgentMCPCheckpoint struct {
-	TaskID         string                `json:"task_id"`
-	AttemptID      string                `json:"attempt_id"`
-	AgentID        string                `json:"agent_id"`
-	ProjectID      string                `json:"project_id"`
-	ToolName       string                `json:"tool_name"`
-	ArgumentsHash  string                `json:"arguments_hash"`
-	InvocationID   string                `json:"invocation_id"`
-	RequestState   string                `json:"request_state"`
-	InputResponses map[string]any        `json:"input_responses,omitempty"`
-	Response       *mcp.ToolCallResponse `json:"response,omitempty"`
-	Started        bool                  `json:"started,omitempty"`
-	Complete       bool                  `json:"complete,omitempty"`
-	UpdatedAt      time.Time             `json:"updated_at"`
+	TaskID           string                `json:"task_id"`
+	AttemptID        string                `json:"attempt_id"`
+	InstructionsHash string                `json:"instructions_hash"`
+	AgentID          string                `json:"agent_id"`
+	ProjectID        string                `json:"project_id"`
+	ToolName         string                `json:"tool_name"`
+	ArgumentsHash    string                `json:"arguments_hash"`
+	InvocationID     string                `json:"invocation_id"`
+	RequestState     string                `json:"request_state"`
+	InputResponses   map[string]any        `json:"input_responses,omitempty"`
+	Response         *mcp.ToolCallResponse `json:"response,omitempty"`
+	Started          bool                  `json:"started,omitempty"`
+	Complete         bool                  `json:"complete,omitempty"`
+	UpdatedAt        time.Time             `json:"updated_at"`
 }
 
 type taskAgentMCPCheckpointCandidate struct {
 	Path       string
-	Exact      bool
 	Checkpoint taskAgentMCPCheckpoint
 }
 
 func taskAgentMCPCheckpointDir(digest [32]byte) string {
 	return taskGrantPath(digest) + ".mcp"
+}
+
+// Task checkpoints outlive a single ephemeral agent grant. They remain private
+// to one task and are encrypted with the server key; the attempt lineage and
+// approved instruction hash are checked before reuse.
+func taskAgentMCPCheckpointDirForTask(taskID string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(taskID)))
+	return filepath.Join(filepath.Dir(taskGrantPath([32]byte{})), "task-mcp", hex.EncodeToString(sum[:]))
 }
 
 func taskAgentMCPCheckpointPath(digest [32]byte, invocationID, argumentsHash string) string {
@@ -53,20 +63,21 @@ func taskAgentMCPArgumentsHash(agentID, projectID, toolName string, arguments ma
 	return inboxMCPTaskArgumentsHash(agentID, projectID, toolName, arguments)
 }
 
-func taskAgentMCPCheckpointFromUpdate(g taskAgentGrant, agentID, projectID, toolName, argumentsHash, invocationID string, update mcp.TaskCheckpoint) taskAgentMCPCheckpoint {
+func taskAgentMCPCheckpointFromUpdate(g taskAgentGrant, instructionsHash, agentID, projectID, toolName, argumentsHash, invocationID string, update mcp.TaskCheckpoint) taskAgentMCPCheckpoint {
 	return taskAgentMCPCheckpoint{
-		TaskID:         g.TaskID,
-		AttemptID:      g.AttemptID,
-		AgentID:        strings.TrimSpace(agentID),
-		ProjectID:      strings.TrimSpace(projectID),
-		ToolName:       strings.TrimSpace(toolName),
-		ArgumentsHash:  argumentsHash,
-		InvocationID:   strings.TrimSpace(invocationID),
-		RequestState:   update.RequestState,
-		InputResponses: update.InputResponses,
-		Response:       update.Response,
-		Complete:       update.Response != nil && strings.EqualFold(strings.TrimSpace(update.Response.ResultType), "complete"),
-		UpdatedAt:      time.Now().UTC(),
+		TaskID:           g.TaskID,
+		AttemptID:        g.AttemptID,
+		InstructionsHash: instructionsHash,
+		AgentID:          strings.TrimSpace(agentID),
+		ProjectID:        strings.TrimSpace(projectID),
+		ToolName:         strings.TrimSpace(toolName),
+		ArgumentsHash:    argumentsHash,
+		InvocationID:     strings.TrimSpace(invocationID),
+		RequestState:     update.RequestState,
+		InputResponses:   update.InputResponses,
+		Response:         update.Response,
+		Complete:         update.Response != nil && strings.EqualFold(strings.TrimSpace(update.Response.ResultType), "complete"),
+		UpdatedAt:        time.Now().UTC(),
 	}
 }
 
@@ -77,7 +88,7 @@ func (s *Server) writeTaskAgentMCPCheckpoint(digest [32]byte, checkpoint taskAge
 }
 
 func (s *Server) writeTaskAgentMCPCheckpointLocked(digest [32]byte, checkpoint taskAgentMCPCheckpoint) error {
-	if checkpoint.TaskID == "" || checkpoint.AttemptID == "" || checkpoint.AgentID == "" || checkpoint.ToolName == "" || checkpoint.ArgumentsHash == "" || checkpoint.InvocationID == "" || (checkpoint.RequestState == "" && checkpoint.Response == nil && !checkpoint.Started) {
+	if checkpoint.TaskID == "" || checkpoint.AttemptID == "" || checkpoint.InstructionsHash == "" || checkpoint.AgentID == "" || checkpoint.ToolName == "" || checkpoint.ArgumentsHash == "" || checkpoint.InvocationID == "" || (checkpoint.RequestState == "" && checkpoint.Response == nil && !checkpoint.Started) {
 		return errors.New("task-agent MCP checkpoint is incomplete")
 	}
 	checkpoint.UpdatedAt = time.Now().UTC()
@@ -92,11 +103,11 @@ func (s *Server) writeTaskAgentMCPCheckpointLocked(digest [32]byte, checkpoint t
 	if err != nil {
 		return err
 	}
-	directory := taskAgentMCPCheckpointDir(digest)
+	directory := taskAgentMCPCheckpointDirForTask(checkpoint.TaskID)
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return err
 	}
-	path := taskAgentMCPCheckpointPath(digest, checkpoint.InvocationID, checkpoint.ArgumentsHash)
+	path := filepath.Join(taskAgentMCPCheckpointDirForTask(checkpoint.TaskID), filepath.Base(taskAgentMCPCheckpointPath(digest, checkpoint.InvocationID, checkpoint.ArgumentsHash)))
 	tmp, err := os.CreateTemp(directory, ".checkpoint-*.tmp")
 	if err != nil {
 		return err
@@ -149,32 +160,36 @@ func (s *Server) readTaskAgentMCPCheckpoint(path string) (taskAgentMCPCheckpoint
 	if err := json.Unmarshal([]byte(plain), &checkpoint); err != nil {
 		return checkpoint, err
 	}
-	if checkpoint.TaskID == "" || checkpoint.AttemptID == "" || checkpoint.AgentID == "" || checkpoint.ToolName == "" || checkpoint.ArgumentsHash == "" || checkpoint.InvocationID == "" || (checkpoint.RequestState == "" && checkpoint.Response == nil && !checkpoint.Started) {
+	if checkpoint.TaskID == "" || checkpoint.AttemptID == "" || checkpoint.InstructionsHash == "" || checkpoint.AgentID == "" || checkpoint.ToolName == "" || checkpoint.ArgumentsHash == "" || checkpoint.InvocationID == "" || (checkpoint.RequestState == "" && checkpoint.Response == nil && !checkpoint.Started) {
 		return taskAgentMCPCheckpoint{}, errors.New("incomplete task-agent MCP checkpoint")
 	}
 	return checkpoint, nil
 }
 
-func (s *Server) findTaskAgentMCPCheckpoint(digest [32]byte, g taskAgentGrant, agentID, projectID, toolName, invocationID string, arguments map[string]any) (*taskAgentMCPCheckpointCandidate, error) {
+func (s *Server) findTaskAgentMCPCheckpoint(digest [32]byte, g taskAgentGrant, detail *task.TaskDetailResponse, agentID, projectID, toolName, invocationID string, arguments map[string]any) (*taskAgentMCPCheckpointCandidate, error) {
 	argumentsHash, err := taskAgentMCPArgumentsHash(agentID, projectID, toolName, arguments)
 	if err != nil {
 		return nil, err
 	}
+	instructionsHash := ""
+	if detail != nil {
+		instructionsHash = task.LaunchInstructionsHash(detail.Instructions)
+	}
 	if strings.TrimSpace(invocationID) != "" {
-		path := taskAgentMCPCheckpointPath(digest, invocationID, argumentsHash)
+		path := filepath.Join(taskAgentMCPCheckpointDirForTask(g.TaskID), filepath.Base(taskAgentMCPCheckpointPath(digest, invocationID, argumentsHash)))
 		checkpoint, err := s.readTaskAgentMCPCheckpoint(path)
 		if err == nil {
-			if checkpoint.TaskID != g.TaskID || checkpoint.AttemptID != g.AttemptID || checkpoint.AgentID != strings.TrimSpace(agentID) || checkpoint.ProjectID != strings.TrimSpace(projectID) || checkpoint.ToolName != strings.TrimSpace(toolName) || checkpoint.ArgumentsHash != argumentsHash || checkpoint.InvocationID != strings.TrimSpace(invocationID) {
+			if checkpoint.TaskID != g.TaskID || !taskAgentMCPCheckpointAttemptAllowed(checkpoint, g, detail) || checkpoint.InstructionsHash != instructionsHash || checkpoint.AgentID != strings.TrimSpace(agentID) || checkpoint.ProjectID != strings.TrimSpace(projectID) || checkpoint.ToolName != strings.TrimSpace(toolName) || checkpoint.ArgumentsHash != argumentsHash || checkpoint.InvocationID != strings.TrimSpace(invocationID) {
 				return nil, errors.New("saved task-agent MCP checkpoint does not match this attempt")
 			}
-			return &taskAgentMCPCheckpointCandidate{Path: path, Exact: true, Checkpoint: checkpoint}, nil
+			return &taskAgentMCPCheckpointCandidate{Path: path, Checkpoint: checkpoint}, nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("read saved task-agent MCP checkpoint: %w", err)
 		}
 	}
 
-	directory := taskAgentMCPCheckpointDir(digest)
+	directory := taskAgentMCPCheckpointDirForTask(g.TaskID)
 	entries, err := os.ReadDir(directory)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -192,7 +207,10 @@ func (s *Server) findTaskAgentMCPCheckpoint(digest [32]byte, g taskAgentGrant, a
 		if readErr != nil {
 			return nil, fmt.Errorf("read saved task-agent MCP checkpoint: %w", readErr)
 		}
-		if checkpoint.TaskID != g.TaskID || checkpoint.AttemptID != g.AttemptID || checkpoint.AgentID != strings.TrimSpace(agentID) || checkpoint.ProjectID != strings.TrimSpace(projectID) || checkpoint.ToolName != strings.TrimSpace(toolName) || checkpoint.ArgumentsHash != argumentsHash || checkpoint.Complete {
+		if checkpoint.TaskID != g.TaskID || checkpoint.InstructionsHash != instructionsHash || checkpoint.AgentID != strings.TrimSpace(agentID) || checkpoint.ProjectID != strings.TrimSpace(projectID) || checkpoint.ToolName != strings.TrimSpace(toolName) || checkpoint.ArgumentsHash != argumentsHash {
+			continue
+		}
+		if !taskAgentMCPCheckpointAttemptAllowed(checkpoint, g, detail) {
 			continue
 		}
 		pending = append(pending, taskAgentMCPCheckpointCandidate{Path: path, Checkpoint: checkpoint})
@@ -204,4 +222,26 @@ func (s *Server) findTaskAgentMCPCheckpoint(digest [32]byte, g taskAgentGrant, a
 		return &pending[0], nil
 	}
 	return nil, nil
+}
+
+func taskAgentMCPCheckpointAttemptAllowed(checkpoint taskAgentMCPCheckpoint, grant taskAgentGrant, detail *task.TaskDetailResponse) bool {
+	if checkpoint.AttemptID == grant.AttemptID {
+		return true
+	}
+	if detail == nil {
+		return false
+	}
+	for _, previous := range detail.Attempts {
+		if previous == nil || previous.ID != checkpoint.AttemptID || previous.TaskID != grant.TaskID || previous.CancelRequested || previous.CanceledAt != nil {
+			continue
+		}
+		exitCode := 0
+		if previous.ExitCode != nil {
+			exitCode = *previous.ExitCode
+		}
+		if runner.IsInfraFault(previous.Status, previous.ErrorMessage, exitCode) {
+			return true
+		}
+	}
+	return false
 }

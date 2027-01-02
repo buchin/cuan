@@ -74,5 +74,28 @@ func (s *Server) pruneExpiredTaskEvidence(ctx context.Context, now time.Time) {
 			s.forgetTaskGrant(digest)
 		}
 		os.Remove(taskGrantPath(digest))
+		if detail, detailErr := s.taskSvc.GetTaskDetail(ctx, record.TaskID); detailErr == nil && detail != nil && detail.Status == task.TaskStatusDone {
+			_ = os.RemoveAll(taskAgentMCPCheckpointDirForTask(record.TaskID))
+		}
+	}
+	// Provider task handles are encrypted and keyed by task, so they survive
+	// ephemeral grant cleanup. Retain them for recovery, then expire quiet task
+	// directories after the same bounded evidence-retention window.
+	checkpointRoot := filepath.Join(directory, "task-mcp")
+	checkpoints, err := os.ReadDir(checkpointRoot)
+	if err != nil {
+		return
+	}
+	for _, entry := range checkpoints {
+		if ctx.Err() != nil {
+			return
+		}
+		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		info, err := entry.Info()
+		if err == nil && info.ModTime().Add(30*24*time.Hour).Before(now) {
+			_ = os.RemoveAll(filepath.Join(checkpointRoot, entry.Name()))
+		}
 	}
 }
