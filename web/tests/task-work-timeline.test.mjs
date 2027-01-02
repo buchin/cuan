@@ -30,7 +30,9 @@ test('background work hides neither real user decisions nor final outcome',()=>{
  assert.equal(isBackgroundWorkUpdate({work_update:{kind:'result'}}),false)
  assert.equal(isBackgroundWorkUpdate({}),false)
  const result=taskMessageBindings([{id:'work'}],[{id:'old',author_type:'agent',content:'/tasks/work'},{id:'latest',author_type:'agent',content:'Files',work_update:{task_id:'work',kind:'files'}}],[],false)
- assert.deepEqual([...result],[['work','latest']])
+ assert.deepEqual([...result],[['work','old']])
+ const customerResult=taskMessageBindings([{id:'work'}],[{id:'old',author_type:'agent',is_internal:true,content:'/tasks/work'},{id:'latest',author_type:'agent',is_internal:true,content:'Files',work_update:{task_id:'work',kind:'files'}}],[],true)
+ assert.deepEqual([...customerResult],[['work','latest']])
 })
 
 test('native provider notes stay technical, genuine owner notes remain readable',()=>{
