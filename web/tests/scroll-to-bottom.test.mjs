@@ -53,8 +53,8 @@ test('3. InboxView Component Structure, Accessibility & FAB Placement', () => {
     'Scroll button container must have z-30 stacking context above chat messages'
   )
   assert.ok(
-    inboxViewSource.includes('max-w-4xl justify-end'),
-    'Scroll button must align with max-w-4xl composer layout on desktop and mobile'
+    inboxViewSource.includes('max-w-[75ch] justify-end'),
+    'Scroll button must align with max-w-[75ch] chat stream and composer layout'
   )
   assert.ok(
     inboxViewSource.includes('prefers-reduced-motion'),
