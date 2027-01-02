@@ -229,7 +229,7 @@ func handleMCPRequest(parent context.Context, req jsonRPCRequest, out io.Writer)
 			invocationID, _ := callParams.Arguments["invocation_id"].(string)
 			arguments, _ := callParams.Arguments["arguments"].(map[string]any)
 			toolResult, toolErr = invokeTaskResource(ctx, name, invocationID, arguments)
-		case "get_current_task", "list_current_task_contact_credentials", "reveal_current_task_contact_credential", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository", "provision_current_project_remote_mcp":
+		case "get_current_task", "list_current_task_contact_credentials", "run_current_task_contact_ssh", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository", "provision_current_project_remote_mcp":
 			toolResult, toolErr = callTaskSessionTool(callParams.Name, callParams.Arguments)
 		case "inspect_git_status":
 			toolResult, toolErr = InspectGitStatus(ctx, pathVal)

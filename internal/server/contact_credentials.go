@@ -475,9 +475,6 @@ func (s *Server) formatContactCredentialSummary(ctx context.Context, roomID stri
 			b.WriteString("  Notes: " + c.Notes + "\n")
 		}
 	}
-	b.WriteString("To read/reveal a secret at runtime:\n")
-	b.WriteString("- Preferred MCP tools: `list_current_task_contact_credentials` and `reveal_current_task_contact_credential` (pass `credential_id`)\n")
-	b.WriteString("- HTTP fallback (with CUAN_TASK_CAPABILITY_JSON `api` and Bearer `token`): `GET <api>/contact-credentials` / `POST <api>/contact-credentials/<credential_id>/reveal`\n")
-	b.WriteString("Credential hygiene: never print, log, echo, commit, or include the revealed secret in chat replies, task summaries, or diffs.")
+	b.WriteString("Use `list_current_task_contact_credentials` and `run_current_task_contact_ssh` (secrets are injected directly into SSH and never returned to you).")
 	return strings.TrimRight(b.String(), "\n")
 }

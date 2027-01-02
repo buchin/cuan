@@ -129,7 +129,7 @@ func TestTaskSessionMCPUsesOnlyBoundCapability(t *testing.T) {
 func TestTaskSessionMCPWithoutCapabilityNeverUsesOwner(t *testing.T) {
 	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
 	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
-	for _, name := range []string{"get_current_task", "list_current_task_contact_credentials", "reveal_current_task_contact_credential", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository", "provision_current_project_remote_mcp"} {
+	for _, name := range []string{"get_current_task", "list_current_task_contact_credentials", "run_current_task_contact_ssh", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository", "provision_current_project_remote_mcp"} {
 		if _, err := callTaskSessionTool(name, map[string]any{"progress": "Checkpoint"}); err == nil {
 			t.Fatal("unbound tool accepted")
 		}
@@ -333,17 +333,28 @@ func TestCurrentTaskContactCredentialsMCP(t *testing.T) {
 	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
 
 	var stdout, stderr bytes.Buffer
-	req := `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"list_current_task_contact_credentials","arguments":{}}}` + "\n" +
-		`{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"reveal_current_task_contact_credential","arguments":{"credential_id":"cred-1"}}}` + "\n"
+	req := `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"list_current_task_contact_credentials","arguments":{}}}` + "\n"
 	if code := RunMCP(strings.NewReader(req), &stdout, &stderr); code != 0 {
 		t.Fatalf("RunMCP failed (%d): stderr=%s", code, stderr.String())
 	}
-	if len(seen) != 2 || seen[0] != "GET /api/v1/task-agent/grant-1/contact-credentials" || seen[1] != "POST /api/v1/task-agent/grant-1/contact-credentials/cred-1/reveal" {
+	if len(seen) != 1 || seen[0] != "GET /api/v1/task-agent/grant-1/contact-credentials" {
 		t.Fatalf("unexpected requests: %v", seen)
 	}
 	out := stdout.String()
-	if !strings.Contains(out, "VPS Dracin") || !strings.Contains(out, "RevealedSecret!1") || strings.Contains(out, "bound-cap-secret") {
+	if !strings.Contains(out, "VPS Dracin") || strings.Contains(out, "RevealedSecret!1") || strings.Contains(out, "bound-cap-secret") {
 		t.Fatalf("unexpected MCP output: %s", out)
+	}
+	// Ensure plaintext reveal tool is NOT exposed to the LLM MCP surface.
+	stdout.Reset()
+	reqList := `{"jsonrpc":"2.0","id":22,"method":"tools/list"}` + "\n"
+	if code := RunMCP(strings.NewReader(reqList), &stdout, &stderr); code != 0 {
+		t.Fatalf("tools/list failed (%d)", code)
+	}
+	if strings.Contains(stdout.String(), "reveal_current_task_contact_credential") {
+		t.Fatal("plaintext reveal tool must not be exposed in MCP tools/list")
+	}
+	if !strings.Contains(stdout.String(), "run_current_task_contact_ssh") {
+		t.Fatal("missing run_current_task_contact_ssh in MCP tools/list")
 	}
 }
 

@@ -64,7 +64,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		return 0
 	}
 	command := args[0]
-	if command != "get" && command != "attachment" && command != "archive" && command != "report" && command != "push" && command != "report-template" && command != "create-repo" && command != "inspect-repo" && command != "provision-remote" && command != "env-import" && command != "contact-credentials" && command != "contact-credential-reveal" {
+	if command != "get" && command != "attachment" && command != "archive" && command != "report" && command != "push" && command != "report-template" && command != "create-repo" && command != "inspect-repo" && command != "provision-remote" && command != "env-import" && command != "contact-credentials" && command != "contact-ssh" {
 		fmt.Fprintln(errOut, "Unknown task command; use task --help")
 		return 2
 	}
@@ -93,7 +93,9 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	archiveRef := fs.String("ref", "", "Optional branch, tag or commit")
 	envKey := fs.String("key", "", "Project environment key to create")
 	envFile := fs.String("file", "", "Read secret value from this file (otherwise stdin)")
-	credID := fs.String("id", "", "Contact credential UUID for contact-credential-reveal")
+	credID := fs.String("id", "", "Contact credential UUID for contact-ssh")
+	sshCommand := fs.String("command", "", "Remote SSH command to execute using the injected credential")
+	sshTimeout := fs.Int("timeout", 30, "Timeout in seconds for contact-ssh (1–120)")
 	var artifacts []string
 	fs.Func("artifact", "Output file relative to WORKSPACE_DIR, or session:PATH under CUAN_TASK_ARTIFACTS_DIR, to deliver privately in Inbox (repeatable)", func(path string) error { artifacts = append(artifacts, path); return nil })
 	var deliverables []string
@@ -267,14 +269,8 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		}
 		method = "GET"
 		endpoint = strings.TrimRight(endpoint, "/") + "/contact-credentials"
-	} else if command == "contact-credential-reveal" {
-		id := strings.TrimSpace(*credID)
-		if id == "" || strings.ContainsAny(id, "/?#") {
-			fmt.Fprintln(errOut, "Usage: task contact-credential-reveal --id <credential-uuid>")
-			return 2
-		}
-		method = "POST"
-		endpoint = strings.TrimRight(endpoint, "/") + "/contact-credentials/" + url.PathEscape(id) + "/reveal"
+	} else if command == "contact-ssh" {
+		return runContactSSHCommand(c, *credID, *sshCommand, *sshTimeout, out, errOut)
 	} else if command == "inspect-repo" {
 		method = "GET"
 		if strings.TrimSpace(*repoOwner) != "" {
