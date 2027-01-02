@@ -1,11 +1,10 @@
 .shared-composer > .composer-send {
-  border-start-end-radius: inherit;
-  border-end-end-radius: inherit;
-  background: oklch(var(--primary) / 0.14);
+  border-radius: 9999px;
+  background: transparent;
   color: oklch(var(--foreground));
 }
 .shared-composer > .composer-send:hover:not(:disabled) {
-  background: oklch(var(--primary) / 0.22);
+  background: oklch(var(--foreground) / 0.08);
 }
 
 [data-inbox-composer].wa-composer,

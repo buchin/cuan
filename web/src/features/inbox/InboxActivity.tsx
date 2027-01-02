@@ -644,18 +644,16 @@ export function InboxActivity({
         </div>
       )}
       </div>
-      <div data-testid={bubble ? 'inbox-activity-controls' : undefined} className={bubble ? 'flex min-w-0 items-center gap-1 -ml-1' : 'flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2'}>
+      <div data-testid={bubble ? 'inbox-activity-controls' : undefined} className={bubble ? 'mt-1.5 flex min-w-0 items-center gap-2' : 'flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2'}>
         <div className="min-w-0 flex-1">
           <button type="button" aria-expanded={expanded} onClick={() => setExpanded(true)}
             className={
-              compact
+              compact || bubble
                 ? 'inline-flex min-h-9 cursor-pointer list-none items-center gap-1.5 rounded-full bg-muted/40 px-3 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
-                : bubble
-                  ? 'inline-flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-md px-2 text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
-                  : 'flex min-h-11 w-full cursor-pointer list-none items-center gap-2 rounded-md px-2 text-muted-foreground hover:bg-muted/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
+                : 'flex min-h-11 w-full cursor-pointer list-none items-center gap-2 rounded-md px-2 text-muted-foreground hover:bg-muted/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
             }
           >
-            {compact && (
+            {(compact || bubble) && (
               <>
                 <span>{t('Detail')}</span>
                 {seconds !== null && (
@@ -688,16 +686,11 @@ export function InboxActivity({
                 {seconds}s{!active && ' recorded'}
               </span>
             )}
-            {!compact && (
+            {!compact && !bubble && (
               <>
-                <span className={bubble ? 'text-xs' : 'ml-auto shrink-0 whitespace-nowrap text-xs'}>
+                <span className="ml-auto shrink-0 whitespace-nowrap text-xs">
                   {t('Detail')}
                 </span>
-                {bubble && seconds !== null && (
-                  <span className="tabular-nums text-xs">
-                    · {seconds}s
-                  </span>
-                )}
                 <ChevronRight
                   className="h-4 w-4 shrink-0"
                   aria-hidden="true"
@@ -896,7 +889,7 @@ export function InboxActivity({
               disabled={cancelling}
               aria-label={bubble ? stopLabel : undefined}
               title={bubble ? stopLabel : undefined}
-              className={bubble ? 'inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50' : 'inline-flex min-h-11 shrink-0 items-center gap-1 self-end px-2 text-muted-foreground hover:text-foreground disabled:opacity-50 sm:self-auto'}
+              className={bubble ? 'inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-muted/40 px-3 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50' : 'inline-flex min-h-11 shrink-0 items-center gap-1 self-end px-2 text-muted-foreground hover:text-foreground disabled:opacity-50 sm:self-auto'}
               onClick={async () => {
                 setCancelling(true)
                 setError('')
@@ -913,9 +906,9 @@ export function InboxActivity({
             >
               <Square
                 aria-hidden="true"
-                className={bubble ? 'h-3.5 w-3.5 fill-current' : 'h-3 w-3'}
+                className={bubble ? 'h-2.5 w-2.5 fill-current' : 'h-3 w-3'}
               />
-              {!bubble && stopLabel}
+              {bubble ? (cancelling ? t('Cancelling…') : t('Stop')) : stopLabel}
             </button>
           )
         })()}

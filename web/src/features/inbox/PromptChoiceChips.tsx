@@ -11,6 +11,7 @@ import { ComposerInput, resizeComposerInput } from '../../components/ui/Composer
 export interface PromptChoiceChipsProps {
   prompt: PromptChoices
   disabled?: boolean
+  submitted?: boolean
   onSelect: (option: PromptOption) => void
   onOther?: () => void
   className?: string
@@ -40,6 +41,7 @@ function resolveSystemOptionLabel(
 export function PromptChoiceChips({
   prompt,
   disabled = false,
+  submitted = false,
   onSelect,
   onOther,
   className,
@@ -69,11 +71,11 @@ export function PromptChoiceChips({
   }
   const [checkedIds, setCheckedIds] = useState<string[]>(defaultCheckedIds)
   const toggleChecked = (id: string) => {
-    if (disabled || selectedId) return
+    if (disabled || submitted || selectedId) return
     setCheckedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
   }
   const submitMultiSelect = () => {
-    if (disabled || selectedId) return
+    if (disabled || submitted || selectedId) return
     const chosen = multiSelectableOptions.filter((opt) => checkedIds.includes(opt.id))
     if (chosen.length === 0) return
     const lines = chosen.map((opt) => `- ${resolveSystemOptionLabel(opt, options.length, t)}`)
@@ -177,7 +179,7 @@ export function PromptChoiceChips({
                   type="button"
                   role="checkbox"
                   aria-checked={checked}
-                  disabled={disabled || selectedId !== null}
+                  disabled={disabled || submitted || selectedId !== null}
                   onClick={() => toggleChecked(opt.id)}
                   className={cn(
                     'w-full flex items-start gap-3 py-2 px-1.5 -mx-1.5 text-left transition-colors cursor-pointer disabled:opacity-60',
@@ -210,35 +212,47 @@ export function PromptChoiceChips({
             })}
           </div>
           <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
-            <Button
-              type="button"
-              size="sm"
-              disabled={disabled || selectedId !== null || checkedIds.length === 0}
-              onClick={submitMultiSelect}
-              data-testid="prompt-multi-submit"
-              className="gap-1.5 rounded-full px-4"
-            >
-              <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              {checkedIds.length > 0 ? `${t('Run selected')} (${checkedIds.length})` : t('Run selected')}
-            </Button>
-            {prompt.allow_other && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={selectedId !== null}
-                onClick={openOther}
-                aria-expanded={otherOpen}
-                aria-pressed={otherOpen || selectedId === 'custom'}
-                data-testid="prompt-choice-other"
-                className={cn(
-                  'rounded-full border-border/40 bg-muted/50 px-4 text-xs font-medium text-foreground/85 hover:bg-muted hover:text-foreground shadow-none',
-                  (otherOpen || selectedId === 'custom') && 'border-primary/60 bg-primary/10 text-primary font-semibold',
-                )}
+            {submitted ? (
+              <span
+                data-testid="prompt-multi-submitted"
+                className="inline-flex items-center gap-1.5 rounded-full bg-muted/40 px-3 py-1.5 text-xs font-medium text-muted-foreground"
               >
-                {selectedId === 'custom' && <span aria-hidden className="mr-1.5">✓</span>}
-                {t('Others')}
-              </Button>
+                <Check className="h-3 w-3" aria-hidden="true" />
+                {t('Sent')}
+              </span>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={disabled || selectedId !== null || checkedIds.length === 0}
+                  onClick={submitMultiSelect}
+                  data-testid="prompt-multi-submit"
+                  className="gap-1.5 rounded-full px-4"
+                >
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  {checkedIds.length > 0 ? `${t('Run selected')} (${checkedIds.length})` : t('Run selected')}
+                </Button>
+                {prompt.allow_other && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={selectedId !== null}
+                    onClick={openOther}
+                    aria-expanded={otherOpen}
+                    aria-pressed={otherOpen || selectedId === 'custom'}
+                    data-testid="prompt-choice-other"
+                    className={cn(
+                      'rounded-full border-border/40 bg-muted/50 px-4 text-xs font-medium text-foreground/85 hover:bg-muted hover:text-foreground shadow-none',
+                      (otherOpen || selectedId === 'custom') && 'border-primary/60 bg-primary/10 text-primary font-semibold',
+                    )}
+                  >
+                    {selectedId === 'custom' && <span aria-hidden className="mr-1.5">✓</span>}
+                    {t('Others')}
+                  </Button>
+                )}
+              </>
             )}
             {multiStopOptions.map((opt) => (
               <Button

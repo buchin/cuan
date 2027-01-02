@@ -2489,6 +2489,7 @@ export function InboxView({
                     {(isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) && msg.prompt_choices && (
                       <PromptChoiceChips
                         prompt={msg.prompt_choices}
+                        submitted={messages.slice(index + 1).some((later) => later.author_type === 'user')}
                         onOther={() => {
                           if (activeContact.type === 'customer') setWhisperMode(true)
                         }}
@@ -2807,7 +2808,7 @@ export function InboxView({
                     </span>
                   </button>
                 )}
-                {activeTerminals.length > 0 && (
+                {activeTerminals.length > 0 && !(activeContact.type === 'agent' && (activeConversationTasks.length > 0 || showInlineTerminal)) && (
                   <div className="inline-flex items-center min-[1200px]:hidden">
                     <InboxTerminalShortcut
                       sessions={activeTerminals}
