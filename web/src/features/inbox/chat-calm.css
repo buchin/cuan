@@ -138,6 +138,12 @@
   border-top-right-radius: 0 !important;
 }
 
+.wa-message-bubble[data-joined-card="true"],
+.calm-message-bubble[data-joined-card="true"] {
+  border-bottom-left-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
+}
+
 @media (min-width: 500px) {
   .wa-message-bubble,
   .calm-message-bubble {

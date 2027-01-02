@@ -2185,6 +2185,14 @@ export function InboxView({
                     {hasBubbleContent && (
                     <div
                       data-bubble-tail={groupStart && hasSpeech && !(isOutgoing && activeContact.type === 'agent' && /^\/(plan|status|review|retro)$/i.test(msgContent.trim())) ? (isOutgoing ? 'outgoing' : 'incoming') : undefined}
+                      data-joined-card={
+                        (isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) &&
+                        (Boolean(msg.prompt_choices?.multiple) ||
+                          (linkedTasksForMsg.length > 0 &&
+                            !(msg.work_update?.kind === 'result' && linkedTasksForMsg.length === 1)))
+                          ? 'true'
+                          : undefined
+                      }
                       className={cn(
                         isOutgoing && activeContact.type === 'agent' && /^\/(plan|status|review|retro)$/i.test(msgContent.trim())
                           ? 'relative min-w-0 flex flex-col items-end gap-1 py-0.5'
@@ -2567,6 +2575,7 @@ export function InboxView({
                         <InlineTaskTodoList
                           tasks={linkedTasksForMsg}
                           onDetails={(task) => handleOpenTaskDrawer(task, 'details')}
+                          joined={hasBubbleContent}
                           footer={
                             isFormattedMessage && !msg.prompt_choices ? (
                               <span className="wa-message-meta">
@@ -2579,12 +2588,13 @@ export function InboxView({
                               </span>
                             ) : undefined
                           }
-                          className={hasBubbleContent ? 'mt-2' : 'mt-0.5'}
+                          className={hasBubbleContent ? 'mt-px' : 'mt-0.5'}
                         />
                       )}
                     {(isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) && msg.prompt_choices && (
                       <PromptChoiceChips
                         prompt={msg.prompt_choices}
+                        joined={hasBubbleContent}
                         submitted={messages.slice(index + 1).some((later) => later.author_type === 'user')}
                         onOther={() => {
                           if (activeContact.type === 'customer') setWhisperMode(true)
@@ -2592,7 +2602,7 @@ export function InboxView({
                         disabled={sending || uploads.busy || retryCount >= 3 || !!pendingRef.current}
                         onSelect={(option) => handleSendMessageRef.current(undefined, undefined, undefined, activeContact.type === 'customer' ? '@cuan ' + option.label : option.label)}
                         className={cn(
-                          hasBubbleContent ? 'mt-2' : 'mt-0.5',
+                          hasBubbleContent ? 'mt-px' : 'mt-0.5',
                           'w-full',
                         )}
                       />

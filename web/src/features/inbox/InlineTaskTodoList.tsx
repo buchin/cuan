@@ -10,6 +10,7 @@ export interface InlineTaskTodoListProps {
   tasks: Task[]
   onDetails: (task: Task) => void
   footer?: ReactNode
+  joined?: boolean
   className?: string
 }
 
@@ -17,6 +18,7 @@ export function InlineTaskTodoList({
   tasks,
   onDetails,
   footer,
+  joined,
   className,
 }: InlineTaskTodoListProps) {
   const { language } = useLanguage()
@@ -45,7 +47,8 @@ export function InlineTaskTodoList({
     <div
       data-testid="inline-task-todo-list"
       className={cn(
-        'w-full rounded-2xl bg-card/90 p-4 space-y-2.5 shadow-2xs',
+        'w-full bg-card/90 p-4 space-y-2.5 shadow-2xs',
+        joined ? 'rounded-t-none rounded-b-2xl' : 'rounded-2xl',
         className,
       )}
     >

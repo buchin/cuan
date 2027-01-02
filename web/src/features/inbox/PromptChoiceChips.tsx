@@ -14,6 +14,7 @@ export interface PromptChoiceChipsProps {
   submitted?: boolean
   onSelect: (option: PromptOption) => void
   onOther?: () => void
+  joined?: boolean
   className?: string
 }
 
@@ -44,6 +45,7 @@ export function PromptChoiceChips({
   submitted = false,
   onSelect,
   onOther,
+  joined,
   className,
 }: PromptChoiceChipsProps) {
   const { t } = useLanguage()
@@ -168,13 +170,16 @@ export function PromptChoiceChips({
       )}
       {isMultiSelect && multiSelectableOptions.length > 0 && (
         <div
-          className="rounded-2xl bg-card/90 p-4 space-y-3.5 shadow-2xs"
+          className={cn(
+            'bg-card/90 p-4 space-y-3.5 shadow-2xs',
+            joined ? 'rounded-t-none rounded-b-2xl' : 'rounded-2xl',
+          )}
           data-testid="prompt-multi-checklist"
         >
           <p className="text-xs font-semibold tracking-tight text-muted-foreground">
             {t('Next priorities')}
           </p>
-          <div className="space-y-1.5">
+          <div className="divide-y divide-border/10">
             {multiSelectableOptions.map((opt) => {
               const checked = checkedIds.includes(opt.id)
               const label = resolveSystemOptionLabel(opt, options.length, t)
@@ -187,10 +192,7 @@ export function PromptChoiceChips({
                   aria-checked={checked}
                   disabled={disabled || submitted || selectedId !== null}
                   onClick={() => toggleChecked(opt.id)}
-                  className={cn(
-                    'w-full flex items-start gap-3 py-2 px-1.5 -mx-1.5 text-left transition-colors cursor-pointer disabled:opacity-60',
-                    'hover:bg-muted/35 rounded-lg',
-                  )}
+                  className="w-[calc(100%+2rem)] -mx-4 px-4 flex items-start gap-3 py-2.5 text-left transition-colors cursor-pointer disabled:opacity-60 hover:bg-foreground/[0.03] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <span
                     aria-hidden="true"
