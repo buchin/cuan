@@ -61,7 +61,7 @@ var inboxActionKindAliases = map[string]string{
 
 var inboxGenericActionKindsJSON = `["memory","memory_search","task_draft","task_cancel","task_reopen","task_close","task_link","resource_grant","prompt_choices","secret_input","mcp_input","customer_reply","schedule","project","skill","team","brain","brand_memory"]`
 
-var inboxCoordinatorSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string"},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["approval"]},"payload":` + inboxApprovalPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["delegation"]},"payload":` + inboxDelegationPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":` + inboxGenericActionKindsJSON + `},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]},"prompt_choices":{"anyOf":[{"type":"null"},` + inboxPromptChoicesPayloadSchema + `]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
+var inboxCoordinatorSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string"},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["approval"]},"payload":` + inboxApprovalPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["delegation"]},"payload":` + inboxDelegationPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":` + inboxGenericActionKindsJSON + `},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]},"batch_delegations":{"anyOf":[{"type":"null"},{"type":"array","maxItems":20,"items":` + inboxDelegationPayloadSchema + `}]},"prompt_choices":{"anyOf":[{"type":"null"},` + inboxPromptChoicesPayloadSchema + `]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
 
 func lookupInboxActionMarker(kind string) string {
 	normalized := strings.ToLower(strings.TrimSpace(kind))
@@ -110,7 +110,8 @@ type inboxCoordinatorResponse struct {
 		Kind    string          `json:"kind"`
 		Payload json.RawMessage `json:"payload"`
 	} `json:"action"`
-	PromptChoices json.RawMessage `json:"prompt_choices,omitempty"`
+	BatchDelegations []json.RawMessage `json:"batch_delegations,omitempty"`
+	PromptChoices    json.RawMessage   `json:"prompt_choices,omitempty"`
 }
 
 // Reject duplicate keys before typed decoding: ambiguous actions must never
@@ -411,6 +412,25 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 			if _, brandMemoryAction, err := parseInboxBrandMemory(output); err != nil || brandMemoryAction == nil {
 				return "", bad
 			}
+		}
+	}
+	if len(value.BatchDelegations) > 0 {
+		if analysisOnly || reconcile || limits.PostDone || value.Action != nil || len(value.BatchDelegations) > 20 {
+			return "", bad
+		}
+		for _, item := range value.BatchDelegations {
+			var payload inboxDelegation
+			if strictCoordinatorJSON(item, &payload) != nil {
+				return "", bad
+			}
+			encoded, _ := json.Marshal(&payload)
+			if _, err := decodeInboxDelegationBlock(string(encoded)); err != nil {
+				return "", bad
+			}
+			if payload.ProjectID != "" && strings.TrimSpace(payload.ProjectName) != "" && !strings.EqualFold(payload.ProjectID, payload.ProjectName) {
+				return "", bad
+			}
+			output += "\n```cuan-delegate\n" + string(encoded) + "\n```"
 		}
 	}
 	if strings.TrimSpace(output) == "" {

@@ -149,6 +149,45 @@ func stripInboxActionFences(text string) string {
 	return strings.Join(kept, "\n")
 }
 
+func decodeInboxDelegationBlock(raw string) (*inboxDelegation, error) {
+	bad := errors.New("Invalid delegation. No work was started; please clarify the approved plan.")
+	raw = strings.TrimSpace(raw)
+	var d inboxDelegation
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if len(raw) > 32000 || decoder.Decode(&d) != nil {
+		return nil, bad
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return nil, bad
+	}
+	if d.ProposalID != "" {
+		if !db.IsValidUUID(d.ProposalID) || d.AuthorizationID == "" || d.TaskID != "" || d.Title != "" || d.Description != "" || d.ProjectID != "" || d.ProjectName != "" || d.Revision != "" || d.AgentID != "" || d.ExecutionCategory != "" || d.Reconcile || (d.Action != "" && d.Action != "run") {
+			return nil, bad
+		}
+		return &d, nil
+	}
+	if d.TaskID != "" && d.ProjectName != "" {
+		return nil, bad
+	}
+	if d.Action != "" && d.Action != "run" && d.Action != "save" || d.TaskID != "" && d.Action == "save" {
+		return nil, bad
+	}
+	if d.ExecutionCategory != "" {
+		d.ExecutionCategory = task.NormalizeExecutionCategory(d.ExecutionCategory)
+		if d.ExecutionCategory == "" {
+			return nil, bad
+		}
+	}
+	if d.TaskID == "" && d.AuthorizationID == "" {
+		return nil, bad
+	}
+	if d.TaskID == "" && (strings.TrimSpace(d.Title) == "" || strings.TrimSpace(d.Description) == "") || d.TaskID != "" && strings.TrimSpace(d.Revision) == "" {
+		return nil, bad
+	}
+	return &d, nil
+}
+
 func parseInboxDelegation(content string) (string, *inboxDelegation, error) {
 	const marker = "```cuan-delegate\n"
 	normalized := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
@@ -165,43 +204,53 @@ func parseInboxDelegation(content string) (string, *inboxDelegation, error) {
 	if endFence < 0 {
 		return "", nil, bad
 	}
-	raw := strings.TrimSpace(tail[:endFence])
-	var d inboxDelegation
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if len(raw) > 32000 || decoder.Decode(&d) != nil {
-		return "", nil, bad
-	}
-	if decoder.Decode(new(any)) != io.EOF {
-		return "", nil, bad
-	}
-	if d.ProposalID != "" {
-		if !db.IsValidUUID(d.ProposalID) || d.AuthorizationID == "" || d.TaskID != "" || d.Title != "" || d.Description != "" || d.ProjectID != "" || d.ProjectName != "" || d.Revision != "" || d.AgentID != "" || d.ExecutionCategory != "" || d.Reconcile || (d.Action != "" && d.Action != "run") {
-			return "", nil, bad
-		}
-		prose := strings.TrimSpace(normalized[:start] + "\n" + strings.TrimSpace(tail[endFence+3:]))
-		return strings.TrimSpace(stripInboxActionFences(prose)), &d, nil
-	}
-	if d.TaskID != "" && d.ProjectName != "" {
-		return "", nil, bad
-	}
-	if d.Action != "" && d.Action != "run" && d.Action != "save" || d.TaskID != "" && d.Action == "save" {
-		return "", nil, bad
-	}
-	if d.ExecutionCategory != "" {
-		d.ExecutionCategory = task.NormalizeExecutionCategory(d.ExecutionCategory)
-		if d.ExecutionCategory == "" {
-			return "", nil, bad
-		}
-	}
-	if d.TaskID == "" && d.AuthorizationID == "" {
-		return "", nil, bad
-	}
-	if d.TaskID == "" && (strings.TrimSpace(d.Title) == "" || strings.TrimSpace(d.Description) == "") || d.TaskID != "" && strings.TrimSpace(d.Revision) == "" {
+	d, err := decodeInboxDelegationBlock(tail[:endFence])
+	if err != nil {
 		return "", nil, bad
 	}
 	prose := strings.TrimSpace(normalized[:start] + "\n" + strings.TrimSpace(tail[endFence+3:]))
-	return strings.TrimSpace(stripInboxActionFences(prose)), &d, nil
+	return strings.TrimSpace(stripInboxActionFences(prose)), d, nil
+}
+
+func parseAllInboxDelegations(content string) (string, []*inboxDelegation, error) {
+	const marker = "```cuan-delegate\n"
+	const maxBatchDelegations = 20
+	normalized := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
+	if !strings.Contains(normalized, marker) {
+		return content, nil, nil
+	}
+	bad := errors.New("Invalid delegation. No work was started; please clarify the approved plan.")
+	if strings.Contains(normalized, "```cuan-task") {
+		return "", nil, bad
+	}
+	var results []*inboxDelegation
+	var proseParts []string
+	rest := normalized
+	for {
+		idx := strings.Index(rest, marker)
+		if idx < 0 {
+			if tail := strings.TrimSpace(rest); tail != "" {
+				proseParts = append(proseParts, tail)
+			}
+			break
+		}
+		if before := strings.TrimSpace(rest[:idx]); before != "" {
+			proseParts = append(proseParts, before)
+		}
+		tail := rest[idx+len(marker):]
+		endFence := strings.Index(tail, "```")
+		if endFence < 0 || len(results) >= maxBatchDelegations {
+			return "", nil, bad
+		}
+		d, err := decodeInboxDelegationBlock(tail[:endFence])
+		if err != nil {
+			return "", nil, bad
+		}
+		results = append(results, d)
+		rest = tail[endFence+3:]
+	}
+	prose := strings.TrimSpace(stripInboxActionFences(strings.Join(proseParts, "\n")))
+	return prose, results, nil
 }
 
 // Internal response buffer lets both chat and the owner UI use the same durable
@@ -245,13 +294,9 @@ func formatDelegationFailure(message string) string {
 }
 
 func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, content string) string {
-	cleanText, d, err := parseInboxDelegation(content)
+	cleanText, delegations, err := parseAllInboxDelegations(content)
 	fail := func(message string) string {
-		taskID, authID := "", ""
-		if d != nil {
-			taskID, authID = d.TaskID, d.AuthorizationID
-		}
-		log.Printf("[delegation] room=%s task=%s auth=%s rejected: %s", q.RoomID, taskID, authID, message)
+		log.Printf("[delegation] room=%s rejected: %s", q.RoomID, message)
 		return formatDelegationFailure(message)
 	}
 	if err != nil {
@@ -262,7 +307,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		log.Printf("inbox delegation payload rejected room=%s message=%s", q.RoomID, q.MessageID)
 		return fail("the delegation request could not be validated; please restate the approved scope so a task can be created")
 	}
-	if d == nil {
+	if len(delegations) == 0 {
 		// No application action was applied for this turn. Only reject the reply
 		// when the assistant itself claims it delegated/started work without a
 		// stored task. Never guess from a free-text approval wordlist whether a
@@ -277,7 +322,21 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		// runners, or deployments (production: room 5a17ecd4).
 		return deduplicateWorkLinks(content)
 	}
-	return s.applyInboxDelegationRequest(ctx, q, cleanText, d)
+	if len(delegations) == 1 {
+		return s.applyInboxDelegationRequest(ctx, q, cleanText, delegations[0])
+	}
+	var sections []string
+	for i, d := range delegations {
+		prefix := ""
+		if i == 0 {
+			prefix = cleanText
+		}
+		part := strings.TrimSpace(s.applyInboxDelegationRequest(ctx, q, prefix, d))
+		if part != "" {
+			sections = append(sections, part)
+		}
+	}
+	return deduplicateWorkLinks(strings.Join(sections, "\n\n"))
 }
 
 func (s *Server) applyInboxDelegationRequest(ctx context.Context, q db.InboxRequest, cleanText string, d *inboxDelegation) string {

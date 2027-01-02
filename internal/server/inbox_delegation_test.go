@@ -46,6 +46,31 @@ func TestInboxDelegationProtocol(t *testing.T) {
 	}
 }
 
+func TestParseAllInboxDelegationsBatch(t *testing.T) {
+	batch := "Siap, semua masuk antrean.\n" +
+		"```cuan-delegate\n{\"title\":\"Fix Inbox labels\",\"description\":\"Polish buttons\",\"project_id\":\"cuan\",\"authorization_message_id\":\"u1\"}\n```\n" +
+		"```cuan-delegate\n{\"title\":\"Fix Dojo balance\",\"description\":\"Align installment math\",\"project_name\":\"Dojo\",\"authorization_message_id\":\"u1\"}\n```\n" +
+		"```cuan-delegate\n{\"title\":\"Polish landing copy\",\"description\":\"Clarify sponsor CTA\",\"project_name\":\"cuan-landing\",\"authorization_message_id\":\"u1\"}\n```"
+	prose, list, err := parseAllInboxDelegations(batch)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if prose != "Siap, semua masuk antrean." {
+		t.Fatalf("unexpected prose: %q", prose)
+	}
+	if len(list) != 3 {
+		t.Fatalf("got %d delegations, want 3", len(list))
+	}
+	if list[0].ProjectID != "cuan" || list[1].ProjectName != "Dojo" || list[2].ProjectName != "cuan-landing" {
+		t.Fatalf("unexpected projects: %+v", list)
+	}
+	// Invalid second block must fail the entire batch.
+	invalid := batch + "\n```cuan-delegate\n{\"title\":\"Missing auth\"}\n```"
+	if _, _, err := parseAllInboxDelegations(invalid); err == nil {
+		t.Fatal("expected error for invalid batch entry")
+	}
+}
+
 func TestInboxDelegationRunsAndReturnsResult(t *testing.T) {
 	for _, topic := range []bool{false, true} {
 		name := "legacy"
