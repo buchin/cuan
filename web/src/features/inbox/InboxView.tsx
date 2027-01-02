@@ -3,6 +3,7 @@ import {
   setConversationResolved,
 } from './conversation-resolution'
 import { mergeConversationMessages } from './message-reconciliation'
+import { latestInboxCompletionReportAt } from './message-performance'
 import { SecretInputCard } from './SecretInputCard'
 import { MCPInputCard } from './MCPInputCard'
 import { Composer, ComposerAccessory, ComposerSendButton } from '../../components/ui/Composer'
@@ -1982,6 +1983,7 @@ export function InboxView({
   const renderedMessages = useMemo(() => {
     let previousBubbleMessage: ChatMessage | undefined
     if (!activeContact) return null
+    const latestCompletionReportAt = latestInboxCompletionReportAt(messages)
     return messages.map((msg, index) => {
                 // In WhatsApp/Telegram: User/Operator is right-aligned, Contact (Agent/Customer) is left-aligned.
                 const isAgentMessage =
@@ -2026,15 +2028,11 @@ export function InboxView({
                       return null
                     }
                   }
-                  const hasSubsequentReport = messages.some(
-                    (m) =>
-                      new Date(m.created_at).getTime() >=
-                        new Date(msg.created_at).getTime() &&
-                      (m.content?.includes('Definition of Done') ||
-                        m.content?.includes('Evaluasi') ||
-                        m.content?.includes('Work marked completed') ||
-                        m.content?.includes('Pekerjaan ditandai selesai')),
-                  )
+                  const messageTimestamp = Date.parse(msg.created_at)
+                  const hasSubsequentReport =
+                    latestCompletionReportAt !== null &&
+                    Number.isFinite(messageTimestamp) &&
+                    latestCompletionReportAt >= messageTimestamp
                   if (hasSubsequentReport) {
                     return null
                   }
