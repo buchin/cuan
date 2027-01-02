@@ -3,9 +3,9 @@ import { CheckSquare, ChevronRight, FileText, SlidersHorizontal } from 'lucide-r
 import type { TaskDetail } from '../../api/types'
 import { useLanguage } from '../../context/LanguageContext'
 import { ChatMarkdown } from '../inbox/ChatMarkdown'
-import { TaskTimeline } from './TaskTimeline'
+import { TaskTimeline, TechnicalActivityTimeline } from './TaskTimeline'
 import { workTimeline } from './task-timeline'
-import { parseTaskInstructions, relativeTime, sanitizeCompletedTaskNote } from './task-ui'
+import { parseTaskInstructions, sanitizeCompletedTaskNote } from './task-ui'
 
 export function TaskWorkDetails({task,scrollRef}:{task:TaskDetail;scrollRef:RefObject<HTMLElement>}) {
   const {language}=useLanguage(),id=language==='id'
@@ -52,7 +52,9 @@ export function TaskWorkDetails({task,scrollRef}:{task:TaskDetail;scrollRef:RefO
               <span className="shrink-0 tabular-nums text-xs font-normal text-muted-foreground">{id?`${technical.length} log`:`${technical.length} logs`}</span>
               <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground/60 transition-transform group-open:rotate-90" aria-hidden />
             </summary>
-            <div className="space-y-2 px-4 pb-3.5 pt-1">{technical.map(event=><details key={event.id}><summary className="min-h-9 cursor-pointer break-words text-xs text-muted-foreground hover:text-foreground">{event.activity_type.replace(/_/g,' ')} · {relativeTime(event.created_at)}</summary><pre className="whitespace-pre-wrap break-words pt-1 text-xs text-muted-foreground">{event.message}</pre></details>)}</div>
+            <div className="px-4 pb-4 pt-2">
+              <TechnicalActivityTimeline events={technical} label={id ? 'Rincian teknis' : 'Technical details'} />
+            </div>
           </details>
         )}
       </div>

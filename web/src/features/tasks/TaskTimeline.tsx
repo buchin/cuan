@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { ArrowDown, CheckCircle2 } from 'lucide-react'
-import type { TaskDetail } from '../../api/types'
+import type { TaskActivity, TaskDetail } from '../../api/types'
 import { useLanguage } from '../../context/LanguageContext'
 import { StatusDot } from '../../components/ui/StatusDot'
 import { AccordionTimeline } from '../../components/ui/AccordionTimeline'
@@ -53,6 +53,29 @@ export function TaskTimeline({ task, scrollRef, hideTechnical = false }: {task: 
       </div> : undefined,
     }))} />
     {active&&paused&&<div className="pointer-events-none sticky bottom-3 flex justify-end"><button type="button" className="pointer-events-auto inline-flex min-h-11 items-center gap-2 rounded-lg bg-popover px-3 text-xs text-muted-foreground shadow-sm" onClick={()=>{follow.current=true;setPaused(false);const body=scrollRef.current;if(body)body.scrollTop=body.scrollHeight}}><ArrowDown className="h-4 w-4"/>{id?'Progres terbaru':'Latest activity'}</button></div>}
-    {!hideTechnical&&!!technical.length&&<details className="border-t border-border/40 pt-1"><summary className="flex min-h-10 cursor-pointer items-center text-xs text-muted-foreground hover:text-foreground">{id?'Rincian teknis':'Technical details'}</summary><div className="space-y-2 pb-2 pt-1">{technical.map(event=><details key={event.id}><summary className="min-h-9 cursor-pointer break-words text-xs text-muted-foreground">{event.activity_type.replace(/_/g,' ')} · {relativeTime(event.created_at)}</summary><pre className="whitespace-pre-wrap break-words text-xs text-muted-foreground">{event.message}</pre></details>)}</div></details>}
+    {!hideTechnical&&!!technical.length&&<details className="border-t border-border/40 pt-1"><summary className="flex min-h-10 cursor-pointer items-center text-xs text-muted-foreground hover:text-foreground">{id?'Rincian teknis':'Technical details'}</summary><div className="pb-2 pt-2"><TechnicalActivityTimeline events={technical} label={id?'Rincian teknis':'Technical details'} /></div></details>}
   </section>
+}
+
+export function TechnicalActivityTimeline({ events, label }: { events: TaskActivity[]; label: string }) {
+  return (
+    <AccordionTimeline
+      label={label}
+      items={events.map((event) => ({
+        id: event.id,
+        title: (
+          <span className="text-xs font-normal text-muted-foreground">
+            {event.activity_type.replace(/_/g, ' ')}
+          </span>
+        ),
+        meta: relativeTime(event.created_at),
+        indicator: <StatusDot size="sm" status="neutral" aria-hidden />,
+        content: event.message ? (
+          <pre className="whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">
+            {event.message}
+          </pre>
+        ) : undefined,
+      }))}
+    />
+  )
 }
