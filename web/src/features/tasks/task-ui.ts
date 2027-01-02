@@ -167,23 +167,43 @@ export function attemptLabel(attempt: TaskAttempt) {
 
 // One user-facing status across project lists and session headers. A finished
 // process is not proof that a task was accepted or completed.
+// Precedence:
+//   1. Terminal task status (cancelled, done)
+//   2. Live publication pipeline (deploying, pending, held)
+//   3. Active execution / queue (always beats older failed or stopped attempts)
+//   4. Settled / review / attention states
 export function workStatus(task: Task) {
-  if (['cancelled', 'canceled'].includes(task.status as string)) return 'Cancelled'
+  const taskStatus = task.status as string
+  const attempt = task.latest_attempt?.status || task.execution_status
+
+  if (taskStatus === 'cancelled' || taskStatus === 'canceled') return 'Cancelled'
+  if (taskStatus === 'done') return 'Completed'
+
   if (task.publication_status === 'deploying') return 'Working'
   if (task.publication_status === 'pending') return 'Queued'
   if (task.publication_status === 'held') return 'Needs attention'
-  if (task.status === 'done') return 'Completed'
-  if (task.launch?.state === 'queued' || task.launch?.state === 'claimed') return 'Queued'
-  const attempt = task.latest_attempt?.status || task.execution_status
+
   if (attempt === 'running') return 'Working'
-  if (attempt === 'queued') return 'Queued'
-  if (attempt === 'canceled' || attempt === 'cancelled') return 'Cancelled'
-  if (task.status === 'review') return task.result_kind === 'answer' && ['succeeded', 'completed'].includes(attempt || '') ? 'Answered' : 'Ready for review'
-  if ((task.status as string) === 'queued' || (task.status as string) === 'pending') return 'Queued'
-  if (task.launch?.state === 'stopped') return 'Needs attention'
-  if (task.launch?.state === 'cancelled') return 'Cancelled'
-  if (task.status === 'blocked' || ['failed', 'interrupted'].includes(attempt || '')) return 'Needs attention'
-  if (task.status === 'doing') return 'Not running'
+  if (
+    task.launch?.state === 'queued' ||
+    task.launch?.state === 'claimed' ||
+    attempt === 'queued' ||
+    taskStatus === 'queued' ||
+    taskStatus === 'pending'
+  ) {
+    return 'Queued'
+  }
+
+  if (attempt === 'canceled' || attempt === 'cancelled' || task.launch?.state === 'cancelled') return 'Cancelled'
+  if (taskStatus === 'review') {
+    return task.result_kind === 'answer' && ['succeeded', 'completed'].includes(attempt || '')
+      ? 'Answered'
+      : 'Ready for review'
+  }
+  if (taskStatus === 'blocked' || task.launch?.state === 'stopped' || attempt === 'failed' || attempt === 'interrupted') {
+    return 'Needs attention'
+  }
+  if (taskStatus === 'doing') return 'Not running'
   return 'Not started'
 }
 
