@@ -5,7 +5,6 @@ import { useLanguage } from '../../context/LanguageContext'
 import { cn } from '../../lib/utils'
 import { workDisplayStatus, workStatus } from '../tasks/task-ui'
 import { TaskStatusIcon, resolveActiveBannerSubtitle } from './ComposerTasks'
-import { sortComposerTasks } from './composer-tasks-order'
 
 export interface InlineTaskTodoListProps {
   tasks: Task[]
@@ -22,7 +21,13 @@ export function InlineTaskTodoList({
 }: InlineTaskTodoListProps) {
   const { language } = useLanguage()
   const isID = language === 'id'
-  const ordered = useMemo(() => sortComposerTasks(tasks), [tasks])
+  const ordered = useMemo(() => {
+    return [...tasks].sort((a, b) => {
+      const aTime = a.created_at ? new Date(a.created_at).getTime() : 0
+      const bTime = b.created_at ? new Date(b.created_at).getTime() : 0
+      return aTime - bTime
+    })
+  }, [tasks])
 
   if (ordered.length === 0) return null
 

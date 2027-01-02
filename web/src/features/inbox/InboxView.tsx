@@ -322,10 +322,19 @@ export function InboxView({
   const prevMessageCountRef = useRef(0)
   const [streamState, setStreamState] = useState('connecting')
   const [linkedTasks, setLinkedTasks] = useState<Task[]>([])
+  const { sessions: activeTerminals, refresh: refreshTerminals } = useActiveTerminals()
   const activeConversationTasks = useMemo(() => {
     return linkedTasks.filter(isTaskActive)
   }, [linkedTasks])
-  const activeTerminalTask = activeConversationTasks[0] || linkedTasks[0] || null
+  const activeTerminalTask = useMemo(() => {
+    const withLiveTerminal = activeConversationTasks.find((t) =>
+      activeTerminals.some((session) => session.task_id === t.id),
+    )
+    if (withLiveTerminal) return withLiveTerminal
+    const executing = activeConversationTasks.find((t) => taskExecutionActive(t))
+    if (executing) return executing
+    return activeConversationTasks[0] || linkedTasks[0] || null
+  }, [activeConversationTasks, activeTerminals, linkedTasks])
   const modeQueryIsTerminal = new URLSearchParams(location.search).get('mode') === 'terminal'
   const showInlineTerminal = Boolean(
     activeContact &&
@@ -364,7 +373,6 @@ export function InboxView({
   }, [activeConversationTasks, linkedTasks])
   const [peekTask, setPeekTask] = useState<Task | null>(null)
   const [peekTab, setPeekTab] = useState<'details' | 'terminal'>('details')
-  const { sessions: activeTerminals, refresh: refreshTerminals } = useActiveTerminals()
   const workChatScroll = useRef<number | null>(null)
   const [escalatingMessage, setEscalatingMessage] = useState<ChatMessage | null>(null)
 
