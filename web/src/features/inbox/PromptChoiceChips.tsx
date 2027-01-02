@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ChevronDown, Eye, EyeOff, Play, Send } from 'lucide-react'
+import { Check, ChevronDown, Eye, EyeOff, Play, Send } from 'lucide-react'
 import { Button } from '../../components/ui/button'
 import { cn } from '../../lib/utils'
 import type { PromptChoices, PromptOption } from '../../api/chat'
@@ -58,10 +58,34 @@ export function PromptChoiceChips({
 
   const options = prompt?.options ?? []
   const typedInput = prompt?.input
+  const isMultiSelect = Boolean(prompt?.multiple) && !typedInput && options.length > 0
+  const multiSelectableOptions = options.filter((opt) => opt.variant !== 'ghost' && opt.id !== 'stop_here')
+  const multiStopOptions = options.filter((opt) => opt.variant === 'ghost' || opt.id === 'stop_here')
+  const defaultCheckedIds = () => {
+    if (!isMultiSelect) return []
+    const primary = multiSelectableOptions.find((opt) => opt.variant === 'primary')
+    if (primary) return [primary.id]
+    return multiSelectableOptions.length > 0 ? [multiSelectableOptions[0].id] : []
+  }
+  const [checkedIds, setCheckedIds] = useState<string[]>(defaultCheckedIds)
+  const toggleChecked = (id: string) => {
+    if (disabled || selectedId) return
+    setCheckedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
+  }
+  const submitMultiSelect = () => {
+    if (disabled || selectedId) return
+    const chosen = multiSelectableOptions.filter((opt) => checkedIds.includes(opt.id))
+    if (chosen.length === 0) return
+    const lines = chosen.map((opt) => `- ${resolveSystemOptionLabel(opt, options.length, t)}`)
+    handleChoose({
+      id: 'batch_select',
+      label: `${t('Start')}:\n${lines.join('\n')}`,
+    })
+  }
   const isAccordionOption = (opt: PromptOption) =>
     Boolean(opt.reason?.trim()) && opt.variant !== 'ghost' && opt.id !== 'stop_here'
-  const accordionOptions = options.filter(isAccordionOption)
-  const chipOptions = options.filter((opt) => !isAccordionOption(opt))
+  const accordionOptions = isMultiSelect ? [] : options.filter(isAccordionOption)
+  const chipOptions = isMultiSelect ? [] : options.filter((opt) => !isAccordionOption(opt))
   const recommendedReason =
     accordionOptions.length === 0
       ? options.find((opt) => opt.variant === 'primary' && opt.reason?.trim())?.reason?.trim()
@@ -139,6 +163,79 @@ export function PromptChoiceChips({
         <p className="text-xs font-medium text-muted-foreground/90 pl-0.5 tracking-tight">
           {prompt.question}
         </p>
+      )}
+      {isMultiSelect && multiSelectableOptions.length > 0 && (
+        <div className="space-y-3" data-testid="prompt-multi-checklist">
+          <div className="divide-y divide-border/25">
+            {multiSelectableOptions.map((opt) => {
+              const checked = checkedIds.includes(opt.id)
+              const label = resolveSystemOptionLabel(opt, options.length, t)
+              const reason = opt.reason?.trim()
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={checked}
+                  disabled={disabled || selectedId !== null}
+                  onClick={() => toggleChecked(opt.id)}
+                  className={cn(
+                    'w-full flex items-start gap-3 py-2.5 px-1 text-left transition-colors cursor-pointer disabled:opacity-60',
+                    'hover:bg-muted/25 rounded-lg',
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
+                      checked
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-muted-foreground/40 bg-transparent',
+                    )}
+                  >
+                    {checked && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
+                  </span>
+                  <span className="min-w-0 flex-1 space-y-0.5">
+                    <span className={cn('block text-[13px] leading-snug text-foreground', opt.variant === 'primary' || checked ? 'font-medium' : 'font-normal')}>
+                      {label}
+                    </span>
+                    {reason && (
+                      <span className="block text-xs leading-relaxed text-muted-foreground">
+                        {reason}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <Button
+              type="button"
+              size="sm"
+              disabled={disabled || selectedId !== null || checkedIds.length === 0}
+              onClick={submitMultiSelect}
+              data-testid="prompt-multi-submit"
+              className="gap-1.5"
+            >
+              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              {checkedIds.length > 0 ? `${t('Start')} (${checkedIds.length})` : t('Start')}
+            </Button>
+            {multiStopOptions.map((opt) => (
+              <Button
+                key={opt.id}
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={disabled || selectedId !== null}
+                onClick={() => handleChoose(opt)}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                {resolveSystemOptionLabel(opt, options.length, t)}
+              </Button>
+            ))}
+          </div>
+        </div>
       )}
       {recommendedReason && (
         <p

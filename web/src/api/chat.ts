@@ -111,6 +111,7 @@ export interface PromptChoices {
   question?: string
   options?: PromptOption[]
   allow_other?: boolean
+  multiple?: boolean
   input?: PromptInput
 }
 

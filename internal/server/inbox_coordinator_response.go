@@ -23,7 +23,7 @@ const inboxPromptOptionItemSchema = `{"type":"object","properties":{"id":{"type"
 
 const inboxPromptInputSchema = `{"type":"object","properties":{"type":{"type":"string","enum":["text","password","number","email","url","date","time","datetime-local","datetime-range"]},"label":{"type":"string"},"placeholder":{"type":"string"},"min":{"type":"string"},"max":{"type":"string"},"step":{"type":"string"},"start_label":{"type":"string"},"end_label":{"type":"string"},"max_hours":{"type":"integer"},"submit_label":{"type":"string"}},"required":["type"],"additionalProperties":false}`
 
-const inboxPromptChoicesPayloadSchema = `{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":` + inboxPromptOptionItemSchema + `},"allow_other":{"type":"boolean"},"input":{"anyOf":[{"type":"null"},` + inboxPromptInputSchema + `]}},"additionalProperties":false}`
+const inboxPromptChoicesPayloadSchema = `{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":` + inboxPromptOptionItemSchema + `},"allow_other":{"type":"boolean"},"multiple":{"type":"boolean"},"input":{"anyOf":[{"type":"null"},` + inboxPromptInputSchema + `]}},"additionalProperties":false}`
 
 // inboxActionMarkerByKind is the single source of truth mapping every
 // structured coordinator action kind to its canonical fence marker.

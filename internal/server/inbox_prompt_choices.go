@@ -43,6 +43,7 @@ type InboxPromptChoices struct {
 	Question   string              `json:"question,omitempty"`
 	Options    []InboxPromptOption `json:"options,omitempty"`
 	AllowOther bool                `json:"allow_other,omitempty"`
+	Multiple   bool                `json:"multiple,omitempty"`
 	Input      *InboxPromptInput   `json:"input,omitempty"`
 }
 
@@ -130,7 +131,7 @@ func splitInboxPromptChoices(author, content string) (string, *InboxPromptChoice
 			return content, nil
 		}
 	}
-	if (len(p.Options) == 0 && p.Input == nil) || len(p.Options) > 8 {
+	if (len(p.Options) == 0 && p.Input == nil) || len(p.Options) > 30 {
 		return content, nil
 	}
 	for i := range p.Options {
@@ -245,7 +246,7 @@ const (
 // nextOptionsQualityRule is the single source of truth shared by both
 // inbox_review_evaluation and inbox_post_done prompts so follow-up option
 // quality stays consistent without duplicating prompt prose.
-const nextOptionsQualityRule = `Priority: (1) Security, reliability, data safety & active outages FIRST; (2) Core product value, cost/speed; (3) UX polish/growth once safe. Put the single #1 option first with variant="primary", append "(rekomendasi)"/"(recommended)", and a 1-sentence plain-language "reason" (zero jargon); use variant="outline" for alternatives. Prefer complete end-to-end tasks over thin micro-steps. Keep internal chores (branch cleanup, minor refactors, doc checks) between SM and Dev — never show them as PO options. Give 1–3 distinct options (no duplicate catch-all like "Do all" when only 1 item remains), and never suggest re-checking completed work. The server adds the stop option automatically.`
+const nextOptionsQualityRule = `Priority: (1) Security, reliability, data safety & active outages FIRST; (2) Core product value, cost/speed; (3) UX polish/growth once safe. Put the single #1 option first with variant="primary", append "(rekomendasi)"/"(recommended)", and a 1-sentence plain-language "reason" (zero jargon); use variant="outline" for alternatives. Prefer complete end-to-end tasks over thin micro-steps. Keep internal chores (branch cleanup, minor refactors, doc checks) between SM and Dev — never show them as PO options. Include every genuinely valuable, distinct option without arbitrary truncation (no duplicate catch-all like "Do all" when only 1 item remains), and never suggest re-checking completed work. The server adds the stop option automatically.`
 
 // formatNextOptionsPromptFence converts structured coordinator next_options
 // into a calm cuan-prompt fence with an automatic stop option. Returns "" when
