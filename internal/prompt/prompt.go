@@ -162,7 +162,7 @@ func BuildRunnerPromptWithDoD(taskTitle, taskInstructions, agentPrompt string, d
 		sb.WriteString("Final results require an explicit state: review for result review, blocked for a blocker, or done for a completed implementation report. Worker completion requests independent review; it does not accept the task. A metadata update or progress checkpoint does not finish the session.\n")
 		sb.WriteString("Save a factual checkpoint after the first decisive observation, before broad investigation, and before slow or risky steps. Include observed results, saved artifact paths and the remaining check so another session can continue without repeating setup. Do not wait until the execution deadline to save progress:\n")
 		sb.WriteString("  \"$CUAN_TASK_EXECUTABLE\" task report --state progress --progress \"<observed findings, checks, saved files, uncertainty and next concrete step>\"\n")
-		sb.WriteString("A progress report is not completion. Continue the approved task afterward. Keep checkpoints concise and do not report guesses as findings.\n")
+		sb.WriteString("A progress report is not completion. Continue the approved task afterward. Keep checkpoints concise, lead with the concrete change/finding/next step in plain language (skip boilerplate like 'baseline matches' or 'clean tree'), and do not report guesses as findings.\n")
 	}
 
 	if agentPrompt != "" {
