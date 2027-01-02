@@ -106,6 +106,7 @@ import { TerminalModeSwitch, isTerminalModeRoom, markTerminalModeRoom } from './
 import { InboxTerminalShortcut } from './InboxTerminalShortcut'
 import { useActiveTerminals } from '../tasks/terminal/useActiveTerminals'
 import { ComposerTasks } from './ComposerTasks'
+import { InlineTaskTodoList } from './InlineTaskTodoList'
 import { StatusDot } from '../../components/ui/StatusDot'
 
 import { isTaskActive } from './task-progress'
@@ -2484,6 +2485,12 @@ export function InboxView({
                       {isFormattedMessage && (
                         <div className="wa-markdown-footer">{metadata}</div>
                       )}
+                      {(isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) && linkedTasksForMsg.length > 0 && (
+                        <InlineTaskTodoList
+                          tasks={linkedTasksForMsg}
+                          onDetails={(task) => handleOpenTaskDrawer(task, 'details')}
+                        />
+                      )}
                     </div>
                     )}
                     {(isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) && msg.prompt_choices && (
@@ -2890,8 +2897,16 @@ export function InboxView({
               />
             ) : (
             <>
-            {/* ── Task Banner relocated below Navbar ── */}
+            {/* ── Task Banner relocated below Navbar (hidden when every linked task already lives inline in SM bubbles) ── */}
             {linkedTasks.length > 0 && (
+              autoContinue?.enabled ||
+              activeContact.type !== 'agent' ||
+              !linkedTasks.every((task) =>
+                Array.from(linkedTasksByMessageId.values()).some((list) =>
+                  list.some((lt) => lt.id === task.id),
+                ),
+              )
+            ) && (
               <ComposerTasks
                 key={activeContact.conversation_id || activeContact.id}
                 tasks={linkedTasks}
