@@ -570,7 +570,12 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				return acceptedCustomerTaskResult(d, decision.Explanation, decision.CustomerReplyDraft)
 			}
 
-			return s.applyFallbackNextOptionsToContent(ctx, formatUnifiedTaskCompletionMessage(d, decision), d.ProjectID, d.ID, decision.ResponseLanguage)
+			content := formatUnifiedTaskCompletionMessage(d, decision)
+			if s.hasActiveSiblingTask(ctx, q.RoomID, d.ID) {
+				cleanBody, _ := splitInboxPromptChoices("agent", content)
+				return cleanBody
+			}
+			return s.applyFallbackNextOptionsToContent(ctx, content, d.ProjectID, d.ID, decision.ResponseLanguage)
 		}
 	}
 	if d.Status == task.TaskStatusDone {
@@ -680,7 +685,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			}
 			if finding := strings.TrimSpace(decision.Finding); finding != "" && !strings.Contains(finding, "akan melanjutkan") {
 				content := enrichGenericPublicationGap(finding, d) + taskLink
-				if !s.isCustomerRoom(ctx, q.RoomID) {
+				if !s.isCustomerRoom(ctx, q.RoomID) && !s.hasActiveSiblingTask(ctx, q.RoomID, d.ID) {
 					content += s.formatTaskNextOptionsFence(ctx, d.ProjectID, d.ID, decision.NextOptions, decision.ResponseLanguage)
 				}
 				return content
@@ -745,7 +750,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	if !strings.Contains(explanation, "/tasks/"+d.ID) {
 		content = deduplicateWorkLinks(explanation + taskLink)
 	}
-	if !s.isCustomerRoom(ctx, q.RoomID) {
+	if !s.isCustomerRoom(ctx, q.RoomID) && !s.hasActiveSiblingTask(ctx, q.RoomID, d.ID) {
 		content += s.formatTaskNextOptionsFence(ctx, d.ProjectID, d.ID, decision.NextOptions, decision.ResponseLanguage)
 	}
 	return content
