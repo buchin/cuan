@@ -226,7 +226,7 @@ while :;do sleep 1;done
 		// The launch outcome link uses the canonical project task path
 		// (taskWebPath); counting only the legacy /tasks/<id> form would miss
 		// the one notification the reconstructed dispatcher published.
-		if strings.TrimSpace(m.Content) == "[View work]("+taskWebPath(detail.ProjectID, id)+")" {
+		if strings.Contains(m.Content, "[View work]("+taskWebPath(detail.ProjectID, id)+")") && strings.Contains(m.Content, "Started working") || (strings.Contains(m.Content, "[View work]("+taskWebPath(detail.ProjectID, id)+")") && strings.Contains(m.Content, "mulai dikerjakan")) {
 			starts++
 		}
 	}

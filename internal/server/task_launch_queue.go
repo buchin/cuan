@@ -416,6 +416,8 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 		displayReason := reason
 		if reason == "The original user authorization is unavailable or cancelled." {
 			displayReason = "Izin awal tugas ini sudah dibatalkan atau tidak ditemukan. Kirim pesan baru jika ingin melanjutkan."
+		} else if reason == task.InspectionPredecessorPreparationError {
+			displayReason = "Pemeriksaan sebelumnya sudah tidak terbaru. Hasil kerja yang ada tetap tersimpan."
 		}
 		text = "Pekerjaan tersimpan, namun belum dapat dimulai. " + displayReason + link
 	}
@@ -468,7 +470,11 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 		}
 	}
 	if state == "started" {
-		text = strings.TrimSpace(link)
+		if isID {
+			text = "Siap, pekerjaan mulai dikerjakan. Ane kabari hasilnya di sini." + link
+		} else {
+			text = "Started working on this task. I’ll report the result here." + link
+		}
 	}
 	if background && state != "queued" {
 		s.publishTaskLaunchOutcome(save, job, state, text)

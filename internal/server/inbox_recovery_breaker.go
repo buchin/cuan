@@ -173,6 +173,9 @@ func (s *Server) escalateRecoveryBreaker(ctx context.Context, d *task.TaskDetail
 	if d == nil || s.projectStudioRepo == nil || d.SourceRoomID == "" {
 		return
 	}
+	if d.Status == task.TaskStatusDone || d.Status == "cancelled" || d.Status == "canceled" {
+		return
+	}
 	// While sibling batch tasks are still active or queued, surface the paused
 	// state and Resume action inline on this task's row inside Daftar kerja
 	// instead of interrupting the chat with a separate duplicate bubble.

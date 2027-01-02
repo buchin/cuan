@@ -385,13 +385,8 @@ func (s *Server) startLiveResultInspection(ctx context.Context, d *task.TaskDeta
 	if err != nil || launch == nil || (launch.State != "queued" && launch.State != "claimed" && launch.State != "started") {
 		return false
 	}
-	now := time.Now().UTC()
-	noticeID := delegationMessageID(id + ":notice")
-	if s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{ID: noticeID, RoomID: d.SourceRoomID, AuthorType: "system", AuthorID: "cuan_system_lifecycle", AuthorName: "Cuan", Content: "Cuan memeriksa hasil pekerjaan pada versi yang sudah berjalan.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")", CreatedAt: now, UpdatedAt: now}) == nil {
-		if receiptRepo, ok := s.projectStudioRepo.(db.ChatReceiptRepository); ok {
-			_ = receiptRepo.AcknowledgeMessages(ctx, d.SourceRoomID, []string{noticeID}, true)
-		}
-	}
+	// Live inspection status is surfaced directly on the task row in Daftar kerja
+	// (purple pulsing dot + "Sedang memeriksa hasil"), avoiding noisy separate bubbles.
 	s.publishInbox(d.SourceRoomID)
 	return true
 }
