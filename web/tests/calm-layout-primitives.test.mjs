@@ -176,9 +176,9 @@ test('6. GroupedSection & InsetGroup Primitive: Things 3 & Apple Preferences pat
   assert.ok(source.includes('export const InsetRow = GroupedRow'), 'Must export InsetRow alias')
 
   // Check Inset styling
-  assert.ok(source.includes('rounded-xl'), 'Must use rounded-xl for inset container')
-  assert.ok(source.includes('border-border/40'), 'Must use subtle hairline border')
-  assert.ok(source.includes('divide-border/30'), 'Must use hairline row dividers')
+  assert.ok(source.includes('rounded-2xl'), 'Must use soft rounded-2xl for inset container')
+  assert.ok(source.includes('bg-card/65'), 'Must use soft elevated surface without outer wireframe border')
+  assert.ok(source.includes('divide-border/20'), 'Must use ultra-subtle hairline row dividers')
 
   // Check Touch Target and Accessibility
   assert.ok(source.includes('min-h-[44px]'), 'Must enforce 44px min touch target on rows')

@@ -47,8 +47,8 @@ export const GroupedSection = React.forwardRef<HTMLDivElement, GroupedSectionPro
 
         <div
           className={cn(
-            "w-full divide-y divide-border/30 bg-card/50 transition-colors",
-            inset && "rounded-xl border border-border/40 overflow-hidden shadow-2xs",
+            "w-full divide-y divide-border/20 bg-card/65 transition-colors",
+            inset && "rounded-2xl overflow-hidden shadow-2xs",
             containerClassName
           )}
         >
