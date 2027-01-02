@@ -72,6 +72,33 @@ export function SharedEnvSection() {
           : 'Stored encrypted and automatically inherited by all projects (secret values are never shown again).'
       }
     >
+      <form onSubmit={(e) => void handleSave(e)} className="px-4 py-3 space-y-2 border-b border-border/40">
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={newKey}
+            onChange={(e) => setNewKey(e.target.value)}
+            placeholder={isID ? 'Nama key (mis. NEW_VPS_SSH_PASSWORD)' : 'Key name (e.g. NEW_VPS_SSH_PASSWORD)'}
+            className="flex-1 rounded-lg bg-muted/40 px-3 py-2 text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          />
+          <input
+            type="password"
+            value={newValue}
+            onChange={(e) => setNewValue(e.target.value)}
+            placeholder={isID ? 'Nilai rahasia' : 'Secret value'}
+            className="flex-1 rounded-lg bg-muted/40 px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          />
+          <button
+            type="submit"
+            disabled={saving || !newKey.trim() || !newValue}
+            className="action-primary rounded-full px-4 py-2 text-xs font-medium shrink-0 disabled:opacity-50"
+          >
+            {saving ? (isID ? 'Menyimpan...' : 'Saving...') : (isID ? 'Simpan' : 'Save')}
+          </button>
+        </div>
+        {error && <p className="text-xs text-destructive">{error}</p>}
+      </form>
+
       {loading ? (
         <GroupedRow
           label={isID ? 'Memuat...' : 'Loading...'}
@@ -102,33 +129,6 @@ export function SharedEnvSection() {
           />
         ))
       )}
-
-      <form onSubmit={(e) => void handleSave(e)} className="px-4 py-3 space-y-2 border-t border-border/40">
-        <div className="flex flex-col sm:flex-row gap-2">
-          <input
-            type="text"
-            value={newKey}
-            onChange={(e) => setNewKey(e.target.value)}
-            placeholder={isID ? 'Nama key (mis. NEW_VPS_SSH_PASSWORD)' : 'Key name (e.g. NEW_VPS_SSH_PASSWORD)'}
-            className="flex-1 rounded-md bg-muted/40 px-3 py-1.5 text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-          />
-          <input
-            type="password"
-            value={newValue}
-            onChange={(e) => setNewValue(e.target.value)}
-            placeholder={isID ? 'Nilai rahasia' : 'Secret value'}
-            className="flex-1 rounded-md bg-muted/40 px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-          />
-          <button
-            type="submit"
-            disabled={saving || !newKey.trim() || !newValue}
-            className="action-secondary text-xs shrink-0 disabled:opacity-50"
-          >
-            {saving ? (isID ? 'Menyimpan...' : 'Saving...') : (isID ? 'Simpan' : 'Save')}
-          </button>
-        </div>
-        {error && <p className="text-xs text-muted-foreground">{error}</p>}
-      </form>
     </GroupedSection>
   )
 }
