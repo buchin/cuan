@@ -54,4 +54,18 @@ func TestConversationResolutionPreservesHistoryAndReopensOnNewMessage(t *testing
 	if saved.ResolvedAt != nil || saved.IsResolved(second.CreatedAt) {
 		t.Fatal("explicit reopening failed")
 	}
+	resolvedAt := second.CreatedAt.Add(time.Second)
+	for _, internal := range []*ProjectMessage{
+		{RoomID: room.ID, AuthorType: "system", AuthorID: "cuan_secret_resume", Content: "resume", CreatedAt: resolvedAt.Add(time.Second)},
+		{RoomID: room.ID, AuthorType: "system", AuthorID: "cuan_auto_continue", Content: "step", CreatedAt: resolvedAt.Add(2 * time.Second)},
+		{RoomID: room.ID, AuthorType: "system", AuthorID: "cuan_auto_delegation", Content: "phase", CreatedAt: resolvedAt.Add(3 * time.Second)},
+		{RoomID: room.ID, AuthorType: "system", AuthorID: "cuan_mcp", Content: "MCP form response accepted.\n```cuan-mcp-input-receipt\n{}\n```", CreatedAt: resolvedAt.Add(4 * time.Second)},
+	} {
+		if err := repo.CreateMessage(ctx, internal); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.SetRoomResolved(ctx, room.ID, &resolvedAt); err != nil {
+		t.Fatalf("internal system handoffs must not block room resolution: %v", err)
+	}
 }

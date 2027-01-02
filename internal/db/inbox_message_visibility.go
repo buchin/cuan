@@ -29,6 +29,16 @@ var (
 		"Ada pembaruan lama yang sudah kelewat",
 		"Pembaruan ini sudah tidak relevan dengan kondisi terbaru",
 	}
+	systemInternalInboxAuthorIDs = []string{
+		"cuan_work_review",
+		"cuan_post_done",
+		"cuan_secret_resume",
+		"cuan_auto_continue",
+		"cuan_auto_delegation",
+	}
+	systemInternalInboxPrefixes = []string{
+		"MCP form response accepted.",
+	}
 	agentInternalInboxPrefixes = []string{
 		"Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.",
 		"Udah lolos cek, lagi proses rilis ya.",
@@ -50,12 +60,24 @@ const (
 )
 
 // IsInternalInboxReviewInput reports whether a message is a coordinator
-// review job rather than a conversational inbox message.
+// review job, internal handoff anchor, or machine receipt rather than a
+// conversational inbox message.
 func IsInternalInboxReviewInput(m ProjectMessage) bool {
-	if m.AuthorType == "system" && (m.AuthorID == "cuan_work_review" || m.AuthorID == "cuan_post_done") {
-		return true
-	}
 	content := strings.TrimSpace(m.Content)
+	if m.AuthorType == "system" {
+		for _, id := range systemInternalInboxAuthorIDs {
+			if m.AuthorID == id {
+				return true
+			}
+		}
+		if m.AuthorID == "cuan_mcp" {
+			for _, prefix := range systemInternalInboxPrefixes {
+				if strings.HasPrefix(content, prefix) {
+					return true
+				}
+			}
+		}
+	}
 	for _, prefix := range internalInboxReviewPrefixes {
 		if strings.HasPrefix(content, prefix) {
 			return true
@@ -118,8 +140,13 @@ func visibleInboxSearchCondition(firstParam int) (string, []interface{}) {
 		"(author_type = 'agent' AND strpos(content, %s) = 0 AND (%s OR strpos(content, %s) > 0))",
 		param(approvalBlockMarker), prefixAny(agentInternalInboxPrefixes), param(filesFromThisWorkSession),
 	)
+	authorParts := make([]string, 0, len(systemInternalInboxAuthorIDs))
+	for _, id := range systemInternalInboxAuthorIDs {
+		authorParts = append(authorParts, param(id))
+	}
 	conditions := []string{
-		"NOT (author_type = 'system' AND author_id IN ('cuan_work_review', 'cuan_post_done'))",
+		fmt.Sprintf("NOT (author_type = 'system' AND author_id IN (%s))", strings.Join(authorParts, ", ")),
+		fmt.Sprintf("NOT (author_type = 'system' AND author_id = %s AND %s)", param("cuan_mcp"), prefixAny(systemInternalInboxPrefixes)),
 		"NOT " + prefixAny(internalInboxReviewPrefixes),
 		"NOT " + agentHidden,
 		fmt.Sprintf("NOT (author_type = 'system' AND %s)", prefixAny(transientSystemNoticePrefixes)),

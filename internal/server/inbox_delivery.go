@@ -145,7 +145,7 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 			id := delegationMessageID("recorded-completion:" + detail.ID + ":" + detail.UpdatedAt.UTC().Format(time.RFC3339Nano))
 			if existing, _ := s.projectStudioRepo.GetMessageByID(ctx, id); existing == nil {
 				now := time.Now().UTC()
-				message := &db.ProjectMessage{ID: id, RoomID: detail.SourceRoomID, AuthorType: "system", AuthorName: "Cuan", Content: "Pekerjaan ditandai selesai.\n\n" + detail.Summary + "\n\n[View work](" + taskWebPath(detail.ProjectID, detail.ID) + ")", CreatedAt: now, UpdatedAt: now}
+				message := &db.ProjectMessage{ID: id, RoomID: detail.SourceRoomID, AuthorType: "system", AuthorID: "cuan_system_lifecycle", AuthorName: "Cuan", Content: "Pekerjaan ditandai selesai.\n\n" + detail.Summary + "\n\n[View work](" + taskWebPath(detail.ProjectID, detail.ID) + ")", CreatedAt: now, UpdatedAt: now}
 				if s.projectStudioRepo.CreateMessage(ctx, message) == nil {
 					s.publishInbox(detail.SourceRoomID)
 				}
