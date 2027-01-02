@@ -69,9 +69,9 @@ export function LoginScreen() {
             <Button
               type="submit"
               disabled={submitting}
-              className="w-full bg-foreground text-background hover:bg-foreground/90 font-medium tracking-tight shadow-sm transition-colors"
+              className="w-full rounded-full font-medium tracking-tight shadow-sm transition-colors"
             >
-              {submitting && <LoaderCircle className="mr-2 h-4 w-4 animate-spin text-background" aria-hidden="true" />}
+              {submitting && <LoaderCircle className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}
               {t(submitting ? (creating ? 'Creating account…' : 'Signing in…') : (creating ? 'Create account' : 'Sign in'))}
             </Button>
             {creating && <p className="text-xs leading-relaxed text-muted-foreground">{t('Next, connect your AI and tell Cuan what you want to get done.')}</p>}
