@@ -184,13 +184,7 @@ export function workStatus(task: Task) {
   if (task.publication_status === 'held') return 'Needs attention'
 
   if (attempt === 'running') return 'Working'
-  if (
-    task.launch?.state === 'queued' ||
-    task.launch?.state === 'claimed' ||
-    attempt === 'queued' ||
-    taskStatus === 'queued' ||
-    taskStatus === 'pending'
-  ) {
+  if (task.launch?.state === 'queued' || task.launch?.state === 'claimed' || attempt === 'queued') {
     return 'Queued'
   }
 
@@ -200,7 +194,9 @@ export function workStatus(task: Task) {
       ? 'Answered'
       : 'Ready for review'
   }
-  if (taskStatus === 'blocked' || task.launch?.state === 'stopped' || attempt === 'failed' || attempt === 'interrupted') {
+  if (task.launch?.state === 'stopped') return 'Needs attention'
+  if (taskStatus === 'queued' || taskStatus === 'pending') return 'Queued'
+  if (taskStatus === 'blocked' || attempt === 'failed' || attempt === 'interrupted') {
     return 'Needs attention'
   }
   if (taskStatus === 'doing') return 'Not running'
