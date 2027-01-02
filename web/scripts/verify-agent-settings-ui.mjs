@@ -199,6 +199,11 @@ const server = await createServer({
           if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/verify')) {
             const id = url.split('/')[4]
             const found = accounts.find((a) => a.id === id) || accounts[0]
+            if (id === 'acct_codex' && codexDeviceState === 'connected') {
+              found.state = 'verified'
+              found.message = 'ChatGPT sign-in verified'
+              delete found.quota_retry_at
+            }
             if (id === 'acct_tim5') {
               // A real Antigravity probe returns 429 while its per-model meter
               // still reads 100%. Verification must not fabricate recovery.
@@ -432,9 +437,8 @@ try {
     !(await page.locator('dialog[open]').innerText()).includes('ChatGPT sign-in expired'))
   await page.screenshot({ path: path.join(outputDir, 'agent-settings-codex-reconnected-1440.png'), fullPage: false })
   console.log('Saved agent-settings-codex-reconnected-1440.png')
-  // Reopening after a refresh must recover a completed server-side sign-in.
-  // The account row can still reflect the pre-refresh error while its device
-  // login endpoint already reports that credentials were saved successfully.
+  // Reopening after a refresh must reconcile the completed device login with
+  // the account snapshot before showing the drawer again.
   const codexAccount = accounts.find((account) => account.id === 'acct_codex')
   codexAccount.state = 'login_required'
   codexAccount.message = 'ChatGPT sign-in expired or was revoked. Sign in again.'
@@ -443,12 +447,15 @@ try {
   await page.locator('dialog[open]').waitFor({ state: 'detached' })
   await page.getByText('Codex ChatGPT', { exact: true }).click()
   await page.getByRole('button', { name: /Masuk kembali|Sign in again/ }).click()
-  const recoveredCodexDone = page.locator('dialog[open]').getByRole('button', { name: /Selesai|Done/ })
-  await recoveredCodexDone.waitFor({ state: 'visible', timeout: 10000 })
-  check('A completed sign-in is restored from the server after remount', true)
+  await page.getByText(/Codex ChatGPT reconnected\./).waitFor({ timeout: 10000 })
+  const recoveredCodexText = await page.locator('dialog[open]').innerText()
+  check('A saved sign-in is reconciled after remount without conflicting expired status',
+    recoveredCodexText.includes('reconnected') &&
+    !recoveredCodexText.includes('ChatGPT sign-in expired') &&
+    (await page.locator('dialog[open]').getByRole('button', { name: /Masuk kembali|Sign in again/ }).count()) === 0,
+    recoveredCodexText.slice(0, 300))
   await page.screenshot({ path: path.join(outputDir, 'agent-settings-codex-recovered-1440.png'), fullPage: false })
   console.log('Saved agent-settings-codex-recovered-1440.png')
-  await recoveredCodexDone.click()
   codexDeviceState = 'awaiting_authorization'
   codexAccount.state = 'verified'
   codexAccount.message = 'ChatGPT sign-in verified'
@@ -719,12 +726,15 @@ try {
   await mpage.getByText('Codex ChatGPT', { exact: true }).click()
   const mobileRestoreButton = mpage.locator('dialog[open]').getByRole('button', { name: /Masuk kembali|Sign in again/ })
   await mobileRestoreButton.click()
-  const mobileRecoveredDone = mpage.locator('dialog[open]').getByRole('button', { name: /Selesai|Done/ })
-  await mobileRecoveredDone.waitFor({ state: 'visible', timeout: 10000 })
-  check('A completed sign-in is restored from the server at 390px', await mobileRecoveredDone.isVisible())
+  await mpage.getByText(/Codex ChatGPT reconnected\./).waitFor({ timeout: 10000 })
+  const mobileRecoveredText = await mpage.locator('dialog[open]').innerText()
+  check('A saved sign-in is reconciled at 390px without conflicting expired status',
+    mobileRecoveredText.includes('reconnected') &&
+    !mobileRecoveredText.includes('ChatGPT sign-in expired') &&
+    (await mpage.locator('dialog[open]').getByRole('button', { name: /Masuk kembali|Sign in again/ }).count()) === 0,
+    mobileRecoveredText.slice(0, 300))
   await mpage.screenshot({ path: path.join(outputDir, 'agent-settings-codex-recovered-390.png'), fullPage: false })
   console.log('Saved agent-settings-codex-recovered-390.png')
-  await mobileRecoveredDone.click()
   await mpage.keyboard.press('Escape')
   await mpage.locator('dialog[open]').waitFor({ state: 'detached' })
 
