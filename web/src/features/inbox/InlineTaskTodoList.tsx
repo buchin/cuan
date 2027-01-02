@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { ChevronRight } from 'lucide-react'
 import type { Task } from '../../api/types'
 import { useLanguage } from '../../context/LanguageContext'
 import { cn } from '../../lib/utils'
@@ -65,7 +66,7 @@ export function InlineTaskTodoList({
                 type="button"
                 data-testid={`inline-todo-item-${task.id}`}
                 onClick={() => onDetails(task)}
-                className="w-full flex items-start gap-2.5 rounded-lg px-1.5 py-2 -mx-1.5 text-left transition-colors hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
+                className="group w-full flex items-start gap-2.5 rounded-lg px-1.5 py-2 -mx-1.5 text-left transition-colors hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
               >
                 <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
                   <TaskStatusIcon task={task} size="sm" />
@@ -87,11 +88,17 @@ export function InlineTaskTodoList({
                     </span>
                   )}
                 </span>
-                {task.project_name && (
-                  <span className="shrink-0 pt-0.5 text-[11px] text-muted-foreground/80">
-                    {task.project_name}
-                  </span>
-                )}
+                <span className="shrink-0 flex items-center gap-1 pt-0.5">
+                  {task.project_name && (
+                    <span className="text-[11px] text-muted-foreground/80">
+                      {task.project_name}
+                    </span>
+                  )}
+                  <ChevronRight
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 text-muted-foreground/45 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                  />
+                </span>
               </button>
             </li>
           )

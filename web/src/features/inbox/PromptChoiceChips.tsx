@@ -373,9 +373,9 @@ export function PromptChoiceChips({
                 data-primary-action={isSelected || (!otherOpen && !selectedId && isPrimary) ? true : undefined}
                 aria-pressed={isSelected}
                 className={cn(
-                  'prompt-choice-option h-auto min-h-11 py-2 text-xs max-w-full text-left whitespace-normal break-words leading-snug cursor-pointer transition-all duration-150 shadow-none',
+                  'prompt-choice-option h-auto min-h-11 py-2 rounded-full text-xs max-w-full text-left whitespace-normal break-words leading-snug cursor-pointer transition-all duration-150 shadow-none',
                   isGhost
-                    ? 'px-2.5 border border-transparent bg-transparent hover:bg-muted/20 text-muted-foreground hover:text-foreground font-normal'
+                    ? 'px-3.5 border border-border/40 bg-muted/40 hover:bg-muted text-foreground/85 hover:text-foreground font-medium'
                     : isPrimary
                       ? 'px-3.5 bg-primary/12 hover:bg-primary/18 border-primary/40 hover:border-primary/65 text-foreground font-medium'
                       : 'px-3.5 bg-muted/10 hover:bg-muted/25 border-border/40 hover:border-border/70 text-foreground/85 hover:text-foreground font-normal',

@@ -2482,14 +2482,16 @@ export function InboxView({
                           }}
                         />
                       )}
+                      {(isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) &&
+                        linkedTasksForMsg.length > 0 &&
+                        !(msg.work_update?.kind === 'result' && linkedTasksForMsg.length === 1) && (
+                          <InlineTaskTodoList
+                            tasks={linkedTasksForMsg}
+                            onDetails={(task) => handleOpenTaskDrawer(task, 'details')}
+                          />
+                        )}
                       {isFormattedMessage && (
                         <div className="wa-markdown-footer">{metadata}</div>
-                      )}
-                      {(isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) && linkedTasksForMsg.length > 0 && (
-                        <InlineTaskTodoList
-                          tasks={linkedTasksForMsg}
-                          onDetails={(task) => handleOpenTaskDrawer(task, 'details')}
-                        />
                       )}
                     </div>
                     )}
