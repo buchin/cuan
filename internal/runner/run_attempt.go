@@ -733,7 +733,14 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			}
 			if compReq.Status == task.AttemptStatusSucceeded && claim.ManagedRelease != nil {
 				if err := r.verifyManagedDeveloperBaseline(ctx, ws); err != nil {
-					compReq.Status, compReq.ExitCode, compReq.ErrorMessage = task.AttemptStatusFailed, 1, err.Error()
+					if r.reconcileManagedDeveloperBaseline(ctx, ws) {
+						r.streamLogLine(ctx, att.ID, "system", "Auto-reconciled clean project baseline onto task branch before verification.")
+						if reErr := r.verifyManagedDeveloperBaseline(ctx, ws); reErr != nil {
+							compReq.Status, compReq.ExitCode, compReq.ErrorMessage = task.AttemptStatusFailed, 1, reErr.Error()
+						}
+					} else {
+						compReq.Status, compReq.ExitCode, compReq.ErrorMessage = task.AttemptStatusFailed, 1, err.Error()
+					}
 				}
 			}
 			if compReq.Status == task.AttemptStatusSucceeded && claim.AutoDeploy && lane == task.ExecutionCategoryCode && !policy.ReadOnlyRepository && r.gitClient != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -143,6 +144,39 @@ func (r *Runner) verifyManagedDeveloperBaseline(ctx context.Context, workspace *
 		return errors.New(gap)
 	}
 	return nil
+}
+
+// reconcileManagedDeveloperBaseline attempts a clean, conflict-free merge of
+// the pinned project baseline into the private task branch before failing an
+// otherwise passing developer attempt purely because origin/dev moved ahead.
+// On a dirty tree or real merge conflict it aborts cleanly and leaves saved
+// work untouched so the existing stale-baseline error path handles it.
+func (r *Runner) reconcileManagedDeveloperBaseline(ctx context.Context, workspace *git.TaskWorkspace) bool {
+	if workspace == nil || workspace.BaseCommit == "" || r.gitClient == nil {
+		return false
+	}
+	if dirty, err := r.gitClient.WorktreeHasForeignChanges(ctx, workspace.Path); err != nil || dirty {
+		return false
+	}
+	head, err := r.gitClient.GetLatestCommitSHA(ctx, workspace.Path)
+	if err != nil {
+		return false
+	}
+	if contained, err := r.gitClient.CommitContained(ctx, workspace.Path, workspace.BaseCommit, head); err == nil && contained {
+		return true
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", workspace.Path, "merge", "--no-edit", workspace.BaseCommit)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		_ = exec.CommandContext(ctx, "git", "-C", workspace.Path, "merge", "--abort").Run()
+		_ = out
+		return false
+	}
+	newHead, err := r.gitClient.GetLatestCommitSHA(ctx, workspace.Path)
+	if err != nil {
+		return false
+	}
+	contained, err := r.gitClient.CommitContained(ctx, workspace.Path, workspace.BaseCommit, newHead)
+	return err == nil && contained
 }
 
 func validateManagedReleaseSource(binding *ManagedReleaseClaim, req CompleteAttemptRequest) error {
